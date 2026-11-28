@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 17): hızlı sızma testi bitebilir olsun; kesilirse ne kadar ilerlediğini ve bulduklarını söylesin.**
+  Koşu 45 (`kitaplik-sunucu-44`): 16:19:19 `starting nuclei scan {urls:4}`, 16:20:19 "⏱ … 60s sınırında durduruldu"
+  → `phase-17-skipped scan_failed timeout`. Danışman ölçümü (boş deneme sunucusu, 4 adres, nuclei 3.11.1): eski hızlı
+  ayar 4139 şablon, 36.996 istek planlıyor, 50. saniyede yüzde 1; dar küme 489 şablon, 4284 istek, 83 saniyede bitti.
+  - **Hızlı profil (`dast-runner.ts`):** nuclei'ye yalnız `-t http/misconfiguration -t http/exposures
+    -t http/vulnerabilities/generic`; `high,critical` ve `-exclude-tags intrusive,dos,fuzz` aynen. Saniyede 50 istek,
+    en çok 4 adres (kök + gezilen ilk üç), süre sınırı 180 sn. Ölçülen değer sabit: `NUCLEI_FAST_REQUESTS_PER_URL =
+    1100`; test `timeoutMs/1000 × rateLimit ≥ maxScanUrls × 1100 × 1.5` ilişkisini kilitler (9000 ≥ 6600).
+  - **Dürüst zaman aşımı (iki profil):** nuclei'ye `-stats -stats-json -stats-interval 5`; stderr'deki son durum
+    satırından `requests/total/percent` okunur. Zaman aşımı iletisi "Taramanın yüzde N'i tamamlandı (a/b istek)" der,
+    `phase-17-skipped` ayrıntısı `scan_failed timeout N% (a/b requests)` olur. Kesilmeden önce stdout'a yazılmış
+    bulgular `parseNucleiJsonl` ile ayrıştırılıp iletiye eklenir (`summary` alanında taşınır, `findings_count` bilerek
+    boş: 🛡️ kaydı `dast-run-failed timeout` kalır, kuyruğa eklenmez). Hüküm değişmez; durum satırı okunamazsa ileti
+    bugünkü hâliyle kalır. Durum satırları araç hatası imzasından ayıklanır (`stripNucleiStats`): satırdaki `errors`
+    alanı sahte temiz korumasını (`tool_error`) yanlış tetiklemesin.
+  - **Kırpma bildirimi:** `coverageLine` profilin kendi tavanını yazar ("ilk 4 ile sınırlandı"); eskiden hızlı
+    profilde de 250 yazıyordu.
+  - **Faz 17 başlangıç iletisi:** neye bakıldığını (yanlış yapılandırma, açığa çıkmış dosya ya da uç, genel web
+    açıkları; yüksek ve kritik; en çok 4 adres, en çok 3 dakika) ve CVE/varsayılan parola/bulut/ağ taramasının 🛡️
+    butonunda olduğunu söyler.
+  - **Bilerek değişen (kural 14):** otomatik Faz 17 artık CVE, varsayılan parola, bulut ve ağ şablonlarını koşmaz;
+    yerine bunlar tam profilde duruyor ve başlangıç iletisi bunu söylüyor (eski davranış zaten yüzde 1'de kesiliyordu).
+    Adres tavanı 40'tan 4'e indi; kırpma görünür. `-stats` bayraklarının `-silent` ile birlikte stderr'e durum
+    yazdığı danışmanın ölçümüne dayanıyor; yazmazsa ileti bugünkü hâlinde kalır (hipotez değil, okunamama dalı var).
+  - **Değişmeyenler:** tam profilin sabitleri ve kapsamı (tam profil de aynı kusuru taşıyor; ayrı prompt), katana
+    ayarları, yıkıcı şablon dışlaması, araç eksikse görünür hata, `tool_error` dalı.
+  - Kural 15: yeni modül yok. Tek okuma incelemesi bulgu bulmadı. Derlendi; testler koşturulmadı.
+
 - **fix(ilk istek, prompt 34'ün eki): açılıştaki model yükseltme sorusu "park" sayılmasın.** Prompt 34'ün ölçütü
   hatanın görüldüğü iki koşunun (20, 43) durumunda "iş var" diyordu: her yeni projenin ilk saniyesinde korumalı model
   sorusu açılıyor (`ipc-out askq … "Yeni güçlü model … çıkmış"`, `protected:true`), ölçüt açık soruyu park sayıyordu;

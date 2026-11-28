@@ -11,6 +11,11 @@ import {
   severityToPriority,
   findingToTaskText,
   dedupeFindingsByTemplate,
+  buildNucleiArgs,
+  DAST_PROFILES,
+  NUCLEI_FAST_REQUESTS_PER_URL,
+  parseNucleiProgress,
+  stripNucleiStats,
   type NucleiFinding,
 } from "../src/dast-runner.js";
 
@@ -281,5 +286,57 @@ describe("dast-runner · coverageLine (dürüst kapsam — sahte 'tüm proje' yo
     const line = coverageLine({ crawled: false, urlCount: 1, capped: false, katanaMissing: true });
     expect(line).not.toContain("tüm proje");
     expect(line).toContain("katana");
+  });
+});
+
+// PROMPT 36 (koşu 45): hızlı profil 4 adreste 36.996 istek planlayıp 60 sn'de yüzde 1'de kesiliyordu.
+describe("dast-runner · hızlı profil bitebilir (süre × hız ≥ iş hacmi)", () => {
+  it("ölçülen istek sayısıyla ilişki kilitli: timeout/1000 × rate ≥ adres × 1100 × 1.5", () => {
+    const f = DAST_PROFILES.fast;
+    expect(NUCLEI_FAST_REQUESTS_PER_URL).toBe(1100);
+    expect((f.nuclei.timeoutMs / 1000) * f.nuclei.rateLimit).toBeGreaterThanOrEqual(
+      f.maxScanUrls * NUCLEI_FAST_REQUESTS_PER_URL * 1.5,
+    );
+  });
+
+  it("hızlı profil yalnız üç aileyi koşar; önem süzgeci ve yıkıcı dışlama aynen; ilerleme satırı açık", () => {
+    const args = buildNucleiArgs({ kind: "list", file: "/tmp/x.txt" }, DAST_PROFILES.fast);
+    const ts = args.flatMap((a, i) => (a === "-t" ? [args[i + 1]] : []));
+    expect(ts).toEqual(["http/misconfiguration", "http/exposures", "http/vulnerabilities/generic"]);
+    expect(args[args.indexOf("-severity") + 1]).toBe("high,critical");
+    expect(args[args.indexOf("-exclude-tags") + 1]).toBe("intrusive,dos,fuzz");
+    expect(args).toContain("-stats-json");
+    expect(args[args.indexOf("-stats-interval") + 1]).toBe("5");
+  });
+
+  it("tam profil şablon kümesini daraltmaz (🛡️ butonu kapsamı aynen)", () => {
+    const args = buildNucleiArgs({ kind: "url", url: "http://localhost:5173" }, DAST_PROFILES.full);
+    expect(args).not.toContain("-t");
+    expect(args[args.indexOf("-exclude-tags") + 1]).toBe("intrusive,dos,fuzz");
+  });
+});
+
+describe("dast-runner · zaman aşımında ilerleme", () => {
+  const stats = (r: number, t: number, p: number) =>
+    JSON.stringify({ duration: "0:00:50", errors: "3", requests: String(r), total: String(t), percent: String(p) });
+
+  it("son durum satırı okunur", () => {
+    const stderr = [stats(100, 36996, 0), "[WRN] bir uyarı", stats(714, 36996, 1)].join("\n");
+    expect(parseNucleiProgress(stderr)).toEqual({ requests: 714, total: 36996, percent: 1 });
+  });
+
+  it("durum satırı yoksa null (ileti bugünkü hâliyle kalır)", () => {
+    expect(parseNucleiProgress("[ERR] something\n")).toBeNull();
+    expect(parseNucleiProgress("")).toBeNull();
+  });
+
+  it("durum satırları araç hatası imzasından ayıklanır (`errors` alanı yanlış alarm vermez)", () => {
+    const stderr = [stats(10, 100, 10), "[FTL] could not load templates"].join("\n");
+    expect(stripNucleiStats(stderr)).toBe("[FTL] could not load templates");
+    expect(stripNucleiStats(stats(10, 100, 10))).not.toMatch(/error/i);
+  });
+
+  it("kırpma bildirimi profilin tavanını söyler", () => {
+    expect(coverageLine({ crawled: true, urlCount: 4, capped: true, katanaMissing: false, cap: 4 })).toContain("ilk 4 ile");
   });
 });

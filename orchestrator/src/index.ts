@@ -8125,7 +8125,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       const failEvent = spec.required_audits[1];
 
       // Faz 17 = SIZMA TESTİ (2026-08-03 güncel): pentest artık OTOMATİK koşar (hızlı profil — yalnız
-      // yüksek/kritik açıklar, ~1-2 dk). Tam kapsamlı tarama 🛡️ butonunda kalır. Koşamazsa (araç yok,
+      // üç şablon ailesi × yüksek/kritik, en çok 4 adres, en çok 3 dk). Tam kapsamlı tarama 🛡️ butonunda kalır. Koşamazsa (araç yok,
       // uygulama kapalı) "phase-17-skipped" yazılır → özet "DOĞRULANMADI" der, asla "geçti" demez.
       if (next === 17) {
         const { status: pentestStatus, partial } = await runPhase17Pentest(state, cfg);
@@ -8955,8 +8955,9 @@ async function runPhase17Pentest(
   }
   emitChatMessage(
     "system",
-    "🔪 Faz 17 — sızma testi koşuyor (hızlı profil: yalnız yüksek ve kritik açıklar, ~1-2 dk). " +
-      "Tam kapsamlı tarama için 🛡️ Güvenlik Taraması butonunu kullanabilirsin.",
+    "🔪 Faz 17 — sızma testi koşuyor (hızlı profil: yanlış yapılandırma ve açığa çıkmış dosya ya da uç denetimleri, " +
+      "genel web açıkları; yalnız yüksek ve kritik; en çok 4 adres, en çok 3 dakika). Başka ürünlerin bilinen açıkları " +
+      "(CVE), varsayılan parolalar, bulut ve ağ denetimleri 🛡️ Güvenlik Taraması butonundaki tam taramada.",
   );
   setPentestActive(true);
   let res;
@@ -8972,7 +8973,11 @@ async function runPhase17Pentest(
       phase: 17,
       event: "phase-17-skipped",
       caller: "mycl-orchestrator",
-      detail: `scan_failed ${res.error ?? ""}`.trim(),
+      // İlerleme (prompt 36): "yüzde kaçı tamamlandı (a/b istek)" kayda da düşer; okunamazsa bugünkü hâli.
+      detail: (
+        `scan_failed ${res.error ?? ""}` +
+        (res.progress ? ` ${res.progress.percent}% (${res.progress.requests}/${res.progress.total} requests)` : "")
+      ).trim(),
     }).catch(() => {});
     emitChatMessage("system", `⚠️ Sızma testi tamamlanamadı — bu boyut DOĞRULANMADI.\n${res.summary_tr}`);
     return { status: "complete", partial: false };

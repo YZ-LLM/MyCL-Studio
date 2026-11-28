@@ -54,8 +54,11 @@ const PROBE_TIMEOUT_MS = 2_500;
  * TARAMA PROFİLİ (YZLLM kararı 2026-08-03): "uçtan uca endüstri seviyesi, hiçbir katmanda açık yok" hedefi
  * için sızma testi OTOMATİK koşmalı — ama pipeline'da her tur tam tarama makineyi ısıtıyordu (2026-06-22'de
  * bu yüzden kaldırılmıştı). Çözüm iki profil:
- *   - "fast": Faz 17'nin otomatik koşumu. YALNIZ yüksek/kritik şablonlar, şablon güncelleme yok, ikinci
- *     (autologin'siz) tur yok, dar tavan → toplam ~85 saniye duvar saati.
+ *   - "fast": Faz 17'nin otomatik koşumu. YALNIZ üç şablon ailesi (yanlış yapılandırma, açığa çıkmış dosya/uç,
+ *     genel web açıkları) × yüksek/kritik, şablon güncelleme yok, ikinci (autologin'siz) tur yok, en çok 4 adres.
+ *     2026-11-28 (koşu 45, prompt 36): eski hızlı ayar (tüm şablonlar, 10 istek/sn, 60 sn, 40 adres) 4 adreste
+ *     36.996 istek planlıyor, 60 sn'de yüzde 1'de kesiliyordu — hiçbir projede bitmiyordu. Dar küme ölçüldü:
+ *     adres başına ~1100 istek (NUCLEI_FAST_REQUESTS_PER_URL); süre × hız ≥ adres × istek × 1.5 testle kilitli.
  *   - "full": 🛡️ Güvenlik Taraması butonunun BUGÜNKÜ davranışı, birebir korunur (varsayılan).
  * YIKICI ŞABLON DIŞLAMASI (intrusive/dos/fuzz) HER İKİ PROFİLDE PAZARLIKSIZ — profil hızı değiştirir,
  * güvenliği DEĞİL.
@@ -65,7 +68,14 @@ export type DastProfileId = "fast" | "full";
 export interface DastProfile {
   id: DastProfileId;
   katana: { enabled: boolean; depth: number; crawlDuration: string; rateLimit: number; timeoutMs: number };
-  nuclei: { severities: string; rateLimit: number; requestTimeoutSec: number; timeoutMs: number };
+  nuclei: {
+    severities: string;
+    rateLimit: number;
+    requestTimeoutSec: number;
+    timeoutMs: number;
+    /** Verilirse yalnız bu şablon aileleri (`-t`) koşar; yoksa nuclei'nin tüm şablonları. */
+    templates?: readonly string[];
+  };
   /** nuclei'ye verilecek URL tavanı. */
   maxScanUrls: number;
   /** nuclei şablonlarını güncelle (ağ + ~120 sn). */
@@ -74,13 +84,29 @@ export interface DastProfile {
   secondPassNoAutologin: boolean;
 }
 
+/**
+ * ÖLÇÜLEN DEĞER (2026-11-28, nuclei 3.11.1): hızlı profilin üç şablon ailesi × high,critical, adres başına
+ * yaklaşık 1100 istek (4 adres → 4284 istek, 50 istek/sn'de 83 sn'de kendiliğinden bitti). Hızlı profilin süre
+ * sınırı bununla ilişkilidir; aileleri ya da adres tavanını büyüten bu değeri yeniden ölçmeli (test kilitli).
+ */
+export const NUCLEI_FAST_REQUESTS_PER_URL = 1100;
+
 export const DAST_PROFILES: Readonly<Record<DastProfileId, DastProfile>> = {
   fast: {
     id: "fast",
     // Crawl kısa: dev sunucu zaten ayakta, amaç en kritik yüzeyi hızla görmek.
     katana: { enabled: true, depth: 2, crawlDuration: "20s", rateLimit: KATANA_RATE_LIMIT, timeoutMs: 25_000 },
-    nuclei: { severities: "high,critical", rateLimit: 10, requestTimeoutSec: 5, timeoutMs: 60_000 },
-    maxScanUrls: 40,
+    nuclei: {
+      severities: "high,critical",
+      rateLimit: 50,
+      requestTimeoutSec: 5,
+      timeoutMs: 180_000,
+      // Kalan şablonların çoğu başka ürünlerin CVE / varsayılan parola / bulut / ağ denetimleri — yeni yazılmış
+      // uygulamada karşılığı yok; bağımlılık açıklarına Faz 13 bakar. Tam küme 🛡️ butonunda (tam profil).
+      templates: ["http/misconfiguration", "http/exposures", "http/vulnerabilities/generic"],
+    },
+    // Kök + gezilen ilk üç adres. Kırpma `cov.capped` ile görünür kalır.
+    maxScanUrls: 4,
     updateTemplates: false,
     secondPassNoAutologin: false,
   },
@@ -113,6 +139,8 @@ export interface DastResult {
   /** YZLLM 2026-06-19: bulgu detayları — her biri iş kuyruğuna "sistem işi" olarak yazılır (Faz-3 iterasyonu). */
   summary?: DastSummary;
   error?: string;
+  /** Zaman aşımında nuclei'nin son ilerleme durumu (okunabildiyse). */
+  progress?: NucleiProgress;
 }
 
 export interface NucleiFinding {
@@ -283,6 +311,8 @@ export interface ScanCoverage {
   urlCount: number;
   /** MAX_SCAN_URLS tavanına takıldı mı (daha fazla route vardı). */
   capped: boolean;
+  /** Uygulanan adres tavanı (profilin `maxScanUrls`'i); yoksa MAX_SCAN_URLS. */
+  cap?: number;
   /** katana kurulu değil mi (kullanıcıya kurulum önerisi). */
   katanaMissing: boolean;
   /** Full Security: nuclei template'leri güncel CVE setine çekildi mi (true) / denenip
@@ -294,7 +324,7 @@ export interface ScanCoverage {
 export function coverageLine(cov: ScanCoverage): string {
   if (cov.crawled) {
     if (cov.capped) {
-      return `${cov.urlCount} route tarandı (ilk ${MAX_SCAN_URLS} ile sınırlandı — daha fazla route var; en kritik yüzeyi kapsar)`;
+      return `${cov.urlCount} route tarandı (ilk ${cov.cap ?? MAX_SCAN_URLS} ile sınırlandı — daha fazla route var; en kritik yüzeyi kapsar)`;
     }
     // I4 SAVUNMA: crawl çalıştı ama yalnız kök bulunduysa (client-side route'lu SPA /
     // her şeyi login'e yönlendiren auth-wall → katana headless'sız JS-route izleyemez)
@@ -515,10 +545,59 @@ export function buildNucleiArgs(
     String(profile.nuclei.rateLimit),
     "-severity",
     profile.nuclei.severities,
+    ...(profile.nuclei.templates ?? []).flatMap((t) => ["-t", t]),
     // PAZARLIKSIZ (her iki profilde): yıkıcı/DoS/fuzz şablonları asla koşmaz.
     "-exclude-tags",
     "intrusive,dos,fuzz",
+    // İlerleme (prompt 36): stderr'e 5 sn'de bir JSON durum satırı → zaman aşımında "yüzde kaçı bitti" söylenir.
+    "-stats",
+    "-stats-json",
+    "-stats-interval",
+    "5",
   ];
+}
+
+/** nuclei ilerleme durumu (`-stats-json` satırı). */
+export interface NucleiProgress {
+  requests: number;
+  total: number;
+  percent: number;
+}
+
+/** SAF: nuclei `-stats-json` satırı mı (ilerleme alanlarını taşıyan JSON nesnesi)? */
+function parseStatsLine(line: string): NucleiProgress | null {
+  const t = line.trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  try {
+    const o = JSON.parse(t) as Record<string, unknown>;
+    if (!("requests" in o) || !("total" in o)) return null;
+    const requests = Number(o.requests);
+    const total = Number(o.total);
+    if (!Number.isFinite(requests) || !Number.isFinite(total) || total <= 0) return null;
+    const pctRaw = Number(o.percent);
+    const percent = Number.isFinite(pctRaw) ? pctRaw : Math.floor((requests / total) * 100);
+    return { requests, total, percent };
+  } catch {
+    return null;
+  }
+}
+
+/** SAF: stderr'deki SON ilerleme durumu; okunamazsa null (ileti bugünkü hâliyle kalır). */
+export function parseNucleiProgress(stderr: string): NucleiProgress | null {
+  const lines = stderr.split(/\r\n|\r|\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const p = parseStatsLine(lines[i]!);
+    if (p) return p;
+  }
+  return null;
+}
+
+/** SAF: ilerleme satırlarını stderr'den ayıkla — araç hatası imzası (`errors` alanı) yanlış alarm vermesin. */
+export function stripNucleiStats(stderr: string): string {
+  return stderr
+    .split(/\r\n|\r|\n/)
+    .filter((l) => parseStatsLine(l) === null)
+    .join("\n");
 }
 
 function runNucleiCapped(
@@ -723,6 +802,7 @@ export async function runDast(
       scanUrls = parsed.urls.slice(0, profile.maxScanUrls);
       cov.crawled = true;
       cov.capped = parsed.capped || parsed.urls.length > profile.maxScanUrls;
+      cov.cap = Math.min(profile.maxScanUrls, MAX_SCAN_URLS);
       cov.urlCount = scanUrls.length;
     }
   } else {
@@ -764,10 +844,28 @@ export async function runDast(
           : scanUrls.length > 1
             ? DAST_LIST_TIMEOUT_MS
             : DAST_TIMEOUT_MS) / 1000;
+      // Dürüst zaman aşımı (prompt 36): ne kadar ilerlediği ve kesilmeden önce yazılmış bulgular kaybolmaz.
+      // Hüküm değişmez (doğrulanmadı); durum satırı okunamazsa ileti bugünkü hâliyle kalır.
+      const progress = parseNucleiProgress(stderr);
+      const partial = parseNucleiJsonl(stdout);
+      const progressTxt = progress
+        ? ` Taramanın yüzde ${progress.percent}'i tamamlandı (${progress.requests}/${progress.total} istek).`
+        : "";
+      const partialTxt =
+        partial.total > 0
+          ? `\nKesilmeden önce bulunanlar (${partial.total}):\n` +
+            partial.findings
+              .slice(0, 10)
+              .map((f) => `• [${f.severity}] ${f.name || f.templateId} — ${f.matchedAt}`)
+              .join("\n")
+          : "";
       return {
         ok: false,
-        summary_tr: `⏱ Güvenlik taraması ${limit}s sınırında durduruldu (takılma koruması; ${cov.urlCount} route). Hedef: ${target}.`,
+        summary_tr: `⏱ Güvenlik taraması ${limit}s sınırında durduruldu (takılma koruması; ${cov.urlCount} route). Hedef: ${target}.${progressTxt}${partialTxt}`,
         error: "timeout",
+        ...(progress ? { progress } : {}),
+        // findings_count BİLEREK yok: kesilen tarama "N bulgu" diye sayılmaz (🛡️ kaydı `dast-run-failed timeout` kalır).
+        ...(partial.total > 0 ? { summary: partial } : {}),
       };
     }
     if (spawnError) {
@@ -788,7 +886,7 @@ export async function runDast(
       summary.total === 0 &&
       typeof exitCode === "number" &&
       exitCode !== 0 &&
-      /error|failed|panic|cannot|unable|no such|fatal|could not|invalid/i.test(stderr)
+      /error|failed|panic|cannot|unable|no such|fatal|could not|invalid/i.test(stripNucleiStats(stderr))
     ) {
       log.warn("dast-runner", "nuclei tool error (exit!=0, 0 bulgu, stderr-hata) — false-clean önlendi", {
         exitCode,
@@ -796,7 +894,7 @@ export async function runDast(
       });
       return {
         ok: false,
-        summary_tr: `❌ Güvenlik taraması aracı (nuclei) HATA verdi (exit ${exitCode}) — "0 bulgu" GÜVENİLİR DEĞİL (tarama tamamlanmadı, temiz değil): ${sanitizeField(stderr, 160)}`,
+        summary_tr: `❌ Güvenlik taraması aracı (nuclei) HATA verdi (exit ${exitCode}) — "0 bulgu" GÜVENİLİR DEĞİL (tarama tamamlanmadı, temiz değil): ${sanitizeField(stripNucleiStats(stderr), 160)}`,
         error: "tool_error",
       };
     }
