@@ -100,3 +100,38 @@ describe("has_database state flow (v15.2.3 C-3)", () => {
     }
   });
 });
+
+// PROMPT 45 (koşu 47): web projesinin şartnamesi "web/server/api/http" demediği için Faz 17 (sızma testi) atlandı;
+// atlama hükümde nötr sayılıyordu. "HTTP sunuyor mu" kararı artık durumdan da gelir.
+import { mechanicalGateShouldRun, specSignalMatches } from "../../src/mechanical-skip-signal.js";
+
+describe("mechanicalGateShouldRun — durum kanıtı + şartname sözcükleri", () => {
+  const spec47 = "a browser app that stores answers in sqlite and keeps a cookie session".toLowerCase();
+  it("koşu 47 şartnamesi HTTP sözcüğü taşımıyor (önkoşul)", () => {
+    expect(specSignalMatches(spec47, "has_web_target")).toBe(false);
+  });
+  const run = (o: { projectType?: string; ui?: boolean; spec?: string; skip?: "has_ui" | "has_web_target" | "has_nfr" | "has_database" }) =>
+    mechanicalGateShouldRun({
+      skipUnless: o.skip ?? "has_web_target",
+      specSignal: specSignalMatches((o.spec ?? spec47).toLowerCase(), o.skip ?? "has_web_target"),
+      uiBuiltByPipeline: o.ui ?? false,
+      projectType: o.projectType,
+    });
+  it("tür web, şartnamede sözcük yok → koş", () => expect(run({ projectType: "web" })).toBe(true));
+  it("tür api → koş", () => expect(run({ projectType: "api" })).toBe(true));
+  it("tür cli, sözcük yok → atla", () => expect(run({ projectType: "cli" })).toBe(false));
+  it("tür cli, şartnamede 'http' → koş (bugünkü olumlu işaret)", () =>
+    expect(run({ projectType: "cli", spec: "exposes an http endpoint" })).toBe(true));
+  it("tür belirsiz ve boru hattı arayüz kurmuş (Faz 5 çıktısını doğrulamış) → koş", () =>
+    expect(run({ projectType: "unknown", ui: true })).toBe(true));
+  it("has_ui yolu aynen: arayüz kurulduysa koş, kurulmadıysa ve sözcük yoksa atla; tür web tek başına has_ui'yi açmaz", () => {
+    expect(run({ skip: "has_ui", ui: true })).toBe(true);
+    expect(run({ skip: "has_ui", ui: false, projectType: "web", spec: "a cli tool" })).toBe(false);
+    expect(run({ skip: "has_ui", spec: "a react dashboard" })).toBe(true);
+  });
+  it("has_nfr / has_database dokunulmadı: yalnız şartname sözcüğü", () => {
+    expect(run({ skip: "has_nfr", projectType: "web", ui: true, spec: "a cli tool" })).toBe(false);
+    expect(run({ skip: "has_database", projectType: "api", ui: true, spec: "stores rows in postgres" })).toBe(true);
+    expect(run({ skip: "has_database", projectType: "api", ui: true, spec: "a calculator" })).toBe(false);
+  });
+});

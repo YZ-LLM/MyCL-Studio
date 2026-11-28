@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **fix(Faz 17 atlama kararı): "HTTP sunuyor mu" durumdan okunsun, şartname sözcüğü tek başına atlatmasın.** Koşu 47
+  (`anket-sunucu-47`) 18:36:35: `mechanical phase skipped (gate) {"phase":17,"reason":"has_web_target"}` → sızma testi
+  hiç koşmadı. Proje web uygulamasıydı (`project_type: "web"`, `skip_ui_phases: false`, MyCL sunucuyu başlattı, Faz 16
+  iki saniye önce geçti); şartname "browser, cookie, SQLite" diyordu ama "web, server, api, http" demiyordu. Koşu 45'te
+  başka şartnamede "server" geçtiği için koşmuştu: sonuç sözcük seçimine bağlıydı ve `skip_unless=` atlaması hükümde
+  nötr sayıldığı için sahte PASS riski vardı.
+  - **Değişiklik:** saf `mechanicalGateShouldRun` (`mechanical-skip-signal.ts`). `has_web_target`: arayüzü boru hattı
+    kurduysa (`uiBuiltByPipeline`), proje türü `web` ya da `api` ise ya da şartnamede HTTP/sunucu sözcüğü varsa koşar.
+    `has_ui`: prompt 30'daki gibi (arayüz kurulduysa ya da sözcük). `has_nfr` ve `has_database` dokunulmadı (yalnız
+    şartname). Hiçbir kaynaktan olumlu işaret yoksa bugünkü nötr atlama ve ileti aynen. `index.ts` mekanik faz dalı bu
+    işlevi çağırır.
+  - **Bilerek değişen (kural 14):** şartnamesi HTTP sözcüğü taşımayan web ya da API projesinde Faz 17 artık koşar.
+    Arayüzü boru hattı kurduysa uygulamayı prompt 30'un yardımcısı açar; açılamazsa görünür "doğrulanmadı" yolu. Sınır:
+    arayüzü olmayan API projesinde o yardımcı uygulamayı açmaz; sunucu ayakta değilse Faz 17 bugünkü gibi
+    `no_dev_server` ile (nötr) atlanır. Web ya da API olmayan projede davranış aynen.
+  - Testler: `integration/skip-ui-phases-flow.test.ts` (web/sözcüksüz → koş; api → koş; cli/sözcüksüz → atla; cli +
+    "http" → koş; tür belirsiz + arayüz kurulmuş → koş; has_ui yolu aynen; has_nfr/has_database dokunulmadı). Kural 15:
+    yeni modül yok. İki mercekli inceleme bulgu bulmadı. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 8 test geçerliliği): yoklama araç ayar dosyalarını hedef seçmesin.** Koşu 47 (`anket-sunucu-47`) 17:30:01:
   "⚠️ Test geçerliliği UYARISI: `eslint.config.js` küçük bir davranış bozumunda testler HÂLÂ geçti … sahte yeşil
   riski" — önceki koşularda da aynı dosyayla. Test takımı lint ayarını yüklemez; uyarı yanlış alarmdı ve Faz 9'a yanlış

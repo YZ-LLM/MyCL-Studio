@@ -47,3 +47,32 @@ export function specSignalMatches(specLower: string, skip_unless: SkipUnless | u
   if (skip_unless === "has_database") return RE_HAS_DATABASE.test(specLower);
   return true; // bilinmeyen → fail-open
 }
+
+/** HTTP sunan proje türleri (has_web_target için durum kanıtı). */
+const HTTP_PROJECT_TYPES: ReadonlySet<string> = new Set(["web", "api"]);
+
+/**
+ * SAF (2026-11-28, prompt 45; koşu 47): koşullu mekanik faz koşsun mu? Durum kanıtı olumlu işarettir, şartname
+ * sözcükleri yalnız EK olumlu işaret (tek başına atlatamaz):
+ *  - has_ui: boru hattı bu projede arayüz kurduysa (prompt 30) ya da şartnamede arayüz sözcüğü.
+ *  - has_web_target: arayüz kurulduysa, proje türü HTTP sunan bir türse (`web`, `api`) ya da şartnamede HTTP/sunucu
+ *    sözcüğü. Koşu 47'de web projesinin şartnamesi "browser/cookie/SQLite" diyordu ama "web/server/api/http"
+ *    demiyordu → Faz 17 (sızma testi) hiç koşmadı ve atlama hükümde nötr sayıldı (sahte yeşil riski).
+ *  - öteki türler (has_nfr, has_database, always): bugünkü gibi yalnız şartname işareti.
+ * Hiçbir kaynaktan olumlu işaret yoksa atla (CLI, kitaplık).
+ */
+export function mechanicalGateShouldRun(input: {
+  skipUnless: SkipUnless | undefined;
+  /** Şartname sözcük eşleşmesi (specSignalMatches; şartname okunamazsa çağıran true verir — fail-open). */
+  specSignal: boolean;
+  /** Boru hattı bu projede arayüz kurdu mu (index.ts uiBuiltByPipeline). */
+  uiBuiltByPipeline: boolean;
+  projectType?: string;
+}): boolean {
+  if (input.specSignal) return true;
+  if (input.skipUnless === "has_ui") return input.uiBuiltByPipeline;
+  if (input.skipUnless === "has_web_target") {
+    return input.uiBuiltByPipeline || (input.projectType !== undefined && HTTP_PROJECT_TYPES.has(input.projectType));
+  }
+  return false;
+}

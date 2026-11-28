@@ -207,7 +207,7 @@ import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
 import { runLayerCostReport } from "./layer-cost-report.js";
-import { specSignalMatches } from "./mechanical-skip-signal.js";
+import { mechanicalGateShouldRun, specSignalMatches } from "./mechanical-skip-signal.js";
 import { generateGuideShots } from "./guide-shots.js";
 import { promoteVisualBaseline } from "./visual-regression.js";
 import {
@@ -7990,11 +7990,18 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     }
     // Mechanical fazlar — generic runner ile dispatch.
     if (spec.type === "mechanical" && spec.mechanical_config) {
-      // 2026-11-28 (prompt 30): "arayüz var mı" kararı DURUMDAN gelir — boru hattı bu projede arayüz kurduysa
-      // (uiBuiltByPipeline) Faz 16 (E2E) koşar. Şartname sözcükleri yalnız ek olumlu işaret: tek başına atlatmaz.
-      const ok =
-        (spec.mechanical_config.skip_unless === "has_ui" && (await uiBuiltByPipeline(state))) ||
-        (await shouldRunMechanical(state.project_root, spec.mechanical_config.skip_unless));
+      // 2026-11-28 (prompt 30 + 45): "arayüz var mı" ve "HTTP sunuyor mu" kararları DURUMDAN gelir — boru hattı bu
+      // projede arayüz kurduysa (uiBuiltByPipeline) ya da (has_web_target'ta) proje türü web/api ise faz koşar.
+      // Şartname sözcükleri yalnız ek olumlu işaret: tek başına atlatmaz. Karar saf işlevde (mechanicalGateShouldRun).
+      const skipUnless = spec.mechanical_config.skip_unless;
+      const specSignal = await shouldRunMechanical(state.project_root, skipUnless);
+      const needsUiEvidence = !specSignal && (skipUnless === "has_ui" || skipUnless === "has_web_target");
+      const ok = mechanicalGateShouldRun({
+        skipUnless,
+        specSignal,
+        uiBuiltByPipeline: needsUiEvidence ? await uiBuiltByPipeline(state) : false,
+        projectType: state.project_type,
+      });
       if (!ok) {
         log.info("orchestrator", "mechanical phase skipped (gate)", {
           phase: next,
