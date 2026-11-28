@@ -241,6 +241,7 @@ import { Phase9Controller } from "./phase-9.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
 import type { DispatchOutcome, IntentKind } from "./intent-router/types.js";
 import { respondAsOrchestrator } from "./orchestrator-agent/respond.js";
+import { noWorkStarted, registerWorkStartProbe } from "./orchestrator-agent/context-builder.js";
 import { getAgentACL, phaseIdToAgentId } from "./agent-acl.js";
 import type { AgentDecision, MemoryProposal } from "./orchestrator-agent/decision.js";
 import {
@@ -3862,6 +3863,70 @@ function flowRunningElsewhere(): boolean {
   });
 }
 
+/**
+ * "Bu projede henüz hiçbir iş başlamadı" ölçütünün girdilerini topla (2026-11-28, koşu 20 ve 43) ve TEK saf
+ * işlevle (`noWorkStarted`) karar ver. Orkestratörün durum satırı (bağlam kurucusu, kayıtlı yoklayıcı) ve
+ * `chat` emniyet ağı (executeAgentDecision) bu işlevi kullanır. Okuma hatası kuşkuda "iş var" sayılır.
+ */
+async function projectHasNoWorkStarted(state: State): Promise<boolean> {
+  let auditHasPhaseCompletion = true;
+  try {
+    const audit = await readAuditLogTail(state.project_root, 500);
+    auditHasPhaseCompletion = audit.some((e) => /^phase-\d+-complete$/.test(e.event));
+  } catch {
+    /* kuşkuda iş var */
+  }
+  let queueActive = true;
+  try {
+    const tasks = await readTasks(state.project_root);
+    queueActive =
+      runtime.currentTaskId !== null ||
+      runtime.currentBatch !== null ||
+      tasks.some((t) => taskStatus(t) === "pending" || taskStatus(t) === "running");
+  } catch {
+    /* kuşkuda iş var */
+  }
+  const openQuestion =
+    getActiveAskq() !== null ||
+    runtime.pendingPhaseRun !== null ||
+    runtime.pendingAgentDecision !== null ||
+    runtime.pendingMemoryProposal !== null ||
+    runtime.pendingPhaseScope !== null ||
+    runtime.pendingErrorAnalysis !== null ||
+    runtime.findingQueue !== null ||
+    runtime.pendingDast !== null ||
+    runtime.pendingFullTest !== null ||
+    runtime.pendingMaintenance !== null ||
+    runtime.pendingPlan !== null ||
+    runtime.pendingPlanEdit !== null ||
+    runtime.pendingAnswerReuse !== null;
+  return noWorkStarted({
+    intentSummary: state.intent_summary,
+    specApproved: state.spec_approved === true,
+    currentPhase: state.current_phase ?? 0,
+    iterationCount: state.iteration_count ?? 1,
+    auditHasPhaseCompletion,
+    queueActive,
+    parked:
+      openQuestion ||
+      state.pending_ui_review === true ||
+      Boolean(state.pending_ui_tweak) ||
+      state.pending_diagnostic != null ||
+      state.pending_realapp_verify != null,
+    flowOpen:
+      _pipelineDepth > 0 ||
+      runtime.controller !== null ||
+      _activeFlow !== null ||
+      runtime.fullTestAbort !== null,
+    // NOT: runtime.lastPhase1Intent BİLEREK yok — hiçbir yerde sıfırlanmaz (oturum boyu dolu kalır, başka proje
+    // açılınca da); süren Faz 1 zaten denetleyici/derinlik/akış işaretiyle görünür.
+  });
+}
+registerWorkStartProbe(projectHasNoWorkStarted);
+// chat emniyet ağı çevirdiyse ve iş bölücü iletide iş bulamazsa driveWorkQueue'nun yazacağı not (tek atış;
+// executeAgentDecision her girişte sıfırlar, driveWorkQueue tüketir).
+let _noTaskNotice: string | null = null;
+
 // Faz SINIRINDA yönlendirme (2026-11-28, inceleme bulgusu): akış sürüyor ama durdurulacak denetleyici yok
 // (Faz 10-17 mekanik fazları denetleyici kaydetmez; iki faz arası) → istenen faz reddedilmez, akış döngüsü bir
 // sonraki faz sınırında oraya geçer (prompt 22'nin "durdur ve oradan devam"ının denetleyicisiz hâli). Akış oraya
@@ -4384,6 +4449,36 @@ async function executeAgentDecision(
   if (!runtime.state || !runtime.config) {
     emitError("Aktif proje yok", null);
     return;
+  }
+  // EMNİYET AĞI (2026-11-28, koşu 20 ve 43): hiçbir işin başlamadığı projede `chat` kararı hiçbir şeyi başlatmaz —
+  // kullanıcı hedefini yazar, MyCL "aldım, geçiyorum" der ve susardı. Bu durumda karar iş başlatmaya çevrilir
+  // (Faz 1 niyeti kendisi netleştirir; selamlaşma/soru ise Faz 1 sorar) ve çevrildiği görünür yazılır. Ölçüt
+  // durum satırıyla aynı saf işlev. İş başlamış, parkta ya da bitmiş projede `chat` aynen kalır.
+  _noTaskNotice = null;
+  if (decision.action === "chat" && (await projectHasNoWorkStarted(runtime.state))) {
+    log.info("orchestrator", "chat decision converted to develop_new_or_iter (no work started)", {
+      reason: decision.reason.slice(0, 200),
+    });
+    // Modelin cevabı kaybolmaz (selamlaşma/soru cevabı eskisi gibi görünür); iş bölücü iletide iş bulamazsa
+    // driveWorkQueue bunu görünür söyler — "başlatıyorum" deyip susmak yok.
+    emitChatMessage("assistant", decision.message_to_user ?? decision.reason, { modelRole: "orchestrator" });
+    _noTaskNotice =
+      "ℹ️ Bu iletide başlatılacak bir iş bulamadım; ne yapmak istediğini yazınca Faz 1'den başlarım.";
+    await appendAuditModule(runtime.state.project_root, {
+      ts: Date.now(),
+      phase: 1,
+      event: "chat-converted-to-new-work",
+      caller: "mycl-orchestrator",
+      detail: text.slice(0, 200),
+    }).catch(() => {});
+    decision = {
+      ...decision,
+      action: "develop_new_or_iter",
+      // develop dalı bunu bir kez yazar (çevrildiğinin görünür kaydı).
+      reason:
+        "↪️ Bu projede henüz hiçbir iş başlamamıştı ve sohbet cevabı hiçbir şeyi başlatmaz; iletini yeni iş olarak ele alıyorum (Faz 1 niyeti netleştirir).",
+      message_to_user: undefined,
+    };
   }
   // TEK AKIŞ KURALI (2026-11-28, prompt 26): kullanıcı iletisinden gelen her karar BURADAN geçer. Akış başlatan
   // bir karar, başka bir akış sürerken (açılıştaki kendiliğinden sürdürme dahil) ikinci akış AÇMAZ; kullanıcıya
@@ -5883,7 +5978,13 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   // Increment 3: çok-problem anlama + öneme göre sıralama → kuyruğa (auto/pending).
   const enqueued = await intakeAndEnqueue(runtime.config, root, rawText);
   await emitQueueChangedFor(root);
-  if (enqueued.length === 0) return; // boş/yalnız-boşluk talep → iş yok
+  const noTaskNotice = _noTaskNotice;
+  _noTaskNotice = null;
+  if (enqueued.length === 0) {
+    // chat emniyet ağından gelindiyse "ele alıyorum" denmişti → sessiz kalma (selamlaşma/teşekkür bölücüde boş döner).
+    if (noTaskNotice) emitChatMessage("system", noTaskNotice);
+    return; // boş/yalnız-boşluk talep → iş yok
+  }
   _drainActive = true; // drain oturumu açık (yeni işler eklendi)
   // Yeniden-inceleme #4/#8: zaten çalışan/parkta bir kuyruk işi varsa (currentTaskId
   // set — örn. Faz 6'da inceleme bekleyen iş) YENİ işi BAŞLATMA, yalnız kuyruğa ekle.

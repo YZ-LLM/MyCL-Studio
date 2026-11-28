@@ -109,6 +109,8 @@ export interface AgentContextSnapshot {
   project_map: string;
   /** Pipeline en az bir kez Faz 17'yi tamamladı mı (yeni iterasyon tetikleyici). */
   was_pipeline_completed: boolean;
+  /** Bu projede henüz HİÇBİR iş başlamadı mı (noWorkStarted; 2026-11-28, koşu 20/43). Bilinmiyorsa false. */
+  no_work_started: boolean;
   /** v15.6: Projeye özel son N hafıza girişi. */
   project_memory: AgentMemoryEntry[];
   /** v15.6: Genel hafıza son N girişi. */
@@ -119,6 +121,50 @@ export interface AgentContextSnapshot {
   /** Modül-stoğu (discover): bu stack için stoklu reuse-edilebilir modüller. Orkestratör
    *  yeni feature isteğinde reuse önerir (auto-wire YOK; ajan karar verir). */
   available_modules: CodeMapSummary[];
+}
+
+/**
+ * "Bu projede henüz hiçbir iş başlamadı" ölçütünün girdileri (2026-11-28, koşu 20 ve 43). Durum satırı
+ * (renderContextSection) ve `chat` emniyet ağı (index.ts executeAgentDecision) AYNI ölçütü kullanır.
+ */
+export interface WorkStartSignals {
+  intentSummary: string | null | undefined;
+  specApproved: boolean;
+  currentPhase: number;
+  iterationCount: number;
+  /** Denetim kaydında herhangi bir `phase-N-complete` var mı (iş bir kez yürüdü). */
+  auditHasPhaseCompletion: boolean;
+  /** Kuyrukta bekleyen ya da çalışan iş, ya da şu an işlenen iş/küme var mı. */
+  queueActive: boolean;
+  /** Park: Faz 6 incelemesi, arayüz düzeltmesi, tanı, gerçek uygulama doğrulaması, açık soru kartı. */
+  parked: boolean;
+  /** Açık akış: denetleyici, boru hattı derinliği, akış işareti ya da süren Faz 1 niyeti. */
+  flowOpen: boolean;
+}
+
+/**
+ * SAF: bu projede henüz hiçbir iş başlamadı mı? Hepsi gerekir: niyet özeti yok, şartname onaylanmamış, ilk
+ * iterasyon ve Faz ≤ 1, hiçbir faz tamamlanmamış, kuyrukta iş yok, park yok, açık akış yok. Kuşkuda false
+ * (emniyet ağı devreye girmez, eski davranış).
+ */
+export function noWorkStarted(s: WorkStartSignals): boolean {
+  return (
+    !(s.intentSummary ?? "").trim() &&
+    !s.specApproved &&
+    s.currentPhase <= 1 &&
+    s.iterationCount <= 1 &&
+    !s.auditHasPhaseCompletion &&
+    !s.queueActive &&
+    !s.parked &&
+    !s.flowOpen
+  );
+}
+
+// Çalışma zamanı sinyalleri (açık akış, açık soru, şu anki kuyruk işi) yalnız index.ts'te bilinir; bağlam
+// kurucusu onları bu yoklayıcıdan alır. Kayıtlı değilse (testler, araçlar) no_work_started=false (kuşkuda false).
+let _workStartProbe: ((state: State) => Promise<boolean>) | null = null;
+export function registerWorkStartProbe(probe: (state: State) => Promise<boolean>): void {
+  _workStartProbe = probe;
 }
 
 /**
@@ -240,6 +286,7 @@ export async function buildAgentContext(
       return m ? formatProjectMap(m) : "";
     })(),
     was_pipeline_completed: wasCompleted,
+    no_work_started: _workStartProbe ? await _workStartProbe(state).catch(() => false) : false,
     project_memory: projectMemory,
     general_memory: generalMemory,
     feature_headings: featureHeadings,
@@ -256,10 +303,15 @@ export function renderContextSection(ctx: AgentContextSnapshot): string {
   // YZLLM 2026-06-26 ("söylediği halde 8'e geçmedi"): pipeline TAMAMLANDIYSA current_phase BAYATTIR
   // (biten koşudan kalan sayı). Ajan ayrı `was_pipeline_completed` satırıyla bağlamayıp yeni işi
   // "Faz N'de kaldığı yerden sürüyor" diye anlatıyordu → bayat uyarısını current_phase satırına GÖM.
+  // 2026-11-28 (koşu 20 ve 43): yeni projede `current_phase: 1` + `intent_summary: null` görülüp "Faz 1 zaten
+  // dinliyor" sanılıyor, ilk istek `chat` ile "aldım, geçiyorum" diye cevaplanıp hiçbir iş başlamıyordu. Boşta
+  // durum da STALE kalıbıyla current_phase satırına gömülür.
   lines.push(
     ctx.was_pipeline_completed
       ? `- **current_phase**: ${ctx.current_phase} ⚠️ STALE — önceki pipeline TAMAMLANDI; bu sayı bitmiş koşudan kalmadır. YENİ bir istek SIFIRDAN Faz 1'den başlar — yeni işi "Faz ${ctx.current_phase}'de kaldığı yerden / TDD aşamasında sürüyor" diye ANLATMA.`
-      : `- **current_phase**: ${ctx.current_phase}`,
+      : ctx.no_work_started
+        ? `- **current_phase**: ${ctx.current_phase} ⚠️ HENÜZ HİÇBİR İŞ BAŞLAMADI — bu projede henüz hiçbir iş başlamadı; \`current_phase: ${ctx.current_phase}\` Faz 1'in çalıştığı ya da isteği dinlediği anlamına GELMEZ (hiçbir faz çalışmıyor). Hedef/istek bildiren ileti \`develop_new_or_iter\` ister; \`chat\` hiçbir şeyi başlatmaz — "aldım, başlıyorum/geçiyorum" demek için \`chat\` KULLANMA.`
+        : `- **current_phase**: ${ctx.current_phase}`,
   );
   lines.push(`- **iteration_count**: ${ctx.iteration_count}`);
   lines.push(`- **was_pipeline_completed**: ${ctx.was_pipeline_completed}`);

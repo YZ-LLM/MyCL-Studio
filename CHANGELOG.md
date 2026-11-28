@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **fix(ilk istek): hiçbir iş başlamamış projede sohbet cevabı iş başlatmaya çevrilsin; durum bunu açıkça söylesin.**
+  Yaklaşık on bir yeni proje koşusunun ikisinde (20 ve 43) ilk isteğe "isteğini aldım, bir sonraki adıma geçiyorum"
+  dendi ve hiçbir iş başlamadı.
+  - **Kanıt (koşu 43, `kitaplik-sunucu-43`):** 15:34:28 karar `chat`. Kararın düşünce kaydı: "current_phase=1,
+    intent_summary=null … zaten Faz 1'deyiz … orchestrator bunu zaten dinliyor olmalı". Sonra beş dakika kayıt yok.
+  - **Önden çözüm:** "hiçbir iş başlamadı" ölçütü tek saf işlevde (`noWorkStarted`, `context-builder.ts`). Girdiler:
+    niyet özeti, spec onayı, Faz ≤ 1, ilk iterasyon, denetim kaydında `phase-N-complete` olmaması, kuyrukta bekleyen
+    ya da çalışan iş olmaması, park olmaması (Faz 6 incelemesi, arayüz düzeltmesi, tanı, gerçek uygulama doğrulaması,
+    açık soru kartı ya da bekleyen onay), açık akış olmaması (denetleyici, boru hattı derinliği, akış işareti, Full
+    Test). Okuma hatası kuşkuda "iş var" sayılır. Ölçüt doğruysa `current_phase` satırı STALE kalıbıyla "HENÜZ HİÇBİR
+    İŞ BAŞLAMADI … Faz 1'in çalıştığı anlamına GELMEZ … hedef bildiren ileti `develop_new_or_iter` ister" der. `chat`
+    tanımı (`decision.ts` ve sohbet sistemi yönergesi) "hiçbir şeyi başlatmaz; iş isteğini onaylamak ya da
+    'başlıyorum' demek için kullanılmaz" diyor. Çalışma zamanı sinyalleri `index.ts`'te; bağlam kurucusu onları
+    kayıtlı bir yoklayıcıdan alır (kayıt yoksa ölçüt false).
+  - **Emniyet ağı:** `executeAgentDecision` başında, ölçüt doğruyken gelen `chat` kararı `develop_new_or_iter`'e
+    çevrilir. Modelin cevabı önce gösterilir, çevrildiği "↪️ … iletini yeni iş olarak ele alıyorum" diye yazılır,
+    denetim kaydına `chat-converted-to-new-work` düşer. İş bölücü iletide iş bulamazsa (selamlaşma, teşekkür)
+    "başlatılacak bir iş bulamadım" notu yazılır; "başlıyorum" deyip susmak yok.
+  - **Bilerek kabul edilen:** iş başlamamış projede soru da Faz 1'e gider (cevap yine gösterilir; Faz 1 niyeti
+    netleştirir, kod yazmadan önce spec onayı ister). Daha önce kod bulunan ve MyCL'de henüz iş yürütülmemiş
+    projelerde de aynısı olur.
+  - **Değişmeyenler:** iş başlamış, parkta ya da bitmiş projede `chat`; `ask_clarify`; açık soru kartı varken
+    serbest metin (prompt 20; açık kart ölçütü false yapar); tek akış kuralı (prompt 26; çevrilen karar aynı korumadan
+    geçer, ölçüt zaten açık akışta false); soru modu (`executeAgentDecision` çağrılmaz).
+  - Kural 15: yeni modül yok; saf işlev ve yoklayıcı var olan bağlam kurucusunda.
+  - Üç mercekli inceleme iki gerçek bulgu buldu: `runtime.lastPhase1Intent` hiç sıfırlanmadığı için ölçütü oturum boyu
+    false yapıyordu (ölçütten çıkarıldı; süren Faz 1 denetleyiciden görünür), ve çevirme modelin cevabını atıp
+    selamlaşmada sessiz kalıyordu (cevap gösteriliyor, boş bölmede not yazılıyor). Düzeltmeler ikinci bir incelemeden
+    geçti. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 16 iskelesi): E2E dosyaları kendi klasöründe; smoke ağın susmasını beklemiyor; düzeltmeler ezilmiyor.**
   Koşu 42 (`not-defteri-sunucu-40`) doksan dakikanın 83'ünü Faz 16 döngüsünde geçirdi.
   - **Kök neden (koddan):** şablon `testDir: './tests'` yazıyor, smoke'u da oraya koyuyordu; projenin birim testleri

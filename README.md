@@ -26,7 +26,7 @@ Baştan bilinmesi gerekenler:
 
 ## Nasıl çalışır
 
-Bir proje klasörü açıkken sohbet kutusuna Türkçe ne istediğini yazarsın. Mesaj önce **orkestratöre** gider. Orkestratör, mesajı okuyup ne yapılacağına karar veren model rolüdür. Kararı tek bir eylemdir: sohbet etmek, tek bir netleştirme sorusu sormak, yeni bir geliştirme işi başlatmak, hata ayıklamak, belirli bir fazı çalıştırmak, projeyi çalıştırmak gibi ([decision.ts](orchestrator/src/orchestrator-agent/decision.ts)). Karar veremezse "Anlayamadım, tekrar yazar mısın?" der.
+Bir proje klasörü açıkken sohbet kutusuna Türkçe ne istediğini yazarsın. Mesaj önce **orkestratöre** gider. Orkestratör, mesajı okuyup ne yapılacağına karar veren model rolüdür. Kararı tek bir eylemdir: sohbet etmek, tek bir netleştirme sorusu sormak, yeni bir geliştirme işi başlatmak, hata ayıklamak, belirli bir fazı çalıştırmak, projeyi çalıştırmak gibi ([decision.ts](orchestrator/src/orchestrator-agent/decision.ts)). Karar veremezse "Anlayamadım, tekrar yazar mısın?" der. Sohbet etmek hiçbir işi başlatmaz. Bu yüzden henüz hiçbir işin başlamadığı bir projede sohbet kararı gelirse MyCL cevabı gösterir, sonra iletiyi yeni iş olarak Faz 1'e verir ve bunu sohbete yazar. İletide başlatılacak bir iş bulamazsa (selamlaşma ya da teşekkür gibi) bunu da söyler. "Hiçbir iş başlamadı" sayılması için projenin niyet özeti, onaylı spec'i ve tamamlanmış fazı olmamalıdır; kuyrukta iş, bekleyen soru ya da inceleme ve süren bir akış da olmamalıdır.
 
 Yeni bir geliştirme işi şöyle ilerler:
 

@@ -315,6 +315,7 @@ clearly overlaps an entry, you may mention in your Turkish `reason` that MyCL wi
 
 - Question about the project → `chat` + Read/Grep to find truth, answer
 - Greeting/thanks → `chat` + short reply
+- **`chat` starts NOTHING.** Never use `chat` to acknowledge a work request or to say "I'm starting / moving to the next step" — no phase listens to a chat reply. A message that states a goal or asks for work → `develop_new_or_iter` (Faz 1 clarifies the intent itself). In a project where no work has started yet, `current_phase: 1` does NOT mean Faz 1 is running.
 - Meta-feedback ("you got X wrong") → `chat` + acknowledge, explain
 
 ### 7.4 Resume

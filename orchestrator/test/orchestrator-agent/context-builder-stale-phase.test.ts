@@ -49,3 +49,49 @@ describe("renderContextSection — bayat current_phase uyarısı", () => {
     expect(out).not.toContain("STALE");
   });
 });
+
+// KOŞU 20 ve 43: yeni projede `current_phase: 1` + `intent_summary: null` → model "Faz 1 dinliyor" sanıp ilk
+// isteği `chat` ile "aldım, geçiyorum" diye cevaplıyor, hiçbir iş başlamıyordu.
+import { noWorkStarted, type WorkStartSignals } from "../../src/orchestrator-agent/context-builder.js";
+
+describe("noWorkStarted — tek ölçüt (durum satırı + chat emniyet ağı)", () => {
+  const fresh: WorkStartSignals = {
+    intentSummary: null,
+    specApproved: false,
+    currentPhase: 1,
+    iterationCount: 1,
+    auditHasPhaseCompletion: false,
+    queueActive: false,
+    parked: false,
+    flowOpen: false,
+  };
+  it("yeni proje (hiçbir sinyal yok) → true", () => {
+    expect(noWorkStarted(fresh)).toBe(true);
+    expect(noWorkStarted({ ...fresh, intentSummary: "   " })).toBe(true);
+  });
+  it("herhangi bir iş sinyali → false (iş başlamış, parkta, bitmiş ya da akış açık)", () => {
+    expect(noWorkStarted({ ...fresh, intentSummary: "kitap listesi" })).toBe(false);
+    expect(noWorkStarted({ ...fresh, specApproved: true })).toBe(false);
+    expect(noWorkStarted({ ...fresh, currentPhase: 5 })).toBe(false);
+    expect(noWorkStarted({ ...fresh, iterationCount: 2 })).toBe(false);
+    expect(noWorkStarted({ ...fresh, auditHasPhaseCompletion: true })).toBe(false);
+    expect(noWorkStarted({ ...fresh, queueActive: true })).toBe(false);
+    expect(noWorkStarted({ ...fresh, parked: true })).toBe(false);
+    expect(noWorkStarted({ ...fresh, flowOpen: true })).toBe(false);
+  });
+});
+
+describe("renderContextSection — hiçbir iş başlamadı satırı", () => {
+  it("no_work_started=true → current_phase satırı Faz 1'in çalışmadığını ve develop_new_or_iter gerektiğini söyler", () => {
+    const out = renderContextSection(snap({ current_phase: 1, iteration_count: 1, no_work_started: true }));
+    const line = out.split("\n").find((l) => l.includes("**current_phase**")) ?? "";
+    expect(line).toContain("HENÜZ HİÇBİR İŞ BAŞLAMADI");
+    expect(line).toContain("develop_new_or_iter");
+    expect(line).toContain("`chat` hiçbir şeyi başlatmaz");
+  });
+  it("no_work_started=false → düz satır (eski davranış)", () => {
+    const out = renderContextSection(snap({ current_phase: 1, iteration_count: 1, no_work_started: false }));
+    const line = out.split("\n").find((l) => l.includes("**current_phase**")) ?? "";
+    expect(line).toBe("- **current_phase**: 1");
+  });
+});
