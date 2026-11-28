@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(Faz 8 ölçümü + check): vekil hatası kalıbındaki ham bayt düzeltildi; kaynakta ham denetim karakteri denetlensin.**
+  `4917caf` için CI kırmızıydı (`phase-8-gate.test.ts` "izleyici vekil hatası kaydetti → düşer", `expected true to be
+  false`). `phase-8.ts` `CONNECTION_FAILURE_LINE_RE` içinde `\b` yerine ham 0x08 baytı vardı (yazım sırasında kaçış tek
+  bayta dönüştü); bu yüzden uygulama ölçümü izleyicinin vekil hatası satırlarını hiç saymıyordu, yalnız istek durum
+  kodlarıyla düşebiliyordu (koşu 51'de 500 ile düştü).
+  - **Düzeltme:** kalıp `\b…\b` olarak yazıldı; dosyada 0x08 kalmadığı bayt düzeyinde doğrulandı.
+  - **Denetim (`scripts/check.sh` adım 9/9):** izlenen `orchestrator/src/**/*.ts`, `orchestrator/*.mjs`,
+    `orchestrator/test/**/*.ts`, `assets/templates/*.md` dosyalarında 0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F varsa dosya ve
+    satırıyla düşer. İki bilinçli kullanım kaçış dizisiyle yazıldı, aynı baytı üretir: `adr.ts` (`join("\0")`),
+    `errors-db.ts` (`"\x1f"`). Ürün davranışı değişmedi (vekil hatası ölçütü artık amaçlandığı gibi çalışır).
+
 - **fix(Faz 8): arka uç yazıldıktan sonra uygulama yeniden başlasın ve "uygulama bütün hâlinde yanıt veriyor" ölçülsün.**
   Koşu 50 (`aliskanlik-sunucu-50`): uygulama yalnız Faz 5'te, sunucu dosyası henüz yokken başlatıldı (pid 2638); Faz 12, 16,
   17 `already_alive` dedi. 20:08–20:34 arası on bir kez "Vite HTTP proxy hatası: /api/habits" kaydedildi, hiçbir kapı

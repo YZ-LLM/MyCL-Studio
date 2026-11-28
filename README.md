@@ -432,6 +432,7 @@ Her değişiklikten sonra çalıştırılacak tek komut `npm run check`'tir ([sc
 | 6 | MyCL'in kendi semgrep kurallarının geçerliliği. `semgrep` yoksa yerelde atlanır, CI'da düşer; CI semgrep'i sabit sürümle (`semgrep==1.187.0`) kurduğu için orada adım hep çalışır. |
 | 7 | Kodun kullandığı her dış aracı `setup.sh` kuruyor mu |
 | 8 | Her ölçüm boyutu ya tüm profillerde tanımlı ya da dilden bağımsız bir taramaya sahip mi |
+| 9 | İzlenen kaynak ve şablon dosyalarında (`orchestrator/src`, `orchestrator/*.mjs`, `orchestrator/test`, `assets/templates`) ham denetim karakteri (sekme, satır sonu ve satır başı dışında 0x00-0x1F) var mı; varsa dosya ve satırıyla düşer. Bilinçli kullanım kaçış dizisiyle yazılır (`"\0"`, `"\x1f"`) |
 
 CI ([.github/workflows/check.yml](.github/workflows/check.yml)) `main`'e her push'ta ve her pull request'te Ubuntu üzerinde `npm run check` çalıştırır; ayrıca macOS ve Ubuntu üzerinde Tauri kabuğunu `cargo check` ile derler.
 

@@ -227,7 +227,7 @@ export function lastAppCheckFailed(
 
 /** Vekil ya da bağlantı hatası satırı (izleyicinin ham satırı; stack-bağımsız işaretler). */
 const CONNECTION_FAILURE_LINE_RE =
-  /proxy error|failed to proxy|ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up/i;
+  /\bproxy error\b|\bfailed to proxy\b|\bECONNREFUSED\b|\bECONNRESET\b|\bENOTFOUND\b|\bsocket hang up\b/i;
 const APP_CHECK_MAX_LINES = 10;
 
 /**

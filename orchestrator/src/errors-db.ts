@@ -229,7 +229,7 @@ function q(s: string): string {
  */
 /** Multi-byte separator — description_tr içinde `|` bulunan log satırlarında
  *  sütun parse'ı bozulmasın diye SELECT çıktıları için kullanılır. */
-const SQLITE_FIELD_SEP = ""; // ASCII Unit Separator, log içinde olmaz
+const SQLITE_FIELD_SEP = "\x1f"; // ASCII Unit Separator, log içinde olmaz
 
 function runSqliteQuery(
   dbPath: string,
