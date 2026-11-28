@@ -31,6 +31,7 @@ import { log } from "./logger.js";
 import { replaceActiveWatcher } from "./runtime-error-watcher.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "./vite-runtime-injector.js";
 import { isProcessAliveSync } from "./process-utils.js";
+import { readAuditLog } from "./audit.js";
 import type { State } from "./types.js";
 
 export interface RestartResult {
@@ -52,6 +53,25 @@ export function startFailureReason(output: string): string {
   return (
     "dev server could not be started for the UI review (the app did not open)" +
     (shown.trim() ? `\n\nSpawn output (the actual error — diagnose THIS, not generic causes):\n${shown}` : "")
+  );
+}
+
+/**
+ * Arayüzü bu boru hattı mı kurdu (2026-11-28, prompt 30; 2026-11-29 prompt 50: Faz 8 de kullanır, index.ts'ten taşındı)?
+ * Kesin işaretler:
+ * - `skip_ui_phases` false (Faz 2 kütüphane/CLI/API/ML/oyunda true yapar) ve proje entegre (dış) değil — dış projede
+ *   alan varsayılan değerinde kalır, anlam taşımaz (eski davranış).
+ * - VE olumlu kanıt: proje türü web/masaüstü, ya da tür belirsizse (`unknown`; sınıflandırıcı düştüğünde de bu olur,
+ *   `skip_ui_phases` yine false kalır) Faz 5'in bu projede arayüz çıktısını doğrulayıp tamamlandığı kayıt
+ *   (`phase-5-complete` `output_verified…`). İnceleme bulgusu: belirsiz türlü bir arka uç projesi aksi hâlde E2E'ye sokulurdu.
+ */
+export async function uiBuiltByPipeline(state: State): Promise<boolean> {
+  if (state.skip_ui_phases !== false || state.origin === "foreign") return false;
+  if (state.project_type === "web" || state.project_type === "desktop") return true;
+  if (state.project_type !== undefined && state.project_type !== "unknown") return false;
+  const events = await readAuditLog(state.project_root).catch(() => []);
+  return events.some(
+    (e) => e.phase === 5 && e.event === "phase-5-complete" && String(e.detail ?? "").startsWith("output_verified"),
   );
 }
 

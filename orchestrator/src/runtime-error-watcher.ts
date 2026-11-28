@@ -36,7 +36,9 @@ const WHITELIST_PATTERNS = [
   /\bpunycode\b/i,
   /\bDeprecationWarning\b/i,
   /^\s*>\s+/, // npm run script echo
-  /\bvite\b.*\bv\d/i, // "vite v5.0.0" startup banner
+  // "vite v5.0.0" / "VITE v5.4.2  ready in …" açılış afişi. 2026-11-29 (prompt 50 inceleme bulgusu): eski `vite.*\bv\d`
+  // sürümlü API yolu taşıyan vekil hatasını da ("[vite] http proxy error: /api/v1/todos") yutuyordu → sürüm hemen sonra.
+  /\bvite\b\s+v\d/i,
   /webpack compiled/i,
   /watching for file changes/i,
   /ready in \d+/i,
@@ -115,6 +117,40 @@ let activeWatcher: RuntimeErrorWatcher | null = null;
 let pentestActive = false;
 export function setPentestActive(v: boolean): void {
   pentestActive = v;
+}
+
+/**
+ * Son yakalanan HAM satırlar (2026-11-29, prompt 50). Veritabanı ve denetim kaydı satırı ÇEVİRİDEN sonra ve bir sonraki
+ * çıktı satırı gelince yazar (bekleyen girdi); Faz 8'in "uygulama bütün hâlinde yanıt veriyor" ölçümü ve gerçek uygulama
+ * doğrulamasının düşüş nedeni, ölçüm penceresinde ne yakalandığını İngilizce asıl satırla ve gecikmesiz bilmeli. Satır
+ * kategorisi belirlendiği anda buraya düşer (izleyici değişse de korunur; en çok RECENT_MAX satır).
+ */
+export interface RecentRuntimeLine {
+  ts: number;
+  /** Kategori anahtarı: http | vite | infra | exception. */
+  category: string;
+  line: string;
+}
+const RECENT_MAX = 100;
+const recentLines: RecentRuntimeLine[] = [];
+function noteRecentLine(category: string, line: string): void {
+  recentLines.push({ ts: Date.now(), category, line });
+  if (recentLines.length > RECENT_MAX) recentLines.splice(0, recentLines.length - RECENT_MAX);
+}
+/** `sinceTs` anından bu yana yakalanan ham satırlar (eskiden yeniye). */
+export function runtimeLinesSince(sinceTs: number): RecentRuntimeLine[] {
+  return recentLines.filter((r) => r.ts >= sinceTs);
+}
+
+/**
+ * SAF (prompt 50): gerçek uygulama doğrulamasının düşüş nedenine eklenecek not — penceredeki ham satırlar (tekrarsız,
+ * en çok 5, her biri kısaltılmış). Satır yoksa boş dizgi (düşüş metni eskisi gibi).
+ */
+export function realAppRuntimeNote(lines: readonly { line: string }[]): string {
+  const uniq = [...new Set(lines.map((l) => l.line.trim()).filter(Boolean))];
+  if (uniq.length === 0) return "";
+  const shown = uniq.slice(0, 5).map((l) => l.slice(0, 160));
+  return shown.join("; ") + (uniq.length > shown.length ? ` (+${uniq.length - shown.length} satır daha)` : "");
 }
 
 /** Singleton helper — eski watcher varsa detach, yeni attach. Spawn site'leri kullanır. */
@@ -310,6 +346,8 @@ export function attachRuntimeErrorWatcher(opts: AttachOpts): RuntimeErrorWatcher
       for (const pat of cat.patterns) {
         const m = trimmed.match(pat);
         if (m) {
+          // Pentest saldırı trafiği hata değildir (record ile aynı kural) → tampona da girmez.
+          if (!pentestActive) noteRecentLine(cat.key, trimmed.slice(0, 500));
           pendingEntry = {
             line: trimmed.slice(0, 500),
             category: cat,

@@ -374,6 +374,16 @@ missing the phase fails and the work re-runs.
 the page's Content-Security-Policy on the server: the page's policy is the meta element in the entry
 page. (A server that GENERATES the page sends the policy as a response header — Phase 5 rule.)
 
+## The app runs as a whole — MANDATORY when a backend exists
+
+The project's dev command — **{{DEV_COMMAND}}**, the command MyCL runs to open the app — starts the UI AND
+the server TOGETHER (one command; e.g. a process combiner such as `concurrently` or `npm-run-all` in Node,
+`honcho`/a Procfile runner in Python, or the framework's own dev server when it serves both — any stack).
+The UI's API target (the dev proxy or the base address it calls) is the SAME port the server listens on.
+Why: after this phase MyCL restarts the app with exactly that command and opens the entry page in a
+background browser; if a data request the page makes to its own origin cannot connect, returns 5xx or
+404, or the dev server logs a proxy/connection error, this phase fails — green tests alone do not pass it.
+
 ## Resilience — anticipate failure, don't just record it (when external calls exist)
 
 Error catalog + Observability make a failure *visible*; resilience keeps one flaky
@@ -501,6 +511,10 @@ Before declaring done, confirm with evidence you actually observed:
   (çerçevenin standart ara katmanı — örn. Express/Koa'da `helmet`, Fastify'da
   `@fastify/helmet` — çalışma zamanı bağımlılıklarında, ya da elle). Faz 13 güvenlik
   başlıkları kapısı bunu denetler; eksikse faz düşer.
+- **Uygulama bütün hâlinde çalışır (arka uç varsa)**: projenin geliştirme komutu
+  ({{DEV_COMMAND}}) arayüzü ve sunucuyu birlikte başlatır; arayüzün API hedefi sunucunun
+  dinlediği kapıdır. MyCL bu fazdan sonra uygulamayı yeniden başlatıp giriş sayfasının veri
+  isteklerini ölçer; bağlanamayan, 5xx ya da 404 dönen istek fazı düşürür.
 - **Clean supersession (iteration > 1)**: when this iteration replaces prior
   behavior, the superseded code is removed or migrated — no dead duplicate of
   the thing you just replaced remains (it would trip the zero-tech-debt scan).

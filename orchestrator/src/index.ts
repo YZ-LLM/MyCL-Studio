@@ -225,7 +225,7 @@ import {
   startRuntimeHttpServer,
   stopRuntimeHttpServer,
 } from "./runtime-http-server.js";
-import { detachActiveWatcher, setPentestActive } from "./runtime-error-watcher.js";
+import { detachActiveWatcher, realAppRuntimeNote, runtimeLinesSince, setPentestActive } from "./runtime-error-watcher.js";
 import { Phase1Controller } from "./phase-1.js";
 import { Phase2Controller } from "./phase-2.js";
 import { Phase3Controller } from "./phase-3.js";
@@ -235,7 +235,7 @@ import { Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
 import { blankScreenGate, Phase6Controller, runtimeErrorGate } from "./phase-6.js";
 import { stampPhaseCompletion } from "./phase-complete.js";
 import { lensTaskText } from "./pre-commit-lens.js";
-import { ensureDevServerForReview } from "./smoke-test.js";
+import { ensureDevServerForReview, uiBuiltByPipeline } from "./smoke-test.js";
 import { runFullTest, formatFullTestReport, fixTasksFromReport, type FullTestDeps } from "./full-test.js";
 import { runMaintenance, formatMaintenanceReport } from "./maintenance.js";
 import {
@@ -6653,6 +6653,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
   // nedeni jenerik "terminal hata"yla örtülür. İstisna → cannot_run("error"): done ENGELLENİR (sessiz done değil).
   let result: RealAppGateOutcome;
   let statePatch: Partial<State> | undefined;
+  // 2026-11-29 (prompt 50): doğrulama penceresinde izleyicinin yakaladığı ham satırlar düşüş nedenine girer (koşu 50:
+  // vekil hatası 11 kez kaydedildi ama düşüş nedeninde yoktu).
+  const verifyWindowStart = Date.now();
   try {
     const r = await runRealAppBugGate(
       {
@@ -6725,24 +6728,27 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
   _drainTaskId = null;
 
   if (result.outcome === "fail") {
+    const runtimeNote = realAppRuntimeNote(runtimeLinesSince(verifyWindowStart));
     await appendAuditModule(state.project_root, {
       ts: nowTs,
       phase: 16 as PhaseId,
       event: "realapp-verify-fail",
       caller: "mycl-orchestrator",
-      detail: result.failSnippet.slice(0, 200),
+      detail: `${result.failSnippet.slice(0, 200)}${runtimeNote ? ` | ${runtimeNote.slice(0, 300)}` : ""}`,
     });
     emitChatMessage(
       "system",
-      synthesized
+      (synthesized
         ? "❌ Gerçek uygulama doğrulaması BAŞARISIZ — isteğin temel senaryosu çalışan uygulamada geçmedi. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak."
-        : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.",
+        : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.") +
+        (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : ""),
     );
     if (taskId) {
       await returnTaskToPending(
         state.project_root,
         taskId,
-        `gerçek-app doğrulaması: sorun sürüyor — ${result.failSnippet.slice(0, 120)}`,
+        `gerçek-app doğrulaması: sorun sürüyor — ${result.failSnippet.slice(0, 120)}` +
+          (runtimeNote ? ` | çalışma zamanı: ${runtimeNote.slice(0, 300)}` : ""),
       );
       await emitQueueChangedFor(state.project_root);
     }
@@ -8969,23 +8975,6 @@ async function enqueueSystemFixTask(
   return decision;
 }
 
-/**
- * Arayüzü bu boru hattı mı kurdu (2026-11-28, prompt 30)? Kesin işaretler:
- * - `skip_ui_phases` false (Faz 2 kütüphane/CLI/API/ML/oyunda true yapar) ve proje entegre (dış) değil — dış projede
- *   alan varsayılan değerinde kalır, anlam taşımaz (eski davranış).
- * - VE olumlu kanıt: proje türü web/masaüstü, ya da tür belirsizse (`unknown`; sınıflandırıcı düştüğünde de bu olur,
- *   `skip_ui_phases` yine false kalır) Faz 5'in bu projede arayüz çıktısını doğrulayıp tamamlandığı kayıt
- *   (`phase-5-complete` `output_verified…`). İnceleme bulgusu: belirsiz türlü bir arka uç projesi aksi hâlde E2E'ye sokulurdu.
- */
-async function uiBuiltByPipeline(state: State): Promise<boolean> {
-  if (state.skip_ui_phases !== false || state.origin === "foreign") return false;
-  if (state.project_type === "web" || state.project_type === "desktop") return true;
-  if (state.project_type !== undefined && state.project_type !== "unknown") return false;
-  const events = await readAuditLog(state.project_root).catch(() => []);
-  return events.some(
-    (e) => e.phase === 5 && e.event === "phase-5-complete" && String(e.detail ?? "").startsWith("output_verified"),
-  );
-}
 
 /**
  * Çalışan uygulama gereken adım (Faz 12 sayfa ölçümü, Faz 17 sızma testi) için uygulamayı aç (prompt 30).

@@ -33,8 +33,18 @@ vi.mock("../src/logger.js", () => ({
   log: { info: logInfoMock, warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+import { readFileSync } from "node:fs";
+import { templatePath } from "../src/phase-registry.js";
+import { substitute } from "../src/template-engine.js";
+import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
+  apiTargetsFromText,
+  appRestartStep,
+  lastAppCheckFailed,
+  appWholeFailureText,
+  decideAppWholeResponse,
+  templateDevCommand,
   decideTddGate,
   evaluateReproFirst,
   testResultAuditDetail,
@@ -229,5 +239,165 @@ describe("evaluateReproFirst — düzeltme kipi, kopya yedek yolu", () => {
     expect(iz.changed_count).toBe(23);
     expect(iz.changed).toHaveLength(21);
     expect((iz.changed as string[])[20]).toBe("… +3 dosya daha");
+  });
+});
+
+// Koşu 50 (aliskanlik-sunucu-50): uygulama yalnız Faz 5'te başlatıldı; arka uç yazıldıktan sonra yeniden başlatılmadı,
+// arayüzün /api çağrıları vekil hatasıyla düştü, hiçbir kapı ölçmedi (prompt 50).
+describe("appRestartStep — Faz 8 bitince uygulama", () => {
+  it("arayüz var + MyCL süreci ayakta → yeniden başlat ve ölç", () => {
+    expect(appRestartStep({ uiBuiltByPipeline: true, appProcessAlive: true })).toBe("restart-and-measure");
+  });
+  it("süreç yok → dokunma", () => {
+    expect(appRestartStep({ uiBuiltByPipeline: true, appProcessAlive: false })).toBe("leave");
+  });
+  it("süreç yok ama son ölçüm düştü (kendi yeniden başlatması öldürmüş olabilir) → yeniden başlat ve ölç", () => {
+    expect(appRestartStep({ uiBuiltByPipeline: true, appProcessAlive: false, lastAppCheckFailed: true })).toBe(
+      "restart-and-measure",
+    );
+  });
+  it("arayüz yok → ölçüm yok (süreç ayakta olsa da)", () => {
+    expect(appRestartStep({ uiBuiltByPipeline: false, appProcessAlive: true })).toBe("no-ui");
+    expect(appRestartStep({ uiBuiltByPipeline: false, appProcessAlive: false })).toBe("no-ui");
+  });
+});
+
+describe("decideAppWholeResponse — uygulama bütün hâlinde yanıt veriyor mu", () => {
+  const PAGE = "http://localhost:5173/";
+  const doc = { url: PAGE, resourceType: "document", status: 200 };
+  it("aynı kaynağa veri isteği 500 → düşer", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: PAGE,
+      requests: [doc, { url: "http://localhost:5173/api/habits", resourceType: "fetch", status: 500 }],
+      runtimeLines: [],
+    });
+    expect(d.pass).toBe(false);
+    expect(d.lines).toEqual(["data request /api/habits returned 500"]);
+  });
+  it("aynı kaynağa veri isteği 404 → düşer", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: PAGE,
+      requests: [{ url: "http://localhost:5173/api/x?y=1", resourceType: "xhr", status: 404 }],
+      runtimeLines: [],
+    });
+    expect(d.pass).toBe(false);
+    expect(d.lines[0]).toBe("data request /api/x?y=1 returned 404");
+  });
+  it("bağlantı kurulamayan aynı kaynak veri isteği → düşer", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: PAGE,
+      requests: [{ url: "http://localhost:5173/api/h", resourceType: "fetch", failure: "net::ERR_CONNECTION_REFUSED" }],
+      runtimeLines: [],
+    });
+    expect(d.pass).toBe(false);
+    expect(d.lines[0]).toContain("could not connect (net::ERR_CONNECTION_REFUSED)");
+  });
+  it("başka kaynağa giden istek sayılmaz; veri olmayan 404 (görsel) sayılmaz", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: PAGE,
+      requests: [
+        { url: "https://api.example.com/v1", resourceType: "fetch", status: 500 },
+        { url: "http://localhost:5173/favicon.ico", resourceType: "image", status: 404 },
+        { url: "http://localhost:5173/api/ok", resourceType: "fetch", status: 200 },
+        { url: "http://localhost:5173/api/auth", resourceType: "fetch", status: 401 },
+      ],
+      runtimeLines: [],
+    });
+    expect(d).toEqual({ pass: true, lines: [] });
+  });
+  it("hiç istek yok → geçer", () => {
+    expect(decideAppWholeResponse({ pageUrl: PAGE, requests: [], runtimeLines: [] }).pass).toBe(true);
+  });
+  it("izleyici vekil hatası kaydetti → düşer (istekler temiz olsa da)", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: PAGE,
+      requests: [doc],
+      runtimeLines: [
+        { category: "vite", line: "[vite] http proxy error: /api/habits" },
+        { category: "infra", line: "Error: connect ECONNREFUSED 127.0.0.1:4000" },
+        { category: "exception", line: "TypeError: x is undefined" },
+      ],
+    });
+    expect(d.pass).toBe(false);
+    expect(d.lines).toEqual([
+      "dev server output: [vite] http proxy error: /api/habits",
+      "dev server output: Error: connect ECONNREFUSED 127.0.0.1:4000",
+    ]);
+  });
+});
+
+describe("apiTargetsFromText + appWholeFailureText — düşüş nedeni", () => {
+  it("bağlantı adresi izleyici satırından, vekil hedefi ayar dosyasından", () => {
+    const t = apiTargetsFromText(
+      [{ name: "vite.config.js", text: 'server: { proxy: { "/api": "http://localhost:4000" } }' }],
+      [{ line: "Error: connect ECONNREFUSED 127.0.0.1:4000" }],
+    );
+    expect(t).toEqual(["127.0.0.1:4000", "http://localhost:4000 (vite.config.js)"]);
+  });
+  it("neden metni satırları, geliştirme komutunu ve API hedefini içerir", () => {
+    const text = appWholeFailureText({
+      lines: ["data request /api/habits returned 500"],
+      devCommand: "npm run dev",
+      apiTargets: ["http://localhost:4000 (vite.config.js)"],
+    });
+    expect(text).toContain("- data request /api/habits returned 500");
+    expect(text).toContain("dev command MyCL runs to open the app: npm run dev");
+    expect(text).toContain("UI's API target (proxy / base address): http://localhost:4000 (vite.config.js)");
+  });
+});
+
+describe("Faz 8 şablonu — uygulama bütün hâlinde çalışır maddesi", () => {
+  it("geliştirme komutu yer tutucusu profilden dolduruluyor, artık yer tutucu kalmıyor", () => {
+    const out = substitute(readFileSync(templatePath("phase-08-tdd.md"), "utf-8"), {
+      PROJECT_ROOT: "/p",
+      SPEC_PATH: "devs/spec.md",
+      DEV_COMMAND: templateDevCommand("npm run dev"),
+    });
+    expect(out).toContain("The project's dev command — **`npm run dev`**, the command MyCL runs to open the app");
+    expect(out).toContain("projenin geliştirme komutu\n  (`npm run dev`)");
+    expect(out).not.toMatch(/\{\{\s*DEV_COMMAND/);
+  });
+  it("profilde komut yoksa açık tarif", () => {
+    expect(templateDevCommand(null)).toBe("the stack's dev command (none is defined in the stack profile)");
+  });
+});
+
+describe("realAppRuntimeNote — gerçek uygulama doğrulaması düşüş notu", () => {
+  it("tekrarsız, en çok 5 satır; satır yoksa boş", () => {
+    expect(realAppRuntimeNote([])).toBe("");
+    const lines = ["a", "a", "b", "c", "d", "e", "f"].map((line) => ({ line }));
+    expect(realAppRuntimeNote(lines)).toBe("a; b; c; d; e (+1 satır daha)");
+  });
+});
+
+describe("lastAppCheckFailed — bu yinelemede son ölçüm düştü mü", () => {
+  const ev = (event: string, ts: number, detail?: string) => ({ phase: 8, event, ts, detail });
+  it("son ilgili olay fail → true; sonra pass ya da resolved → false", () => {
+    expect(lastAppCheckFailed([ev("phase-8-app-check-fail", 10)], 0)).toBe(true);
+    expect(lastAppCheckFailed([ev("phase-8-app-check-fail", 10), ev("phase-8-app-check-pass", 20)], 0)).toBe(false);
+    expect(
+      lastAppCheckFailed([ev("phase-8-app-check-fail", 10), ev("phase-8-app-check-autofix-result", 20, "resolved")], 0),
+    ).toBe(false);
+    expect(
+      lastAppCheckFailed([ev("phase-8-app-check-fail", 10), ev("phase-8-app-check-autofix-result", 20, "unresolved")], 0),
+    ).toBe(true);
+  });
+  it("yineleme başlangıcından önceki olay sayılmaz; olay yoksa false", () => {
+    expect(lastAppCheckFailed([ev("phase-8-app-check-fail", 10)], 50)).toBe(false);
+    expect(lastAppCheckFailed([], 0)).toBe(false);
+  });
+});
+
+describe("decideAppWholeResponse — sayfanın kendi iptal ettiği istek", () => {
+  it("net::ERR_ABORTED bağlantı hatası sayılmaz", () => {
+    const d = decideAppWholeResponse({
+      pageUrl: "http://localhost:5173/",
+      requests: [
+        { url: "http://localhost:5173/api/h", resourceType: "fetch", failure: "net::ERR_ABORTED" },
+        { url: "http://localhost:5173/api/h", resourceType: "fetch", status: 200 },
+      ],
+      runtimeLines: [],
+    });
+    expect(d.pass).toBe(true);
   });
 });

@@ -414,6 +414,73 @@ export async function captureAndCompare(url: string, projectRoot: string): Promi
   }
 }
 
+/** Giriş sayfası yoklamasında görülen bir istek (prompt 50). */
+export interface ProbedRequest {
+  url: string;
+  /** Tarayıcının kaynak türü: "fetch" | "xhr" veri isteğidir; "document" | "script" | "stylesheet" … değildir. */
+  resourceType: string;
+  /** Yanıt geldiyse durum kodu. */
+  status?: number;
+  /** Bağlantı kurulamadıysa tarayıcının hata metni (ör. net::ERR_CONNECTION_REFUSED). */
+  failure?: string;
+}
+export type EntryPageProbe =
+  | { ran: true; pageUrl: string; requests: ProbedRequest[]; pageErrors: string[] }
+  /** `pageUnreachable`: tarayıcı açıldı ama giriş sayfası yüklenmedi (uygulamanın düşüşü; ölçülemedi DEĞİL). */
+  | { ran: false; reason: string; pageUnreachable?: boolean };
+
+/** Yoklamada ağın durulmasını bekleme sınırı ve sonrasındaki kısa pay (veri istekleri genelde ilk boyamadan sonra gider). */
+const PROBE_IDLE_MS = 5_000;
+const PROBE_SETTLE_MS = 1_000;
+
+/**
+ * IMPURE (2026-11-29, prompt 50): Faz 6 çekimiyle AYNI arka plan tarayıcısı (Playwright, ekransız) giriş sayfasını bir kez
+ * açar; sayfanın yaptığı istekleri (durum kodu ya da bağlantı hatası) ve konsol/sayfa hatalarını toplar. Ekran görüntüsü,
+ * taban ya da bekleyen klasör YAZMAZ (Faz 6'nın görsel karşılaştırmasına dokunmaz). Karar burada değil: Faz 8'in saf
+ * işlevi (`decideAppWholeResponse`) verir. Tarayıcı açılamazsa `ran: false` + neden (çağıran görünür yazar).
+ */
+export async function probeEntryPage(url: string): Promise<EntryPageProbe> {
+  let chromium: typeof import("playwright").chromium;
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch (err) {
+    return { ran: false, reason: `Playwright bulunamadı: ${String(err).slice(0, 120)}` };
+  }
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: VIEWPORT });
+    const requests: ProbedRequest[] = [];
+    const pageErrors: string[] = [];
+    page.on("response", (resp) => {
+      requests.push({ url: resp.url(), resourceType: resp.request().resourceType(), status: resp.status() });
+    });
+    page.on("requestfailed", (req) => {
+      requests.push({ url: req.url(), resourceType: req.resourceType(), failure: req.failure()?.errorText ?? "failed" });
+    });
+    page.on("pageerror", (err) => {
+      if (pageErrors.length < MAX_ROUTE_ERRORS) pageErrors.push(clipPageError("sayfa", err.message));
+    });
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && pageErrors.length < MAX_ROUTE_ERRORS) {
+        pageErrors.push(clipPageError("konsol", msg.text(), msg.location().url));
+      }
+    });
+    try {
+      await page.goto(url, { waitUntil: "load", timeout: SHOT_TIMEOUT_MS * 2 });
+    } catch (err) {
+      return { ran: false, pageUnreachable: true, reason: `giriş sayfası açılamadı: ${String(err).slice(0, 200)}` };
+    }
+    await page.waitForLoadState("networkidle", { timeout: PROBE_IDLE_MS }).catch(() => {});
+    await page.waitForTimeout(PROBE_SETTLE_MS);
+    return { ran: true, pageUrl: page.url(), requests, pageErrors };
+  } catch (err) {
+    return { ran: false, reason: `arka plan tarayıcısı çalıştırılamadı: ${String(err).slice(0, 200)}` };
+  } finally {
+    await browser?.close().catch(() => {});
+  }
+}
+
 /**
  * IMPURE: Faz 6 GEÇİLİNCE çağrılır (advanceToNextPhase(6) — onay ve never-ask oto-geçiş dahil
  * TÜM ilerleme yolları). pending → baseline terfi; pending yoksa no-op. Hata görünür log (non-fatal).

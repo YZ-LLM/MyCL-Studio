@@ -14,7 +14,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
-import { appendAudit, appendHandoff, readAuditLogTail } from "./audit.js";
+import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import { probeTestValidity } from "./test-validity.js";
@@ -69,6 +69,16 @@ import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
+import { readdir } from "node:fs/promises";
+import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
+import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
+import { stopActiveDevServer } from "./dev-server-launcher.js";
+import { isProcessAliveSync } from "./process-utils.js";
+import { probeEntryPage, type ProbedRequest } from "./visual-regression.js";
+import { runtimeLinesSince } from "./runtime-error-watcher.js";
+import { devServerCandidates } from "./dev-server-command.js";
+import { detectStack, readNodeScripts } from "./intent-router/handlers/command.js";
+import { loadProfile, resolveCommand } from "./profile-loader.js";
 
 /**
  * Spec.md'nin Acceptance Criteria bölümünden AC sayısını çıkarır. Phase 4
@@ -170,6 +180,136 @@ export interface TddGateDecision {
  * talimata uyan ajanın biçim yüzünden düşmesini kaldırır. Gerçek kanıt MyCL'in kendi son koşusudur (`finalSuiteRun`,
  * son olayın yeşil olması).
  */
+// ───────── Uygulama bütün hâlinde yanıt veriyor mu (2026-11-29, prompt 50) ─────────
+// Koşu 50: uygulama Faz 5'te (sunucu dosyası henüz yokken) bir kez başlatıldı, Faz 8 arka ucu yazıp testlerini geçti,
+// ama süreç hiç yeniden başlatılmadı ve hiçbir kapı arayüzün API çağrılarını ölçmedi → teslim edilen uygulama tarayıcıda
+// çalışmadı (vekil hatası 11 kez kaydedildi, kimse okumadı). Faz 8 geçince MyCL'in başlattığı süreç yeniden başlatılır ve
+// giriş sayfasının veri istekleri ölçülür.
+
+/** SAF (prompt 50): şablonun `{{DEV_COMMAND}}` değeri — profilin geliştirme komutu; yoksa açık bir tarif. */
+export function templateDevCommand(profileCommand: string | null | undefined): string {
+  return profileCommand ? `\`${profileCommand}\`` : "the stack's dev command (none is defined in the stack profile)";
+}
+
+/** SAF (prompt 50): Faz 8 kapısı geçince uygulama için ne yapılır. */
+export type AppRestartStep = "no-ui" | "leave" | "restart-and-measure";
+export function appRestartStep(p: {
+  uiBuiltByPipeline: boolean;
+  appProcessAlive: boolean;
+  /** Bu yinelemede son uygulama bütünlüğü ölçümü düştü mü (süreç bu ölçümün başarısız yeniden başlatmasıyla ölmüş olabilir). */
+  lastAppCheckFailed?: boolean;
+}): AppRestartStep {
+  if (!p.uiBuiltByPipeline) return "no-ui"; // arayüzsüz proje (API, komut satırı, kitaplık): ölçüm yok, davranış aynen
+  // Süreç yoksa dokunma (sonraki başlatma güncel dosyayla koşar) — ANCAK önceki ölçüm düştüyse süreç o ölçümün kendi
+  // başarısız yeniden başlatmasıyla ölmüş olabilir: yeniden denemede ölçüm atlanırsa Faz 8 yalnız yeşil testle geçerdi.
+  return p.appProcessAlive || p.lastAppCheckFailed ? "restart-and-measure" : "leave";
+}
+
+/** SAF (prompt 50): denetim kaydından "bu yinelemede son uygulama bütünlüğü ölçümü düştü mü". */
+export function lastAppCheckFailed(
+  events: readonly { phase: number; event: string; ts: number; detail?: string }[],
+  sinceTs: number,
+): boolean {
+  const last = [...events]
+    .reverse()
+    .find(
+      (e) =>
+        e.phase === 8 &&
+        e.ts >= sinceTs &&
+        (e.event === "phase-8-app-check-fail" ||
+          e.event === "phase-8-app-check-pass" ||
+          e.event === "phase-8-app-check-autofix-result"),
+    );
+  if (!last) return false;
+  if (last.event === "phase-8-app-check-fail") return true;
+  return last.event === "phase-8-app-check-autofix-result" && String(last.detail ?? "").startsWith("unresolved");
+}
+
+/** Vekil ya da bağlantı hatası satırı (izleyicinin ham satırı; stack-bağımsız işaretler). */
+const CONNECTION_FAILURE_LINE_RE =
+  /proxy error|failed to proxy|ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up/i;
+const APP_CHECK_MAX_LINES = 10;
+
+/**
+ * SAF (prompt 50): giriş sayfası yoklaması + izleyicinin yoklama penceresindeki satırları → geç / düş + yakalanan satırlar.
+ * Düşüş: sayfanın AYNI KAYNAĞA yaptığı bir veri isteği (fetch/xhr) bağlantı kuramadı, 5xx ya da 404 döndü; ya da izleyici
+ * vekil/bağlantı hatası kaydetti. Başka kaynağa giden istek sayılmaz; sayfa hiç veri isteği yapmadıysa geçer.
+ */
+export function decideAppWholeResponse(p: {
+  pageUrl: string;
+  requests: readonly ProbedRequest[];
+  runtimeLines: readonly { category: string; line: string }[];
+}): { pass: boolean; lines: string[] } {
+  let origin: string | null = null;
+  try {
+    origin = new URL(p.pageUrl).origin;
+  } catch {
+    origin = null;
+  }
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const add = (l: string): void => {
+    if (seen.has(l)) return;
+    seen.add(l);
+    lines.push(l);
+  };
+  for (const r of p.requests) {
+    if (r.resourceType !== "fetch" && r.resourceType !== "xhr") continue;
+    let reqOrigin: string | null = null;
+    try {
+      reqOrigin = new URL(r.url).origin;
+    } catch {
+      continue;
+    }
+    if (origin === null || reqOrigin !== origin) continue;
+    const path = r.url.slice(reqOrigin.length) || "/";
+    // Sayfanın kendi iptal ettiği istek (AbortController; ör. geliştirme kipindeki çift bağlama) bağlantı hatası değildir.
+    if (r.failure && /ERR_ABORTED/i.test(r.failure)) continue;
+    if (r.failure) add(`data request ${path} could not connect (${r.failure})`);
+    else if (r.status !== undefined && (r.status >= 500 || r.status === 404)) add(`data request ${path} returned ${r.status}`);
+  }
+  for (const l of p.runtimeLines) {
+    if (CONNECTION_FAILURE_LINE_RE.test(l.line)) add(`dev server output: ${l.line.slice(0, 240)}`);
+  }
+  return { pass: lines.length === 0, lines: lines.slice(0, APP_CHECK_MAX_LINES) };
+}
+
+/**
+ * SAF (prompt 50): arayüzün API hedefi (vekil ya da taban adres) — düşüş nedeninde gösterilir. Kaynaklar: izleyici
+ * satırlarındaki bağlantı adresi (`ECONNREFUSED 127.0.0.1:4000`) ve kök ayar dosyalarında "proxy"/"target"/"baseURL"
+ * geçen satırlardaki yerel adresler. Stack-bağımsız; bulunamazsa boş.
+ */
+export function apiTargetsFromText(
+  files: readonly { name: string; text: string }[],
+  runtimeLines: readonly { line: string }[],
+): string[] {
+  const out = new Set<string>();
+  for (const l of runtimeLines) {
+    const m = l.line.match(/\b(?:ECONNREFUSED|ECONNRESET)\s+(\S+:\d+)/);
+    if (m) out.add(m[1]);
+  }
+  for (const f of files) {
+    for (const line of f.text.split("\n")) {
+      if (!/proxy|target|base_?url|api_?url/i.test(line)) continue;
+      for (const u of line.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?[^\s'"`,)}]*/g) ?? []) {
+        out.add(`${u} (${f.name})`);
+      }
+    }
+  }
+  return [...out].slice(0, 5);
+}
+
+/** SAF (prompt 50): düşüş nedeni (kapı çıktısı) — yakalanan satırlar + geliştirme komutu + API hedefi. */
+export function appWholeFailureText(p: { lines: readonly string[]; devCommand: string | null; apiTargets: readonly string[] }): string {
+  return [
+    "the app does not respond as a whole after the backend was written: the UI's data requests to its own server fail",
+    ...p.lines.map((l) => `- ${l}`),
+    `dev command MyCL runs to open the app: ${p.devCommand ?? "(not derivable)"}`,
+    `UI's API target (proxy / base address): ${p.apiTargets.length > 0 ? p.apiTargets.join("; ") : "(not found in root config files)"}`,
+    "Make the dev command start BOTH the UI and the server, and point the UI's API target at the port the server listens on.",
+  ].join("\n");
+}
+
 export function decideTddGate(i: TddGateInput): TddGateDecision {
   const byCoverage = !i.isFixMode && i.acIds.length > 0 && i.acCov.tagged;
   const measure: TddGreenMeasure = byCoverage ? "ac-kapsama" : "yeşil-sayısı";
@@ -611,12 +751,202 @@ export class Phase8Controller {
   }
 
   abort(): void {
+    this.userAborted = true;
     this.base?.abort();
+    this.appFixBackend?.abort(); // uygulama bütünlüğü düzeltmesi de durur (prompt 50)
   }
+
+  /** Kullanıcı durdurdu mu (uygulama bütünlüğü düzeltmesi sırasında da; prompt 50). */
+  private userAborted = false;
+  /** Uygulama bütünlüğü ölçümünün fazın içindeki düzeltme ajanı (durdurulabilsin). */
+  private appFixBackend: { abort(): void } | null = null;
 
   /** doubt-driven eskalasyon cevabını codegen backend'e iletir (index.ts routing). */
   submitAskqAnswer(askqId: string, selected_tr: string): void {
     this.base?.submitAskqAnswer?.(askqId, selected_tr);
+  }
+
+  /**
+   * MyCL'in başlattığı uygulama sürecini durdur, ölmesini bekle (aynı port boşalsın → kullanıcının açık sekmesi aynı
+   * adreste kalır), profilin geliştirme komutuyla yeniden başlat (var olan başlatıcı, tarayıcı açmadan), giriş sayfasını
+   * arka plan tarayıcısıyla yokla ve izleyicinin o penceredeki satırlarıyla karar ver (prompt 50).
+   */
+  private async restartAndMeasureApp(): Promise<
+    { kind: "pass" } | { kind: "fail"; text: string; lines: string[] } | { kind: "unmeasured"; reason: string }
+  > {
+    const windowStart = Date.now();
+    const oldPid = this.state.dev_server_pid;
+    stopActiveDevServer(this.state);
+    for (let i = 0; i < 50 && oldPid !== undefined && isProcessAliveSync(oldPid); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const restart = await restartDevServerSimple(this.state, this.config, { openBrowser: false, phaseLabel: "Faz 8" });
+    this.statePatch = { ...this.statePatch, dev_server_pid: this.state.dev_server_pid };
+    const devCommand = await this.appDevCommand();
+    if (!restart.ok) {
+      const lines = [`app did not start: ${(restart.firstError ?? restart.reason ?? "unknown").slice(0, 240)}`];
+      const runtime = runtimeLinesSince(windowStart);
+      return {
+        kind: "fail",
+        lines,
+        text: appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
+          (restart.failReason ? `\n\n${restart.failReason.slice(0, 1500)}` : ""),
+      };
+    }
+    const probe = await probeEntryPage(`http://localhost:${restart.port ?? 5173}`);
+    const runtime = runtimeLinesSince(windowStart);
+    if (!probe.ran) {
+      if (!probe.pageUnreachable) return { kind: "unmeasured", reason: probe.reason };
+      const lines = [probe.reason.slice(0, 240)];
+      return { kind: "fail", lines, text: appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) };
+    }
+    const d = decideAppWholeResponse({ pageUrl: probe.pageUrl, requests: probe.requests, runtimeLines: runtime });
+    if (d.pass) return { kind: "pass" };
+    return {
+      kind: "fail",
+      lines: d.lines,
+      text:
+        appWholeFailureText({ lines: d.lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
+        (probe.pageErrors.length > 0 ? `\nbrowser console:\n${probe.pageErrors.map((e) => `- ${e}`).join("\n")}` : ""),
+    };
+  }
+
+  /**
+   * Uygulama bütünlüğü düzeltmesinden sonra tam test takımını yeniden koş (prompt 50 inceleme bulgusu). Komut çapayla aynı
+   * kaynaktan (profil tam-suite, yoksa ajanın son test komutu). Kırmızıysa düzeltme öncesi temele göre YENİ düşen test
+   * varsa bozdu sayılır; temel yoksa mutlak kırmızı bozdu sayılır. Komut yoksa / koşucu yoksa ölçülemez → geçer (çapa zaten
+   * `tdd-unverified` yazdı).
+   */
+  private async testsStillGreenAfterAppFix(): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const cmd = (await resolveMechanicalCmd({ type: "profile_key", key: "test" }, this.state)) ?? this.lastTestCmd;
+    if (!cmd) return { ok: true };
+    emitChatMessage("system", `🔬 Faz 8 — düzeltmeden sonra test takımı yeniden koşuyor: \`${cmd.slice(0, 80)}\``);
+    const res = await this.runCmdResult(cmd);
+    if (res.code === 0 || isMissingCommand(res) || isSpawnEnvFailure(res)) return { ok: true };
+    if (this.baseline) {
+      const after = parseFailures(`${res.stdout}\n${res.stderr}`);
+      if (after.size > 0) {
+        const reg = computeRegression(this.baseline.failures, after);
+        if (reg.regressed.length === 0) return { ok: true };
+        return { ok: false, reason: `new failing tests: ${reg.regressed.slice(0, 5).join(" | ")}` };
+      }
+    }
+    return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
+  }
+
+  /** MyCL'in uygulamayı açmak için koşturduğu komut (başlatıcıyla aynı aday zinciri; ilk aday). */
+  private async appDevCommand(): Promise<string | null> {
+    try {
+      const stack = detectStack(this.state.project_root);
+      return (await devServerCandidates(stack, readNodeScripts(this.state.project_root)))[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Kök ayar dosyaları + izleyici satırlarından arayüzün API hedefi (saf `apiTargetsFromText`). */
+  private async appApiTargets(runtime: readonly { line: string }[]): Promise<string[]> {
+    const names = await readdir(this.state.project_root).catch(() => [] as string[]);
+    const files: { name: string; text: string }[] = [];
+    for (const name of names) {
+      if (!/\.config\.[cm]?[jt]s$/.test(name) && name !== "package.json" && !/^proxy\.conf/.test(name) && name !== ".env") continue;
+      const text = await readFile(join(this.state.project_root, name), "utf-8").catch(() => "");
+      if (text) files.push({ name, text: text.slice(0, 20_000) });
+    }
+    return apiTargetsFromText(files, runtime);
+  }
+
+  /**
+   * Faz 8 kapısı geçince (prompt 50): arayüzü boru hattının kurduğu projede MyCL'in başlattığı süreç ayaktaysa yeniden
+   * başlatılır ve "uygulama bütün hâlinde yanıt veriyor" ölçülür. Düşerse kapı çıktısı fazın içindeki odaklı düzeltmeye
+   * BİR KEZ verilir (prompt 39 kalıbı; manifest değişirse kurulum), uygulama yeniden başlatılıp ölçüm yinelenir.
+   * Ölçülemezse (arka plan tarayıcısı yok) görünür yazılır, faz düşmez. Döner: geçti mi + düşüş nedeni.
+   */
+  private async checkAppWhole(): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const pid = this.state.dev_server_pid;
+    const uiBuilt = await uiBuiltByPipeline(this.state);
+    // Kaydın TAMAMI (inceleme bulgusu): yeniden deneme yüzlerce TDD olayı yazar, kuyruk penceresi önceki düşüşü kaçırırdı.
+    const events = uiBuilt ? await readAuditLog(this.state.project_root).catch(() => []) : [];
+    const step = appRestartStep({
+      uiBuiltByPipeline: uiBuilt,
+      appProcessAlive: pid !== undefined && isProcessAliveSync(pid),
+      lastAppCheckFailed: lastAppCheckFailed(events, this.state.iteration_started_at ?? 0),
+    });
+    const audit = (event: string, detail: string): Promise<void> =>
+      appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 8,
+        event,
+        caller: "mycl-orchestrator",
+        detail: detail.slice(0, 400),
+      }).catch(() => {});
+    if (step === "no-ui") {
+      log.info("phase-8", "app check not run (no pipeline-built UI)");
+      return { ok: true };
+    }
+    if (step === "leave") {
+      // Sessiz atlama yok (kural 4): ölçüm yapılmadığı görünür + kayıtlı. Sonraki faz uygulamayı güncel dosyayla açar.
+      emitChatMessage(
+        "system",
+        "ℹ️ Faz 8: MyCL'in başlattığı uygulama şu an çalışmıyor — yeniden başlatma ve bütünlük ölçümü bu geçişte yapılmadı; sonraki adım uygulamayı güncel dosyalarla açar.",
+      );
+      await audit("phase-8-app-check-skipped", "no running app process started by MyCL");
+      return { ok: true };
+    }
+    emitChatMessage("system", "🔄 Arka uç değişti — uygulamayı yeniden başlatıyorum (betik ve sunucu dosyaları güncel hâliyle koşsun).");
+    let m = await this.restartAndMeasureApp();
+    if (m.kind === "unmeasured") {
+      emitChatMessage("system", `⚠️ Faz 8: uygulamanın bütün hâlinde yanıt verdiği ÖLÇÜLEMEDİ (${m.reason}) — bu ölçüm bu koşuda doğrulanmadı.`);
+      await audit("phase-8-app-check-skipped", m.reason);
+      return { ok: true };
+    }
+    if (m.kind === "pass") {
+      await audit("phase-8-app-check-pass", "entry page data requests ok");
+      return { ok: true };
+    }
+    emitChatMessage(
+      "system",
+      `❌ Faz 8: uygulama bütün hâlinde yanıt vermiyor (testler yeşil, ama arayüzün veri istekleri sunucuya ulaşmıyor):\n${m.lines.map((l) => `• ${l}`).join("\n")}`,
+    );
+    await audit("phase-8-app-check-fail", m.lines.join(" | "));
+    if (this.userAborted) return { ok: false, reason: m.text };
+    emitChatMessage("system", "🔧 Faz 8 — uygulamanın çalıştırma komutunu ve API hedefini fazın içinde düzeltiyorum (tek deneme).");
+    await audit("phase-8-app-check-autofix", m.lines[0] ?? "");
+    const fix = await runGateAutofix(this.state, this.config, 8, "Faz 8 uygulama bütünlüğü (app responds as a whole)", m.text, undefined, {
+      onBackend: (b) => {
+        this.appFixBackend = b;
+        if (this.userAborted) b.abort();
+      },
+    });
+    this.appFixBackend = null;
+    const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fix.editedFiles) : null;
+    if (!fixHeld(fix, inst) || this.userAborted) {
+      const why = inst?.kind === "failed" ? `post-fix install failed: ${inst.cmd} — ${inst.reason}` : "in-phase fix did not complete";
+      await audit("phase-8-app-check-autofix-result", `unresolved ${why}`);
+      emitChatMessage("system", `⚠️ Faz 8 uygulama bütünlüğü düzeltmesi tutmadı (${why}) — normal hata yoluna düşülüyor.`);
+      return { ok: false, reason: `${m.text}\n[${why}]` };
+    }
+    // Düzeltme sunucu/betik/ayar dosyasına dokunduysa testler yeniden koşar (kapının yeşil hükmü düzeltmeden öncesine ait).
+    if (fix.editedFiles.length > 0) {
+      const t = await this.testsStillGreenAfterAppFix();
+      if (!t.ok) {
+        await audit("phase-8-app-check-autofix-result", `unresolved tests: ${t.reason}`);
+        emitChatMessage("system", `⚠️ Faz 8 uygulama bütünlüğü düzeltmesi testleri bozdu (${t.reason.slice(0, 160)}) — normal hata yoluna düşülüyor.`);
+        return { ok: false, reason: `${m.text}\n[in-phase app fix broke tests: ${t.reason}]` };
+      }
+    }
+    m = await this.restartAndMeasureApp();
+    const resolved = m.kind !== "fail";
+    await audit("phase-8-app-check-autofix-result", resolved ? `resolved${m.kind === "unmeasured" ? " (unmeasured after fix)" : ""}` : "unresolved");
+    emitChatMessage(
+      "system",
+      m.kind === "pass"
+        ? "✅ Faz 8: düzeltmeden sonra uygulama bütün hâlinde yanıt veriyor — faz sürüyor."
+        : m.kind === "unmeasured"
+          ? `⚠️ Faz 8: düzeltmeden sonra ölçüm yapılamadı (${m.reason}) — bu ölçüm bu koşuda doğrulanmadı.`
+          : `⚠️ Faz 8: düzeltmeden sonra da uygulama bütün hâlinde yanıt vermiyor:\n${m.lines.map((l) => `• ${l}`).join("\n")}\nNormal hata yoluna düşülüyor.`,
+    );
+    return m.kind === "fail" ? { ok: false, reason: m.text } : { ok: true };
   }
 
   async run(): Promise<"complete" | "fail"> {
@@ -752,9 +1082,12 @@ export class Phase8Controller {
     let systemPrompt: string;
     try {
       const tmpl = await readFile(this.spec.prompt_template_path!, "utf-8");
+      const stackId = this.state.stack ?? detectStack(this.state.project_root);
+      const profile = await loadProfile(stackId).catch(() => null);
       systemPrompt = substitute(tmpl, {
         PROJECT_ROOT: this.state.project_root,
         SPEC_PATH: currentSpecRelPath(this.state),
+        DEV_COMMAND: templateDevCommand(profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null),
       });
     } catch (err) {
       log.error("phase-8", "template load failed", err);
@@ -1133,6 +1466,18 @@ export class Phase8Controller {
       reproOk,
     });
     const { tddOk, acCoverageOk } = gate;
+    // 2026-11-29 (prompt 50): testler yeşil olsa da uygulama bütün hâlinde yanıt vermiyorsa Faz 8 tamamlanmaz.
+    const appCheck = gate.pass ? await this.checkAppWhole() : null;
+    if (appCheck && !appCheck.ok) {
+      // Döngü kırıcı imzası `lastFailReason`ın başından üretilir → sabit önek, ayrıntı arkada.
+      this.lastFailReason = `app check fail: ${appCheck.reason}`;
+      this.lastFailEscalatable = true; // kod/ayar hatası (çalıştırma komutu, API hedefi) — model gücü düzeltebilir
+      // Testler yeşil ama uygulama çalışmıyor → never-ask oto-kabulü SAHTE yeşil olurdu (lastFailSuiteGreen false).
+      this.lastFailSuiteGreen = false;
+      await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
+      await this.rollbackFixIfNeeded();
+      return "fail";
+    }
     if (gate.pass) {
       await appendAudit(this.state.project_root, {
         ts: Date.now(),

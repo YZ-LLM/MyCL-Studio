@@ -1,5 +1,50 @@
 ## 2026-11-28
 
+- **fix(Faz 8): arka uç yazıldıktan sonra uygulama yeniden başlasın ve "uygulama bütün hâlinde yanıt veriyor" ölçülsün.**
+  Koşu 50 (`aliskanlik-sunucu-50`): uygulama yalnız Faz 5'te, sunucu dosyası henüz yokken başlatıldı (pid 2638); Faz 12, 16,
+  17 `already_alive` dedi. 20:08–20:34 arası on bir kez "Vite HTTP proxy hatası: /api/habits" kaydedildi, hiçbir kapı
+  okumadı. Faz 8 testleri (sunucuyu süreç içinde koşturan) ve Faz 16 genel açılış testi geçti; teslim edilen uygulama
+  tarayıcıda çalışmadı, yalnız gerçek uygulama doğrulaması yakaladı.
+  - **Yeniden başlatma (`phase-8.ts checkAppWhole`):** Faz 8 kapısı geçince (ana geçiş, düzeltme geçişi, risk düzeltmesi,
+    tek faz koşusu: hepsi aynı denetleyiciden geçer), arayüzü boru hattının kurduğu projede MyCL'in başlattığı süreç
+    ayaktaysa durdurulur, ölmesi beklenir (aynı port boşalsın, açık sekme aynı adreste kalsın) ve var olan başlatıcıyla
+    (`restartDevServerSimple`, tarayıcı açmadan) yeniden başlatılır: "Arka uç değişti — uygulamayı yeniden başlatıyorum".
+  - **Ölçüm (saf `decideAppWholeResponse`):** giriş sayfası Faz 6 çekimiyle aynı arka plan tarayıcısında açılır
+    (`visual-regression.ts probeEntryPage`; ekran görüntüsü ve taban yazmaz). Aynı kaynağa yapılan bir veri isteği (fetch/xhr)
+    bağlanamazsa, 5xx ya da 404 dönerse, ya da izleyici o pencerede vekil/bağlantı hatası satırı yakaladıysa kapı düşer.
+    Başka kaynağa giden istek ve sayfanın kendi iptal ettiği istek (`net::ERR_ABORTED`) sayılmaz; hiç veri isteği yoksa geçer.
+    Düşüş nedeni yakalanan satırları, geliştirme komutunu ve arayüzün API hedefini (izleyici satırındaki adres, kök ayar
+    dosyalarındaki vekil/taban adres; saf `apiTargetsFromText`) içerir; `lastFailReason` sabit önekle başlar
+    (`app check fail:`).
+  - **Fazın içinde düzeltme (prompt 39 kalıbı):** düşüşte kapı çıktısı var olan odaklı düzeltmeye (`runGateAutofix`) bir kez
+    verilir; manifest değiştiyse kurulum (`installAfterFixIfNeeded`), düzeltme dosya değiştirdiyse test takımı yeniden
+    koşar (düzeltme öncesi temele göre yeni düşen test varsa tutmadı), uygulama yeniden başlatılıp ölçüm yinelenir.
+    Tutmazsa Faz 8 bugünkü düşüş yoluna girer; testler yeşil olsa da `lastFailSuiteGreen=false` (otomatik kabul sahte
+    yeşil olurdu). Denetim olayları: `phase-8-app-check-pass/-fail/-skipped`, `phase-8-app-check-autofix`, `-autofix-result`.
+  - **Kaynağında önleme (`phase-08-tdd.md`):** arka uç varsa zorunlu madde: profilden yazılan geliştirme komutu
+    (`{{DEV_COMMAND}}`, saf `templateDevCommand`) arayüzü ve sunucuyu birlikte başlatır, arayüzün API hedefi sunucunun
+    kapısıdır, MyCL fazdan sonra yeniden başlatıp ölçer. Süreç birleştirici adları yalnız örnek.
+  - **Gerçek uygulama doğrulaması:** düşünce, doğrulama penceresinde izleyicinin yakaladığı ham satırlar (saf
+    `realAppRuntimeNote`) `realapp-verify-fail` ayrıntısına, sohbet iletisine ve kuyruğa dönen işin notuna eklenir.
+  - **İzleyici (`runtime-error-watcher.ts`):** veritabanı ve denetim kaydı satırı çeviriden ve bir sonraki çıktı satırından
+    sonra yazdığı için, kategorisi belirlenen ham satır o anda modül düzeyinde küçük bir tampona da düşer
+    (`runtimeLinesSince`, en çok 100; saldırı testi sırasında girmez). Açılış afişi kuralı `vite\s+v\d` olarak daraltıldı
+    (eskisi `/api/v1/…` yolunu taşıyan vekil hatasını yutuyordu).
+  - **İnceleme bulguları (düzeltildi):** iptal edilen istek yanlış düşüş veriyordu; düzeltmeden sonra testler koşmuyordu;
+    ölçümün kendi başarısız yeniden başlatmasından sonraki denemede ölçüm atlanıyordu (artık bu yinelemede son ölçüm
+    düştüyse süreç yoksa da başlatılıp ölçülür, saf `lastAppCheckFailed`; denetim kaydının tamamı okunur, kuyruk penceresi
+    yeniden denemenin TDD olaylarıyla önceki düşüşü kaçırırdı); süreç yokken atlama sessizdi (artık görünür
+    satır ve `phase-8-app-check-skipped`).
+  - **Bilerek değişen (kural 14):** uygulama Faz 8'den sonra bir kez yeniden başlar (tarayıcı yeniden açılmaz); Faz 8
+    "testler yeşil ama uygulama çalışmıyor" durumunda tamamlanmaz. Arayüzsüz projede ölçüm koşmaz (davranış aynen). Arka
+    plan tarayıcısı açılamazsa ölçüm görünür "doğrulanmadı" yazılır, faz düşmez. Değişmeyenler: Faz 5 ve Faz 6 başlatma ve
+    inceleme akışı, Faz 12/16/17'nin uygulamayı açma yardımcısı, izleyicinin kullanıcıya gösterdiği iletiler, Faz 8'in öteki
+    kapıları.
+  - **Kural 15:** yeni modül yok. Kullanılan var olan parçalar: başlatıcı (`smoke-test.ts restartDevServerSimple`,
+    `dev-server-launcher.ts stopActiveDevServer`), arka plan tarayıcısı (`visual-regression.ts`, Faz 6 çekimiyle aynı
+    Playwright yolu), izleyici (`runtime-error-watcher.ts`), odaklı düzeltme (`gate-autofix.ts`). `uiBuiltByPipeline`
+    Faz 8 de kullansın diye `index.ts`'ten `smoke-test.ts`'e taşındı.
+
 - **fix(mahkeme "escalate"): otomatik kipte kabul etmeden önce mahkemenin gerekçesiyle bir kez fazın içinde düzeltme
   denensin.** Koşu 49 (`alisveris-33`): mahkeme kök nedeni ve doğru düzeltmeyi yazdığı hâlde "escalate" hükmü düzeltme
   denemeden kabul edilip geçiliyordu.
