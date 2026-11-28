@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **fix(Faz 8 test geçerliliği): yoklama araç ayar dosyalarını hedef seçmesin.** Koşu 47 (`anket-sunucu-47`) 17:30:01:
+  "⚠️ Test geçerliliği UYARISI: `eslint.config.js` küçük bir davranış bozumunda testler HÂLÂ geçti … sahte yeşil
+  riski" — önceki koşularda da aynı dosyayla. Test takımı lint ayarını yüklemez; uyarı yanlış alarmdı ve Faz 9'a yanlış
+  girdi gidiyordu. Kök: `pickCandidate` kaynak uzantılı ilk test-dışı dosyayı seçiyordu, ayar dosyalarını elemiyordu.
+  - **Değişiklik (`test-validity.ts`):** dosya adı `*.config.*` kalıbına uyan (eslint.config.js, vite.config.ts,
+    playwright.config.ts, vitest.config.mjs…) ya da nokta ile başlayan (.eslintrc.cjs…) dosyalar aday değil. Genel ad
+    kuralı; araç adı sayılmadı. `src/config.ts` gibi adı yalnız `config` olan kaynak dosyası aday kalır. Aday kalmazsa
+    bugünkü dal aynen (yoklama koşmaz, "mutate edilebilir kaynak dosya yok" notu, uyarı yok).
+  - **Bilerek değişen (kural 14):** ayar dosyası yoklamanın hedefi olamaz; kaybolan koruma yok (o bozulmayı testler
+    zaten ölçmüyordu; lint ve derleme kapıları ölçer). Mutasyon üretimi, geri alma, uyarı metni, Faz 9'a aktarım aynen.
+  - Testler: `test-validity.test.ts` (ayar + kaynak → kaynak; yalnız ayar → yok; `src/config.ts` aday; e2e ve test
+    dosyaları elenir). Kural 15: yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **perf(çevirmen): CLI çevirisinde düşünme kapalı; çıktı jetonu kayda düşsün.** Koşu 44: 27 çeviri 8 dk 32 sn (34
   dakikalık koşunun dörtte biri); koşu 46: 274 karakterlik çeviri 2591 çıktı jetonu, 767 karakter 6167 jeton — çevirinin
   kendisinin yaklaşık on katı. Danışman ölçümü (CLI 2.1.332, `claude-haiku-4-5`, 570 karakter): varsayılan 16,3 sn /

@@ -54,14 +54,27 @@ function countOccurrences(haystack: string, needle: string): number {
   return n;
 }
 
-/** Mutate edilebilir kaynak dosya seç (test/spec/üretilen dosyaları DIŞLA). */
+/**
+ * SAF (2026-11-28, prompt 44; koşu 47): araç AYAR dosyası mı? Stack'e bağlı olmayan genel ad kuralı: dosya adı
+ * `*.config.*` kalıbına uyar (eslint.config.js, vite.config.ts, playwright.config.ts…) ya da nokta ile başlar
+ * (.eslintrc.cjs, .prettierrc.js…). Test takımı bunları yüklemez → bozulmaları testleri düşürmez; yoklamanın hedefi
+ * olurlarsa "sahte yeşil riski" yanlış alarmı çıkar. `src/config.ts` gibi adı yalnız `config` olan kaynak dosyası
+ * ayar dosyası SAYILMAZ.
+ */
+function isToolConfigFile(f: string): boolean {
+  const base = f.split("/").pop() ?? f;
+  return base.startsWith(".") || /\.config\./i.test(base);
+}
+
+/** Mutate edilebilir kaynak dosya seç (test/spec/üretilen/ayar dosyalarını DIŞLA). */
 export function pickCandidate(files: string[]): string | undefined {
   return files.find(
     (f) =>
       /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs)$/.test(f) &&
       !/\.(test|spec|e2e)\./i.test(f) && // .e2e. = MyCL E2E (mycl-e2e/*.e2e.ts)
       !/(^|\/)(tests?|__tests__|spec)(\/|$)/i.test(f) &&
-      !/\.d\.ts$/.test(f),
+      !/\.d\.ts$/.test(f) &&
+      !isToolConfigFile(f),
   );
 }
 
