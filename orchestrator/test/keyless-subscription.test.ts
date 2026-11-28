@@ -157,14 +157,27 @@ describe("anahtarsız çalışma — orkestratör süreci hazır olur", () => {
         const child = spawn("node", [ENTRY], { env, stdio: ["pipe", "pipe", "ignore"] });
         const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
         let buf = "";
-        const done = (): void => {
+        let finished = false;
+        // Sonuç sürecin `exit` olayından SONRA döner (zaman aşımı yolunda da): yoksa afterEach klasörü silerken
+        // süreç hâlâ içine yazabiliyor → CI'da `ENOTEMPTY: directory not empty, rmdir` (0588f8c).
+        const stopThen = (settle: () => void): void => {
+          if (finished) return;
+          finished = true;
           clearTimeout(timer);
+          if (child.exitCode !== null || child.signalCode !== null) {
+            settle();
+            return;
+          }
+          const force = setTimeout(() => child.kill("SIGKILL"), 5_000);
+          child.once("exit", () => {
+            clearTimeout(force);
+            settle();
+          });
           child.kill();
-          resolveP(events);
         };
+        const done = (): void => stopThen(() => resolveP(events));
         const timer = setTimeout(() => {
-          child.kill();
-          reject(new Error(`config_status gelmedi; olaylar: ${events.map((e) => e.kind).join(",")}`));
+          stopThen(() => reject(new Error(`config_status gelmedi; olaylar: ${events.map((e) => e.kind).join(",")}`)));
         }, 20_000);
         child.stdout.on("data", (chunk: Buffer) => {
           buf += chunk.toString("utf-8");
