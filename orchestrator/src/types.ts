@@ -530,6 +530,13 @@ export interface State {
    */
   pending_backend_fix?: string;
   /**
+   * Düzeltme dönüşü işareti (2026-11-28, prompt 46): geç bir fazın (10+) hata analizinden gelen düzeltmesinden sonra
+   * ana döngünün atlayacağı fazlar (ana geçişte bu iterasyonda tamamlandılar). Yalnız `iteration` iterasyonunda ve son
+   * atlanacak fazdan önce geçerli (resume-decision fixReturnStep); iptal, yeni iterasyon, yönlendirme, yeni yeni hata
+   * ayıklama ve süreç açılışında temizlenir.
+   */
+  fix_return?: { skip_phases: number[]; iteration: number; failed_phase: number };
+  /**
    * YZLLM 2026-06-13: Faz 9 risk-fix dispatch'i DB-alanı bir riski Faz 7'ye yönlendirince set eder.
    * Phase 7 başlangıcında okunur → tüm şemayı yeniden tasarlamak yerine YALNIZ bu hedefli düzeltmeyi
    * uygular; statePatch ile temizlenir (tek-seferlik). Faz 5'in pending_ui_tweak + Faz 8'in

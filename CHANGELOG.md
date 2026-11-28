@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **perf(akış): geç fazın düzeltmesinden sonra doğrudan kesin kapılara dön.** Koşu 47 (`anket-sunucu-47`, 88 dk): Faz 13'e
+  ilk varış 17:51:14, temiz geçiş 18:36:28; aradaki 45 dakikada asıl iki düzeltme toplam 2 dk 15 sn sürdü. Kalanı Faz 9
+  risk incelemesinin iki kez baştan yürümesi (her geçişte yeni risk: 6, 6, 4 — düzeltme dönüşlerinde yakınsamıyor) ve
+  `ui-only` düzeltmesinden sonra Faz 7, Faz 8 ana geçişi ve bağımsız test yazarının yeniden koşmasıydı.
+  - **Karar (saf, `resume-decision.ts`):** `fixReturnSkips` — hata analizinden gelen, düşen fazı 10+ olan düzeltmede
+    `backend-only` → [9], `ui-only` → [7, 8, 9] (Faz 6 incelemesi AYNEN, kural 9); öbür her durumda (düşen faz ≤ 9,
+    kullanıcı hata bildirimi, `full-stack`, yeni iterasyon) []. İnceleme bulgusu üzerine yalnız bu iterasyonda TEMİZ
+    tamamlanmış fazlar atlanır (`completedInIteration`; ör. kenar çubuğundan Faz 12'ye atlanan iterasyonda Faz 9 koşar).
+    Pencere bu işin başlangıcından sayılır (iterasyon başlangıcı ile son `phase-1-complete`'in büyüğü; ikinci inceleme
+    bulgusu: iptalden sonraki yeni iş aynı iterasyon zamanını taşıyabiliyordu, eski işin Faz 9'u sayılırdı).
+    `fixReturnStep` — işaret yalnız kendi iterasyonunda ve son atlanacak fazdan önce geçerli; Faz 10'a varınca tüketilir;
+    bayat ya da tüketilmiş işaret faz atlatmaz.
+  - **Durum ve ana döngü:** tek alan `State.fix_return` (Faz 0 düzeltme yönlendirmesinde kurulur ya da temizlenir).
+    Ana döngü atlanan her faz için sohbete "⏩ Düzeltme dönüşü: Faz 9 risk incelemesi ana geçişte yapıldı; kesin kapılara
+    dönüyorum" yazar, denetim kaydına `fix-return-skip` (bilerek `phase-N-…` değil: hüküm o fazın son sonucunu ana
+    geçişteki temiz tamamlanmadan okur, atlama eksik ya da başarısız sayılmaz). Kesin kapılar 10-16 aynen yeniden koşar.
+  - **Temizlenme:** tüketilince; iptal; vazgeçilen iterasyon; yeni iterasyon; her yeni iş başlangıcı
+    (`runDevelopIteration`, kesintiden dönüş hariç — inceleme bulgusu: ilk iterasyonda sayaç artmadığı için iterasyon
+    denetimi yetmiyordu); kullanıcının ya da faz sınırının bir faza yönlendirmesi (`handleRunPhase`); kullanıcının yeni
+    hata bildirimi; proje açılışı (süreç yeniden başladı). Faz 13 bulgu kuyruğunda her düzeltme aynı kısa dönüşü kullanır.
+  - **Bilerek değişen (kural 14):** düzeltme dönüşünde tam risk incelemesi yapılmaz; düzeltmenin getirdiği yeni riskin
+    Faz 9'da yakalanması kaybolur. Yerine: düzeltme Faz 8 düzeltme kipinde kırmızı-sonra-yeşil testle ve tam takımla
+    doğrulanır; Faz 10-16 kapıları ve gerileme koruması yeniden koşar; ana geçişin risk incelemesi aynen. `ui-only`
+    düzeltmeden sonra şema fazı ve Faz 8 ana geçişi yeniden koşmaz (arka uca dokunan düzeltme zaten `backend-only` ya da
+    `full-stack`). Değişmeyenler: ana geçişin sırası, Faz 9'un kendi risk düzeltmeleri, düşen faz ≤ 9 düzeltmeleri,
+    `full-stack`, Faz 6'nın her arayüz değişikliğinde sorması, kanıt taşıyan fazlar, yedek ve geri alma, odaklı kapılar.
+  - Testler: `resume-decision.test.ts` (backend-only/13 → [9]; ui-only/13 → [7,8,9]; düşen 5/8/9 → []; kullanıcı hata
+    bildirimi → []; full-stack → []; tamamlanmamış faz atlanmaz; işaret ömrü: keep/skip/consume, tüketilince Faz 9 koşar,
+    bayat iterasyon temizlenir). Kural 15: yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 17 atlama kararı): "HTTP sunuyor mu" durumdan okunsun, şartname sözcüğü tek başına atlatmasın.** Koşu 47
   (`anket-sunucu-47`) 18:36:35: `mechanical phase skipped (gate) {"phase":17,"reason":"has_web_target"}` → sızma testi
   hiç koşmadı. Proje web uygulamasıydı (`project_type: "web"`, `skip_ui_phases: false`, MyCL sunucuyu başlattı, Faz 16

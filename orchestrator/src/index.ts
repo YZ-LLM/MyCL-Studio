@@ -59,6 +59,7 @@ import {
 } from "./audit.js";
 import {
   collectRunEvidence,
+  classifyCompletionDetail,
   computeVerdict,
   eventsSince,
   type HarnessVerdict,
@@ -108,6 +109,8 @@ import {
   decideUserAbortOnFail,
   userAbortOutlivedPhase,
   fixRouteKind,
+  fixReturnSkips,
+  fixReturnStep,
   queuedBehindParkedMessage,
   decideIterationStart,
   resumeEntryPoint,
@@ -2679,6 +2682,8 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
     // classifyOpenedFolder fail-safe (erişim hatası → "empty", throw etmez) → her açılışı bozma riski yok.
     const folderClass = await classifyOpenedFolder(path);
     runtime.state = await loadOrInit(path);
+    // Süreç yeniden başladı / proje yeniden açıldı → düzeltme dönüşü işareti bayattır, faz atlatmaz (prompt 46).
+    await clearFixReturn();
     await log.rotateForProject(path);
     // Persistence root'u set et — sonraki emit'ler history.log'a yazılır.
     // Erken set: loadOrInit sonrası ilk emit'ler de kaydedilsin.
@@ -3957,6 +3962,13 @@ let _uiReviewQueueNotice: string | null = null;
  * Hedef başlayamayacaksa (gereken spec yok) çalışan akış BİTİRİLMEZ: görünür söylenir, akış sürer (false).
  * Uygulandıysa true → çağıran döngü biter (hedef fazdan iç içe akış sürdü).
  */
+/** Düzeltme dönüşü işaretini (prompt 46) temizle — yoksa no-op (kayıt yazılmaz). */
+async function clearFixReturn(): Promise<void> {
+  if (!runtime.state?.fix_return) return;
+  runtime.state = { ...runtime.state, fix_return: undefined, updated_at: Date.now() };
+  await saveState(runtime.state);
+}
+
 async function takeBoundaryRedirect(): Promise<boolean> {
   const target = _boundaryRedirect;
   if (target === null) return false;
@@ -5266,6 +5278,7 @@ async function executeDispatchedIntent(
         pending_ui_tweak: undefined,
         pending_ui_review: undefined,
         pending_backend_fix: undefined,
+        fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) iptalde düşer
         pending_realapp_verify: undefined,
         // 2026-11-28: iptal edilen düzeltmenin checkpoint'i sonraki ana Faz 8 geçişini düzeltme kipi sanmasın.
         fix_checkpoint_ref: undefined,
@@ -5309,6 +5322,7 @@ async function executeDispatchedIntent(
     log.info("orchestrator", "user_message → debug triage", {
       current_phase: runtime.state.current_phase,
     });
+    await clearFixReturn(); // kullanıcının yeni hata bildirimi: önceki düzeltme dönüşü terk edildi (prompt 46)
     const spec = PHASE_SPECS[0];
     if (!spec) {
       emitError("Faz 0 kaydı bulunamadı", null);
@@ -5717,6 +5731,9 @@ async function runDevelopIteration(
   // iterasyon → tüm fazlar (1..9) konuşma geçmişini KATMASIN, yoksa orijinal çok-bug'lı
   // mesaj sızıp işleri birleştirir. Bayrak state üzerinden advanceToNextPhase'e taşınır.
   runtime.state = { ...runtime.state, iteration_isolated: true };
+  // Yeni iş (Faz 1'den) ya da kesintiden dönüş dışı her başlangıç: önceki düzeltme dönüşü terk edilmiştir (prompt 46
+  // inceleme bulgusu — ilk iterasyonda iteration_count artmadığı için iterasyon denetimi bunu yakalamazdı).
+  if (!opts?.resumePaused) runtime.state = { ...runtime.state, fix_return: undefined };
   if (opts?.resumePaused && opts.startPhase && opts.startPhase > 1) {
     // Duraklamış iterasyonu SÜRDÜR: state (niyet/spec/kapsam) olduğu gibi kalır, yalnız kesilen fazdan
     // devam edilir. Yeni iterasyon sayacı artmaz, audit'e iteration-start yazılmaz (bu AYNI iterasyon).
@@ -5772,6 +5789,7 @@ async function runDevelopIteration(
       pending_ui_review: undefined,
       ui_tweak_count: undefined,
       pending_backend_fix: undefined,
+      fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) yeni iterasyona sızmaz
       // 2026-11-28: düzeltme checkpoint'i de iterasyona özgü. Yalnız boru hattı sonunda temizleniyordu; iptal edilmiş
       // bir düzeltmeden kalırsa yeni iterasyonun ANA Faz 8 geçişi düzeltme kipi sanılıyor (repro kapısı açılıyor,
       // bağımsız düşman testi atlanıyordu).
@@ -7495,6 +7513,34 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       cur = 6 as PhaseId;
       continue;
     }
+    // DÜZELTME DÖNÜŞÜ (2026-11-28, prompt 46; koşu 47): geç bir fazın (10+) hata analizinden gelen düzeltmesinden sonra ana
+    // geçişte bu iterasyonda tamamlanmış fazlar (backend-only: 9; ui-only: 7, 8, 9 — Faz 6 incelemesi AYNEN) atlanır ve
+    // akış kesin kapılara (10-16) döner. Karar saf işlevde (fixReturnStep); bayat ya da tüketilmiş işaret faz atlatmaz.
+    // Olay adı bilerek `phase-N-…` değil: hüküm bu fazın son sonucunu ana geçişteki tamamlanmadan okur.
+    {
+      const step = fixReturnStep(state.fix_return, next, state.iteration_count ?? 1);
+      if (step === "consume") {
+        state = { ...state, fix_return: undefined };
+        runtime.state = state;
+        await saveState(state);
+      } else if (step === "skip") {
+        const label = next === 9 ? "risk incelemesi" : next === 8 ? "TDD" : next === 7 ? "veritabanı şeması" : "";
+        emitChatMessage(
+          "system",
+          `⏩ Düzeltme dönüşü: Faz ${next}${label ? ` ${label}` : ""} ana geçişte yapıldı; kesin kapılara dönüyorum.`,
+        );
+        await appendAuditModule(state.project_root, {
+          ts: Date.now(),
+          phase: next,
+          event: "fix-return-skip",
+          caller: "mycl-orchestrator",
+          detail: `failed_phase=${state.fix_return?.failed_phase ?? "?"} skip=${state.fix_return?.skip_phases.join(",") ?? ""}`,
+        }).catch(() => {});
+        emitPhaseChanged(next, next, "complete");
+        cur = next;
+        continue;
+      }
+    }
     // v15.6 (2026-05-24): Faz kapsamı (needed_phases) — Faz 3 LLM önerisini
     // kullanıcı onayladıysa state.needed_phases set; opsiyonel fazlar
     // (5/6/7/8) kapsam dışında ise sessizce atlanır + audit event.
@@ -7586,6 +7632,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           pending_ui_tweak: undefined,
           ui_tweak_count: undefined,
           pending_backend_fix: undefined,
+          fix_return: undefined, // düzeltme dönüşü işareti (prompt 46)
           pending_migrations: undefined,
           pending_diagnostic: undefined,
           pending_realapp_verify: undefined,
@@ -10188,6 +10235,30 @@ export async function handleAskqAnswer(
     const plannedKind = selected.planKind ?? "full-stack";
     // 2026-11-28 (koşu 33): Faz 5 düşüşünün düzeltmesi Faz 5'i yeniden koşmalı (kapı + Faz 6 incelemesi).
     const kind = fixRouteKind(plannedKind, pending.from_failed_phase);
+    // Düzeltme dönüşü (prompt 46): geç bir fazın hata analizinden gelen düzeltmesinde ana geçişte tamamlanmış fazlar atlanır.
+    // Yalnız bu iterasyonda TEMİZ tamamlanmış fazlar atlanabilir (inceleme bulgusu: kenar çubuğundan Faz 12'ye atlanan
+    // iterasyonda Faz 9 hiç koşmamıştı; atlamak "ana geçişte yapıldı" diye yalan söylerdi).
+    // Pencere bu İŞİN başlangıcından (ikinci inceleme bulgusu: iptalden sonra yeni iş aynı iteration_started_at'i
+    // taşıyabilir → eski işin Faz 9'u sayılırdı). Alt sınır: iterasyon başlangıcı ile son `phase-1-complete`'in
+    // büyüğü (her iş Faz 1'den geçer; pencere ancak daralır → kuşkuda atlama yok).
+    const allEvents = await readAuditLog(runtime.state.project_root).catch(() => []);
+    const lastPhase1 = allEvents.reduce((m, e) => (e.event === "phase-1-complete" && (e.ts ?? 0) > m ? e.ts ?? 0 : m), 0);
+    const iterEvents = eventsSince(allEvents, Math.max(runtime.state.iteration_started_at ?? 0, lastPhase1));
+    const completedInIteration = new Set<number>(
+      iterEvents
+        .filter((e) => e.event === `phase-${e.phase}-complete` && classifyCompletionDetail(e.phase, e.detail) === "clean")
+        .map((e) => e.phase),
+    );
+    const fixSkips = fixReturnSkips({
+      kind,
+      failedPhase: pending.from_failed_phase,
+      fromErrorAnalysis: !!pending.from_error_analysis,
+      completedInIteration,
+    });
+    const fixReturn =
+      fixSkips.length > 0 && typeof pending.from_failed_phase === "number"
+        ? { skip_phases: fixSkips, iteration: runtime.state.iteration_count ?? 1, failed_phase: pending.from_failed_phase }
+        : undefined;
     if (kind !== plannedKind) {
       emitChatMessage(
         "system",
@@ -10266,6 +10337,7 @@ export async function handleAskqAnswer(
           iteration: runtime.state.iteration_count ?? 1,
         }),
         pending_diagnostic: undefined,
+        fix_return: fixReturn,
         current_phase: 4 as PhaseId,
         updated_at: Date.now(),
       };
@@ -10292,6 +10364,7 @@ export async function handleAskqAnswer(
           iteration: runtime.state.iteration_count ?? 1,
         }),
         pending_diagnostic: undefined,
+        fix_return: fixReturn,
         current_phase: 7 as PhaseId,
         updated_at: Date.now(),
       };
@@ -10309,6 +10382,7 @@ export async function handleAskqAnswer(
       runtime.state = {
         ...runtime.state,
         pending_diagnostic: undefined,
+        fix_return: undefined,
         updated_at: Date.now(),
       };
       await saveState(runtime.state);
@@ -10526,6 +10600,8 @@ async function handleRunPhase(
   // MAHKEME HIGH (2026-07-17): kullanıcı elle devam ediyor → bekle-ve-devam zamanlayıcısı iptal
   // (aksi halde reset saatinde insan + zamanlayıcı AYNI fazı iki kez koşturabilirdi).
   cancelLlmOutageWait();
+  // Kullanıcı (ya da faz sınırı yönlendirmesi) belirli bir faza yönlendirdi → düzeltme dönüşü terk edildi (prompt 46).
+  await clearFixReturn();
   // YÖNLENDİRME BAYRAĞININ OLAĞAN TEMİZLEME NOKTASI. Hedef faz artık gerçekten başlıyor → koruma
   // görevini tamamladı. Başka yerde temizlemek hatayı geri getirir (uzlaştırma yine terminal hata
   // sayar); hiç temizlememek kuyruğu kilitler (iş bir daha pending'e düşmez). Tek istisna (2026-11-28):

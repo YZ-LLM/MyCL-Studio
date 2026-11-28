@@ -241,3 +241,45 @@ describe("tek akış kuralı (2026-11-28, koşu 31 ve 38)", () => {
   });
 });
 
+
+// PROMPT 46 (koşu 47): geç fazın düzeltmesinden sonra akış Faz 9'u (ve ui-only'de 7-8'i) baştan yürüdü; iki dakikalık
+// düzeltme 45 dakika sürdü. Düzeltme dönüşü kesin kapılara döner.
+import { fixReturnSkips, fixReturnStep } from "../src/resume-decision.js";
+
+describe("fixReturnSkips — düzeltmeden sonra atlanacak fazlar", () => {
+  const fea = { fromErrorAnalysis: true };
+  it("backend-only + düşen faz 13 → Faz 9 atlanır", () =>
+    expect(fixReturnSkips({ ...fea, kind: "backend-only", failedPhase: 13 })).toEqual([9]));
+  it("ui-only + düşen faz 13 → Faz 6 koşar, 7-8-9 atlanır", () =>
+    expect(fixReturnSkips({ ...fea, kind: "ui-only", failedPhase: 13 })).toEqual([7, 8, 9]));
+  it("düşen faz 8 (ya da 5, 9) → hiçbir şey atlanmaz", () => {
+    for (const f of [5, 8, 9]) expect(fixReturnSkips({ ...fea, kind: "backend-only", failedPhase: f })).toEqual([]);
+  });
+  it("hata analizinden gelmeyen düzeltme (kullanıcı hata bildirimi) → hiçbir şey atlanmaz", () =>
+    expect(fixReturnSkips({ fromErrorAnalysis: false, kind: "backend-only", failedPhase: 13 })).toEqual([]));
+  it("yalnız bu iterasyonda temiz tamamlanmış fazlar atlanır (kenar çubuğundan Faz 12'ye atlanınca Faz 9 koşar)", () => {
+    expect(fixReturnSkips({ ...fea, kind: "backend-only", failedPhase: 12, completedInIteration: new Set([1, 2, 3, 4]) })).toEqual([]);
+    expect(fixReturnSkips({ ...fea, kind: "ui-only", failedPhase: 13, completedInIteration: new Set([7, 9]) })).toEqual([7, 9]);
+  });
+  it("full-stack / yeni iterasyon → hiçbir şey atlanmaz", () => {
+    expect(fixReturnSkips({ ...fea, kind: "full-stack", failedPhase: 13 })).toEqual([]);
+    expect(fixReturnSkips({ ...fea, kind: "new-iteration", failedPhase: 16 })).toEqual([]);
+  });
+});
+
+describe("fixReturnStep — işaret yalnız kendi iterasyonunda ve tüketilene dek geçerli", () => {
+  const flag = { skip_phases: [7, 8, 9], iteration: 2 };
+  it("ui-only dönüşü: 5 ve 6 koşar (işaret durur), 7-8-9 atlanır, 10'da tüketilir", () => {
+    expect(fixReturnStep(flag, 5, 2)).toBe("keep");
+    expect(fixReturnStep(flag, 6, 2)).toBe("keep");
+    for (const p of [7, 8, 9]) expect(fixReturnStep(flag, p, 2)).toBe("skip");
+    expect(fixReturnStep(flag, 10, 2)).toBe("consume");
+  });
+  it("tüketildikten sonra (işaret yok) ikinci geçişte Faz 9 koşar", () => {
+    expect(fixReturnStep(undefined, 9, 2)).toBe("none");
+  });
+  it("bayat işaret (başka iterasyon) faz atlatmaz, temizlenir", () => {
+    expect(fixReturnStep(flag, 9, 3)).toBe("consume");
+    expect(fixReturnStep({ skip_phases: [], iteration: 2 }, 9, 2)).toBe("consume");
+  });
+});

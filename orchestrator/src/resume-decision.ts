@@ -169,6 +169,44 @@ export function fixRouteKind<K extends string>(planned: K, fromFailedPhase: numb
 }
 
 /**
+ * SAF (2026-11-28, prompt 46; koşu 47): geç bir fazın (10+) hata analizinden gelen düzeltmesinden sonra hangi fazlar
+ * ATLANIR (ana geçişte bu iterasyonda zaten tamamlandılar). Koşu 47'de iki dakikalık düzeltme 45 dakika sürdü: akış
+ * Faz 9 risk incelemesini (ve ui-only'de Faz 7-8'i) baştan yürüdü; risk incelemesi her geçişte yeni risk buldu.
+ *  - `backend-only` (Faz 8 düzeltme kipi) → [9]
+ *  - `ui-only` (Faz 5 rötuşu → Faz 6 incelemesi AYNEN, kural 9) → [7, 8, 9]
+ *  - düşen faz < 10, hata analizinden gelmeyen düzeltme (kullanıcı hata bildirimi), `full-stack`/yeni iterasyon → []
+ * Kesin kapılar (10-16) her durumda yeniden koşar; düşen fazın kapısı da böylece yeniden ölçülür.
+ */
+export function fixReturnSkips(input: {
+  kind: string;
+  failedPhase: number | undefined;
+  fromErrorAnalysis: boolean;
+  /** Bu iterasyonda TEMİZ tamamlanmış fazlar; verilirse yalnız bunlar atlanır (kanıtsız atlama yok). */
+  completedInIteration?: ReadonlySet<number>;
+}): number[] {
+  if (!input.fromErrorAnalysis || input.failedPhase === undefined || input.failedPhase < 10) return [];
+  const base = input.kind === "backend-only" ? [9] : input.kind === "ui-only" ? [7, 8, 9] : [];
+  const done = input.completedInIteration;
+  return done ? base.filter((p) => done.has(p)) : base;
+}
+
+/**
+ * SAF (prompt 46): ana döngü bu fazı düzeltme dönüşü olarak atlamalı mı? İşaret yalnız KENDİ iterasyonunda ve atlanacak
+ * son fazdan önce geçerlidir; bayat işaret (başka iterasyon) ya da tüketilmiş işaret (son atlanacak fazı geçti) hiçbir
+ * zaman faz atlatmaz. Döner: "skip" | "consume" (işareti temizle, fazı koş) | "keep" (işaret dursun, fazı koş).
+ */
+export function fixReturnStep(
+  flag: { skip_phases: number[]; iteration: number } | undefined,
+  next: number,
+  iteration: number,
+): "skip" | "consume" | "keep" | "none" {
+  if (!flag) return "none";
+  if (flag.iteration !== iteration || flag.skip_phases.length === 0) return "consume";
+  if (next > Math.max(...flag.skip_phases)) return "consume";
+  return flag.skip_phases.includes(next) ? "skip" : "keep";
+}
+
+/**
  * SAF (2026-11-28, ekransız deneme koşusu 35): yeni istek, parkta bekleyen işin arkasında kuyruğa eklendiğinde ileti.
  * KANIT: kullanıcı "Uygulama açılmıyor … Düzelt." yazdı; ileti yalnız "çalışan iş bitince" dedi. Çalışan iş kullanıcının
  * arayüz onayını bekliyordu; kullanıcı ne yapacağını bilmedi ve hiçbir şey olmadı. İleti neyin beklendiğini ve akışı
