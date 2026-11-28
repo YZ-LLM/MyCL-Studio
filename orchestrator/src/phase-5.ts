@@ -162,14 +162,56 @@ export function countDeniedToolCalls(
  *
  * Fark VARSA ama `ui-tweak-applied` yoksa (kabuk komutuyla yazılmış değişiklik): hüküm `fail`, bu
  * değişmedi. Değişen dosyalar ize yazılır.
+ *
+ * FAZ 5 KAPI DÜŞÜŞÜNÜN DÜZELTME İSTEĞİ (kullanıcı rötuşu değil ve bu koşudan önceki son Faz 5 sonucu kesin bir kapı
+ * düşüşü; 2026-11-28, prompt 41 — koşu 46): hükmü ajanın yazıp yazmadığı değil
+ * KAPININ KENDİSİ verir → `verify_with_gates`: faz kesin kapılarına (politika taraması, kurulum, sunucunun yanıt
+ * vermesi) devam eder; geçerse tamamlanır, biri düşerse o kapının nedeniyle düşer. Eskiden burada kesin `fail`
+ * vardı: "kurulumu yeniden çalıştır" planında düzenlenecek dosya yoktu, kapı hiç koşmadı, üç denemede akış durdu
+ * (kurulum o anda geçecekti). Engellenen araç denemeleri hükmü DEĞİŞTİRMEZ (çağıran notta sayısını yazar); ajan
+ * yazmadan "başarı" çıkamaz çünkü başarıyı yalnız kesin kapılar verir.
  */
+/** Faz 5'in kesin kapı düşüşleri ve başarı olayları (sonuncusu "kapı düştü" mü?). */
+const PHASE5_GATE_FAIL_EVENTS: ReadonlySet<string> = new Set([
+  "phase-5-install-fail",
+  "phase-5-csp-violation",
+  "phase-5-dev-server-fail",
+  "phase-5-dev-server-5xx",
+  // Faz 6 uygulamayı açamadı = Faz 5'in "uygulama açılır" kapısının kırmızısı (failPhase(5); inceleme bulgusu).
+  "phase-6-app-not-open",
+]);
+const PHASE5_SUCCESS_EVENTS: ReadonlySet<string> = new Set(["phase-5-complete", "phase-5-tweak-complete"]);
+
+/**
+ * SAF (prompt 41 inceleme bulgusu): bu koşudan ÖNCEKİ son Faz 5 sonucu kesin bir kapı düşüşü müydü? Düzeltme isteği
+ * ancak öyleyse Faz 5 kapılarıyla doğrulanabilir — kapılar tam o düşüşü ölçer. Faz 9 risk düzeltmesi ya da kullanıcı
+ * hata bildiriminden gelen Faz 0 çözümü gibi isteklerde Faz 5 kapıları istenen şeyi ölçmez; orada eski kural (yazma
+ * yoksa fail) sürer, yoksa "Risk düzeltildi" gibi sahte başarı çıkardı.
+ */
+export function lastPhase5ResultWasGateFail(audit: readonly Pick<AuditEvent, "event" | "ts">[], before: number): boolean {
+  let last: string | null = null;
+  let lastTs = -Infinity;
+  for (const e of audit) {
+    if (e.ts >= before) continue;
+    if (!PHASE5_GATE_FAIL_EVENTS.has(e.event) && !PHASE5_SUCCESS_EVENTS.has(e.event)) continue;
+    if (e.ts >= lastTs) {
+      lastTs = e.ts;
+      last = e.event;
+    }
+  }
+  return last !== null && PHASE5_GATE_FAIL_EVENTS.has(last);
+}
+
 export function classifyEmptyTweak(input: {
   userRequested: boolean;
+  /** Düzeltme isteği Faz 5'in kesin kapı düşüşünden mi geliyor (lastPhase5ResultWasGateFail)? */
+  followsPhase5GateFail?: boolean;
   blockedWriteAttempts: number;
   /** Koşunun değiştirdiği kaynak dosyalar; `null` = karşılaştırma yapılamadı. */
   changedFiles: readonly string[] | null;
   capped: boolean;
-}): "no_change" | "fail" {
+}): "no_change" | "fail" | "verify_with_gates" {
+  if (!input.userRequested && input.followsPhase5GateFail === true) return "verify_with_gates";
   return input.userRequested &&
     input.blockedWriteAttempts === 0 &&
     input.changedFiles !== null &&
@@ -197,6 +239,8 @@ export class Phase5Controller {
   public statePatch: Partial<State> = {};
   /** Bu koşuda fazın içinde düzeltmesi denenen kesin kapılar (prompt 39; kapı başına tek deneme). */
   private readonly gateAutofixTried = new Set<Phase5Gate>();
+  /** Bu koşu bir Faz 5 kapı düşüşünün yazmasız düzeltmesini kapılarla doğruluyor mu (prompt 41). */
+  private fixVerifiedByGates = false;
   /** Fazın içinde koşan kapı düzeltmesinin ajanı (durdurulabilsin). */
   private fixBackend: { abort(): void } | null = null;
   /** Kullanıcı durdurdu mu (kapı düzeltmesi sırasında da). */
@@ -241,6 +285,17 @@ export class Phase5Controller {
   async run(): Promise<"complete" | "fail" | "no_change"> {
     try {
       const result = await this.runInner();
+      // Kapılarla doğrulanan yazmasız düzeltme TAMAMLANDIYSA Faz 5 başarı olayı yazılır (inceleme bulgusu): yoksa eski
+      // kapı düşüşü "son Faz 5 sonucu" kalır ve sonraki bir düzeltme (ör. Faz 9 riski) yanlışlıkla kapılarla doğrulanırdı.
+      if (result === "complete" && this.fixVerifiedByGates) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 5,
+          event: "phase-5-tweak-complete",
+          caller: "mycl-orchestrator",
+          detail: "fix request without file change — verified by Faz 5 gates",
+        }).catch(() => {});
+      }
       // Kod haritası: Faz 5 bitince (kapı geçmese de; kapı durumu kayıtta alan) ajanın iş sonu bildirimi kayda dönüşür.
       // Rötuşta yok. Haritadan senaryo kullanıldıysa kapı geçince kullanım sayısı bir artar. Hızlandırıcıdır, kapı
       // değil: hatası fazı düşürmez (bu işlevler throw etmez, görünür yazar).
@@ -729,6 +784,8 @@ export class Phase5Controller {
     // Normal mode: en az 1 ui-file-write + package.json
     // Tweak mode: en az 1 ui-tweak-applied (Edit veya Write)
     const audit = await readAuditLog(this.state.project_root);
+    // Düzeltme isteği + yazma yok → kapılarla doğrula (prompt 41); kapılar aşağıda aynen koşar.
+    let fixNoEditVerify = false;
     if (isTweakMode) {
       const tweakWrites = audit.filter(
         (e) =>
@@ -750,6 +807,7 @@ export class Phase5Controller {
           : null;
         const verdict = classifyEmptyTweak({
           userRequested: userTweak,
+          followsPhase5GateFail: lastPhase5ResultWasGateFail(audit, runStartedAt),
           blockedWriteAttempts: this.tweakWriteErrors + countDeniedToolCalls(audit, runStartedAt),
           changedFiles,
           capped: outcome.kind === "done" && outcome.capped === true,
@@ -762,15 +820,34 @@ export class Phase5Controller {
             files: changedFiles.slice(0, 10),
           });
         }
-        if (verdict === "no_change") {
+        if (verdict === "verify_with_gates") {
+          const blocked = this.tweakWriteErrors + countDeniedToolCalls(audit, runStartedAt);
+          emitChatMessage(
+            "system",
+            `ℹ️ Düzeltme isteğinde dosya değişmedi${blocked > 0 ? ` (engellenen araç denemesi: ${blocked})` : ""}; ` +
+              "Faz 5 kapıları yeniden koşuyor — hükmü kapılar verecek.",
+          );
+          await appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 5,
+            event: "phase-5-fix-no-edit-verify",
+            caller: "mycl-orchestrator",
+            detail: `blocked=${blocked} — "${tweakDesc.slice(0, 80)}"`,
+          }).catch(() => {});
+          // İstek kapılar geçince silinir: durum yaması yalnız faz TAMAMLANINCA uygulanır (index.ts Faz 5 dalı);
+          // kapı düşerse istek bugünkü gibi kalır.
+          this.statePatch = { ...this.statePatch, pending_ui_tweak: undefined };
+          fixNoEditVerify = true;
+          this.fixVerifiedByGates = true;
+        } else if (verdict === "no_change") {
           // İstek tüketildi. Durumu, denetim kaydını ve kullanıcı mesajını ÇAĞIRAN yazar (index.ts ana
           // döngü), ardından Faz 6 yeniden bekler. Tek seferlik koşu bu sonucu `fail` olarak raporlar.
           this.statePatch = { ...this.statePatch, pending_ui_tweak: undefined };
           log.info("phase-5", "tweak: no change (user request, source tree unchanged)");
           return "no_change";
         }
-        emitError("Faz 5 rötuş: değişiklik uygulanmadı — Claude yazmadı", null);
-        this.lastFailReason = "tweak mode: no ui-tweak-applied events";
+        if (!fixNoEditVerify) emitError("Faz 5 rötuş: değişiklik uygulanmadı — Claude yazmadı", null);
+        if (!fixNoEditVerify) this.lastFailReason = "tweak mode: no ui-tweak-applied events";
         // YZLLM 2026-06-13 (trace kökü): "hiç event yok" = ya tweak ZATEN uygulanmış (no-op) ya da
         // ajan yazamadı. İKİSİNDE de model-gücü çözmez — daha güçlü model de aynı dosyaları okuyup
         // "yapacak şey yok" der (trace: haiku→opus-max 11 rung, her biri 30-130dk, HEPSİ aynı sonuç).
@@ -779,10 +856,12 @@ export class Phase5Controller {
         // ya da istek bir düzeltmeydi; sonuçsuz kullanıcı isteği yukarıda `no_change` ile ayrıldı).
         // Burada silmek Faz 5'e yeniden girişi rötuş yerine tam arayüz üretimine çevirirdi. İstek, akış
         // Faz 5'ten ÇIKTIĞI anda düşer (index.ts: Faz 6'ya ve Faz 1'e giriş; bkz. uiTweakStaleOnEnter).
-        this.lastFailEscalatable = false;
-        return "fail";
+        if (!fixNoEditVerify) {
+          this.lastFailEscalatable = false;
+          return "fail";
+        }
       }
-      await appendAudit(this.state.project_root, {
+      if (!fixNoEditVerify) await appendAudit(this.state.project_root, {
         ts: Date.now(),
         phase: 5,
         event: "phase-5-tweak-complete",
@@ -911,7 +990,9 @@ export class Phase5Controller {
       if (serving) {
         emitChatMessage(
           "system",
-          "Tweak uygulandı. Dev server düzgün yanıt veriyor (2xx/3xx) — HMR ile browser otomatik yenilendi.",
+          fixNoEditVerify
+            ? "✅ Faz 5 kapıları geçti — dev server düzgün yanıt veriyor (2xx/3xx); düzeltme isteği dosya değiştirmeden çözüldü."
+            : "Tweak uygulandı. Dev server düzgün yanıt veriyor (2xx/3xx) — HMR ile browser otomatik yenilendi.",
         );
         log.info("phase-5", "tweak complete (dev server serving 2xx/3xx)");
         disarmRollback(); // faz başarıyla bitti → iyi işi kilitle (geri-alınmasın)

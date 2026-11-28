@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **fix(Faz 5 rötuşu): Faz 5 kapı düşüşünün düzeltme isteğinde ajan yazmadıysa hükmü kapılar versin.** Koşu 46:
+  hata analizi "Kurulumu yeniden çalıştırın; çakışan sürüm zaten değiştirildi" dedi (manifest gerçekten düzeltilmişti),
+  rötuş ajanı `Bash` denedi (engellendi), dosya yazmadı → "tweak mode: no ui-tweak-applied events" → üçüncü düşüşte
+  `phase-loop-break`. Kurulum kapısı bu girişte hiç koşmadı; koşsaydı geçecekti.
+  - **Karar (`classifyEmptyTweak`, saf):** istek kullanıcı rötuşu değilse VE bu koşudan önceki son Faz 5 sonucu kesin
+    bir kapı düşüşüyse (`lastPhase5ResultWasGateFail`: `phase-5-install-fail` / `-csp-violation` /
+    `-dev-server-fail` / `-dev-server-5xx` / `phase-6-app-not-open`, `phase-5-complete` / `-tweak-complete`'e karşı) → `verify_with_gates`. Engellenen araç
+    denemeleri hükmü değiştirmez, yalnız notta sayılır.
+  - **Akış:** faz düşmez; sohbete "Düzeltme isteğinde dosya değişmedi (engellenen araç denemesi: N); Faz 5 kapıları
+    yeniden koşuyor", denetim kaydına `phase-5-fix-no-edit-verify`. Kesin kapılar (CSP taraması, kurulum, sunucu
+    yanıtı; prompt 39'un fazın içindeki onarımı dahil) aynen koşar: geçerse faz tamamlanır ve bekleyen istek silinir
+    (durum yaması yalnız tamamlanınca uygulanır), biri düşerse faz o kapının nedeniyle düşer ve istek kalır.
+  - **İnceleme bulguları (düzeltildi):** ilk sürüm her düzeltme isteğini (Faz 9 risk düzeltmesi dahil) kapılarla
+    doğruluyordu; Faz 5 kapıları riski ölçmediği için ajan hiçbir şey yazmadan "✅ Risk düzeltildi" denebilirdi → kural
+    yalnız Faz 5 kapı düşüşünün düzeltmesine daraltıldı (öbür düzeltmelerde eski kural: yazma yoksa fail). Sunucu
+    ayaktayken "Tweak uygulandı" iletisi yazılıyordu → bu durumda "kapılar geçti; dosya değiştirmeden çözüldü" der.
+    İkinci inceleme: kapılarla doğrulanan başarı hiçbir Faz 5 başarı olayı yazmıyordu (eski düşüş "son sonuç" kalıp
+    sonraki Faz 9 riskini yanlışlıkla doğrulatabilirdi) → tamamlanınca `phase-5-tweak-complete` ("verified by Faz 5
+    gates") yazılır; Faz 6'nın uygulamayı açamaması (`phase-6-app-not-open`) ve `phase-5-dev-server-5xx` de kapı
+    düşüşü sayılır.
+  - **Bilerek değişen (kural 14):** eski kural (düzeltme isteğinde yazma yoksa kesin fail) "ajan hiçbir şey yapmadı ama
+    başarı sayıldı"yı önlüyordu; yerine başarı yalnız düşüşü ölçen kesin kapılar geçerse verilir. Değişmeyenler:
+    kullanıcı rötuşunda `no_change` ve Faz 6'nın yeniden beklemesi; yazma engellenen kullanıcı rötuşunda `fail`;
+    gerçek düşüşte `lastFailEscalatable = false`; üç ardışık düşüşte durma (artık gerçek kapı düşüşlerini sayar).
+  - **Sınır:** kurulum kapısı ilk iterasyonda (`isCreateIteration`) koşar; sonraki iterasyonlarda kurulum yalnız
+    başlatma yardımcısı eksik bağımlılık görürse koşar.
+  - Testler: `phase-5-ui-tweak.test.ts` (kapı düşüşünün düzeltmesi + yazma yok → doğrula; Bash engeli hükmü
+    değiştirmez; kapı düşüşünden gelmeyen düzeltme → fail; `lastPhase5ResultWasGateFail`; kullanıcı rötuşu regresyonu).
+    Kural 15: yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **fix(kum havuzu): salt okunur roller projeye çekirdek düzeyinde yazamasın.** Koşu 46
   (`ziyaretci-defteri-sunucu-46`): kurulum ERESOLVE ile düştü; 16:51:35-16:54:04 yalnız mahkeme koştu ve dersi
   "v5.0.0'a yükseltme tek doğru çözümdü. ESLint artık çalışıyor" dedi — "salt okunur" müfettiş eklentiyi kendisi

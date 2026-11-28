@@ -19,6 +19,7 @@ import { changedFilesVsSnapshot, copySourceTree } from "../src/fix-snapshot.js";
 import {
   classifyEmptyTweak,
   countDeniedToolCalls,
+  lastPhase5ResultWasGateFail,
   isUiTweakRun,
   isUserUiTweakRequest,
   uiTweakStaleOnEnter,
@@ -111,13 +112,14 @@ describe("sonuçsuz kullanıcı rötuşu — hüküm dosya durumundan", () => {
   });
 
   /** Denetleyicinin "hiç yazma kanıtı yok" dalında yaptığı hesabın aynısı. */
-  async function verdict(o: { audit?: AuditEvent[]; tweak?: string; apiWriteErrors?: number; capped?: boolean; noProbe?: boolean } = {}) {
+  async function verdict(o: { audit?: AuditEvent[]; tweak?: string; apiWriteErrors?: number; capped?: boolean; noProbe?: boolean; afterGateFail?: boolean } = {}) {
     const audit = o.audit ?? USER_AUDIT;
     const changedFiles = o.noProbe ? null : await changedFilesVsSnapshot({ method: "copy", dir: probe }, project);
     return {
       changedFiles,
       verdict: classifyEmptyTweak({
         userRequested: isUserUiTweakRequest(audit, o.tweak ?? REQUEST),
+        followsPhase5GateFail: o.afterGateFail ?? false,
         blockedWriteAttempts: (o.apiWriteErrors ?? 0) + countDeniedToolCalls(audit, RUN_START),
         changedFiles,
         capped: o.capped ?? false,
@@ -201,10 +203,45 @@ describe("sonuçsuz kullanıcı rötuşu — hüküm dosya durumundan", () => {
     expect(r.verdict).toBe("fail");
   });
 
-  it("istek bir DÜZELTME ise (Faz 0 çözümü, Faz 9 riski) dosya değişmese de eskisi gibi fail", async () => {
-    const fixPayload = "Fix request: repair the broken import in src/main.jsx";
-    expect((await verdict({ audit: [], tweak: fixPayload })).verdict).toBe("fail"); // hiç kullanıcı isteği yok
-    expect((await verdict({ tweak: fixPayload })).verdict).toBe("fail"); // alan sonradan düzeltme metniyle dolmuş
+  // PROMPT 41 (koşu 46): "kurulumu yeniden çalıştır" planında düzenlenecek dosya yoktu → kesin fail, kapı hiç koşmadı,
+  // üç denemede akış durdu. Düzeltme isteğinde hükmü KAPILAR verir.
+  it("Faz 5 kapı düşüşünün DÜZELTME isteği ve yazma yok → kapılarla doğrula", async () => {
+    const fixPayload = "Fix request: Kurulumu yeniden çalıştır Plan: Run npm install";
+    expect((await verdict({ audit: [], tweak: fixPayload, afterGateFail: true })).verdict).toBe("verify_with_gates");
+    expect((await verdict({ tweak: fixPayload, afterGateFail: true })).verdict).toBe("verify_with_gates");
+  });
+
+  it("Faz 5 kapı düşüşünden gelmeyen düzeltme (Faz 9 riski, kullanıcı hatası) yazma yoksa eskisi gibi fail", async () => {
+    // Faz 5 kapıları o isteği ölçmez → kapılarla doğrulamak sahte "Risk düzeltildi" üretirdi (inceleme bulgusu).
+    const risk = "XSS: unescaped user input rendered in TaskTitle";
+    expect((await verdict({ audit: [], tweak: risk, afterGateFail: false })).verdict).toBe("fail");
+  });
+
+  it("lastPhase5ResultWasGateFail: koşudan önceki son Faz 5 sonucuna bakar", () => {
+    const e = (ts: number, event: string) => ({ ts, event });
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-complete"), e(2, "phase-5-install-fail")], 10)).toBe(true);
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-csp-violation"), e(2, "phase-5-complete")], 10)).toBe(false);
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-dev-server-fail"), e(3, "risk-fix-dispatch")], 10)).toBe(true);
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-complete"), e(20, "phase-5-install-fail")], 10)).toBe(false); // koşu sonrası sayılmaz
+    expect(lastPhase5ResultWasGateFail([], 10)).toBe(false);
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-complete"), e(2, "phase-6-app-not-open")], 10)).toBe(true); // Faz 6 açamadı = Faz 5 kapısı
+    expect(lastPhase5ResultWasGateFail([e(1, "phase-5-install-fail"), e(2, "phase-5-tweak-complete")], 10)).toBe(false); // kapılarla doğrulanan düzeltme kapatır
+  });
+
+  it("düzeltme isteğinde engellenen araç denemesi (Bash) hükmü değiştirmez → yine kapılarla doğrula", async () => {
+    const fixPayload = "Fix request: Kurulumu yeniden çalıştır";
+    const bashDenied: AuditEvent[] = [{ ts: 6_000, phase: 5 as PhaseId, event: "tool-permission-denied", caller: "mycl-orchestrator", detail: "Bash" }];
+    expect((await verdict({ audit: bashDenied, tweak: fixPayload, afterGateFail: true })).verdict).toBe("verify_with_gates");
+    expect((await verdict({ audit: [], tweak: fixPayload, apiWriteErrors: 2, capped: true, noProbe: true, afterGateFail: true })).verdict).toBe("verify_with_gates");
+  });
+
+  it("REGRESYON: kullanıcı rötuşunda kaynak değişmemişse no_change, yazma engellendiyse fail (aynen)", async () => {
+    expect((await verdict()).verdict).toBe("no_change");
+    const deniedEdit: AuditEvent[] = [
+      ...USER_AUDIT,
+      { ts: 6_000, phase: 5 as PhaseId, event: "tool-permission-denied", caller: "mycl-orchestrator", detail: "Edit src/App.jsx" },
+    ];
+    expect((await verdict({ audit: deniedEdit })).verdict).toBe("fail");
   });
 
   it("kaynak eşleşmesi SON isteğe bakar ve ilk 200 karakteri karşılaştırır", () => {
