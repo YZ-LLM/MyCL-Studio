@@ -13,7 +13,7 @@
 
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
-import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { subagentModelId, type MyclConfig } from "./config.js";
 import { HYPOTHESIS_ANGLES } from "./design-fanout.js";
 import { log } from "./logger.js";
@@ -69,7 +69,7 @@ export async function runHypothesisInvestigations(
         emitAgentEvent({ sub: "started", agent_label: h.key, agent_group: "Kök-neden Mercekleri", phase: 0 });
         try {
           return await runClaudeCli({
-            systemPrompt: investigationSystemPrompt(h.angle),
+            systemPrompt: withReadOnlyProject(investigationSystemPrompt(h.angle)),
             userMessage: userMsg,
             modelId: model,
             cwd: projectRoot,

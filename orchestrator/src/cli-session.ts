@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { MAIN_AGENT_LANGUAGE_REMINDER } from "./agent-language.js";
-import { guardSandboxOrWarn, sandboxSettingsArgs } from "./agent-sandbox.js";
+import { guardSandboxOrWarn, readOnlyCapsFor, sandboxSettingsArgs } from "./agent-sandbox.js";
 import {
   overlaySettingsFor,
   sandboxOverlayArg,
@@ -149,7 +149,8 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
     ...sandboxSettingsArgs(
       opts.cwd,
       opts.effort === "ultracode",
-      undefined,
+      // Salt okunur araç politikası → proje kabuk yazmasına da kapalı (prompt 40; ör. Faz 3/4/7 şema arka ucu).
+      readOnlyCapsFor(opts.disallowedTools),
       sandboxOverlayArg(overlay),
     ),
   );

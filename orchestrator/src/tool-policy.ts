@@ -159,3 +159,39 @@ export function zeroToolLaunchEnv(disallowed: string[] | undefined): Record<stri
     ? { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }
     : {};
 }
+
+/**
+ * Salt okunur rollerin (Bash açık, yazma araçları yasak) sistem yönergesine eklenen not (2026-11-28, prompt 40).
+ * Kum havuzu bu rollerde proje kökünü kabuk yazmasına da kapatır (agent-sandbox `readOnlyProject`); yönerge
+ * bunu doğru söyler ki model yazamadığı için düşen bir komutu bulgunun kanıtı sanmasın.
+ */
+export const READ_ONLY_PROJECT_INSTRUCTION = [
+  "## PROJECT IS READ-ONLY FOR YOU",
+  "- You may NOT change the project: no file, manifest, lock file or installed package may be modified.",
+  "- Do NOT run install / add / update / upgrade commands (npm/pnpm/yarn/bun install, pip install, cargo add, …)",
+  "  and do NOT run commands that write into the project (build output, caches, generated files).",
+  "- To try a hypothesis that needs writing, work in the OS temp directory ($TMPDIR or /tmp), e.g. copy the",
+  "  minimal files there, or point a tool's output/cache directory there.",
+  "- A command that fails ONLY because it cannot write inside the project is NOT evidence about the finding —",
+  "  the project is write-protected on purpose. Judge from reads, searches and the gate output you were given.",
+].join("\n");
+
+/**
+ * Aynı kural, çekirdek korumanın OLMADIĞI yol için (API yolunda MyCL'in kendi kabuk aracı kum havuzunda koşmaz;
+ * prompt 40 inceleme bulgusu). Yönerge yanlış "yazmaya kapalı" demesin: kural aynı, ama uyum modele kalır.
+ */
+export const READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED = [
+  "## PROJECT IS READ-ONLY FOR YOU (rule — NOT technically enforced on this path, so it is on you)",
+  "- You may NOT change the project: no file, manifest, lock file or installed package may be modified.",
+  "- Do NOT run install / add / update / upgrade commands (npm/pnpm/yarn/bun install, pip install, cargo add, …)",
+  "  and do NOT run commands that write into the project (build output, caches, generated files).",
+  "- To try a hypothesis that needs writing, work in the OS temp directory ($TMPDIR or /tmp), e.g. copy the",
+  "  minimal files there, or point a tool's output/cache directory there.",
+  "- A fix you apply yourself is NOT evidence; judge from reads, searches and the gate output you were given.",
+].join("\n");
+
+/** SAF: salt okunur rolün sistem yönergesine kuralı ekle (`enforced:false` → çekirdek korumasız yolun dürüst metni). */
+export function withReadOnlyProject(systemPrompt: string, opts: { enforced?: boolean } = {}): string {
+  const text = opts.enforced === false ? READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED : READ_ONLY_PROJECT_INSTRUCTION;
+  return `${systemPrompt}\n\n${text}`;
+}

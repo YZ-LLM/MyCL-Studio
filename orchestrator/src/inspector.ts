@@ -21,13 +21,14 @@ import { fileURLToPath } from "node:url";
 import { runClaudeCli } from "./cli-run.js";
 import { runReasoning } from "./llm-reasoning.js";
 import { runReadOnlySdkLoop } from "./sdk-read-loop.js";
-import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
+import { warnReadOnlyUnenforcedOnce } from "./agent-sandbox.js";
 import { modelForTier } from "./model-catalog.js";
 import { decideIntervention, type InterventionSignals, type InterventionDecision } from "./inspector-trigger.js";
 import { isLlmOutageWaiting } from "./llm-outage.js";
 import { recordLesson, recallLessons, retractLesson, type Lesson } from "./experience-layer.js";
 import { distillAndStoreGlobalLesson } from "./lesson-distill.js";
-import { emitChatMessage, emitPhaseRunning, emitPhaseIdle } from "./ipc.js";
+import { emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle } from "./ipc.js";
 import { backendForRole, claudeKeyForRole, type MyclConfig } from "./config.js";
 import { DECISION_PRINCIPLES } from "./agent-language.js";
 import { log } from "./logger.js";
@@ -80,7 +81,7 @@ async function runInspectorTurn(
   }
   // CLI/abonelik → claude binary. env undefined (abonelik) → ambient Claude auth; varsa extraEnv ile Claude key.
   const res = await runClaudeCli({
-    systemPrompt: opts.systemPrompt,
+    systemPrompt: withReadOnlyProject(opts.systemPrompt),
     userMessage: opts.userMessage,
     modelId: opts.modelId,
     cwd: opts.projectRoot,
@@ -90,8 +91,11 @@ async function runInspectorTurn(
     extraEnv: env,
     // YZLLM onayı 2026-07-30: müfettişin görevi bulguyu KENDİ yeniden üretmek (prompt: "first ATTEMPT to
     // reproduce it"). Yerel port kapalıyken sunucu gerektiren bulguyu üretemiyor → "değerlendirme üretilemedi"
-    // → escalate. Yazma zaten yasak (salt-okunur araç seti), yalnız 127.0.0.1 bağlama açılıyor.
+    // → escalate. 127.0.0.1 bağlama açık. Proje KABUK yazmasına da kapalı (prompt 40; koşu 46'da müfettiş eklentiyi
+    // kendisi yükseltip kurulumu koşturdu): cli-run salt okunur araç politikasından `readOnlyProject` türetir.
     sandboxCaps: { localBinding: true },
+    // Görünürlük (prompt 40): araç çağrıları öteki ajanlar gibi akışa + iz kaydına düşer; durum satırı gerçek etkinliği gösterir.
+    observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
   });
   return { ok: res.ok, text: res.text, error: res.error };
 }
@@ -106,13 +110,17 @@ async function runInspectorSdkLoop(
   // 2026-08-03: gövde ortak `sdk-read-loop` modülüne taşındı (yaşayan dökümantasyon da aynı döngüye
   // ihtiyaç duyuyor — kopya yerine tek çekirdek). Davranış BİREBİR aynı: aynı salt-okunur araç seti,
   // aynı tur tavanı, aynı tool_result kırpması, aynı dönüş şekli. Regresyon kilidi: sdk-read-loop testi.
+  // API yolu: kabuk aracı kum havuzunda değil → yönerge dürüst metni + bir kez görünür uyarı (prompt 40 inceleme bulgusu).
+  warnReadOnlyUnenforcedOnce();
   return runReadOnlySdkLoop(config, apiKey, {
     ...opts,
+    systemPrompt: withReadOnlyProject(opts.systemPrompt, { enforced: false }),
     toolNames: INSPECTOR_TOOL_NAMES,
     maxTurns: MAX_INSPECTOR_SDK_TURNS,
     toolResultCap: TOOL_RESULT_CAP,
     maxTokens: 8192,
     tag: "inspector",
+    observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
   });
 }
 
@@ -254,7 +262,8 @@ export async function runInspectorPass(
     "Judge from your own vantage. GATHER EVIDENCE YOURSELF (read files, run checks) before concluding.",
     "REPRODUCE-FIRST (mandatory before ruling 'flag'/false-positive): do NOT declare a finding a",
     "false-positive from reading alone — first ATTEMPT to reproduce it (run the failing gate/check/command",
-    "yourself via Bash, observe the behavior). Use debug as an INVESTIGATION tool: reproduce, isolate,",
+    "yourself via Bash, observe the behavior) WITHOUT modifying the project (it is read-only for you; a fix you",
+    "apply yourself is not evidence). Use debug as an INVESTIGATION tool: reproduce, isolate,",
     "then judge. Rule 'flag' only if you CANNOT reproduce a real problem, or you PROVED it is a tooling",
     "artifact (framework convention, i18n label, heuristic miss). Record your reproduction attempt in 'evidence'.",
     "",

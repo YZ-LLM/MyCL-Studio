@@ -21,7 +21,7 @@ import { extractKindBlock } from "./cli-json.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { runClaudeCli } from "./cli-run.js";
 import { translate } from "./translator.js";
-import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { resolveLlmClient, isApiAccountError } from "./claude-api.js";
 import { backendForRole, orchestratorModelId, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
@@ -701,7 +701,7 @@ export async function analyzeAndAskError(
       const res = await withClaudeStreamBanner(
         { text: "cli-error-analysis", model: analysisModel, cwd: state.project_root },
         () => runClaudeCli({
-        systemPrompt: buildErrorAnalysisPrompt(errCtx, true, factsSummary),
+        systemPrompt: withReadOnlyProject(buildErrorAnalysisPrompt(errCtx, true, factsSummary)),
         userMessage: "Inspect the failure and emit the error_analysis JSON block now.",
         modelId: analysisModel,
         cwd: state.project_root,

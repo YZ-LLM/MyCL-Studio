@@ -662,3 +662,141 @@ describe("sandboxSettingsArgs: policy off iken de yazma reddi GÖNDERİLİR", ()
     }
   });
 });
+
+// PROMPT 40 (koşu 46): "salt okunur" müfettiş eklentiyi kendisi yükseltip kurulumu koşturdu (yedek ve kayıt yok);
+// analiz "zaten düzeltilmiş" dedi, akış çıkmaza girdi. Salt okunur rollerde proje kökü kabuk yazmasına da kapalı.
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname as dirnameOf, join as joinPath } from "node:path";
+import { fileURLToPath as toPath } from "node:url";
+import { readOnlyCapsFor, READ_ONLY_API_PATH_WARNING, READ_ONLY_SANDBOX_OFF_WARNING, warnReadOnlyUnenforcedOnce } from "../src/agent-sandbox.js";
+import { buildCliRunArgs } from "../src/cli-run.js";
+import { buildCliSessionArgs } from "../src/cli-session.js";
+import {
+  PURE_REASONING_DISALLOWED_TOOLS,
+  READ_ONLY_DISALLOWED_TOOLS,
+  READ_ONLY_PROJECT_INSTRUCTION,
+  READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED,
+  withReadOnlyProject,
+} from "../src/tool-policy.js";
+
+describe("agent-sandbox · salt okunur proje (readOnlyProject)", () => {
+  const P = { projectRoot: "/tmp/proj", ultracode: false, policy: "enforce" as const, home: "/Users/u" };
+  const fsOf = (s: Record<string, unknown>) =>
+    (s.sandbox as { filesystem: { denyWrite: string[] } }).filesystem;
+
+  it("yetenek verilince proje kökü ve altı yazma reddinde; yazma araçları için Edit reddi de var", () => {
+    for (const platform of ["darwin", "linux"] as NodeJS.Platform[]) {
+      const { settings } = buildAgentSandboxSettings({ ...P, platform, caps: { readOnlyProject: true } });
+      expect(fsOf(settings).denyWrite).toEqual(expect.arrayContaining(["/tmp/proj", "/tmp/proj/**"]));
+      expect((settings.permissions as { deny: string[] }).deny).toContain("Edit(//tmp/proj/**)");
+    }
+  });
+
+  it("REGRESYON: yetenek verilmeyince (ya da false) üretilen ayar bugünküyle birebir", () => {
+    for (const platform of ["darwin", "linux", "win32"] as NodeJS.Platform[]) {
+      const a = buildAgentSandboxSettings({ ...P, platform });
+      const b = buildAgentSandboxSettings({ ...P, platform, caps: { readOnlyProject: false } });
+      const c = buildAgentSandboxSettings({ ...P, platform, caps: { localBinding: true } });
+      expect(b.settings).toEqual(a.settings);
+      if (platform !== "win32") expect(fsOf(c.settings).denyWrite).not.toContain("/tmp/proj");
+    }
+  });
+
+  it("geçici klasör ve yerel port gibi öteki yetenekler aynen", () => {
+    const { settings } = buildAgentSandboxSettings({ ...P, platform: "darwin", caps: { readOnlyProject: true, localBinding: true } });
+    expect((settings.sandbox as { network?: { allowLocalBinding?: boolean } }).network?.allowLocalBinding).toBe(true);
+    expect(fsOf(settings).denyWrite.some((d) => d.startsWith("/tmp/") && d !== "/tmp/proj" && !d.startsWith("/tmp/proj/"))).toBe(false);
+  });
+
+  it("policy=off: kum havuzu yok → bir kez GÖRÜNÜR uyarı; araç katmanında proje yazma reddi yine var", () => {
+    const prev = getSandboxPolicy();
+    setSandboxPolicy("off");
+    try {
+      const emitted: string[] = [];
+      const deps = { emit: (t: string) => emitted.push(t), platform: "darwin" as NodeJS.Platform, home: "/Users/u" };
+      const args = sandboxSettingsArgs("/tmp/off-proj", false, { readOnlyProject: true }, undefined, deps);
+      sandboxSettingsArgs("/tmp/off-proj", false, { readOnlyProject: true }, undefined, deps);
+      expect(emitted).toEqual([READ_ONLY_SANDBOX_OFF_WARNING]);
+      const st = JSON.parse(args[1] ?? "{}") as { permissions: { deny: string[] }; sandbox?: unknown };
+      expect(st.sandbox).toBeUndefined();
+      expect(st.permissions.deny).toContain("Edit(//tmp/off-proj/**)");
+    } finally {
+      setSandboxPolicy(prev);
+    }
+  });
+
+  it("readOnlyCapsFor: yazma araçları yasaksa salt okunur; yazan rollerin yetenekleri olduğu gibi", () => {
+    expect(readOnlyCapsFor(READ_ONLY_DISALLOWED_TOOLS)).toEqual({ readOnlyProject: true });
+    expect(readOnlyCapsFor(READ_ONLY_DISALLOWED_TOOLS, { localBinding: true })).toEqual({ localBinding: true, readOnlyProject: true });
+    expect(readOnlyCapsFor(["Write", "Edit", "NotebookEdit"])?.readOnlyProject).toBe(true);
+    expect(readOnlyCapsFor(PURE_REASONING_DISALLOWED_TOOLS)?.readOnlyProject).toBe(true);
+    expect(readOnlyCapsFor(["Agent", "Task"])).toBeUndefined(); // bağımsız test yazarı (yazar)
+    expect(readOnlyCapsFor(["Bash", "Agent", "Task"], { localBinding: true })).toEqual({ localBinding: true });
+    expect(readOnlyCapsFor(undefined)).toBeUndefined();
+  });
+
+  it("KİLİT: ortak argv üreticileri yeteneği araç politikasından türetir (cli-run + cli-session)", () => {
+    const prev = getSandboxPolicy();
+    setSandboxPolicy("off"); // ev dizini listelenmesin; off'ta da proje Edit reddi işaret verir
+    try {
+      const deny = (args: string[]) =>
+        (JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}") as { permissions: { deny: string[] } }).permissions.deny;
+      const run = buildCliRunArgs(
+        { systemPrompt: "s", userMessage: "u", modelId: "m", cwd: "/tmp/kilit", disallowedTools: READ_ONLY_DISALLOWED_TOOLS },
+        null,
+      );
+      expect(deny(run)).toContain("Edit(//tmp/kilit/**)");
+      const ses = buildCliSessionArgs(
+        { sessionId: "00000000-0000-4000-8000-000000000000", resume: false, userMessage: "u", systemPrompt: "s", modelId: "m", cwd: "/tmp/kilit", disallowedTools: ["Write", "Edit", "NotebookEdit"] },
+        null,
+      );
+      expect(deny(ses)).toContain("Edit(//tmp/kilit/**)");
+      const writer = buildCliRunArgs(
+        { systemPrompt: "s", userMessage: "u", modelId: "m", cwd: "/tmp/kilit", disallowedTools: ["Agent", "Task"] },
+        null,
+      );
+      expect(deny(writer)).not.toContain("Edit(//tmp/kilit/**)");
+    } finally {
+      setSandboxPolicy(prev);
+    }
+  });
+
+  it("KİLİT: sandboxSettingsArgs yalnız ortak argv üreticilerinden ve kod yazan arka uçtan çağrılır (yeni yol türetmeyi atlayamaz)", () => {
+    const src = joinPath(dirnameOf(toPath(import.meta.url)), "..", "src");
+    const callers: string[] = [];
+    const walk = (d: string) => {
+      for (const n of readdirSync(d)) {
+        const p = joinPath(d, n);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (p.endsWith(".ts") && !p.endsWith("agent-sandbox.ts") && readFileSync(p, "utf-8").includes("sandboxSettingsArgs(")) {
+          callers.push(p.slice(src.length + 1));
+        }
+      }
+    };
+    walk(src);
+    expect(callers.sort()).toEqual(["cli-run.ts", "cli-session.ts", "codegen/cli-backend.ts"]);
+  });
+
+  it("yönerge doğruyu söyler: proje salt okunur, kurulum yok, deneme geçici klasörde", () => {
+    const p = withReadOnlyProject("SYS");
+    expect(p.startsWith("SYS\n\n")).toBe(true);
+    expect(READ_ONLY_PROJECT_INSTRUCTION).toMatch(/READ-ONLY/);
+    expect(READ_ONLY_PROJECT_INSTRUCTION).toMatch(/install/);
+    expect(READ_ONLY_PROJECT_INSTRUCTION).toMatch(/temp directory/);
+  });
+});
+
+describe("salt okunur rol · API yolu (çekirdek koruma yok) — dürüst yönerge + bir kez uyarı", () => {
+  it("enforced:false → 'yazmaya kapalı' DEMEZ, kuralı modele bırakır", () => {
+    const p = withReadOnlyProject("SYS", { enforced: false });
+    expect(p).toContain(READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED);
+    expect(p).not.toContain("write-protected on purpose");
+    expect(withReadOnlyProject("SYS")).toContain("write-protected on purpose");
+  });
+  it("uyarı süreç başına bir kez", () => {
+    const emitted: string[] = [];
+    warnReadOnlyUnenforcedOnce((t) => emitted.push(t));
+    warnReadOnlyUnenforcedOnce((t) => emitted.push(t));
+    expect(emitted).toEqual([READ_ONLY_API_PATH_WARNING]);
+  });
+});

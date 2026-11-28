@@ -1,5 +1,40 @@
 ## 2026-11-28
 
+- **fix(kum havuzu): salt okunur roller projeye çekirdek düzeyinde yazamasın.** Koşu 46
+  (`ziyaretci-defteri-sunucu-46`): kurulum ERESOLVE ile düştü; 16:51:35-16:54:04 yalnız mahkeme koştu ve dersi
+  "v5.0.0'a yükseltme tek doğru çözümdü. ESLint artık çalışıyor" dedi — "salt okunur" müfettiş eklentiyi kendisi
+  yükseltip kurulumu ve lint'i koşturmuştu (yedek yok, kayıt yok, iz kaydında araç çağrısı yok). Analiz "zaten
+  düzeltilmiş" dedi, rötuş düzenleyecek bir şey bulmadı, üçüncü düşüşte `phase-loop-break`. Kök: kum havuzu
+  `denyWrite` yalnız `.git`, `.mycl` ve talimat dosyalarını kapsıyordu; Bash açık olan salt okunur rollerde proje
+  kökü kabuğa yazılabilirdi.
+  - **Yetenek:** `SandboxCaps.readOnlyProject` → proje kökü ve altı `filesystem.denyWrite` listesine girer (aynı
+    mekanizma `.git`/`.mycl` için zaten kullanılıyor); araç katmanında `Edit(//<proje>/**)` reddi ikinci kat. Geçici
+    klasör, yerel port, ağ kuralları aynen. Verilmeyince üretilen ayar birebir eski.
+  - **Tek karar noktası + kilit:** `readOnlyCapsFor(disallowedTools)` — Write ve Edit yasaksa salt okunur. Ortak argv
+    üreticileri (`buildCliRunArgs`, `buildCliSessionArgs`) bunu kendisi türetir; çağıranlar elle vermez, yeni bir salt
+    okunur çağrı atlayamaz. Kapsanan roller: müfettiş, hata analizi, Faz 0 D1 (iki çağrı), Faz 9 tartışma (iki),
+    hipotez araştırması, onay fazlarının şema arka ucu ve aynı politikadaki öteki yardımcılar (karar ajanı CLI yolu,
+    yaşayan dökümantasyon, plan, iş bölücü, tasarım yelpazesi, spec tazeleme, kapı katmanı). Yazan roller (Faz 5/8,
+    kapı düzeltmesi, bağımsız test yazarı, görsel tasarım ajanı) değişmedi. Kilit testleri: argv üreticileri yeteneği
+    türetir; `sandboxSettingsArgs` yalnız `cli-run`, `cli-session` ve kod yazan arka uçtan çağrılır (kaynak taraması).
+  - **Yönerge:** `READ_ONLY_PROJECT_INSTRUCTION` (proje salt okunur; kurulum/ekleme/güncelleme yok; deneme geçici
+    klasörde; yalnız yazamadığı için düşen komut bulgunun kanıtı değil) listelenen rollerin sistem yönergesine
+    eklendi; müfettişin "yeniden üretmeyi dene" cümlesi "projeyi değiştirmeden" diye güncellendi.
+  - **Görünürlük:** müfettişin araç çağrıları (CLI ve SDK yolu) öteki ajanlar gibi `claude_stream` ile akışa ve iz
+    kaydına düşer; "Mahkeme" durum satırı gerçek adımı gösterir.
+  - **Kum havuzu `off`:** salt okunur rol koşarken süreç başına bir kez görünür uyarı.
+  - **İnceleme bulgusu (kısmen kapatıldı, sıradaki iş):** API yolunda MyCL'in kendi kabuk aracı (`handleBash`) çekirdek
+    kum havuzunda koşmaz; müfettiş ve Faz 0 D1 bu yolda projeye yazabilir. O yolu da kum havuzuna almak öteki arka
+    uçtaki mekanizmanın ikinci uygulaması olur (kural 15) → yapılmadı. Yerine: o yolda yönerge "kural, ama burada
+    zorlanmıyor" diyen dürüst metni (`READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED`) taşır ve sohbete bir kez uyarı düşer
+    ("tam güvence için CLI ile çalıştır"). Kalıcı çözüm danışmanın kararına bırakıldı.
+  - **Bilerek değişen (kural 14):** müfettiş ve hata analizi artık proje içine test önbelleği gibi dosyaları da
+    yazamaz; yerine kapının çıktısı verilir, okuma ve arama aynen, deneme geçici klasörde. Değişmeyenler: yazan rollerin
+    izinleri, `.git`/`.mycl`/talimat korumaları, yerel port, ağ kuralları.
+  - Testler: `agent-sandbox.test.ts` (yetenek → proje yazma reddi; verilmeyince birebir; `off` → bir kez uyarı;
+    `readOnlyCapsFor`; iki kilit testi; dürüst API metni ve tek uyarı). Kural 15: yeni modül yok. Derlendi; testler
+    koşturulmadı.
+
 - **fix(Faz 5): kesin kapı düşünce önce fazın içinde odaklı düzeltme; dakikalar süren genel yol ikinci adım.**
   Beş sunuculu deneme projesinin üçünde Faz 5 ilk geçişte kesin bir kapıda düştü. Koşu 46: 16:41:50
   `phase-5-csp-violation` (3 satır içi stil, dosya ve satır belli) → mahkeme 1 dk, hata analizi 7 dk 10 sn, Faz 0, rötuş

@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { guardSandboxOrWarn, sandboxSettingsArgs, type SandboxCaps } from "./agent-sandbox.js";
+import { guardSandboxOrWarn, readOnlyCapsFor, sandboxSettingsArgs, type SandboxCaps } from "./agent-sandbox.js";
 import {
   overlaySettingsFor,
   sandboxOverlayArg,
@@ -172,7 +172,8 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
     ...sandboxSettingsArgs(
       opts.cwd,
       opts.effort === "ultracode",
-      opts.sandboxCaps,
+      // Salt okunur araç politikası → proje kabuk yazmasına da kapalı (prompt 40; tek karar noktası readOnlyCapsFor).
+      readOnlyCapsFor(opts.disallowedTools, opts.sandboxCaps),
       sandboxOverlayArg(overlay),
     ),
   );

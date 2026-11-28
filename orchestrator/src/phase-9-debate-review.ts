@@ -13,7 +13,7 @@
 
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
-import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { log } from "./logger.js";
 import { dedupeFindings } from "./phase-9-debate-dedup.js";
 import { emitAgentEvent, emitChatMessage } from "./ipc.js";
@@ -204,7 +204,7 @@ async function runFinderWave(
         emitAgentEvent({ sub: "started", agent_label: a.label, agent_group: "Faz 9 İnceleme — Bulucular", phase: 9 });
         try {
           return await runClaudeCli({
-            systemPrompt: finderSystemPrompt(a),
+            systemPrompt: withReadOnlyProject(finderSystemPrompt(a)),
             userMessage,
             modelId,
             extraEnv,
@@ -311,7 +311,7 @@ export async function runDebateReview(
         emitAgentEvent({ sub: "started", agent_label: vLabel, agent_group: "Faz 9 İnceleme — Çürütücüler", phase: 9 });
         try {
           return await runClaudeCli({
-            systemPrompt: validatorSystemPrompt(f),
+            systemPrompt: withReadOnlyProject(validatorSystemPrompt(f)),
             userMessage:
               "Re-check the claimed risk against the actual code, then emit the verdict JSON block.",
             modelId,

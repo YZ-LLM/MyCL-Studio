@@ -21,6 +21,7 @@ import { isClaudeAvailable } from "../codegen/cli-backend.js";
 import { backendForRole, isAutoMode, cliMissingRemedy } from "../config.js";
 import { emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
 import { log } from "../logger.js";
+import { withReadOnlyProject } from "../tool-policy.js";
 import {
   ProductionSchemaBaseController,
   ProductionSchemaSharedCore,
@@ -97,7 +98,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
         sessionId,
         resume,
         userMessage,
-        systemPrompt: resume ? undefined : systemPrompt,
+        systemPrompt: resume ? undefined : withReadOnlyProject(systemPrompt),
         modelId: opts.modelId,
         cwd: opts.state.project_root,
         allowedTools: ["Read", "Grep", "Glob", "Bash"],

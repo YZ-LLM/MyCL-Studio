@@ -17,7 +17,8 @@ import { isAbsolute, join } from "node:path";
 import { appendAudit, appendWtf, formatDecisions, readDecisions } from "./audit.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
-import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
+import { warnReadOnlyUnenforcedOnce } from "./agent-sandbox.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { selectModelForTask, formatModelChoice, modelChoiceLineIfChanged } from "./model-catalog.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
@@ -464,12 +465,15 @@ export class Phase0Controller {
         contextWithHypotheses,
       );
     } else {
+    // API yolu: D1 salt okunur araştırma ama kabuk aracı kum havuzunda değil (prompt 40 inceleme bulgusu) → dürüst
+    // yönerge + bir kez görünür uyarı.
+    warnReadOnlyUnenforcedOnce();
     this.base = createCodegenBackend({
       tag: "phase-0-d1",
       phaseId: 0,
       state: this.state,
       config: this.config,
-      systemPrompt,
+      systemPrompt: withReadOnlyProject(systemPrompt, { enforced: false }),
       modelId: modelChoice.modelId,
       apiKey: this.config.api_keys.main,
       initialUserMessage:
@@ -862,7 +866,7 @@ CEVABININ TAMAMI tek bir JSON bloğu olsun (blok DIŞINDA düz metin YAZMA): {"k
 Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
     emitClaudeStream({ sub: "init", text: "cli-phase-0-d1", model: modelId, cwd: this.state.project_root });
     const res = await runClaudeCli({
-      systemPrompt: sys + MAIN_AGENT_LANGUAGE_RULE,
+      systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE),
       userMessage:
         'D1 — investigate with Read/Grep/Bash, then conclude by emitting the {"kind":"root_cause",...} JSON block (root_cause_en + 2-4 fix_options + recommended_index = 0-based index of the option YOU would apply; it is auto-applied).' +
         (contextSuffix ? `\n\n${contextSuffix}` : ""),
@@ -895,7 +899,7 @@ Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
         caller: "mycl-orchestrator",
       });
       const retry = await runClaudeCli({
-        systemPrompt: sys + MAIN_AGENT_LANGUAGE_RULE,
+        systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE),
         userMessage:
           'You investigated but did NOT emit the required JSON block. Your ENTIRE reply MUST be ONE {"kind":"root_cause", root_cause_en, confidence, fix_options (2-4, each with plan_kind), recommended_index} JSON block and NOTHING else. Do minimal extra checking — give your best guess from what you already found. Omitting any field fails.' +
           (contextSuffix ? `\n\n${contextSuffix}` : ""),

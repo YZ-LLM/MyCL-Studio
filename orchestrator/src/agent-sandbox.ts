@@ -210,6 +210,29 @@ export interface SandboxBuildResult {
 export interface SandboxCaps {
   /** Ajan 127.0.0.1'e bağlanabilsin (kendi test/dev sunucusunu açabilsin). Varsayılan: kapalı. */
   localBinding?: boolean;
+  /**
+   * Proje kökü ve altı kabuk komutlarına YAZMAYA kapalı (`filesystem.denyWrite`) — salt okunur roller için
+   * (2026-11-28, prompt 40; koşu 46: "salt okunur" müfettiş eklentiyi kendisi yükseltip kurulumu koşturdu, yedek
+   * ve kayıt olmadan; akış çıkmaza girdi). Yazma araçları zaten yasak; Bash kalan tek yazma yoluydu. İşletim
+   * sisteminin geçici klasörü yazılabilir kalır. Varsayılan kapalı → üretilen ayar bugünküyle birebir.
+   * Çağıranlar ELLE vermez: `cli-run` / `cli-session` araç politikasından türetir (readOnlyCapsFor).
+   */
+  readOnlyProject?: boolean;
+}
+
+/**
+ * SAF (prompt 40): çağrının yazma araçları (Write + Edit) yasaksa proje salt okunurdur → `readOnlyProject`.
+ * TEK KARAR NOKTASI: araç politikasından türetilir; yeni bir salt okunur çağrı yeteneği "unutamaz" (kilit testi:
+ * agent-sandbox.test.ts). Yazan rollerin (Write/Edit açık) yetenekleri olduğu gibi döner (birebir eski).
+ */
+export function readOnlyCapsFor(
+  disallowedTools: readonly string[] | undefined,
+  caps?: SandboxCaps,
+): SandboxCaps | undefined {
+  const list = disallowedTools ?? [];
+  const readOnly = list.includes("Write") && list.includes("Edit");
+  if (!readOnly) return caps;
+  return { ...(caps ?? {}), readOnlyProject: true };
 }
 
 /**
@@ -519,6 +542,9 @@ export function buildAgentSandboxSettings(params: {
           deny: [
             ...evidenceDirs.map((d) => editDenyRule(d, { subtree: true })),
             ...agentInstructionPermDeny(projectRoot),
+            // Salt okunur rol: yazma araçları zaten yasak; araç katmanında proje yazma reddi ikinci kat (kabuk açık kalır —
+            // kum havuzu kapalıyken çekirdek güvence YOK; sandboxSettingsArgs bunu görünür uyarır).
+            ...(caps?.readOnlyProject ? [editDenyRule(projectRoot, { subtree: true })] : []),
           ],
         },
       },
@@ -612,6 +638,8 @@ export function buildAgentSandboxSettings(params: {
   const myclDir = pathPosix.join(projectRoot, ".mycl");
   const instr = agentInstructionPaths(projectRoot);
   const denyWrite = [
+    // Salt okunur rol (prompt 40): proje kökünün TAMAMI kabuk yazmasına kapalı (.git/.mycl/talimatlar zaten altında).
+    ...(caps?.readOnlyProject ? [projectRoot, `${projectRoot}/**`] : []),
     gitDir,
     `${gitDir}/**`,
     myclDir,
@@ -657,6 +685,7 @@ export function buildAgentSandboxSettings(params: {
         editDenyRule(gitDir, { subtree: true }),
         editDenyRule(myclDir, { subtree: true }),
         ...agentInstructionPermDeny(projectRoot),
+        ...(caps?.readOnlyProject ? [editDenyRule(projectRoot, { subtree: true })] : []),
       ],
       allow: permAllow,
     },
@@ -679,6 +708,27 @@ function listDirSync(dir: string): string[] | null {
 }
 
 const _readFallbackEmitted = new Set<string>();
+let _readOnlyOffWarned = false;
+
+/**
+ * API yolunda salt okunur rol koşarken verilen uyarı (prompt 40 inceleme bulgusu): MyCL'in kendi kabuk aracı çekirdek
+ * kum havuzunda koşmaz → "proje salt okunur" yalnız yönerge düzeyinde. Süreç başına bir kez, sessiz kalmaz.
+ */
+export const READ_ONLY_API_PATH_WARNING =
+  "⚠️ API yolunda salt okunur roller (müfettiş, Faz 0 araştırması) MyCL'in kendi kabuk aracını kum havuzu OLMADAN " +
+  "koşturur: \"proje salt okunur\" yalnız yönergeyle istenir, çekirdek düzeyinde zorlanmaz. Tam güvence için bu " +
+  "rolleri Claude Code aboneliğiyle (CLI) çalıştır.";
+let _readOnlyApiWarned = false;
+export function warnReadOnlyUnenforcedOnce(emit: (t: string) => void = (t) => emitChatMessage("system", t)): void {
+  if (_readOnlyApiWarned) return;
+  _readOnlyApiWarned = true;
+  emit(READ_ONLY_API_PATH_WARNING);
+}
+
+/** Kum havuzu kapalıyken salt okunur role verilen uyarı (prompt 40; süreç başına bir kez). */
+export const READ_ONLY_SANDBOX_OFF_WARNING =
+  "⚠️ Kum havuzu kapalı (agent_sandbox_policy = off): salt okunur roller (müfettiş, hata analizi, Faz 0 araştırması, " +
+  "risk incelemesi…) kabuk komutlarıyla projeye yazabilir; \"proje salt okunur\" güvencesi verilemiyor.";
 
 /**
  * İmpure: home'u oku → settings üret → `["--settings", json]`. policy + platform
@@ -718,6 +768,10 @@ export function sandboxSettingsArgs(
     ...depsOverride,
   };
   if (_policy === "off") {
+    if (caps?.readOnlyProject && !_readOnlyOffWarned) {
+      _readOnlyOffWarned = true;
+      deps.emit(READ_ONLY_SANDBOX_OFF_WARNING);
+    }
     // Sandbox kapalı olsa DA overlay kancaları ve kanıt/talimat yazma reddi eklenir (ayrı sözleşmeler).
     // (2026-11-26, mahkeme O3) Eskiden ultracode de overlay de yoksa buradan `[]` dönülüyordu → yukarıdaki
     // "off olsa BİLE kanıt defteri yazmaya kapalı" kuralı o spawn'lara HİÇ ulaşmıyordu (ayar üretiliyor
