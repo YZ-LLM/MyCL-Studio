@@ -248,7 +248,8 @@ import {
 } from "./plan-mode.js";
 import { Phase7Controller } from "./phase-7.js";
 import { Phase8Controller } from "./phase-8.js";
-import { Phase9Controller } from "./phase-9.js";
+import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
+import { getSpecSectionMarkdown } from "./relevance/injectors.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
 import type { DispatchOutcome, IntentKind } from "./intent-router/types.js";
 import { respondAsOrchestrator } from "./orchestrator-agent/respond.js";
@@ -7155,9 +7156,24 @@ async function dispatchRiskFixes(
   // içindeydi (`.mycl/parallel-fixes`), Node bir klasörü kendi alt klasörüne kopyalamadığı için HER çağrıda hata verip
   // bu seri yola düşüyordu (koşu 31/32/37/38: dokuz denemenin dokuzu). Davranış aynı: her risk tek tek düzeltilir.
   const remainingFixes = fixes;
+  // 2026-11-29 (prompt 53): düzeltme şartnamenin kapsam dışı bıraktığı hiçbir şeyi eklemesin (koşu 48: "Giriş olmasın"
+  // isteğine karşın risk düzeltmesi oturum çerezi ekledi). Sınır her düzeltme metnine eklenir; bölüm yoksa boş.
+  const outOfScope = await getSpecSectionMarkdown(state.project_root, "Out of Scope", currentSpecPath(state), {
+    full: true,
+  }).catch((e: unknown) => {
+    // Sessiz geçiş yok (kural 4): sınır okunamadıysa görünür yazılır; düzeltmeler sınırsız gider.
+    log.warn("orchestrator", "risk-fix: şartnamenin kapsam dışı bölümü okunamadı", { error: String(e) });
+    emitChatMessage(
+      "system",
+      "⚠️ Risk düzeltmesi: şartnamenin kapsam dışı bölümü okunamadı — düzeltmeler bu sınır olmadan gidiyor.",
+    );
+    return "";
+  });
+  const scopeBoundary = riskFixScopeBoundary(outOfScope);
   for (let i = 0; i < remainingFixes.length; i++) {
     const f = remainingFixes[i];
     const detail = (f.detail?.trim() || f.risk).slice(0, 2000);
+    const fixText = detail + scopeBoundary; // ilgili faza giden metin (sohbet ve denetim satırları `detail`i gösterir)
     // Saf yönlendirme + kapsam koruması (test edilebilir helper'da).
     const route = resolveRiskFixTarget(f.fix_phase, {
       skipUi: !!state.skip_ui_phases,
@@ -7199,9 +7215,9 @@ async function dispatchRiskFixes(
     }).catch(() => {});
 
     // Hedefli-fix alanını set et — faz controller'ı bunu okuyup tüm-yeniden-yazma yerine tek fix yapar.
-    if (target === 5) state = { ...state, pending_ui_tweak: detail };
-    else if (target === 7) state = { ...state, pending_db_fix: detail };
-    else state = { ...state, pending_backend_fix: detail };
+    if (target === 5) state = { ...state, pending_ui_tweak: fixText };
+    else if (target === 7) state = { ...state, pending_db_fix: fixText };
+    else state = { ...state, pending_backend_fix: fixText };
     runtime.state = state;
 
     try {

@@ -56,6 +56,8 @@ export async function extractAuditChunks(
 function splitMarkdownByHeading(
   raw: string,
   source: "spec" | "patterns" | "brief" | "features",
+  /** Gövde kırpma sınırı (varsayılan 500: ilgililik puanlaması). Kapsam bölümleri tam okunur (prompt 53). */
+  maxBody = 500,
 ): Chunk[] {
   const chunks: Chunk[] = [];
   const lines = raw.split("\n");
@@ -69,7 +71,7 @@ function splitMarkdownByHeading(
     chunks.push({
       id: `${source}-${curHeading}`,
       source,
-      text: `## ${curHeading}\n${body.slice(0, 500)}`,
+      text: `## ${curHeading}\n${body.slice(0, maxBody)}`,
       metadata: { heading: curHeading },
     });
   };
@@ -99,6 +101,7 @@ export async function extractSpecChunks(
   projectRoot: string,
   // Faz 3 (devs/, YZLLM 2026-06-16): per-iter caller specPath geçer; default kök (Faz 2/recall geri-uyum).
   specPath: string = join(projectRoot, MYCL_DIR, "spec.md"),
+  opts: { maxBody?: number } = {},
 ): Promise<Chunk[]> {
   let raw: string;
   try {
@@ -107,7 +110,7 @@ export async function extractSpecChunks(
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-  return splitMarkdownByHeading(raw, "spec");
+  return splitMarkdownByHeading(raw, "spec", opts.maxBody);
 }
 
 /**

@@ -173,8 +173,13 @@ export async function getSpecSectionMarkdown(
   projectRoot: string,
   heading: string,
   specPath?: string,
+  /**
+   * `full: true` → bölüm kırpılmadan (2026-11-29, prompt 53 inceleme bulgusu): Faz 9 kapsam ve kapsam dışı bölümlerini
+   * sınır olarak kullanır; 500 karakterde sessizce kesilen bir dışlama ("giriş yok") kaybolurdu. Varsayılan eskisi gibi.
+   */
+  opts: { full?: boolean } = {},
 ): Promise<string> {
-  const chunks = await extractSpecChunks(projectRoot, specPath);
+  const chunks = await extractSpecChunks(projectRoot, specPath, opts.full ? { maxBody: Number.MAX_SAFE_INTEGER } : {});
   const match = chunks.find(
     (c) => c.metadata.heading?.toLowerCase() === heading.toLowerCase(),
   );

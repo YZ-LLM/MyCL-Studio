@@ -21,7 +21,7 @@ import {
 } from "./phase-9-tech-debt.js";
 import { type ToolDef } from "./claude-api.js";
 import { backendForRole, type MyclConfig } from "./config.js";
-import { runDebateReview, DEBATE_AXES } from "./phase-9-debate-review.js";
+import { runDebateReview, DEBATE_AXES, isScopeBlockedRisk, OUT_OF_SCOPE_PREFIX } from "./phase-9-debate-review.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
@@ -105,6 +105,31 @@ interface RiskDecision {
   fix_phase?: "ui" | "db" | "code" | "none";
 }
 
+/**
+ * SAF (prompt 53): kapsam nedeniyle kod değişikliğine dönmeyen bulguların kullanıcıya gösterilen satırı (yoksa boş).
+ * Kararı kullanıcı verir: istemek isterse ayrı iş olarak ister.
+ */
+export function scopeBlockedSummaryLine(decisions: readonly { risk: string; decision: string; detail?: string }[]): string {
+  const blocked = decisions.filter(isScopeBlockedRisk);
+  if (blocked.length === 0) return "";
+  const items = blocked.map((d) => d.risk.slice(0, 120)).join("; ");
+  return `📌 Şartnamede kapsam dışı bıraktığın için eklenmedi: ${items}. İstersen ayrı iş olarak iste.`;
+}
+
+/**
+ * SAF (prompt 53): risk düzeltmesi için ilgili faza giden metne eklenen sınır — şartnamenin kapsam dışı bölümü. Bölüm
+ * yoksa (`getSpecSectionMarkdown` notu "(no '…' section in spec)") ya da boşsa sınır eklenmez (söylenecek dışlama yok).
+ */
+export function riskFixScopeBoundary(outOfScope: string): string {
+  const t = outOfScope.trim();
+  if (!t || /^\(no '.*' section in spec\)$/.test(t)) return "";
+  return (
+    "\n\nSCOPE BOUNDARY — the spec's Out of Scope section:\n" +
+    t.slice(0, 4000) +
+    "\nThis fix adds NOTHING that is out of scope. If the fix would need something out of scope, stop and write that instead."
+  );
+}
+
 export class Phase9Controller {
   private base: QaAskqBackend | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
@@ -153,8 +178,12 @@ export class Phase9Controller {
     //   - SPEC_RISKS: deterministic — spec'in Risks section'u olduğu gibi.
     //   - PHASE_9_AUDIT: relevance-filtered — TDD codegen event'lerinden
     //     mevcut intent'e en alakalı olanlar (eskiden last-30 capping idi).
-    const [specRisks, phase9Audit, techDebt] = await Promise.all([
+    // 2026-11-29 (prompt 53): kapsam ve kapsam dışı bölümleri de — bulucu kullanıcının açıkça istemediği şeyi (giriş)
+    // "risk" diye koda ekletmesin (koşu 48). Bölüm yoksa tek satırlık not ("(no 'Out of Scope' section in spec)").
+    const [specRisks, specScope, specOutOfScope, phase9Audit, techDebt] = await Promise.all([
       getSpecSectionMarkdown(this.state.project_root, "Risks", currentSpecPath(this.state)),
+      getSpecSectionMarkdown(this.state.project_root, "Scope", currentSpecPath(this.state), { full: true }),
+      getSpecSectionMarkdown(this.state.project_root, "Out of Scope", currentSpecPath(this.state), { full: true }),
       buildRelevantPhase9Audit(
         this.config,
         this.state,
@@ -215,6 +244,9 @@ export class Phase9Controller {
         escMe.effort,
         {
           specRisks,
+          specScope,
+          specOutOfScope,
+          intentSummary: this.state.intent_summary,
           phase9Audit,
           techDebtFindings: renderTechDebtFindings(techDebt),
           changedFiles: renderChangedFilesList(techDebt),
@@ -234,6 +266,7 @@ export class Phase9Controller {
       }));
       const fixN = decisions.filter((d) => d.decision === "fix").length;
       const ruleN = decisions.filter((d) => d.decision === "rule").length;
+      const scopeN = review.scopeBlockedCount;
       for (const d of decisions) {
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
@@ -248,13 +281,16 @@ export class Phase9Controller {
         phase: 9,
         event: "phase-9-complete",
         caller: "mycl-orchestrator",
-        detail: `debate: ${review.confirmedCount}/${review.rawCount} doğrulandı (${fixN} fix, ${ruleN} rule); ${review.axisOk}/${review.axisCount} eksen`,
+        detail: `debate: ${review.confirmedCount}/${review.rawCount} doğrulandı (${fixN} fix, ${ruleN} rule, ${scopeN} scope); ${review.axisOk}/${review.axisCount} eksen`,
       });
       this.riskDecisions = decisions;
       emitChatMessage(
         "system",
-        `🔬 Risk incelemesi tamamlandı — ${review.axisOk}/${review.axisCount} eksen, ${review.rawCount} aday → **${review.confirmedCount} doğrulandı** (yanlış-pozitifler elendi). ${fixN} düzeltilecek, ${ruleN} kural.`,
+        `🔬 Risk incelemesi tamamlandı — ${review.axisOk}/${review.axisCount} eksen, ${review.rawCount} aday → **${review.confirmedCount} doğrulandı** (yanlış-pozitifler elendi). ${fixN} düzeltilecek, ${ruleN} kural` +
+          (scopeN > 0 ? ` (${scopeN} bulgu şartnamenin kapsamı nedeniyle kod değişikliği olmadı).` : "."),
       );
+      const scopeLine = scopeBlockedSummaryLine(decisions);
+      if (scopeLine) emitChatMessage("system", scopeLine);
       log.info("phase-9", "debate complete", {
         confirmed: review.confirmedCount,
         raw: review.rawCount,
@@ -278,6 +314,10 @@ export class Phase9Controller {
         });
       systemPrompt = substitute(tmpl, {
         SPEC_RISKS: specRisks,
+        SPEC_SCOPE: specScope,
+        SPEC_OUT_OF_SCOPE: specOutOfScope,
+        INTENT_SUMMARY: this.state.intent_summary ?? "(not provided)",
+        OUT_OF_SCOPE_PREFIX,
         PHASE_9_AUDIT: phase9Audit,
         TECH_DEBT_FINDINGS: renderTechDebtFindings(techDebt),
         TECH_DEBT_FILES: renderChangedFilesList(techDebt),
@@ -347,6 +387,9 @@ export class Phase9Controller {
     });
     // Orkestratör risk-fix dispatch'i bu listeyi okur (fix kararlarını ilgili faza yönlendirir).
     this.riskDecisions = decisions;
+    // API yolu da kapsam nedeniyle koda dönmeyen bulguları ayrı satırla gösterir (prompt 53; CLI yoluyla eşlik).
+    const scopeLine = scopeBlockedSummaryLine(decisions);
+    if (scopeLine) emitChatMessage("system", scopeLine);
     log.info("phase-9", "complete", { decisions: decisions.length });
     return "complete";
   }

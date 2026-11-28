@@ -121,6 +121,16 @@ Before complete_risk_review, confirm:
 - **All seven axes were swept** (incl. STRIDE) — you didn't stop at the first easy risk.
 - **`skip`s are truly acceptable** (you can defend each), and **`fix`s carry concrete detail** (where + what) so the follow-up phase can act.
 
+## Spec scope rule — the user's request wins
+
+Read the user intent, the spec Scope and the spec OUT OF SCOPE sections at the end of this prompt.
+A risk whose fix would ADD something the spec leaves out of scope, or act against an explicit
+request (e.g. the spec says no login and the risk is "no authentication"), can NOT be `fix`. You may
+still report it, as `rule` with `fix_phase: none`, and its detail MUST start with
+"{{OUT_OF_SCOPE_PREFIX}}" and name the conflict (e.g. "{{OUT_OF_SCOPE_PREFIX}} the spec deliberately
+excludes login — …"). The user then decides whether to ask for it as a separate task. In-scope real
+defects (missing validation, unbounded input, swallowed errors, …) stay `fix` as before.
+
 ## Hard constraints
 
 - Cap at 20 questions. Do NOT loop indefinitely.
@@ -142,6 +152,24 @@ Before complete_risk_review, confirm:
 You may Read/Grep ONLY these files (and nothing else) for deeper tech-debt assessment:
 
 {{TECH_DEBT_FILES}}
+
+## User intent (summary)
+
+---
+{{INTENT_SUMMARY}}
+---
+
+## Spec scope (from spec.md)
+
+---
+{{SPEC_SCOPE}}
+---
+
+## Spec OUT OF SCOPE (from spec.md) — things the user deliberately left out
+
+---
+{{SPEC_OUT_OF_SCOPE}}
+---
 
 ## Spec risks (from spec.md)
 

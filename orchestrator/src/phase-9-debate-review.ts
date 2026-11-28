@@ -65,6 +65,14 @@ export const WAVE2_AXES = DEBATE_AXES.filter((a) => a.wave === 2);
 
 export interface DebateReviewContext {
   specRisks: string;
+  /**
+   * Şartnamenin `Scope` ve `Out of Scope` bölümleri + niyet özeti (2026-11-29, prompt 53). Koşu 48'de istek "Giriş
+   * olmasın" iken bulucu "kimlik denetimi yok" bulup giriş ekletti. Bölüm yoksa `getSpecSectionMarkdown`'ın tek satırlık
+   * notu gelir. Verilmezse (eski çağıran) bölümler "(not provided)" yazılır.
+   */
+  specScope?: string;
+  specOutOfScope?: string;
+  intentSummary?: string;
   phase9Audit: string;
   techDebtFindings: string;
   changedFiles: string;
@@ -80,18 +88,68 @@ export interface DebateReviewResult {
   axisOk: number;
   rawCount: number;
   confirmedCount: number;
+  /** Doğrulanan ama şartnameyle çeliştiği için kod değişikliğine dönmeyen (`rule` + "Out of scope:") bulgu sayısı (prompt 53). */
+  scopeBlockedCount: number;
   reason?: string;
+}
+
+/**
+ * Kapsam dışı işareti (prompt 53): şartnamenin dışarıda bıraktığı bir şeyi eklemeyi ya da açık bir isteğe aykırı davranmayı
+ * gerektiren bulgu `rule` olur ve ayrıntısı bu önekle başlar. Bulucu, çürütücü dönüşümü ve API yolunun tek ajanı aynı öneki
+ * kullanır; Faz 9 özeti ve sayım bunu okur (`isScopeBlockedRisk`).
+ */
+export const OUT_OF_SCOPE_PREFIX = "Out of scope:";
+
+/** SAF: karar kapsam nedeniyle kod değişikliğine dönmeyen bir bulgu mu. */
+export function isScopeBlockedRisk(d: { decision: string; detail?: string }): boolean {
+  return d.decision === "rule" && (d.detail ?? "").trim().toLowerCase().startsWith(OUT_OF_SCOPE_PREFIX.toLowerCase());
+}
+
+/**
+ * SAF (prompt 53): çürütücü hükmünü bulguya uygula. Gerçek değilse düşer (null). Gerçek ama önerilen çözüm şartnameyle
+ * çelişiyorsa `fix` doğrulanmaz → `rule`'a döner (bulgu kaybolmaz; var olan veri biçimine en az dokunan yol), ayrıntı
+ * kapsam önekiyle çelişkiyi yazar. Öteki durumlarda bulgu aynen.
+ */
+export function applyValidatorVerdict(
+  f: DebateFinding,
+  verdict: { is_real?: unknown; conflicts_with_spec?: unknown; conflict?: unknown; reason?: unknown } | null,
+): DebateFinding | null {
+  if (!verdict || verdict.is_real !== true) return null;
+  if (verdict.conflicts_with_spec === true && f.decision === "fix") {
+    const why =
+      (typeof verdict.conflict === "string" && verdict.conflict.trim()) ||
+      (typeof verdict.reason === "string" && verdict.reason.trim()) ||
+      "the proposed fix conflicts with the spec";
+    return {
+      ...f,
+      decision: "rule",
+      fix_phase: "none",
+      detail: `${OUT_OF_SCOPE_PREFIX} ${why.slice(0, 300)}${f.detail ? ` — ${f.detail}` : ""}`,
+    };
+  }
+  return f;
+}
+
+/** SAF (prompt 53): bulucu ve çürütücüye giden kapsam bölümü. */
+export function scopeContextBlock(ctx: Pick<DebateReviewContext, "specScope" | "specOutOfScope" | "intentSummary">): string {
+  return (
+    "## User intent (summary)\n---\n" + (ctx.intentSummary?.trim() || "(not provided)") + "\n---\n\n" +
+    "## Spec scope (from spec.md)\n---\n" + (ctx.specScope ?? "(not provided)") + "\n---\n\n" +
+    "## Spec OUT OF SCOPE (from spec.md) — things the user deliberately left out\n---\n" +
+    (ctx.specOutOfScope ?? "(not provided)") + "\n---\n\n"
+  );
 }
 
 const FINDER_TIMEOUT_MS = 150_000;
 const VALIDATOR_TIMEOUT_MS = 120_000;
 
-function contextBlock(ctx: DebateReviewContext): string {
+export function contextBlock(ctx: DebateReviewContext): string {
   // EDD zemini (foreign): kompakt davranış özeti + (analiz dosyası yazılmışsa) on-demand pointer — İKİSİ DE eddGrounding
   // içinde HAZIR gelir (edd/grounding buildEddGroundingOverview: analysisExists guard'lı). Burada koşulsuz pointer basma
   // (mahkeme Major: var olmayan dosyaya yollamamak için tek-guard grounding'te; çift-guard/koşulsuz-pointer YOK).
   const edd = ctx.eddGrounding ? ctx.eddGrounding + "\n" : "";
   return (
+    scopeContextBlock(ctx) +
     "## Spec risks (from spec.md)\n---\n" + ctx.specRisks + "\n---\n\n" +
     "## Phase 9 audit (recent events)\n---\n" + ctx.phase9Audit + "\n---\n\n" +
     "## Technical-debt deterministic scan (THIS iteration's changed files)\n---\n" + ctx.techDebtFindings + "\n---\n\n" +
@@ -100,7 +158,7 @@ function contextBlock(ctx: DebateReviewContext): string {
   );
 }
 
-function finderSystemPrompt(axis: DebateAxis): string {
+export function finderSystemPrompt(axis: DebateAxis): string {
   return (
     "You are an ADVERSARIAL code-review FINDER agent with READ-ONLY tools: Read, Grep, Glob, Bash.\n" +
     "You are the LAST line before this code ships WITHOUT human review — assume there IS a bug and your job is to FIND it.\n\n" +
@@ -113,6 +171,13 @@ function finderSystemPrompt(axis: DebateAxis): string {
     "- Hunt false greens: shallow/mock tests that pass without exercising the real path, skipped gates, loosened assertions.\n" +
     "- If you cannot point to the concrete guard/test that makes something safe, it is NOT safe — report it.\n" +
     "- Report ONLY real risks. If your lens finds nothing genuine, return an empty findings array (do NOT invent noise).\n\n" +
+    "## Spec scope rule (the user's request wins)\n" +
+    "- Read the user intent, the spec Scope and the spec OUT OF SCOPE sections below.\n" +
+    "- A finding whose fix would ADD something the spec leaves out of scope, or act against an explicit request " +
+    "(e.g. the spec says no login and the finding is 'no authentication'), can NOT be 'fix'. You may still report it, " +
+    `as decision 'rule' with fix_phase 'none', and its detail MUST start with "${OUT_OF_SCOPE_PREFIX}" and name the conflict ` +
+    "(e.g. \"Out of scope: the spec deliberately excludes login — …\").\n" +
+    "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) stay 'fix' as before.\n\n" +
     "## For each finding classify:\n" +
     "- decision: 'fix' (must be addressed before shipping) or 'rule' (systemic — encode a convention so it's caught earlier).\n" +
     "- fix_phase: where the fix applies — 'ui' (Phase 5: component/page/styling), 'db' (Phase 7: schema/migration/index), " +
@@ -125,7 +190,7 @@ function finderSystemPrompt(axis: DebateAxis): string {
   );
 }
 
-function validatorSystemPrompt(f: DebateFinding): string {
+export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string {
   return (
     "You are an adversarial VERIFIER with READ-ONLY tools: Read, Grep, Glob, Bash.\n" +
     "Another agent claims the risk below. Your job is to REFUTE it: re-check it against the ACTUAL code and decide if it is REAL or a FALSE POSITIVE.\n\n" +
@@ -134,10 +199,17 @@ function validatorSystemPrompt(f: DebateFinding): string {
     "tested, or the claim misread the code), it is a FALSE POSITIVE → is_real=false.\n" +
     "- Only confirm is_real=true if you can SEE the concrete unsafe code/missing guard with your own eyes.\n" +
     "- If you cannot verify either way after reading, default to is_real=false (we drop unprovable findings — better than noise).\n\n" +
+    "## Also check the spec (the user's request wins)\n" +
+    "- Besides 'is it really in the code', check: does the PROPOSED FIX conflict with the spec — would it add something the " +
+    "spec leaves OUT OF SCOPE, or act against an explicit request in the user intent? If so set conflicts_with_spec=true and " +
+    "name the conflict; the finding is then NOT confirmed as a code fix (it is kept as a note for the user).\n" +
+    "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) are NOT a spec conflict even if " +
+    "the spec defers a broad area (e.g. 'advanced validation'): fixing a defect in what IS built stays a code fix.\n\n" +
+    scopeText +
     `## Claimed risk\nLens: ${f.axis}\nDecision: ${f.decision} | fix_phase: ${f.fix_phase} | severity: ${f.severity}\n` +
     `Risk: ${f.risk}\nEvidence claimed: ${f.detail ?? "(none)"}\n\n` +
     "## OUTPUT — exactly ONE JSON block, nothing else:\n" +
-    '{"kind":"verdict","is_real":true,"reason":"<what you saw in the code that confirms or refutes>"}'
+    '{"kind":"verdict","is_real":true,"conflicts_with_spec":false,"conflict":"","reason":"<what you saw in the code that confirms or refutes>"}'
   );
 }
 
@@ -281,6 +353,7 @@ export async function runDebateReview(
       axisOk,
       rawCount: 0,
       confirmedCount: 0,
+      scopeBlockedCount: 0,
       reason: "Dalga-1 (temel) bulucular başarısız (CLI hatası?) — boş sonuç 'risk yok' sayılmaz (sahte-yeşil yasağı)",
     };
   }
@@ -295,7 +368,7 @@ export async function runDebateReview(
   }
 
   if (raw.length === 0) {
-    return { ok: true, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0 };
+    return { ok: true, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0, scopeBlockedCount: 0 };
   }
 
   // 2. DEDUP — metin-birebir (saf, test edilebilir; muhafazakâr → yalnız AYNI riski birleştirir). YZLLM 2026-06-30:
@@ -311,7 +384,7 @@ export async function runDebateReview(
         emitAgentEvent({ sub: "started", agent_label: vLabel, agent_group: "Faz 9 İnceleme — Çürütücüler", phase: 9 });
         try {
           return await runClaudeCli({
-            systemPrompt: withReadOnlyProject(validatorSystemPrompt(f)),
+            systemPrompt: withReadOnlyProject(validatorSystemPrompt(f, scopeContextBlock(ctx))),
             userMessage:
               "Re-check the claimed risk against the actual code, then emit the verdict JSON block.",
             modelId,
@@ -341,8 +414,12 @@ export async function runDebateReview(
       return;
     }
     const verdict = extractKindBlock(r.value.text, ["verdict"]);
-    if (verdict && verdict.is_real === true) {
-      confirmed.push(f);
+    const applied = applyValidatorVerdict(f, verdict);
+    if (applied) {
+      if (applied !== f) {
+        log.info("phase-9-debate", "kapsam çelişkisi: fix → rule", { axis: f.axis, risk: f.risk.slice(0, 60) });
+      }
+      confirmed.push(applied);
     } else {
       log.info("phase-9-debate", "yanlış-pozitif elendi", {
         axis: f.axis,
@@ -359,5 +436,6 @@ export async function runDebateReview(
     axisOk,
     rawCount: deduped.length,
     confirmedCount: confirmed.length,
+    scopeBlockedCount: confirmed.filter(isScopeBlockedRisk).length,
   };
 }

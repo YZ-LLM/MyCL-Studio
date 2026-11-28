@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **fix(Faz 9): risk incelemesi şartnamenin kapsamını görsün; kapsam dışını uygulayan bulgu kod değişikliği olmasın.**
+  Koşu 48 (`harcama-sunucu-48`, istek "Giriş olmasın"): bulucu "No authentication/authorization on any state-mutating
+  endpoint" buldu, düzeltme imzalı oturum çerezi ekledi ve var olan testleri değiştirdi. Koşu 49'da aynı bulgu düzeltilip
+  geri alındı. Bulucu ve çürütücü yalnız "Spec risks" bölümünü görüyordu; kapsam, kapsam dışı ve niyet özeti yoktu.
+  - **Bağlam (`phase-9-debate-review.ts scopeContextBlock`, `contextBlock`):** niyet özeti, `Scope` ve `Out of Scope`
+    bölümleri bulucuya ve çürütücüye gider (var olan `getSpecSectionMarkdown`; bölüm yoksa "(no '…' section in spec)").
+  - **Bulucu kuralı:** çözümü kapsam dışı bir şeyi eklemeyi ya da açık bir isteğe aykırı davranmayı gerektiren bulgu `fix`
+    olamaz; `rule` + `fix_phase: none` olarak, ayrıntısı `Out of scope:` önekiyle çelişkiyi yazarak bildirilir. Kapsam içi
+    gerçek hatalar (doğrulama eksikliği, sınırsız girdi, yutulan hata) bugünkü gibi `fix`.
+  - **Çürütücü kuralı (saf `applyValidatorVerdict`):** "kodda var mı" yanında "önerilen çözüm şartnameyle çelişiyor mu"
+    (`conflicts_with_spec`, `conflict`); çelişen gerçek `fix` `rule`'a döner (bulgu kaybolmaz, veri biçimi aynı), ayrıntı
+    kapsam önekini alır. Kapsam içi hata, şartname geniş bir alanı ertelese bile çelişki sayılmaz.
+  - **Sonuç ve görünürlük (`phase-9.ts`):** özet satırı ve `phase-9-complete` ayrıntısı kapsam nedeniyle koda dönmeyen bulgu
+    sayısını yazar; ayrı satır (`scopeBlockedSummaryLine`): "📌 Şartnamede kapsam dışı bıraktığın için eklenmedi: …. İstersen
+    ayrı iş olarak iste." (CLI ve API yolu).
+  - **Düzeltme sınırı (`index.ts dispatchRiskFixes`, saf `riskFixScopeBoundary`):** risk düzeltmesi için ilgili faza giden
+    metne şartnamenin kapsam dışı bölümü eklenir: "This fix adds NOTHING that is out of scope. If the fix would need
+    something out of scope, stop and write that instead." Sohbet ve denetim satırları düz ayrıntıyı gösterir.
+  - **API yolu (`assets/templates/phase-09-risk.md`):** aynı bölümler (`{{INTENT_SUMMARY}}`, `{{SPEC_SCOPE}}`,
+    `{{SPEC_OUT_OF_SCOPE}}`) ve aynı kural (`{{OUT_OF_SCOPE_PREFIX}}`).
+  - **İnceleme bulguları (düzeltildi):** bölüm okuyucusu gövdeyi 500 karakterde sessizce kesiyordu; geç sıradaki bir
+    dışlama kaybolurdu → `getSpecSectionMarkdown(…, { full: true })` (`chunk-store.ts` `maxBody`; varsayılan ve ilgililik
+    puanlaması aynen). Kapsam dışı bölüm okunamazsa düzeltmeler sessizce sınırsız gidiyordu → görünür uyarı. Çürütücü
+    yönergesinde kapsam içi istisnası eksikti → eklendi. Niyet özeti yoksa API şablonu "(not provided)" alır.
+  - **Bilerek değişen (kural 14):** kapsam dışını uygulayan bulgular koda dönmez; kaybolan "kimlik denetimi yok" türü
+    sertleştirmelerin otomatik eklenmesi, yerine kullanıcıya görünür not (kararı kullanıcı verir). Değişmeyenler: eksenler
+    ve sayısı, çürütme adımı, `fix` bulgularının yönlendirilmesi, teknik borç taraması, Faz 9'un düşme koşulları.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(Faz 8 ölçümü): ölçüm hazır olmayı beklesin, düşerse sürecin kendi çıktısını göstersin; ajanlar MyCL'in yönettiği
   süreçlere dokunmasın.** Prompt 50'deki ölçüm, uygulama yeniden başlatıldıktan hemen sonra tek atışla yapılıyordu (koşu 51:
   iki ölçüm de başlatmadan ~2 sn sonra, `/api/recipes returned 500`; arka ucun o an dinleyip dinlemediği bilinmiyor). Düşüş

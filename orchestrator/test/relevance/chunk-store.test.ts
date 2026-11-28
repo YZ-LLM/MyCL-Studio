@@ -16,6 +16,7 @@ import {
   extractPatternsChunks,
   extractSpecChunks,
 } from "../../src/relevance/chunk-store.js";
+import { getSpecSectionMarkdown } from "../../src/relevance/injectors.js";
 
 describe("relevance/chunk-store", () => {
   let projectRoot: string;
@@ -99,6 +100,20 @@ Existing app has no theme provider.
       const chunks = await extractSpecChunks(projectRoot);
       expect(chunks).toHaveLength(1);
       expect(chunks[0].metadata.heading).toBe("RealSection");
+    });
+  });
+
+  // Prompt 53: Faz 9 kapsam dışı bölümünü sınır olarak kullanır; 500 karakterde kesilen geç bir dışlama kaybolurdu.
+  describe("getSpecSectionMarkdown full", () => {
+    it("varsayılan 500 karakterde keser; full:true bölümün tamamını verir", async () => {
+      await mkdir(join(projectRoot, ".mycl"), { recursive: true });
+      const bullets = Array.from({ length: 30 }, (_, i) => `- deferred feature number ${i}`).join("\n");
+      await writeFile(join(projectRoot, ".mycl", "spec.md"), `## Out of Scope\n${bullets}\n- Login / authentication\n\n## Risks\nr\n`);
+      const cut = await getSpecSectionMarkdown(projectRoot, "Out of Scope");
+      const full = await getSpecSectionMarkdown(projectRoot, "Out of Scope", undefined, { full: true });
+      expect(cut).not.toContain("Login / authentication");
+      expect(full).toContain("Login / authentication");
+      expect(full).not.toContain("## Risks");
     });
   });
 
