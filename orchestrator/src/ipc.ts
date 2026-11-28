@@ -235,6 +235,11 @@ export function getActiveAskq(): ActiveAskqSnapshot | null {
   return askqStack.length > 0 ? askqStack[askqStack.length - 1]! : null;
 }
 
+/** Yığındaki TÜM açık soruların kimlikleri (alttan üste). Yalnız okur. */
+export function getOpenAskqIds(): string[] {
+  return askqStack.map((a) => a.id);
+}
+
 export function clearActiveAskq(id?: string): void {
   if (!id) {
     askqStack.length = 0;

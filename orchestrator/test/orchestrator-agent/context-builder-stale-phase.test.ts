@@ -95,3 +95,30 @@ describe("renderContextSection — hiçbir iş başlamadı satırı", () => {
     expect(line).toBe("- **current_phase**: 1");
   });
 });
+
+// PROMPT 35: koşu 20/43'te açılıştaki korumalı model yükseltme sorusu açıktı → ölçüt "park var" deyip devreye girmiyordu.
+import { hasOpenWorkQuestion } from "../../src/orchestrator-agent/context-builder.js";
+
+describe("hasOpenWorkQuestion — işten bağımsız soru park sayılmaz", () => {
+  it("yalnız model sorusu açık → park yok → noWorkStarted doğru", () => {
+    const parked = hasOpenWorkQuestion(["model-upgrade-1"], ["model-upgrade-1"]);
+    expect(parked).toBe(false);
+    expect(
+      noWorkStarted({
+        intentSummary: null,
+        specApproved: false,
+        currentPhase: 1,
+        iterationCount: 1,
+        auditHasPhaseCompletion: false,
+        queueActive: false,
+        parked,
+        flowOpen: false,
+      }),
+    ).toBe(true);
+  });
+  it("işe ait bir soru da açıksa (yığının altında bile) → park", () => {
+    expect(hasOpenWorkQuestion(["phase2_x", "model-upgrade-1"], ["model-upgrade-1"])).toBe(true);
+    expect(hasOpenWorkQuestion(["phase2_x"], [])).toBe(true);
+    expect(hasOpenWorkQuestion([], [])).toBe(false);
+  });
+});

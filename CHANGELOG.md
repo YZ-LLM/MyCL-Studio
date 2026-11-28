@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(ilk istek, prompt 34'ün eki): açılıştaki model yükseltme sorusu "park" sayılmasın.** Prompt 34'ün ölçütü
+  hatanın görüldüğü iki koşunun (20, 43) durumunda "iş var" diyordu: her yeni projenin ilk saniyesinde korumalı model
+  sorusu açılıyor (`ipc-out askq … "Yeni güçlü model … çıkmış"`, `protected:true`), ölçüt açık soruyu park sayıyordu;
+  ne "HENÜZ HİÇBİR İŞ BAŞLAMADI" satırı yazılıyor ne de `chat` emniyet ağı çalışıyordu.
+  - **Değişiklik:** model sorusunun kimliği `model_upgrade_` önekiyle açılıyor; `isWorkIndependentAskqId` bunu
+    tanıyor. Yeni saf işlev `hasOpenWorkQuestion` (context-builder) yığındaki TÜM açık sorulara bakar, işten
+    bağımsızları sayma. Ölçüt eskiden yalnız yığının tepesine bakıyordu; şimdi altta kalan işe ait soru da park sayılır.
+    Önek, proje değişirken yığında iki model sorusu kaldığı durumu da kapsar (yalnız son bekleyen kimliğe bakmak yetmezdi;
+    inceleme bulgusu).
+  - **Taranan öbür açılış soruları:** entegrasyon kopyası "devam / sıfırdan" sorusu açılışın kendisini askıya alır,
+    proje henüz yüklenmemiştir → bilerek park sayılmaya devam eder. Öbür soru kartları bir faza ya da işe aittir
+    (faz sorusu, hata analizi, kapsam, plan, bakım, Full Test, DAST, hafıza önerisi, cevap hatırlama) → park kalır.
+  - **Aynı tanım kuyruğa da:** `isPipelineParked` ve canlılık bekçisi de model sorusunu park saymıyor (inceleme
+    bulgusu). Yoksa ağın başlattığı iş düşünce kuyruk uzlaştırması park sanıp işi geri koymuyor, bekçi kuyruğu
+    dürtmüyordu. Bunun sonucu: model sorusu açıkken de kuyruk sürer (soru ayarı kendiliğinden değiştirmez; cevap
+    verilince geçerli olur). Kesinti sonrası otomatik devamın meşguliyet denetimi (`getActiveAskq`) değişmedi.
+  - **Test:** yalnız model sorusu açık, niyet yok, Faz 1, tamamlanmış faz yok, kuyruk boş, akış yok → `noWorkStarted`
+    doğru; işe ait soru yığının altında bile olsa park.
+  - **Değişmeyenler:** korumalı sorunun serbest metinle cevaplanmaması (prompt 20); ölçütün öteki koşulları.
+  - Tek okuma incelemesi iki bulgu buldu (birden çok model sorusu, kuyruk parkı); ikisi de düzeltildi. Derlendi;
+    testler koşturulmadı.
+
 - **fix(ilk istek): hiçbir iş başlamamış projede sohbet cevabı iş başlatmaya çevrilsin; durum bunu açıkça söylesin.**
   Yaklaşık on bir yeni proje koşusunun ikisinde (20 ve 43) ilk isteğe "isteğini aldım, bir sonraki adıma geçiyorum"
   dendi ve hiçbir iş başlamadı.

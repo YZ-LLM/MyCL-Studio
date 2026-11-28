@@ -135,6 +135,7 @@ import {
   isPhaseIndicatorActive,
   emitTechDoc,
   getActiveAskq,
+  getOpenAskqIds,
   setHistoryRoot,
   takePhaseCost,
   setAutonomousAskqHook,
@@ -241,7 +242,7 @@ import { Phase9Controller } from "./phase-9.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
 import type { DispatchOutcome, IntentKind } from "./intent-router/types.js";
 import { respondAsOrchestrator } from "./orchestrator-agent/respond.js";
-import { noWorkStarted, registerWorkStartProbe } from "./orchestrator-agent/context-builder.js";
+import { hasOpenWorkQuestion, noWorkStarted, registerWorkStartProbe } from "./orchestrator-agent/context-builder.js";
 import { getAgentACL, phaseIdToAgentId } from "./agent-acl.js";
 import type { AgentDecision, MemoryProposal } from "./orchestrator-agent/decision.js";
 import {
@@ -875,6 +876,17 @@ function recordSolutionChoice(phase: PhaseId, sig: string, solution: string): vo
 // Model yükseltme önerisi (YZLLM 2026-06-11): keşif yeni güçlü model bulunca OTOMATİK uygulamaz, SORAR.
 // _pendingModelUpgrade: açık askq + önerilen model. _declinedModelUpgrades: bu oturumda "hayır" denenler (tekrar sorma).
 let _pendingModelUpgrade: { askqId: string; model: string } | null = null;
+/** Açılıştaki model yükseltme sorusunun kimlik öneki (prompt 35). */
+const MODEL_UPGRADE_ASKQ_PREFIX = "model_upgrade_";
+/** Proje işinden bağımsız açık soru mu (park sayılmaz)? Şimdilik yalnız model yükseltme sorusu. */
+function isWorkIndependentAskqId(id: string): boolean {
+  return id.startsWith(MODEL_UPGRADE_ASKQ_PREFIX);
+}
+/** Yığında bir İŞE ait açık soru var mı (işten bağımsız sorular hariç). Ölçüt, kuyruk parkı ve bekçi AYNI tanımı kullanır. */
+function openWorkAskqPresent(): boolean {
+  const ids = getOpenAskqIds();
+  return hasOpenWorkQuestion(ids, ids.filter(isWorkIndependentAskqId));
+}
 const _declinedModelUpgrades = new Set<string>();
 
 // YZLLM 2026-06-11: kullanıcı çalışan fazı başka faza yönlendirdi → abort tamamlanınca BU fazdan OTOMATİK devam
@@ -3111,7 +3123,9 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
               );
               return;
             }
-            const askqId = randomUUID();
+            // Önek: proje işinden bağımsız soru olarak tanınır (isWorkIndependentAskqId) — yığında birden çok
+            // model sorusu kalabilir (proje değişirken iki keşif sözü), yalnız son kimliğe bakmak yetmez.
+            const askqId = `${MODEL_UPGRADE_ASKQ_PREFIX}${randomUUID()}`;
             _pendingModelUpgrade = { askqId, model: t.strong };
             emitChatMessage(
               "system",
@@ -3886,8 +3900,11 @@ async function projectHasNoWorkStarted(state: State): Promise<boolean> {
   } catch {
     /* kuşkuda iş var */
   }
+  // Proje işinden bağımsız açık soru park sayılmaz: açılışta sorulan korumalı model yükseltme sorusu
+  // (prompt 35). Öbür açılış sorusu — entegrasyon kopyası "devam / sıfırdan" — açılışın kendisini askıya alır,
+  // proje henüz yüklenmemiştir → bilerek park sayılır (o sırada iş başlatılmaz).
   const openQuestion =
-    getActiveAskq() !== null ||
+    openWorkAskqPresent() ||
     runtime.pendingPhaseRun !== null ||
     runtime.pendingAgentDecision !== null ||
     runtime.pendingMemoryProposal !== null ||
@@ -5936,7 +5953,8 @@ let _draining = false;
  */
 function isPipelineParked(): boolean {
   return (
-    getActiveAskq() !== null ||
+    // İşten bağımsız açılış sorusu (model yükseltme) kuyruğu park ETMEZ (prompt 35): ona cevap verilmeden de iş sürer.
+    openWorkAskqPresent() ||
     runtime.pendingErrorAnalysis !== null ||
     runtime.findingQueue !== null || // teker-teker bulgu kuyruğu aktif (fix-march ortası) → orphan-drop yok
     runtime.pendingPhaseScope !== null ||
@@ -11539,7 +11557,7 @@ async function main(): Promise<void> {
       nextPendingTask(await readTasks(runtime.state.project_root).catch(() => [])) !== null;
     const snap = {
       busy: _handlingUserMessage || _pipelineDepth > 0 || runtime.controller !== null || _draining,
-      askqOpen: getActiveAskq() !== null || isPipelineParked(),
+      askqOpen: isPipelineParked(),
       outageWaiting: isLlmOutageWaiting(),
       hasPending: pendingOk,
     };

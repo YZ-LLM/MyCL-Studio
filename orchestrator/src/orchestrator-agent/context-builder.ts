@@ -160,6 +160,16 @@ export function noWorkStarted(s: WorkStartSignals): boolean {
   );
 }
 
+/**
+ * SAF: açık soru yığınında bir İŞE ait soru var mı? `workIndependentIds` proje işinden bağımsız sorulardır
+ * (2026-11-28, prompt 35: açılışta sorulan korumalı model yükseltme sorusu). Onlar park sayılmaz; yoksa her yeni
+ * projenin ilk saniyesinde açılan o soru ölçütü false yapıyor, koşu 20/43 senaryosunda düzeltme devreye girmiyordu.
+ */
+export function hasOpenWorkQuestion(openAskqIds: readonly string[], workIndependentIds: readonly string[]): boolean {
+  const independent = new Set(workIndependentIds);
+  return openAskqIds.some((id) => !independent.has(id));
+}
+
 // Çalışma zamanı sinyalleri (açık akış, açık soru, şu anki kuyruk işi) yalnız index.ts'te bilinir; bağlam
 // kurucusu onları bu yoklayıcıdan alır. Kayıtlı değilse (testler, araçlar) no_work_started=false (kuşkuda false).
 let _workStartProbe: ((state: State) => Promise<boolean>) | null = null;
