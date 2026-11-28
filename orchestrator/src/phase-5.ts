@@ -40,6 +40,8 @@ import { devServerCandidates } from "./dev-server-command.js";
 import { isNeverAsk } from "./auto-answer.js";
 import { installFailureReason, installOutputTail, launchWithProvision } from "./service-provision.js";
 import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
+import { runGateAutofix } from "./gate-autofix.js";
+import { clearHistory } from "./history.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 import { applyPrototype, surfacePrototypeModuleSearch } from "./prototype-cache.js";
 import { replaceActiveWatcher } from "./runtime-error-watcher.js";
@@ -177,8 +179,30 @@ export function classifyEmptyTweak(input: {
     : "fail";
 }
 
+/** Faz 5'in kesin kapıları (2026-11-28, prompt 39): politika (CSP) taraması ve bağımlılık kurulumu. */
+export type Phase5Gate = "csp" | "install";
+export type Phase5GateStep = "pass" | "fix-and-rerun" | "fail";
+
+/**
+ * SAF (prompt 39): kesin kapı sonucu → ne yapılır. Kapı geçtiyse "pass"; düştüyse ve bu kapı için bu koşuda
+ * fazın içinde düzeltme denenmediyse "fix-and-rerun" (odaklı düzeltme + aynı kapı yeniden); denendiyse "fail"
+ * (bugünkü yol: güncel neden + `return "fail"`, sonra mahkeme / hata analizi). Her kapı kendi tek denemesini alır.
+ */
+export function phase5GateStep(failed: boolean, gate: Phase5Gate, tried: ReadonlySet<Phase5Gate>): Phase5GateStep {
+  if (!failed) return "pass";
+  return tried.has(gate) ? "fail" : "fix-and-rerun";
+}
+
 export class Phase5Controller {
   public statePatch: Partial<State> = {};
+  /** Bu koşuda fazın içinde düzeltmesi denenen kesin kapılar (prompt 39; kapı başına tek deneme). */
+  private readonly gateAutofixTried = new Set<Phase5Gate>();
+  /** Fazın içinde koşan kapı düzeltmesinin ajanı (durdurulabilsin). */
+  private fixBackend: { abort(): void } | null = null;
+  /** Kullanıcı durdurdu mu (kapı düzeltmesi sırasında da). */
+  private userAborted = false;
+  /** Faz 5 yazma kısıtları — ana kod yazımı ve kapı düzeltmesi AYNI kısıtla çalışır. */
+  private writeLimits: Omit<ToolContext, "project_root"> = {};
   /** Rötuş kipinde HATA ile dönen yazma aracı çağrıları (API yolu; CLI yolu denetim kaydından okunur). */
   private tweakWriteErrors = 0;
   /** Kullanıcı rötuşundan ÖNCE alınan kaynak kopyası (yoksa null); koşu bitince silinir. */
@@ -204,7 +228,9 @@ export class Phase5Controller {
   }
 
   abort(): void {
+    this.userAborted = true;
     this.base?.abort();
+    this.fixBackend?.abort(); // fazın içindeki kapı düzeltmesi de durur (prompt 39 inceleme bulgusu)
   }
 
   /** doubt-driven eskalasyon cevabını codegen backend'e iletir (index.ts routing). */
@@ -243,6 +269,69 @@ export class Phase5Controller {
         );
       }
     }
+  }
+
+  /**
+   * Kesin kapı düştü → fazın İÇİNDE odaklı düzeltme (prompt 39). Eskiden bu iki düşüş doğrudan genel yola
+   * (mahkeme, hata analizi, Faz 0, rötuş) gidiyordu: koşu 46'da 25 saniyelik düzeltme 9 dk 41 sn sürdü. Girdi kapının
+   * KENDİ çıktısı (ihlal listesinin tamamı ya da kurulum komutu + çıktının son satırları). Yedek `runGateAutofix`
+   * içinde alınır. Döner: düzeltme koştu mu (koşmadıysa kapı yeniden koşturulmaz).
+   */
+  private async fixGateInPlace(gate: Phase5Gate, label: string, errors: string): Promise<boolean> {
+    this.gateAutofixTried.add(gate);
+    // Durdurma düzeltme başlamadan geldiyse (kurulum/tarama sırasında) düzeltme hiç başlamaz (inceleme bulgusu).
+    if (this.userAborted) return false;
+    emitChatMessage("system", `🔧 Faz 5 kapısı düştü (${label}) — fazın içinde düzeltiyorum (yalnız kapının gösterdiği yer).`);
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 5,
+      event: "phase-5-gate-autofix",
+      caller: "mycl-orchestrator",
+      detail: `${gate}: ${label}`.slice(0, 300),
+    }).catch(() => {});
+    const r = await runGateAutofix(this.state, this.config, 5, `Faz 5 ${label}`, errors, undefined, {
+      toolContext: this.writeLimits,
+      onBackend: (b) => {
+        this.fixBackend = b;
+        if (this.userAborted) b.abort(); // durdurma ajan kurulurken geldiyse hemen durdur
+      },
+    });
+    this.fixBackend = null;
+    // Düzeltme Faz 5'in geçmiş dosyasını (phase-history-5) paylaşır; yarım kalan düzeltme konuşması sonraki Faz 5
+    // koşusuna "kaldığı yerden" diye taşınmasın (inceleme bulgusu).
+    await clearHistory(this.state.project_root, 5).catch(() => {});
+    return r.ran && !this.userAborted;
+  }
+
+  /** Kullanıcı kapı düzeltmesi sırasında durdurdu → ana kod yazımının durdurulmasıyla aynı sonuç (faz düşer, devam yok). */
+  private async abortedDuringGateFix(): Promise<"fail"> {
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 5,
+      event: "phase-5-aborted",
+      caller: "user",
+      detail: "during in-phase gate fix",
+    }).catch(() => {});
+    this.lastFailReason = "aborted during in-phase gate fix";
+    return "fail";
+  }
+
+  /** Düzeltme sonrası aynı kapının sonucu — görünür + denetim kaydı (prompt 39). */
+  private async reportGateFix(gate: Phase5Gate, resolved: boolean): Promise<void> {
+    const name = gate === "csp" ? "politika (CSP) taraması" : "bağımlılık kurulumu";
+    emitChatMessage(
+      "system",
+      resolved
+        ? `✅ Faz 5 kapısı (${name}) fazın içindeki düzeltmeden sonra geçti — faz kaldığı yerden sürüyor.`
+        : `⚠️ Faz 5 kapısı (${name}) fazın içindeki düzeltmeden sonra da geçmedi — normal hata yoluna düşülüyor.`,
+    );
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 5,
+      event: "phase-5-gate-autofix-result",
+      caller: "mycl-orchestrator",
+      detail: `${gate} ${resolved ? "resolved" : "unresolved"}`,
+    }).catch(() => {});
   }
 
   /**
@@ -329,6 +418,8 @@ export class Phase5Controller {
       // yolları; geri kalan backend Faz 8'de. Non-auth app'te eşleşen dosya yok → no-op.
       extra_allowed_patterns: AUTH_EXCEPTION_PATTERNS,
     };
+    // Kapı düzeltmesi (prompt 39) Faz 5'in yazma kısıtlarını aynen taşır (inceleme bulgusu: arka uç yasağı aşılıyordu).
+    this.writeLimits = { extra_denied_paths: toolCtx.extra_denied_paths, extra_allowed_patterns: toolCtx.extra_allowed_patterns };
 
     // Tweak mode kontrolü: Phase 6 ui_tweak outcome'da set edilen
     // state.pending_ui_tweak okunur. Set ise initial message + audit event
@@ -750,7 +841,19 @@ export class Phase5Controller {
     //     mantığı) → Faz 5 FAIL, ajan düzeltir. (Meta'yı ihlal VARKEN eklemek uygulamayı kırardı → önce tarama.)
     //  2) ensureCspMeta → kod temizken giriş HTML'ine (Vite/static) katı CSP meta-tag YOKSA MyCL kendisi ekler
     //     (ajan atlasa bile politika shiplenir → %100). Next/SSR gibi giriş HTML'i yoksa no-html (skip + log).
-    const cspViolations = await scanCspViolations(this.state.project_root);
+    let cspViolations = await scanCspViolations(this.state.project_root);
+    if (phase5GateStep(cspViolations.length > 0, "csp", this.gateAutofixTried) === "fix-and-rerun") {
+      // Girdi ihlal listesinin TAMAMI (dosya:satır [tür] kesit) — bugünkü 200 karakterlik kesit değil.
+      const all = cspViolations.map((v) => `${v.file}:${v.line} [${v.kind}] ${v.snippet}`).join("\n");
+      const ran = await this.fixGateInPlace(
+        "csp",
+        `CSP ihlali: ${cspViolations.length}`,
+        `CSP violations (code requires unsafe-inline/unsafe-eval; fix each at the given file:line — JSX handler, CSS class, CSS custom property):\n${all}`,
+      );
+      if (this.userAborted) return this.abortedDuringGateFix();
+      if (ran) cspViolations = await scanCspViolations(this.state.project_root);
+      await this.reportGateFix("csp", ran && cspViolations.length === 0);
+    }
     if (cspViolations.length > 0) {
       const summary = cspViolations
         .slice(0, 10)
@@ -933,22 +1036,35 @@ export class Phase5Controller {
           "system",
           `📦 Bağımlılıklar kuruluyor — \`${installCmd}\` (MyCL garanti eder, codegen'e bırakılmaz)…`,
         );
-        const inst = await execAsync(installCmd, {
-          cwd: this.state.project_root,
-          timeout: 600_000,
-          maxBuffer: 16 * 1024 * 1024,
-          env: { ...safeEnv(), LC_ALL: "C" },
-        }).then(
-          (r) => ({ code: 0, out: `${r.stdout}${r.stderr}` }),
-          (e: NodeJS.ErrnoException & {
-            code?: number;
-            stdout?: string;
-            stderr?: string;
-          }) => ({
-            code: typeof e.code === "number" ? e.code : 1,
-            out: `${e.stdout ?? ""}${e.stderr ?? e.message ?? ""}`,
-          }),
-        );
+        const runCreateInstall = (): Promise<{ code: number; out: string }> =>
+          execAsync(installCmd, {
+            cwd: this.state.project_root,
+            timeout: 600_000,
+            maxBuffer: 16 * 1024 * 1024,
+            env: { ...safeEnv(), LC_ALL: "C" },
+          }).then(
+            (r) => ({ code: 0, out: `${r.stdout}${r.stderr}` }),
+            (e: NodeJS.ErrnoException & {
+              code?: number;
+              stdout?: string;
+              stderr?: string;
+            }) => ({
+              code: typeof e.code === "number" ? e.code : 1,
+              out: `${e.stdout ?? ""}${e.stderr ?? e.message ?? ""}`,
+            }),
+          );
+        let inst = await runCreateInstall();
+        if (phase5GateStep(inst.code !== 0, "install", this.gateAutofixTried) === "fix-and-rerun") {
+          // Girdi: kurulum komutu + çıktının son satırları (installFailureReason metni). Sonra AYNI kurulum adımı.
+          const ran = await this.fixGateInPlace(
+            "install",
+            `kurulum: ${installCmd}, exit ${inst.code}`,
+            installFailureReason({ cmd: installCmd, outputTail: installOutputTail(inst.out) }),
+          );
+          if (this.userAborted) return this.abortedDuringGateFix();
+          if (ran) inst = await runCreateInstall();
+          await this.reportGateFix("install", ran && inst.code === 0);
+        }
         if (inst.code === 0) {
           emitChatMessage("system", "📦 Bağımlılıklar kuruldu.");
           await appendAudit(this.state.project_root, {
@@ -987,24 +1103,40 @@ export class Phase5Controller {
     // app bir servise (DB/cache) bağlanamayıp çöktüyse (ECONNREFUSED) → launchWithProvision eksik servisi tespit eder +
     // TAMAMLAMAYA çalışır (docker-compose) + dev-server'ı BİR KEZ retry eder. TEK KAYNAK helper — "projeyi çalıştır"
     // komutu da (intent-router) AYNI helper'ı kullanır (drift yok). Başarılı retry → aşağıdaki success yoluna düşer.
-    const { result: chainResult, provisionAudit, installFailed } = await launchWithProvision(
-      this.state.project_root,
-      candidates,
-      DEV_SERVER_TIMEOUT_MS,
-      // create-iterasyonda deps yukarıda zaten kuruldu; stackId emniyet ağı (kurulum atlandı/kısmî kaldıysa
-      // "Cannot find module" crash'inde helper profil install'ıyla tamamlar). Deps kuruluysa detectMissingDeps=false
-      // → no-op. stackId TAZE detectStack'ten (satır 583) → greenfield'de state.stack=unknown tuzağına düşmez.
-      { stackId: stack },
-    );
-    if (provisionAudit) {
-      await appendAudit(this.state.project_root, {
-        ts: Date.now(),
-        phase: 5,
-        event: "phase-5-service-provision",
-        caller: "mycl-orchestrator",
-        detail: provisionAudit,
-      });
+    const launch = async (): Promise<Awaited<ReturnType<typeof launchWithProvision>>> => {
+      const r = await launchWithProvision(
+        this.state.project_root,
+        candidates,
+        DEV_SERVER_TIMEOUT_MS,
+        // create-iterasyonda deps yukarıda zaten kuruldu; stackId emniyet ağı (kurulum atlandı/kısmî kaldıysa
+        // "Cannot find module" crash'inde helper profil install'ıyla tamamlar). Deps kuruluysa detectMissingDeps=false
+        // → no-op. stackId TAZE detectStack'ten (satır 583) → greenfield'de state.stack=unknown tuzağına düşmez.
+        { stackId: stack },
+      );
+      if (r.provisionAudit) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 5,
+          event: "phase-5-service-provision",
+          caller: "mycl-orchestrator",
+          detail: r.provisionAudit,
+        });
+      }
+      return r;
+    };
+    let launched = await launch();
+    if (phase5GateStep(!!launched.installFailed, "install", this.gateAutofixTried) === "fix-and-rerun" && launched.installFailed) {
+      // Yardımcının kurulumu düştü (uygulama başlatılmadı) → fazın içinde düzelt + AYNI adım (kurulum + başlatma).
+      const ran = await this.fixGateInPlace(
+        "install",
+        `kurulum: ${launched.installFailed.cmd}`,
+        installFailureReason(launched.installFailed),
+      );
+      if (this.userAborted) return this.abortedDuringGateFix();
+      if (ran) launched = await launch();
+      await this.reportGateFix("install", ran && !launched.installFailed);
     }
+    const { result: chainResult, installFailed } = launched;
     if (installFailed) {
       // 2026-11-28 (koşu 33): yardımcının kurulumu düştü → uygulama başlatılmadı; ileti yardımcıda verildi.
       await appendAudit(this.state.project_root, {

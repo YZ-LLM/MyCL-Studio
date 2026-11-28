@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 5): kesin kapı düşünce önce fazın içinde odaklı düzeltme; dakikalar süren genel yol ikinci adım.**
+  Beş sunuculu deneme projesinin üçünde Faz 5 ilk geçişte kesin bir kapıda düştü. Koşu 46: 16:41:50
+  `phase-5-csp-violation` (3 satır içi stil, dosya ve satır belli) → mahkeme 1 dk, hata analizi 7 dk 10 sn, Faz 0, rötuş
+  25 sn: 25 saniyelik düzeltme 9 dk 41 sn sürdü; ardından `phase-5-install-fail` (ERESOLVE) ikinci tur. Koşu 44:
+  kurulum çakışması 7 dk 24 sn, asıl düzeltme `package.json`'da tek satır.
+  - **Değişiklik (`phase-5.ts`):** CSP taraması ya da kurulum (ilk kurulum adımı ve `launchWithProvision`'ın kurulumu)
+    düşünce `return "fail"`dan önce `runGateAutofix` bir kez koşar. Girdi kapının kendi çıktısı: ihlal listesinin
+    tamamı (dosya:satır [tür] kesit; eski 200 karakterlik kesit değil) ya da `installFailureReason` metni. Sonra aynı
+    kapı yeniden koşar (yeniden tarama; aynı kurulum adımı). Geçerse faz kaldığı yerden sürer (politika meta'sı,
+    kurulum, sunucu başlatma); geçmezse bugünkü yol aynen (güncel nedenle `lastFailReason`, `return "fail"`, sonra
+    mahkeme ve hata analizi). Sohbette "Faz 5 kapısı düştü (…) — fazın içinde düzeltiyorum" ve sonuç; denetim kaydında
+    `phase-5-gate-autofix` (deneme) ve `phase-5-gate-autofix-result` (`csp|install resolved|unresolved`). Karar saf
+    işlevde: `phase5GateStep` (kapı başına tek deneme; iki ayrı kapı kendi denemesini alır). Rötuş kipi aynı yoldan geçer.
+  - **İnceleme bulguları (düzeltildi):** (1) düzeltme ajanı Faz 5'in yazma kısıtlarını taşımıyordu (arka uç yasağı +
+    giriş istisnası) → `runGateAutofix`'e `opts.toolContext`, Faz 5 kendi kısıtlarını verir; (2) düzeltme SDK yolunda
+    `phase-history-5`'i paylaşıyordu, yarım kalan düzeltme konuşması sonraki Faz 5 koşusuna taşınabilirdi → düzeltmeden
+    sonra geçmiş silinir; (3) durdurma düzeltmeyi durdurmuyordu → `opts.onBackend` ile ajan saklanır, `abort()` onu da
+    durdurur ve faz `phase-5-aborted` ile düşer; durdurma düzeltme başlamadan geldiyse düzeltme hiç başlamaz (ikinci inceleme bulgusu).
+  - **Bilerek değişen (kural 14):** bu iki düşüşte mahkeme ve hata analizi artık ilk adım değil; düzeltme tutmazsa
+    aynen devreye girerler (hiçbiri silinmedi). Bu iki kapı kesin (ihlal satırı var ya da yok; kurulum çıkış kodu) ve
+    yeniden koşarak kendini doğruluyor. Düzeltme oto cevap kapalıyken de koşar (Faz 5 kendi çıktısını düzelten kod
+    yazma fazı; yedek `runGateAutofix` içinde alınır) — temkinli okuma: brief koşulsuz istiyor.
+  - **Değişmeyenler:** kapı ölçütleri, Faz 5'in kanıt taşıyan faz olması, kurulum düşünce sunucunun başlatılmaması,
+    öteki düşüş nedenleri, Faz 6'ya geçiş koşulları.
+  - Testler: `phase-5-ui-tweak.test.ts`'e `phase5GateStep` (ilk düşüş → düzelt ve yeniden koş; ikinci → fail; iki
+    kapı → ayrı deneme). Değişen ileti ya da olay adını bekleyen başka test yok.
+  - Kural 15: yeni modül yok; var olan düzeltme işlevine yeni çağrı yeri. Derlendi; testler koşturulmadı.
+
 - **fix(mahkeme + Faz 13): doğrulanan bulgu fazın içinde düzeltilsin; Faz 13'te mahkeme düzeltmenin önünden kalksın.**
   Dört sunuculu projede 24 mahkeme oturumu; 17 "escalate" hükmünün 8'i "Yüksek-risk + müfettiş katıldı ama anlaşma
   tek başına güvenli değil → insana" idi (müfettiş bulguyu doğrulamıştı, düzeltme koşmadı: 5'i Faz 13, 3'ü Faz 5 ve

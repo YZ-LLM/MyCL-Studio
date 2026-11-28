@@ -222,3 +222,25 @@ describe("sonuçsuz kullanıcı rötuşu — hüküm dosya durumundan", () => {
     expect(isUserUiTweakRequest(older, "başlığı büyüt")).toBe(true);
   });
 });
+
+// PROMPT 39 (koşu 44/46): Faz 5'in kesin kapısı düşünce 25 saniyelik düzeltme genel yolda 7-10 dakika sürüyordu.
+import { phase5GateStep, type Phase5Gate } from "../src/phase-5.js";
+
+describe("phase5GateStep — kesin kapı düşünce önce fazın içinde düzeltme", () => {
+  it("kapı geçti → pass", () => {
+    expect(phase5GateStep(false, "csp", new Set())).toBe("pass");
+  });
+  it("ilk düşüş → düzelt ve aynı kapıyı yeniden koş", () => {
+    expect(phase5GateStep(true, "csp", new Set())).toBe("fix-and-rerun");
+  });
+  it("aynı kapıda ikinci düşüş → fail (bugünkü yol, güncel neden)", () => {
+    const tried = new Set<Phase5Gate>(["csp"]);
+    expect(phase5GateStep(true, "csp", tried)).toBe("fail");
+  });
+  it("iki ayrı kapı → her biri kendi tek denemesini alır", () => {
+    const tried = new Set<Phase5Gate>(["csp"]);
+    expect(phase5GateStep(true, "install", tried)).toBe("fix-and-rerun");
+    tried.add("install");
+    expect(phase5GateStep(true, "install", tried)).toBe("fail");
+  });
+});

@@ -106,6 +106,12 @@ export async function runGateAutofix(
   gateLabel: string,
   errors: string,
   inspectorGuidance?: string, // B5 (YZLLM): mahkeme bu bulguyu GERÇEK ilan etti → müfettiş gerekçesi fix'i besler
+  opts: {
+    /** Çağıran fazın yazma kısıtları (ör. Faz 5'in arka uç yasağı + giriş istisnası) — düzeltme onları aşamaz. */
+    toolContext?: Omit<ToolContext, "project_root">;
+    /** Başlatılan düzeltme ajanını çağırana ver (durdurma için; prompt 39 inceleme bulgusu). */
+    onBackend?: (backend: { abort(): void }) => void;
+  } = {},
 ): Promise<GateAutofixResult> {
   const editedFiles = new Set<string>();
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
@@ -156,7 +162,7 @@ export async function runGateAutofix(
       apiKey: config.api_keys.main,
       initialUserMessage: "Fix the reported gate errors now, minimally. Then stop.",
       tools: TOOLS_CODEGEN as unknown as ToolDef[],
-      toolContext: { project_root: state.project_root } as ToolContext,
+      toolContext: { ...(opts.toolContext ?? {}), project_root: state.project_root } as ToolContext,
       // Yalnız okuma + düzenleme; Write/Bash gerekmez (mevcut dosyada minimal edit).
       allowed_tool_names: ["Read", "Edit", "Grep", "Glob"],
       betas: config.claude_code_flags.betas,
@@ -185,6 +191,7 @@ export async function runGateAutofix(
         }).catch((e) => log.warn("gate-autofix", "code-edit audit yazılamadı", e));
       },
     });
+    opts.onBackend?.(backend);
     const outcome = await backend.run();
     log.info("gate-autofix", "focused fix done", { phaseId, kind: outcome.kind });
     return { ran: outcome.kind === "done", editedFiles: [...editedFiles] };
