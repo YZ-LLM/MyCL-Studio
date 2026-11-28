@@ -711,6 +711,30 @@ export interface MahkemeRuling {
 }
 
 /**
+ * Kapı bulgusunda mahkeme hükmünden sonraki adım (prompt 49). Saf karar:
+ *  - suppress → "complete" (yanlış alarm kanıtlandı, faz geçer).
+ *  - proceed → "fix" (bulgu gerçek; gerekçeyle normal düzeltme).
+ *  - escalate + otomatik kip + henüz denenmedi + mahkeme gerçekten inceledi → "fix-with-court-reasoning"
+ *    (kabul etmeden önce mahkemenin gerekçesiyle TEK deneme; fazın içi düzeltme hakkının yerine geçer).
+ *  - escalate + denendi (ya da müfettişe ulaşılamadı: gerekçe yok) → "fail-path" (bugünkü yol: kanıt taşımayan
+ *    fazda görünür kabul, kanıt taşıyanda ağır yol).
+ *  - otomatik kip kapalı → "ask" (kullanıcıya sorulur; değişmedi).
+ */
+export type CourtGateStep = "complete" | "fix" | "fix-with-court-reasoning" | "fail-path" | "ask";
+export function courtGateStep(p: {
+  action: MahkemeAction;
+  autoMode: boolean;
+  attempted: boolean;
+  providerUnavailable?: boolean;
+}): CourtGateStep {
+  if (!p.autoMode) return "ask";
+  if (p.action === "suppress") return "complete";
+  if (p.action === "proceed") return "fix";
+  if (p.attempted || p.providerUnavailable) return "fail-path";
+  return "fix-with-court-reasoning";
+}
+
+/**
  * Mahkeme hükmü: CheckpointResult → bağlayıcı eylem. GÜVENLİ eşleme (kullanıcı: "mahkeme şart",
  * orkestratör kutsal): SUPPRESS yalnız TAM-TARTIŞMA sonrası orkestratör-teslim (en güçlü false-positive
  * sinyali — iki bilim insanı da kanıtla hemfikir). Tek-geçiş "flag" (tartışmasız) → ASLA suppress,

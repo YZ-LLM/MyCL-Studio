@@ -7,6 +7,7 @@ import {
   parseClarifyVerdict,
   runInspectorCheckpoint,
   mahkemeRuling,
+  courtGateStep,
   buildMahkemeLesson,
   lessonContradictsRuling,
   inspectorClaudeEnv,
@@ -280,5 +281,28 @@ describe("mahkemeRuling · providerUnavailable taşınması", () => {
     });
     expect(agree.action).toBe("proceed");
     expect(agree.providerUnavailable).toBeUndefined();
+  });
+});
+
+describe("courtGateStep — kapı bulgusunda mahkeme hükmünden sonraki adım (prompt 49)", () => {
+  it("escalate + otomatik kip + henüz denenmedi → mahkemenin gerekçesiyle düzeltme", () => {
+    expect(courtGateStep({ action: "escalate", autoMode: true, attempted: false })).toBe("fix-with-court-reasoning");
+  });
+  it("deneme yapıldı (kapı hâlâ kalıyor) → bugünkü yol", () => {
+    expect(courtGateStep({ action: "escalate", autoMode: true, attempted: true })).toBe("fail-path");
+  });
+  it("müfettişe ulaşılamadı (gerekçe yok) → deneme yok, bugünkü yol", () => {
+    expect(
+      courtGateStep({ action: "escalate", autoMode: true, attempted: false, providerUnavailable: true }),
+    ).toBe("fail-path");
+  });
+  it("proceed → normal düzeltme; suppress → faz geçer", () => {
+    expect(courtGateStep({ action: "proceed", autoMode: true, attempted: false })).toBe("fix");
+    expect(courtGateStep({ action: "suppress", autoMode: true, attempted: false })).toBe("complete");
+  });
+  it("otomatik kip kapalı → sorulur (hüküm ne olursa olsun)", () => {
+    for (const action of ["escalate", "proceed", "suppress"] as const) {
+      expect(courtGateStep({ action, autoMode: false, attempted: false })).toBe("ask");
+    }
   });
 });

@@ -2,7 +2,7 @@
 // kurulum koşmazsa osv-scan kilit dosyasını okuduğu için aynı bulguyu verir, yeni paket kurulmadığı için testler düşer.
 
 import { describe, expect, it } from "vitest";
-import { fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
+import { courtEscalatedGuidanceLines, fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
 
 const ROOT = "/p/proje";
 
@@ -41,5 +41,20 @@ describe("fixHeld — kapı yeniden koşsun mu", () => {
   });
   it("düzeltme koşmadı → hayır", () => {
     expect(fixHeld({ ran: false, editedFiles: [] }, null)).toBe(false);
+  });
+});
+
+describe("courtEscalatedGuidanceLines — mahkeme kuşkulu bulunca düzeltme yönergesi (prompt 49)", () => {
+  const text = courtEscalatedGuidanceLines("App.tsx import'u JSX'te kullanılıyor; kural eksik.").join("\n");
+  it("mahkemenin gerekçesini taşır", () => {
+    expect(text).toContain("App.tsx import'u JSX'te kullanılıyor");
+  });
+  it("yanlış alarm denen bulguyu bildirildiği gibi düzeltmemeyi söyler", () => {
+    expect(text).toContain("Do NOT \"fix\" a finding the court called a false alarm");
+    expect(text).toContain("Fix the REAL root cause the court names.");
+  });
+  it("ayarı doğru ölçecek biçimde düzeltmek serbest, ölçmeyecek biçimde yasak", () => {
+    expect(text).toContain("Making it measure correctly is");
+    expect(text).toContain("allowed; making it stop measuring is forbidden");
   });
 });

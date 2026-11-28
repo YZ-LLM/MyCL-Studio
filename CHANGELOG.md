@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **fix(mahkeme "escalate"): otomatik kipte kabul etmeden önce mahkemenin gerekçesiyle bir kez fazın içinde düzeltme
+  denensin.** Koşu 49 (`alisveris-33`): mahkeme kök nedeni ve doğru düzeltmeyi yazdığı hâlde "escalate" hükmü düzeltme
+  denemeden kabul edilip geçiliyordu.
+  - **Karar (`inspector.ts courtGateStep`, saf):** escalate + otomatik kip + henüz denenmedi + mahkeme gerçekten inceledi →
+    mahkeme yönlendirmeli düzeltme; denendiyse ya da müfettişe ulaşılamadıysa (gerekçe yok) → bugünkü yol; proceed → normal
+    düzeltme; suppress → faz geçer; otomatik kip kapalı → sorulur.
+  - **Yönerge (`gate-autofix.ts courtEscalatedGuidanceLines`):** mahkemenin söylediği gerçek neden düzeltilir, yanlış alarm
+    denen bulgu bildirildiği gibi "düzeltilmez" (ör. kullanılan import silinmez), gerçek denenler düzeltilir. Kapı ayarı doğru
+    ölçecek biçimde düzeltilebilir (ör. `react/jsx-uses-vars`); kural kapatmak, eşik düşürmek, dosya dışlamak,
+    `eslint-disable` yasak (kapı bütünlüğü kuralı aynen).
+  - **Akış (`index.ts` genel kapı bloğu):** görünür satır "Mahkeme kuşkulu buldu; kabul etmeden önce mahkemenin gerekçesiyle
+    … bir düzeltme deniyorum", audit `mahkeme-escalate-fix-attempt` ve `mahkeme-escalate-fix-result`. Ardından olağan sıra:
+    manifest değiştiyse kurulum, kapı yeniden koşar, Faz ≥9'da gerileme koruması. Geçerse faz temiz tamamlanır
+    (`gate_autofix_resolved`). Geçmezse değişiklikler düzeltmeden önce alınan yedekten geri alınır (kurulum koştuysa geri
+    dönen manifestle yeniden kurulur), failPhase'e özgün kapı hatası gider ve aynı escalate hükmü yeniden kullanılır:
+    kanıt taşımayan fazda görünür kabul (`mahkeme-escalate-accept-continue` yalnız bu durumda yazılır), kanıt taşıyanda ağır yol.
+  - **İnceleme bulguları (düzeltildi):** geri almadan sonra failPhase'e deneme sonrası (artık diskte olmayan) hata gidiyordu
+    → özgün çıktı korunup geri konuyor; geri alma bağımlılık klasörünü eski hâline getirmiyordu → yeniden kurulum.
+  - **Bilerek değişen (kural 14):** escalate artık bir düzeltme denemesi yapar; bu, fazın içi düzeltmenin tek deneme hakkının
+    yerine geçer (ek hak yok). Değişmeyenler: oto cevap kapalıyken soru, Faz 13'te mahkeme yok, döngü mahkemesi, kanıt taşıyan
+    fazın kabul edip geçmemesi, proceed ve suppress dalları, mahkeme erişim hatasında proceed, müfettişe ulaşılamayan
+    escalate'te deneme yapılmaması. Yeni modül yok (kural 15): karar `inspector.ts`, yönerge `gate-autofix.ts` içinde.
+
 - **fix(akış sonu): gerçek uygulama doğrulaması her tam geliştirmede ve hükümden ÖNCE koşsun; özet ile hüküm aynı
   girdiden beslensin.** Koşu 48 (`harcama-sunucu-48`) 19:26:35: aynı saniyede iz kaydında `pipeline_end` PASS (harness
   çıkış 0), sohbet özetinde "istediğin özellik özel olarak test edilmedi … Giriş yapılmadı … KISMÎ". Özet haklıydı:

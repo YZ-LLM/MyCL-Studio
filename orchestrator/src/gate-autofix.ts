@@ -12,7 +12,7 @@ import type { ToolDef } from "./claude-api.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { buildProjectFacts } from "./project-facts.js";
-import { snapshotBeforeAutofix } from "./fix-snapshot.js";
+import { snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
 import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
@@ -24,6 +24,34 @@ import { salientInstallError, tryInstallDeps } from "./service-provision.js";
 export interface GateAutofixResult {
   ran: boolean;
   editedFiles: string[];
+  /** Düzeltmeden ÖNCE alınan yedek (prompt 49: tutmayan mahkeme yönlendirmeli deneme bununla geri alınır). */
+  snapshot?: FixSnapshot;
+}
+
+/**
+ * Mahkeme "escalate" (kuşkulu) dediğinde düzeltme ajanına giden bölüm (prompt 49). Mahkeme bazı bulguları
+ * yanlış alarm, bazılarını gerçek sayıp kök nedeni yazmış olabilir; ajan kök nedeni düzeltir, yanlış alarmı
+ * "düzeltmez" (ör. kullanılan import'u silmez). Kapı ayarı ÖLÇMEYİ DOĞRULTACAK biçimde düzeltilebilir
+ * (ör. eksik `react/jsx-uses-vars`), ölçmeyi KAPATACAK biçimde değil — kapı bütünlüğü kuralı aynen geçerli.
+ */
+export function courtEscalatedGuidanceLines(courtSummary: string): string[] {
+  return [
+    "COURT ANALYSIS — an INDEPENDENT court (a skeptic separate from the orchestrator, judging from its own",
+    "evidence) reviewed this gate failure and found it DOUBTFUL: some findings may be false alarms of a",
+    "mis-measuring gate, others real. Its reasoning:",
+    courtSummary.slice(0, 1500),
+    "",
+    "COURT-GUIDED FIX RULES:",
+    "- Fix the REAL root cause the court names.",
+    "- Do NOT \"fix\" a finding the court called a false alarm the way the gate reports it (e.g. do NOT delete an",
+    "  import that is actually used just because the gate calls it unused). Fix the findings it called real.",
+    "- You MAY fix the gate's configuration so that it MEASURES CORRECTLY (e.g. add a missing rule such as",
+    "  `react/jsx-uses-vars` so used JSX components are not reported as unused). Making it measure correctly is",
+    "  allowed; making it stop measuring is forbidden: never disable a rule, lower a threshold, exclude a file,",
+    "  or add `eslint-disable`/`ts-ignore` (GATE INTEGRITY below still applies in full).",
+    "- A config fix of that kind is the one exception to \"touch only the file:line each error points to\".",
+    "",
+  ];
 }
 
 /**
@@ -111,9 +139,12 @@ export async function runGateAutofix(
     toolContext?: Omit<ToolContext, "project_root">;
     /** Başlatılan düzeltme ajanını çağırana ver (durdurma için; prompt 39 inceleme bulgusu). */
     onBackend?: (backend: { abort(): void }) => void;
+    /** Mahkeme "escalate" dedi; `inspectorGuidance` mahkemenin gerekçesidir (prompt 49). */
+    courtEscalated?: boolean;
   } = {},
 ): Promise<GateAutofixResult> {
   const editedFiles = new Set<string>();
+  let snapshot: FixSnapshot | undefined;
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
   const systemPrompt = [
     `You are fixing ONLY the errors reported by the "${gateLabel}" static-check gate. This is the dedicated`,
@@ -123,7 +154,8 @@ export async function runGateAutofix(
     "Reported errors:",
     errors.slice(0, 3000),
     "",
-    ...(inspectorGuidance
+    ...(inspectorGuidance && opts.courtEscalated ? courtEscalatedGuidanceLines(inspectorGuidance) : []),
+    ...(inspectorGuidance && !opts.courtEscalated
       ? [
           "INSPECTOR ANALYSIS — an INDEPENDENT court (a skeptic separate from the orchestrator, judging from",
           "its own evidence) reviewed this and ruled the finding REAL. Use its reasoning to SHAPE your fix:",
@@ -153,7 +185,7 @@ export async function runGateAutofix(
   ].join("\n");
   try {
     // Otomatik kod düzenlemesinden ÖNCE snapshot (git checkpoint veya .mycl/backups) → yanlışsa geri alınır.
-    await snapshotBeforeAutofix(state.project_root, Date.now());
+    snapshot = await snapshotBeforeAutofix(state.project_root, Date.now());
     const backend = createCodegenBackend({
       tag: "gate-autofix",
       phaseId,
@@ -197,10 +229,10 @@ export async function runGateAutofix(
     opts.onBackend?.(backend);
     const outcome = await backend.run();
     log.info("gate-autofix", "focused fix done", { phaseId, kind: outcome.kind });
-    return { ran: outcome.kind === "done", editedFiles: [...editedFiles] };
+    return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
   } catch (e) {
     log.warn("gate-autofix", "focused fix failed (non-fatal)", e);
     emitChatMessage("system", `⚠️ Faz ${phaseId} kendi içinde düzeltme denemesi hata verdi — normal akışa düşülüyor.`);
-    return { ran: false, editedFiles: [...editedFiles] };
+    return { ran: false, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
   }
 }

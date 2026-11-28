@@ -211,8 +211,8 @@ import {
 import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
-import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
-import { inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
+import { fixHeld, installAfterFixIfNeeded, runGateAutofix, type GateAutofixResult } from "./gate-autofix.js";
+import { courtGateStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
@@ -8552,6 +8552,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         //   proceed  = bulgu gerçek → normal autofix. Flag KAPALIYSA hep proceed = davranış değişmez (sıfır risk).
         let mahkemeAction: MahkemeAction = "proceed";
         let mahkemeGuidance: string | undefined; // B5: proceed'de müfettiş gerekçesi fix'i besler
+        let mahkemeProviderUnavailable = false; // escalate müfettişe ulaşılamadığından mı (gerekçe yok)
         if (cfg.features.inspector_enabled) {
           try {
             const insp = await inspectGateFinding(cfg, {
@@ -8573,9 +8574,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             if (ruling.convened) {
               mahkemeAction = ruling.action;
               if (ruling.action === "proceed") mahkemeGuidance = ruling.summary; // B5: gerekçe fix'e taşınır
-              // 4c: escalate → autofix ATLANIR (fixRan=false) → outcome DEĞİŞMEZ → aynı bulgu failPhase'de yeniden
+              // 4c: escalate → mahkeme yönlendirmeli deneme tutmazsa geri alınır ve outcome özgün hâline döner → aynı bulgu failPhase'de yeniden
               // incelenmesin; hükmü mechHolder'a taşı (aşağıda). proceed'de outcome autofix'le değişir → taşınmaz.
               if (ruling.action === "escalate") gateLoopEscalateRuling = { action: "escalate", summary: ruling.summary };
+              mahkemeProviderUnavailable = ruling.providerUnavailable === true;
               emitChatMessage("system", `⚖️ Mahkeme (${ruling.action}): ${ruling.summary}`);
             }
           } catch (e) {
@@ -8605,25 +8607,108 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           cur = next;
           continue;
         }
-        // escalate → autofix ATLANIR (fixRan=false) → aşağıdaki failPhase insana götürür. proceed → normal autofix.
+        // 2026-11-29 (prompt 49; koşu 49, alisveris-33): "escalate" otomatik kipte düzeltme DENEMEDEN kabul ediliyordu
+        // (mahkeme kök nedeni ve doğru düzeltmeyi yazdığı hâlde). Artık önce mahkemenin gerekçesiyle TEK deneme
+        // (fazın içi düzeltmenin tek deneme hakkının YERİNE geçer, ek hak değil); tutmazsa bugünkü yol (aşağıdaki
+        // failPhase aynı hükmü yeniden kullanır → kanıt taşımayan fazda görünür kabul, kanıt taşıyanda ağır yol).
+        // Karar saf işlevde (courtGateStep). proceed → normal autofix (aynen).
+        // autoMode: bu blok yalnız otomatik kipte girilir; attempted: gateAutofixTried bu fazda ilk girişi garanti eder.
+        const gateStep = courtGateStep({
+          action: mahkemeAction,
+          autoMode: true,
+          attempted: false,
+          providerUnavailable: mahkemeProviderUnavailable,
+        });
         let fixRan = false;
+        let courtFix: GateAutofixResult | null = null;
+        let courtFixInstalled = false; // deneme sonrası kurulum koştu mu (geri almada bağımlılıklar yeniden eşlensin)
+        const outcomeBeforeCourtFix = outcome; // geri alınınca failPhase diskteki koda uyan ÖZGÜN hatayı görsün
         let rgBase: RegressionBaseline | null = null;
-        if (mahkemeAction === "proceed") {
-          emitChatMessage(
-            "system",
-            `🔧 Faz ${next} (${phaseLabelTR(next, spec)}) — bildirilen hataları fazın içinde düzeltiyorum (bu fazın işi; debug'a kaçmadan).`,
-          );
+        const courtGuided = gateStep === "fix-with-court-reasoning";
+        if (gateStep === "fix" || courtGuided) {
+          if (courtGuided) {
+            emitChatMessage(
+              "system",
+              `⚖️ Mahkeme kuşkulu buldu; kabul etmeden önce mahkemenin gerekçesiyle Faz ${next} içinde bir düzeltme deniyorum.`,
+            );
+            await appendAuditModule(state.project_root, {
+              ts: Date.now(),
+              phase: next,
+              event: "mahkeme-escalate-fix-attempt",
+              caller: "mycl-orchestrator",
+              detail: (gateLoopEscalateRuling?.summary ?? "").slice(0, 300),
+            }).catch(() => {});
+          } else {
+            emitChatMessage(
+              "system",
+              `🔧 Faz ${next} (${phaseLabelTR(next, spec)}) — bildirilen hataları fazın içinde düzeltiyorum (bu fazın işi; debug'a kaçmadan).`,
+            );
+          }
           emitForeignAutoFixNotice(`Faz ${next} (${phaseLabelTR(next, spec)}) otomatik düzeltmesi`);
           // 2026-11-28 (koşu 32): guard yalnız Faz ≥9'da koşar → temel de yalnız orada alınır (düzeltmeden ÖNCE).
           rgBase = next >= 9 ? await captureRegressionBaseline(state, next) : null;
-          const fix = await runGateAutofix(state, cfg, next, phaseLabelTR(next, spec), outcome.stderr, mahkemeGuidance);
+          const fix = await runGateAutofix(
+            state,
+            cfg,
+            next,
+            phaseLabelTR(next, spec),
+            outcome.stderr,
+            courtGuided ? gateLoopEscalateRuling?.summary : mahkemeGuidance,
+            courtGuided ? { courtEscalated: true } : {},
+          );
           // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (prompt 38); düşerse düzeltme tutmamış sayılır.
           const inst = fix.ran ? await installAfterFixIfNeeded(state, fix.editedFiles) : null;
           if (inst?.kind === "failed") {
             outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst.cmd} — ${inst.reason}]` };
           }
           fixRan = fixHeld(fix, inst);
+          courtFix = fix;
+          courtFixInstalled = inst?.kind === "installed" || inst?.kind === "failed";
         }
+        // Mahkeme yönlendirmeli denemenin sonucu (prompt 49): görünür satır + audit. Tutmazsa değişiklikler geri alınır
+        // → bugünkü kabul yolu eskisi gibi DOKUNULMAMIŞ kodla ilerler ("çalışan kod riske atılmadı" doğru kalır).
+        const reportCourtFix = async (passed: boolean, reason: string): Promise<void> => {
+          if (!courtGuided) return;
+          let reverted = false;
+          if (!passed && courtFix?.snapshot && courtFix.editedFiles.length > 0) {
+            const rep = await restoreSnapshotWithReport(courtFix.snapshot, state.project_root).catch(() => null);
+            reverted = rep?.ok === true;
+            if (reverted) {
+              // Kod denemeden önceki hâline döndü → failPhase'e giden hata da özgün kapı hatası olsun (4c yeniden
+              // kullanımı "outcome değişmedi" varsayar; deneme sonrası çıktı artık diskteki koda ait değil).
+              outcome = outcomeBeforeCourtFix;
+              // Deneme manifesti değiştirip kurulum koştuysa yedek bağımlılık klasörünü geri getirmez → geri dönen
+              // manifestle yeniden kur (düşerse görünür not; bugünkü yol yine de sürer).
+              if (courtFixInstalled) {
+                const reinst = await installAfterFixIfNeeded(state, courtFix.editedFiles);
+                if (reinst?.kind === "failed") {
+                  emitChatMessage(
+                    "system",
+                    `⚠️ Geri alınan manifestle yeniden kurulum düştü (${reinst.cmd}) — bağımlılıklar eski hâline dönmemiş olabilir.`,
+                  );
+                }
+              }
+            }
+          }
+          await appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: next,
+            event: "mahkeme-escalate-fix-result",
+            caller: "mycl-orchestrator",
+            detail: `${passed ? "pass" : "fail"} reason=${reason}${passed ? "" : ` reverted=${reverted}`}`,
+          }).catch(() => {});
+          emitChatMessage(
+            "system",
+            passed
+              ? `✅ Mahkemenin gerekçesiyle yapılan düzeltme tuttu — Faz ${next} kapısı geçti.`
+              : `⚖️ Mahkemenin gerekçesiyle yapılan düzeltme tutmadı (${reason})` +
+                  (reverted
+                    ? "; değişiklikler geri alındı, bugünkü yola dönülüyor."
+                    : courtFix?.editedFiles.length
+                      ? "; değişiklikler geri ALINAMADI (yedek yok ya da geri yükleme düştü), bugünkü yola dönülüyor."
+                      : "; düzeltme dosya değiştirmedi, bugünkü yola dönülüyor."),
+          );
+        };
         if (fixRan) {
           // Gate'i YENİDEN koş — gerçekten geçti mi DOĞRULA (autofix "geçti" demez).
           const reRunner = new MechanicalRunnerBase({
@@ -8661,18 +8746,25 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               if (rg.ran && rg.pass === false) {
                 outcome = { kind: "fail", rescans: 0, stderr: "regression-guard: fix broke tests" };
                 // continue ETME — aşağıdaki investigate+solve bu regresyonu ele alsın.
+                // Mahkeme yönlendirmeli denemede: değişiklik geri alınır, bugünkü yol (escalate kabulü) sürer.
+                await reportCourtFix(false, "gerileme koruması testleri kırmızı buldu");
               } else {
+                await reportCourtFix(true, "gate-pass");
                 cur = next;
                 continue;
               }
             } else {
+              await reportCourtFix(true, "gate-pass");
               cur = next;
               continue;
             }
           } else {
             // Hâlâ fail → güncel çıktıyla aşağıdaki investigate+solve'a düş.
             outcome = reOutcome;
+            await reportCourtFix(false, "kapı yeniden koşuldu, hâlâ kalıyor");
           }
+        } else if (courtGuided) {
+          await reportCourtFix(false, courtFix?.ran ? "kurulum düştü" : "düzeltme ajanı tamamlanmadı");
         }
       }
       // Gerçek mekanik fail → güvenlik (Faz 13) gibi investigate+solve akışına gider: failPhase → gerçek stderr ile
@@ -8682,7 +8774,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         lastFailReason:
           `Faz ${next} (${phaseLabelTR(next, spec)}) başarısız.` +
           (outcome.stderr ? `\n\nThe actual error output (diagnose THIS):\n${outcome.stderr.slice(0, 1500)}` : ""),
-        // 4c: gate-loop escalate hükmü varsa (outcome değişmedi) → failPhase reuse etsin, aynı bulguyu yeniden
+        // 4c: gate-loop escalate hükmü varsa (outcome özgün; mahkeme denemesi tutmadıysa geri alınıp özgüne döndü) → failPhase reuse etsin, aynı bulguyu yeniden
         // Sonnet müfettişe göndermesin. Yoksa (proceed→reOutcome / inceleme koşmadı) failPhase normal inceler.
         ...(gateLoopEscalateRuling ? { priorGateRuling: gateLoopEscalateRuling } : {}),
       };
