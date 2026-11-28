@@ -353,7 +353,7 @@ async function runOrchestratorDefense(
 /**
  * İKİ BİLİM İNSANI tartışması — kullanıcının üst-tasarımı. Müfettiş bağımsız inceler; bayrak
  * kaldırırsa sınırlı tur boyunca orkestratörle KANITLA tartışır; biri gerçekten teslim olur ya da
- * çözülmez/yüksek-risk → insana. "Anlaşma" yüksek-riskte tek başına güvenli sayılmaz.
+ * çözülmez → insana. Müfettiş katılırsa yüksek riskte de `agree` (prompt 38).
  */
 export async function runScientistsDebate(
   config: MyclConfig,
@@ -362,17 +362,11 @@ export async function runScientistsDebate(
   let verdict = await runInspectorPass(config, ctx);
   let rounds = 0;
 
-  // Müfettiş baştan katıldı:
+  // Müfettiş baştan katıldı → yüksek riskte de `agree` (2026-11-28, prompt 38). Eskiden yüksek riskte "anlaşma tek
+  // başına güvenli değil → insana" deniyordu: dört sunuculu projede 17 escalate hükmünün 8'i buydu, müfettiş bulguyu
+  // doğruladığı hâlde düzeltme hiç koşmuyordu. Yüksek risk koruması `mahkemeRuling`de sürer (oto-bastırma yok);
+  // düzeltme müfettişin gerekçesiyle beslenir, ardından kapı yeniden koşar ve gerileme koruması bakar.
   if (verdict.stance === "agree") {
-    if (ctx.highStakes) {
-      // Anlaşmak en büyük tehlike: yüksek-riskte kanıtsız anlaşma → yine insana.
-      return {
-        resolution: "escalate",
-        rounds,
-        finalVerdict: verdict,
-        summary: `Yüksek-risk + müfettiş katıldı ama anlaşma tek başına güvenli değil → insana. Gerekçe: ${verdict.reason}`,
-      };
-    }
     return { resolution: "agree", rounds, finalVerdict: verdict, summary: verdict.reason };
   }
   if (verdict.stance === "escalate") {
@@ -733,7 +727,7 @@ export function mahkemeRuling(r: CheckpointResult): MahkemeRuling {
           summary: o.summary,
           ...(o.finalVerdict.providerUnavailable ? { providerUnavailable: true } : {}),
         };
-      case "agree": // müfettiş baştan katıldı (yüksek-risk değil) → karar doğru
+      case "agree": // müfettiş baştan katıldı (yüksek riskte de — prompt 38) → karar doğru
       case "inspector-conceded": // müfettiş teslim → orkestratörün yolu doğru
         return { action: "proceed", convened: true, summary: o.summary };
     }

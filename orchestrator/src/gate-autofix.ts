@@ -16,6 +16,84 @@ import { snapshotBeforeAutofix } from "./fix-snapshot.js";
 import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
+import { isAbsolute, relative } from "node:path";
+import { loadProfile, resolveCommand } from "./profile-loader.js";
+import { salientInstallError, tryInstallDeps } from "./service-provision.js";
+
+/** Düzeltmenin sonucu: koştu mu + ajanın düzenlediği dosyalar (code-edit kayıtlarıyla aynı kaynak). */
+export interface GateAutofixResult {
+  ran: boolean;
+  editedFiles: string[];
+}
+
+/**
+ * SAF (2026-11-28, prompt 38): düzeltmenin dokunduğu dosyalardan biri profilin `manifest_files` listesinde mi?
+ * Öyleyse kapı yeniden koşmadan önce kurulum gerekir (kilit dosyası ve kurulu paketler manifestle eşleşsin; osv-scan
+ * kilidi okur, gerileme koruması kurulu paketle koşar). Liste girdileri köke göredir; `*` joker (ör. `*.csproj`)
+ * dosya adına uygulanır. Kök dışı ya da eşleşmeyen yollar sayılmaz.
+ */
+export function fixTouchedManifest(projectRoot: string, editedFiles: readonly string[], manifestFiles: readonly string[]): boolean {
+  const escapeRe = (x: string): string => x.replace(/[.+?^$|()[\]{}\\]/g, (c) => "\\" + c);
+  const patterns = manifestFiles.map((m) =>
+    m.includes("*")
+      ? { glob: new RegExp("^" + m.split("*").map(escapeRe).join("[^/]*") + "$") }
+      : { exact: m.replace(/^\.\//, "") },
+  );
+  return editedFiles.some((f) => {
+    const rel = (isAbsolute(f) ? relative(projectRoot, f) : f).replace(/^\.\//, "");
+    if (!rel || rel.startsWith("..")) return false;
+    return patterns.some((p) => ("exact" in p ? p.exact === rel : !rel.includes("/") && p.glob!.test(rel)));
+  });
+}
+
+/** SAF: düzeltme tuttu mu (kapı yeniden koşsun mu)? Düzeltme koşmadıysa ya da sonrasındaki kurulum düştüyse hayır. */
+export function fixHeld(fix: GateAutofixResult, install: PostFixInstall | null): boolean {
+  return fix.ran && install?.kind !== "failed";
+}
+
+export type PostFixInstall =
+  | { kind: "not-needed" }
+  | { kind: "installed"; cmd: string }
+  | { kind: "failed"; cmd: string; reason: string }
+  | { kind: "no-install-command" }
+  | { kind: "no-profile" };
+
+/**
+ * Düzeltme manifesti değiştirdiyse profilin `install` komutunu koş (prompt 38). Kurulum düşerse görünür ileti ve
+ * `failed` (çağıran düzeltmeyi TUTMAMIŞ sayar, akış bugünkü yola düşer). Profilde `install` yoksa görünür not, devam.
+ */
+export async function installAfterFixIfNeeded(state: State, editedFiles: readonly string[]): Promise<PostFixInstall> {
+  const profile = state.stack ? await loadProfile(state.stack).catch(() => null) : null;
+  if (!profile) {
+    // Profil çözülemedi (stack bilinmiyor ya da profil yüklenemedi) → manifest listesi yok; sessiz "gerek yok" deme
+    // (inceleme bulgusu): düzeltme bir şey düzenlediyse kurulum kararının verilemediği görünür yazılır.
+    if (editedFiles.length > 0) {
+      emitChatMessage(
+        "system",
+        `ℹ️ Stack profili çözülemedi (${state.stack ?? "stack bilinmiyor"}) — düzeltme bağımlılık bildirim dosyasını değiştirdiyse kurulum yapılamadı; kapı kurulumsuz yeniden koşuyor.`,
+      );
+    }
+    return { kind: "no-profile" };
+  }
+  if (!fixTouchedManifest(state.project_root, editedFiles, profile.manifest_files ?? [])) return { kind: "not-needed" };
+  const cmd = resolveCommand(profile, "install");
+  if (!cmd) {
+    emitChatMessage(
+      "system",
+      "ℹ️ Düzeltme bağımlılık bildirim dosyasını değiştirdi ama bu stack'in profilinde kurulum komutu yok — kurulum yapılmadan kapı yeniden koşuyor.",
+    );
+    return { kind: "no-install-command" };
+  }
+  emitChatMessage("system", `📦 Düzeltme bağımlılık bildirim dosyasını değiştirdi — kapıyı yeniden koşmadan önce \`${cmd}\` çalıştırıyorum.`);
+  const inst = await tryInstallDeps(state.project_root, cmd, { depsDir: profile.deps_dir ?? null });
+  if (inst.ok) return { kind: "installed", cmd };
+  const reason = salientInstallError(inst.outputTail ?? "") || "kurulum başarısız";
+  emitChatMessage(
+    "system",
+    `⚠️ Düzeltme sonrası \`${cmd}\` başarısız oldu (${reason}) — düzeltme tutmamış sayılıyor, normal akışa düşülüyor.`,
+  );
+  return { kind: "failed", cmd, reason };
+}
 
 /**
  * Bildirilen gate hatalarını fazın içinde, odaklı + minimal düzeltir. true → düzeltme koştu (caller gate'i
@@ -28,7 +106,8 @@ export async function runGateAutofix(
   gateLabel: string,
   errors: string,
   inspectorGuidance?: string, // B5 (YZLLM): mahkeme bu bulguyu GERÇEK ilan etti → müfettiş gerekçesi fix'i besler
-): Promise<boolean> {
+): Promise<GateAutofixResult> {
+  const editedFiles = new Set<string>();
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
   const systemPrompt = [
     `You are fixing ONLY the errors reported by the "${gateLabel}" static-check gate. This is the dedicated`,
@@ -48,6 +127,9 @@ export async function runGateAutofix(
       : []),
     "RULES (strict):",
     "- Fix ONLY these exact errors, with the MINIMAL edit. Touch only the file:line each error points to.",
+    "- If a finding names NO file:line (e.g. a vulnerable dependency, a missing security header, a weak policy),",
+    "  edit only the files that finding requires — INCLUDING the dependency manifest (add a package or upgrade a",
+    "  version to the fixed one). MyCL runs the stack's install command after you stop; do not run it yourself.",
     "- Do NOT refactor, rename, reformat, change behavior, or edit unrelated files.",
     "- Unused variable/import → remove it; BUT if it's a test that clearly intended to use it, add the missing",
     "  usage (e.g. an assertion) instead of deleting. Pick the change that keeps the test meaningful.",
@@ -93,6 +175,7 @@ export async function runGateAutofix(
         if (ctx.tool_use.name !== "Edit" && ctx.tool_use.name !== "MultiEdit") return;
         const path = String(ctx.tool_use.input.file_path ?? ctx.tool_use.input.path ?? "");
         if (!path) return;
+        editedFiles.add(path);
         await appendAudit(state.project_root, {
           ts: Date.now(),
           phase: phaseId,
@@ -104,10 +187,10 @@ export async function runGateAutofix(
     });
     const outcome = await backend.run();
     log.info("gate-autofix", "focused fix done", { phaseId, kind: outcome.kind });
-    return outcome.kind === "done";
+    return { ran: outcome.kind === "done", editedFiles: [...editedFiles] };
   } catch (e) {
     log.warn("gate-autofix", "focused fix failed (non-fatal)", e);
     emitChatMessage("system", `⚠️ Faz ${phaseId} kendi içinde düzeltme denemesi hata verdi — normal akışa düşülüyor.`);
-    return false;
+    return { ran: false, editedFiles: [...editedFiles] };
   }
 }

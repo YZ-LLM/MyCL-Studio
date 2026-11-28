@@ -100,7 +100,9 @@ describe("entegrasyon · wiring sinyalleri → tartışma yolu (Aşama 2-4)", ()
     expect(mahkemeRuling(cp).action).toBe("proceed");
   });
 
-  it("highStakesAction: güvenlik bulgusu + müfettiş AGREE → tartışma + ESCALATE (anlaşma tek başına güvenli değil)", async () => {
+  // 2026-11-28 (prompt 38): müfettiş katıldıysa yüksek riskte de `agree` → proceed (düzeltme müfettişin gerekçesiyle
+  // koşar; ardından kapı yeniden koşar + gerileme koruması). Eskiden escalate idi ve doğrulanmış bulgu hiç düzeltilmiyordu.
+  it("highStakesAction: güvenlik bulgusu + müfettiş AGREE → tartışma + PROCEED (doğrulanan bulgu düzeltilir)", async () => {
     runTurnMock.mockResolvedValue(verdictTurn("agree"));
     const cp = await inspectGateFinding(cfg, {
       projectRoot: myclHome,
@@ -109,8 +111,8 @@ describe("entegrasyon · wiring sinyalleri → tartışma yolu (Aşama 2-4)", ()
     });
     expect(cp.highStakes).toBe(true);
     expect(cp.outcome && "resolution" in cp.outcome).toBe(true);
-    // Yüksek-riskte müfettiş katılsa bile oto-proceed YOK → insana (güvenli eşleme).
-    expect(mahkemeRuling(cp).action).toBe("escalate");
+    expect(cp.outcome && "resolution" in cp.outcome && cp.outcome.resolution).toBe("agree");
+    expect(mahkemeRuling(cp).action).toBe("proceed");
   });
 
   it("highStakes genişletilmiş dağarcık: dar listede olmayan XSS bile yüksek-risk sayılır (2026-06-24 fix)", async () => {
@@ -123,7 +125,7 @@ describe("entegrasyon · wiring sinyalleri → tartışma yolu (Aşama 2-4)", ()
       errors: "potential XSS in rendered task title (unescaped innerHTML)",
     });
     expect(cp.highStakes).toBe(true);
-    expect(mahkemeRuling(cp).action).toBe("escalate");
+    expect(mahkemeRuling(cp).action).toBe("proceed"); // müfettiş katıldı → yüksek riskte de proceed (prompt 38)
   });
 
   it("highStakes YAPISAL override: caller highStakes=true verince regex'e bakılmaz (Faz 13 yolu)", async () => {
@@ -136,7 +138,7 @@ describe("entegrasyon · wiring sinyalleri → tartışma yolu (Aşama 2-4)", ()
       highStakes: true,
     });
     expect(cp.highStakes).toBe(true);
-    expect(mahkemeRuling(cp).action).toBe("escalate");
+    expect(mahkemeRuling(cp).action).toBe("proceed"); // müfettiş katıldı → yüksek riskte de proceed (prompt 38)
   });
 
   it("highStakes false-positive YOK: 'author' yüksek-risk sayılmaz (mahkeme: \\bauth → \\bauth(...)\\b fix)", async () => {

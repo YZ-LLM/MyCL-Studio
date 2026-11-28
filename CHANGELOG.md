@@ -1,5 +1,38 @@
 ## 2026-11-28
 
+- **fix(mahkeme + Faz 13): doğrulanan bulgu fazın içinde düzeltilsin; Faz 13'te mahkeme düzeltmenin önünden kalksın.**
+  Dört sunuculu projede 24 mahkeme oturumu; 17 "escalate" hükmünün 8'i "Yüksek-risk + müfettiş katıldı ama anlaşma
+  tek başına güvenli değil → insana" idi (müfettiş bulguyu doğrulamıştı, düzeltme koşmadı: 5'i Faz 13, 3'ü Faz 5 ve
+  14). Faz 13'te 8 oturumun 8'i escalate; "bulguları fazın içinde düzeltiyorum" iletisi dört projede hiç yazılmadı.
+  - **Anlaşma düzeltmeyi engellemez (`inspector.ts`):** `runScientistsDebate`'te müfettiş katıldıysa yüksek riskte de
+    `agree` → `mahkemeRuling` `proceed`; düzeltme müfettişin gerekçesiyle beslenir (var olan yol). Dört çağrı yerini
+    etkiler (kapı yolu, `failPhase` mahkemesi, döngü mahkemesi, Faz 13'ün eski çağrısı); istenen bu. "Yüksek riskte
+    otomatik bastırma yok" kuralı aynen.
+  - **Faz 13 (otomatik kip):** düşüş → fazın kendi düzeltmesi bir kez (`gateAutofixTried`) → gerekirse kurulum →
+    kapı yeniden → gerileme koruması → geçtiyse devam; geçmediyse analiz, bulgu kuyruğu, yakınsama kırıcı, görünür
+    kabul aynen. Silinenler: düzeltme denemeden kabul edip çıkan dal, Faz 13 dalındaki mahkeme çağrısı,
+    `secMahkemeGuidance`, o dala özgü ders kaydı.
+  - **Düzeltme sonrası kurulum (`gate-autofix.ts`, iki çağrı yerinde):** `runGateAutofix` artık `{ ran, editedFiles }`
+    döner (dosyalar `code-edit` kayıtlarıyla aynı kaynaktan). Dokunulan dosya profilin `manifest_files` listesindeyse
+    (köke göre; `*.csproj` gibi joker kökteki dosya adına) kapıdan önce profilin `install` komutu `tryInstallDeps` ile
+    koşar. Kurulum düşerse görünür ileti (öz satırıyla), düzeltme tutmamış sayılır (`fixHeld`), çıktıya
+    `[post-fix install failed …]` eklenip akış bugünkü yola düşer. `install` yoksa görünür not ve devam. İnceleme
+    bulgusu üzerine: stack profili çözülemezse de görünür not (sessiz "gerek yok" yok).
+  - **Düzeltme yönergesi:** satır göstermeyen bulguda (bağımlılık açığı, eksik başlık, zayıf politika) bulgunun
+    gerektirdiği dosyalar, manifest dahil, düzenlenebilir; kurulumu MyCL koşar. GATE INTEGRITY kuralları ve araç
+    listesi (`Read, Edit, Grep, Glob`) aynen.
+  - **Bilerek değişen (kural 14):** Faz 13'te mahkeme, yanlış alarmı "düzeltip" çalışan kodu bozmayı önlüyordu; yerine
+    geçenler (hepsi var): düzeltmeden önce yedek (`snapshotBeforeAutofix`), kapının yeniden koşması, yalnız yeni
+    kırılmada düşen gerileme koruması, prompt 37'nin kesin ölçütleri. Müfettiş katıldığında yüksek riskte "insana"
+    deniyordu; artık fazın kendi düzeltmesi koşar, tutmazsa önceki yollar aynen.
+  - **Değişmeyenler:** oto cevap kapalıyken Faz 13'ün sorması; mahkemenin öteki fazlardaki yeri (hüküm eşlemesi
+    dışında); döngü mahkemesi; kanıt taşıyan fazlarda "kabul edip geçmeme"; tek deneme.
+  - **Testler:** `integration/inspector-gate-integration.test.ts`'in üç "agree + yüksek risk → escalate" beklentisi
+    `proceed`'e çevrildi; yeni `gate-autofix.test.ts` (manifest düzenlenince kurulum gerekir, düzenlenmeyince gerekmez,
+    joker girdi, kurulum düşünce düzeltme tutmamış). Faz 13 sırası için saf karar işlevi yok; akış kodda.
+  - Kural 15: yeni modül yok, silme ağırlıklı. Üç mercekli inceleme bir bulgu buldu (profil çözülemeyince sessizlik),
+    düzeltildi. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 13): üç kalıcı bulgu kaynağında önlensin — güvenlik başlıkları, politika ölçütü, bağımlılık önem eşiği.**
   Dört sunuculu deneme projesinin dördünde (`yapilacaklar-sunucu-28`, `alisveris-sunucu-33`, `not-defteri-sunucu-40`,
   `kitaplik-sunucu-44`) Faz 13 aynı üç olayla düştü (`security-headers-fail`, `csp-evaluator-fail`,

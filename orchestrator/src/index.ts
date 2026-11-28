@@ -201,7 +201,7 @@ import {
 import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
-import { runGateAutofix } from "./gate-autofix.js";
+import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
 import { inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
@@ -8237,69 +8237,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           runtime.config
         ) {
           gateAutofixTried.add(13);
-          // ⚖️ MAHKEME (YZLLM 2026-06-22, "mahkeme EVRENSEL — küçükte olsa etkileri büyük"): Faz 13 güvenlik
-          // = EN yüksek-risk alan; oto-düzeltmeden ÖNCE müfettiş BAĞLAYICI inceler (genel gate yolundaki kanıtlı
-          // desen, Faz 13 terminaline uyarlandı). inspectGateFinding "Güvenlik" etiketinden highStakes=true türetir
-          // → mahkemeRuling güvenlikte ASLA suppress etmez (sessiz-gömme=beter).
-          //   proceed  = bulgu gerçek → oto-fix (müfettiş gerekçesi B5 ile fix'i besler).
-          //   escalate = iki bilim insanı kuşkulu/false-positive → çalışan kodu "düzeltmeyle" BOZMA; oto-fix YOK,
-          //              LOUD accept-continue (bulgu rapora yazılır, pipeline devam — frozen-goal: oto-modda insan
-          //              BLOKLANMAZ). Flag KAPALI veya mahkeme hata → proceed (davranış aynen korunur, sıfır risk).
-          let secMahkemeAction: MahkemeAction = "proceed";
-          let secMahkemeGuidance: string | undefined;
-          if (cfg.features.inspector_enabled) {
-            try {
-              const insp = await inspectGateFinding(cfg, {
-                projectRoot: state.project_root,
-                gateLabel: phaseLabelTR(13, spec),
-                errors: outcome.stderr,
-                highStakes: true, // YAPISAL: Faz 13 = güvenlik gate'i → kelime-regex'ine bağlı kalma
-              });
-              const ruling = mahkemeRuling(insp);
-              if (ruling.convened) {
-                // Güvenlik: suppress ASLA (savunmacı — highStakes regex'i kaçırsa bile) → escalate'e çevir.
-                secMahkemeAction = ruling.action === "suppress" ? "escalate" : ruling.action;
-                if (secMahkemeAction === "proceed") secMahkemeGuidance = ruling.summary;
-                emitChatMessage("system", `⚖️ Mahkeme (Faz 13 güvenlik — ${secMahkemeAction}): ${ruling.summary}`);
-                // TECRÜBE-RECORD (Parça 2): EFEKTİF aksiyonla (güvenlik-suppress→escalate=ders yok); proceed=gerçek-bulgu dersi.
-                await recordMahkemeLesson({
-                  projectRoot: state.project_root,
-                  config: cfg,
-                  signature: `${phaseLabelTR(13, spec)} ${outcome.stderr.slice(0, 100)}`,
-                  problem: outcome.stderr,
-                  result: insp,
-                  ruling: { ...ruling, action: secMahkemeAction },
-                  ts: Date.now(),
-                });
-              }
-            } catch (e) {
-              log.warn("orchestrator", "mahkeme Faz 13 incelemesi hata (yutuldu → proceed)", { error: String(e) });
-              // EN KRİTİK bypass: güvenlik bulgusu mahkeme hatasında DENETİMSİZ geçiyor → mutlaka görünür.
-              emitChatMessage("system", "⚖️ Mahkeme (Faz 13 GÜVENLİK incelemesi) erişilemedi — güvenlik bulgusu DENETİMSİZ geçti (proceed). En kritik bypass; raporu/bulguyu elle incele.");
-            }
-          }
-          if (secMahkemeAction === "escalate") {
-            // Müfettiş bulguyu kuşkulu/false-positive ilan etti → oto-fix YOK (çalışan kodu koru). LOUD accept-continue:
-            // pipeline devam, bulgu rapora yazılır, insan bloklanmaz (Faz 13 oto-modda asla bloklamaz kuralı korunur).
-            emitChatMessage(
-              "system",
-              "⚖️ Mahkeme: Faz 13 güvenlik bulgusu olası false-positive/kuşkulu — otomatik düzeltme YAPILMADI " +
-                "(çalışan kod korundu), bulgu YUTULMADI rapora yazıldı; pipeline 'kabul et + devam' ile ilerliyor (incelemen raporda).",
-            );
-            const accId = `error_analysis_${randomUUID()}`;
-            runtime.pendingErrorAnalysis = {
-              id: accId,
-              phase: 13,
-              blocking: true,
-              options: [OPT_ACCEPT_CONTINUE],
-              solutions_tr: [],
-              acceptContinuePhase: 13,
-            };
-            await handleAskqAnswer(accId, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
-              log.error("orchestrator", "faz-13 mahkeme-escalate accept-continue failed", e),
-            );
-            return;
-          }
+          // 2026-11-28 (prompt 38): mahkeme Faz 13'te düzeltmenin ÖNÜNDEN KALKTI. Dört sunuculu projede 8 oturumun 8'i
+          // "escalate" verdi ve bu dal düzeltme DENEMEDEN kabul edip çıkıyordu — otomatik kipte doğrulanmış güvenlik
+          // bulgusu yapısal olarak düzeltilemiyordu. Yanlış alarmı "düzeltip" çalışan kodu bozmaya karşı korumalar
+          // (hepsi var): düzeltmeden önce yedek (snapshotBeforeAutofix, runGateAutofix içinde), kapının yeniden
+          // koşması, yalnız yeni kırılmada düşen gerileme koruması, prompt 37'nin kesin ölçütleri. Düzeltme tutmazsa
+          // aşağıdaki analiz yolu (bulgu kuyruğu, yakınsama kırıcı, görünür kabul) aynen.
           emitChatMessage(
             "system",
             "🔧 Faz 13 (Güvenlik) — bulguları fazın içinde düzeltiyorum + güvenliği yeniden doğruluyorum (Faz 8'e dönmeden).",
@@ -8307,7 +8250,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           emitForeignAutoFixNotice("Faz 13 güvenlik düzeltmesi");
           // 2026-11-28 (koşu 32): düzeltmeden ÖNCE test temeli → regresyon guard yalnız YENİ kırılmada düşer.
           const rgBase13 = await captureRegressionBaseline(state, 13);
-          const fixRan = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr, secMahkemeGuidance);
+          const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
+          // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
+          const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fix13.editedFiles) : null;
+          if (inst13?.kind === "failed") {
+            outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst13.cmd} — ${inst13.reason}]` };
+          }
+          const fixRan = fixHeld(fix13, inst13);
           if (fixRan) {
             const reRunner = new MechanicalRunnerBase({
               tag: "phase-13",
@@ -8579,7 +8528,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           emitForeignAutoFixNotice(`Faz ${next} (${phaseLabelTR(next, spec)}) otomatik düzeltmesi`);
           // 2026-11-28 (koşu 32): guard yalnız Faz ≥9'da koşar → temel de yalnız orada alınır (düzeltmeden ÖNCE).
           rgBase = next >= 9 ? await captureRegressionBaseline(state, next) : null;
-          fixRan = await runGateAutofix(state, cfg, next, phaseLabelTR(next, spec), outcome.stderr, mahkemeGuidance);
+          const fix = await runGateAutofix(state, cfg, next, phaseLabelTR(next, spec), outcome.stderr, mahkemeGuidance);
+          // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (prompt 38); düşerse düzeltme tutmamış sayılır.
+          const inst = fix.ran ? await installAfterFixIfNeeded(state, fix.editedFiles) : null;
+          if (inst?.kind === "failed") {
+            outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst.cmd} — ${inst.reason}]` };
+          }
+          fixRan = fixHeld(fix, inst);
         }
         if (fixRan) {
           // Gate'i YENİDEN koş — gerçekten geçti mi DOĞRULA (autofix "geçti" demez).
