@@ -88,6 +88,44 @@ describe("translate — backend yönlendirme", () => {
     expect(opts.systemPrompt.length).toBeGreaterThan(0);
     // Translator read-only — tool izni VERİLMEZ.
     expect(opts.allowedTools).toBeUndefined();
+    // PROMPT 43: düşünme kapalı (yalnız bu çağrıda) — çeviri ~10 kat fazla jeton üretiyordu.
+    expect(opts.extraEnv).toEqual({ MAX_THINKING_TOKENS: "0" });
+  });
+
+  it("PROMPT 43: translation olayına CLI'nin çıktı jetonu yazılır; sayı yoksa alan hiç yok (uydurma 0 yok)", async () => {
+    const ipc = await import("../src/ipc.js");
+    const emitT = ipc.emitTranslation as unknown as ReturnType<typeof vi.fn>;
+    emitT.mockClear();
+    runClaudeCliMock.mockResolvedValueOnce({
+      ok: true,
+      text: "Merhaba",
+      toolUses: [],
+      turns: 1,
+      usage: { input_tokens: 10, output_tokens: 242, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    });
+    await translate(makeConfig("cli"), "Hello", "en-to-tr");
+    expect(emitT.mock.calls.at(-1)?.[0].output_tokens).toBe(242);
+
+    runClaudeCliMock.mockResolvedValueOnce({ ok: true, text: "Merhaba", toolUses: [], turns: 1 });
+    await translate(makeConfig("cli"), "Hello", "en-to-tr");
+    expect("output_tokens" in (emitT.mock.calls.at(-1)?.[0] ?? {})).toBe(false);
+  });
+
+  it("PROMPT 43: düşünmeyi kapatan ayar yalnız çevirmende (öteki araçsız çağrılara dokunulmadı)", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+    const hits: string[] = [];
+    const walk = (d: string): void => {
+      for (const n of readdirSync(d)) {
+        const p = join(d, n);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (p.endsWith(".ts") && /MAX_THINKING_TOKENS|alwaysThinkingEnabled/.test(readFileSync(p, "utf-8"))) hits.push(p.slice(src.length + 1));
+      }
+    };
+    walk(src);
+    expect(hits).toEqual(["translator.ts"]);
   });
 
   it("translator='cli' ama claude YOK → görünür hata + THROW (sessiz API YOK)", async () => {

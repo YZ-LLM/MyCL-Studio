@@ -188,6 +188,8 @@ export function emitTranslation(opts: {
   model: string;
   elapsed_ms: number;
   ok: boolean;
+  /** CLI sonucundaki çıktı jetonu toplamı (prompt 43); yoksa alan hiç yazılmaz. */
+  output_tokens?: number;
 }): void {
   const payload = { ...opts, ts: Date.now() };
   emit("translation", payload);

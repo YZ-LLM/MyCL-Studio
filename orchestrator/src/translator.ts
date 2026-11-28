@@ -218,12 +218,21 @@ function stripTranslateTags(s: string): string {
     .trim();
 }
 
+/**
+ * Çevirmenin CLI çağrısında düşünme KAPALI (2026-11-28, prompt 43). Ölçüm (danışman; CLI 2.1.332, haiku-4-5, 570
+ * karakter): varsayılan 16,3 sn / 2740 çıktı jetonu; `MAX_THINKING_TOKENS=0` 5,2 sn / 242 jeton; çeviri aynı uzunlukta.
+ * Fazlalık düşünme jetonuydu (`--effort` bu modelde işe yaramıyor). Ortam değişkeni seçildi çünkü `extraEnv` yalnız bu
+ * çağrının sürecine gider ve argüman üretimine (`buildCliRunArgs` — `--settings` kum havuzu ayarıyla birleşik tek JSON)
+ * HİÇ dokunmaz. Öteki araçsız yardımcı çağrılar etkilenmez.
+ */
+export const TRANSLATOR_CLI_ENV: Readonly<Record<string, string>> = { MAX_THINKING_TOKENS: "0" };
+
 async function callCli(
   model: string,
   text: string,
   timeoutMs: number,
   dir: TranslationDir,
-): Promise<string> {
+): Promise<{ text: string; outputTokens?: number }> {
   const userMessage = `<text_to_translate>\n${text}\n</text_to_translate>`;
   const to = Math.max(timeoutMs, 60_000);
   // YZLLM 2026-06-27: müfettiş.md → Türkçe çıktının biçim disiplini (her çağrıda taze okunur).
@@ -242,11 +251,15 @@ async function callCli(
     // Stuck/trickle bir API stream'i idle-timer'ı sürekli sıfırlayıp 30dk asılı kalabiliyordu (gerçek-koşu tıkanma).
     wallClockMs: 120_000,
     disallowedTools: PURE_REASONING_DISALLOWED_TOOLS, // cold-start = kalıcı yolla parite (saf çeviri, alt-ajan yok)
+    extraEnv: { ...TRANSLATOR_CLI_ENV },
   });
   if (!res.ok) {
     throw new Error(res.error ?? "claude CLI translate failed");
   }
-  return stripTranslateTags(res.text);
+  return {
+    text: stripTranslateTags(res.text),
+    ...(typeof res.usage?.output_tokens === "number" ? { outputTokens: res.usage.output_tokens } : {}),
+  };
 }
 
 async function withExpBackoff<T>(
@@ -305,6 +318,8 @@ export async function translate(
     });
     let totalAttempts = 0;
     const translatedChunks: string[] = [];
+    // Çıktı jetonu (prompt 43): yalnız CLI sonucunda sayı varsa; bir parçada bile yoksa alan HİÇ yazılmaz (uydurma 0 yok).
+    let outputTokens: number | undefined = useCli ? 0 : undefined;
     // Sequential chunk işleme — bir chunk fail ederse THROW (partial-success yok).
     try {
       for (const chunk of chunks) {
@@ -313,9 +328,12 @@ export async function translate(
           if (att > 0) {
             log.warn("translator", "retry", { attempt: att + 1, model });
           }
-          return useCli
-            ? callCli(model, chunk, config.timeouts_ms.translator, dir)
-            : callApi(client!, model, chunk, config.timeouts_ms.translator, dir);
+          if (useCli) {
+            const r = await callCli(model, chunk, config.timeouts_ms.translator, dir);
+            if (outputTokens !== undefined) outputTokens = r.outputTokens === undefined ? undefined : outputTokens + r.outputTokens;
+            return r.text;
+          }
+          return callApi(client!, model, chunk, config.timeouts_ms.translator, dir);
         });
         translatedChunks.push(result);
       }
@@ -333,7 +351,15 @@ export async function translate(
       attempts: totalAttempts,
       elapsed_ms: elapsed,
     });
-    emitTranslation({ dir, input: text, output: out, model, elapsed_ms: elapsed, ok: true });
+    emitTranslation({
+      dir,
+      input: text,
+      output: out,
+      model,
+      elapsed_ms: elapsed,
+      ok: true,
+      ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+    });
     return { text: out, model, attempts: totalAttempts, elapsed_ms: elapsed };
   };
 

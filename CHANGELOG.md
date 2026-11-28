@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **perf(çevirmen): CLI çevirisinde düşünme kapalı; çıktı jetonu kayda düşsün.** Koşu 44: 27 çeviri 8 dk 32 sn (34
+  dakikalık koşunun dörtte biri); koşu 46: 274 karakterlik çeviri 2591 çıktı jetonu, 767 karakter 6167 jeton — çevirinin
+  kendisinin yaklaşık on katı. Danışman ölçümü (CLI 2.1.332, `claude-haiku-4-5`, 570 karakter): varsayılan 16,3 sn /
+  2740 jeton; `--effort low` 22,2 sn / 4121; `MAX_THINKING_TOKENS=0` 5,2 sn / 242; `alwaysThinkingEnabled:false` 5,4 sn
+  / 247; çeviri aynı uzunlukta.
+  - **Değişiklik (`translator.ts callCli`):** `extraEnv: { MAX_THINKING_TOKENS: "0" }` (`TRANSLATOR_CLI_ENV`). Neden bu
+    yol: `extraEnv` yalnız bu çağrının sürecine gider ve argüman üretimine hiç dokunmaz; ayar anahtarı yolu
+    `--settings` içindeki kum havuzu ayarıyla birleşik tek JSON'a anahtar eklemek, yani `buildCliRunArgs` ile
+    `sandboxSettingsArgs`'ı değiştirmek demekti.
+  - **Ölçülebilirlik:** `translation` olayına CLI sonucundaki çıktı jetonu (`output_tokens`; parçalı çeviride
+    toplam) yazılır; bir parçada bile sayı yoksa ya da çeviri API yolundan geçtiyse alan hiç yazılmaz (uydurma 0 yok).
+  - **Dokunulmayanlar:** öteki araçsız yardımcı çağrılar (ilgi puanlaması, proje türü sınıflandırması, sohbet özeti,
+    harita bağlamaları); çeviri kuralları (sistem istemi, iletişim kılavuzu, etiket sarmalı), yeniden deneme ve süre
+    sınırları, API yolu.
+  - Testler: `translator-backend.test.ts` (çağrıda `MAX_THINKING_TOKENS=0`; jeton varsa alan, yoksa alan yok; kaynak
+    taraması: düşünme kapatma yalnız `translator.ts`'te). Kural 15: yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **fix(güvenlik araçları): boru hattında eksik araç atlanmasın, önce kurulsun.** Altı deneme koşusunun altısında
   Faz 13'te `semgrep*`, `web-security`, `data-sanitization` ve Faz 10'da `code-quality` `missing_command` ile atlandı;
   akış sonu hükmü her projede "güvenlik taraması atlandı" dedi. Kurucu (`tool-ensure.ts`) yalnız 🛡️ butonundaydı
