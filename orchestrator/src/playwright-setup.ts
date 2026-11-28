@@ -19,7 +19,7 @@
 // Audit: caller event yazar (`playwright-installed` veya `playwright-install-failed`).
 
 import { exec } from "node:child_process";
-import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { log } from "./logger.js";
@@ -239,8 +239,17 @@ const CONFIG_CANDIDATES = [
   "playwright.config.cjs",
 ];
 
-const TEST_DIRS = ["tests", "e2e", "playwright"];
-const TEST_FILE_RE = /\.(?:spec|test)\.(?:ts|tsx|js|mjs|cjs)$/i;
+// MyCL'in kendi E2E klasörü + dosya eki (2026-11-28, koşu 42). Eskiden iskele `tests/smoke.spec.ts`
+// yazıyor, ayar dosyası `testDir: './tests'` diyordu: projenin birim/entegrasyon testleri de oradaydı →
+// Playwright Vitest dosyalarını, Vitest de Playwright dosyasını topladı (iki koşucu birbirini kırdı).
+// Klasör adı ve `.e2e.` eki yaygın birim test koşucularının (Vitest/Jest/Bun/node --test/Mocha/Deno)
+// varsayılan desenlerine uymaz; MyCL ayar dosyası YALNIZ bu klasöre ve bu desene bakar.
+export const MYCL_E2E_DIR = "mycl-e2e";
+export const MYCL_E2E_SUFFIX = ".e2e.ts";
+const MYCL_E2E_TEST_MATCH = "**/*.e2e.?(c|m)[jt]s?(x)";
+
+const TEST_DIRS = [MYCL_E2E_DIR, "tests", "e2e", "playwright"];
+const TEST_FILE_RE = /\.(?:spec|test|e2e)\.(?:ts|tsx|js|mjs|cjs)$/i;
 // v15.7 (2026-05-27): @playwright/test import imzası — Vitest/Jest/Mocha
 // dosyalarını Playwright testi sanmamak için. ESM `from '@playwright/test'`
 // ve CJS `require('@playwright/test')` formlarını yakalar.
@@ -360,17 +369,126 @@ export async function checkPlaywrightScaffold(
 // dokunmaz.
 //
 // MYCL_SCAFFOLD_MARKER = ŞU ANKİ sürümün markeri (YAZARKEN kullanılır).
-// MYCL_MARKER_PREFIX = sürümsüz önek (TESPİT ederken kullanılır — düz substring,
-//   regex DEĞİL). Herhangi `// MyCL scaffold vX.Y` bu öneki içerir → eski (örn.
-//   v15.7) imzalı scaffold da MyCL-sahipli sayılıp güncel şablona refresh edilir.
-//   Sadece exact-v15.8 ararsak eski imzalı dosya "user-written" sanılıp
-//   güncellenmiyordu (auth-aware smoke yenilenmiyordu).
+// MYCL_MARKER_PREFIX = sürümsüz önek (SAHİPLİK tespiti — düz substring, regex DEĞİL).
+//   Herhangi `// MyCL scaffold vX.Y` bu öneki içerir → eski (örn. v15.7) imzalı
+//   scaffold da MyCL-sahipli sayılır; yenilenip yenilenmeyeceğine sürüm karar verir.
 // v15.9 (2026-06-04): smoke spec'e axe a11y bloğu eklendi → marker bump ki eski
 // v15.8 imzalı smoke dosyaları güncel (a11y'li) şablona refresh edilsin.
-const MYCL_SCAFFOLD_MARKER = "// MyCL scaffold v15.9";
+// 2026-11-28 (koşu 42): yenileme ölçütü İÇERİK EŞİTLİĞİ değil SÜRÜM. Eskiden imzalı dosyanın içeriği
+// bugünkü şablondan farklıysa "bayat" sayılıp eziliyordu → Faz 16 düzeltme ajanı imzayı bırakıp dosyayı
+// düzeltince düzeltme her girişte siliniyordu (aynı hata döngüsü). Artık YALNIZ imzadaki sürüm
+// bugünkünden ESKİYSE yenilenir; sürümü güncel ama içeriği farklı dosya (ajan/kullanıcı düzenlemiş) korunur.
+// ŞABLON (config ya da smoke) DEĞİŞİNCE BU SÜRÜMÜ ARTIR — yoksa eski dosyalar yenilenmez.
+// v16.0: E2E dosyaları `mycl-e2e/*.e2e.ts`, smoke ağın susmasını beklemiyor.
+const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 0];
+const MYCL_SCAFFOLD_MARKER = `// MyCL scaffold v${MYCL_SCAFFOLD_VERSION[0]}.${MYCL_SCAFFOLD_VERSION[1]}`;
 const MYCL_MARKER_PREFIX = "// MyCL scaffold v";
+const MYCL_MARKER_VERSION_RE = /\/\/ MyCL scaffold v(\d+)\.(\d+)/;
 
-function renderPlaywrightConfig(defaultPort: number, devCommand?: string | null): string {
+/** İmzanın ilk 400 karakterde olup olmadığı (sürümden bağımsız, düz substring). */
+function hasMyclMarker(content: string): boolean {
+  return content.slice(0, 400).includes(MYCL_MARKER_PREFIX);
+}
+
+/**
+ * SAF: imzalı dosyanın sürümü bugünkü şablondan ESKİ mi? İmza yoksa false (dokunulmaz).
+ * İmza var ama sürüm okunamıyorsa false — "yalnız eskiyse yenile" kuralı; okunamayan sürümü ezmek
+ * kullanıcı/ajan düzenlemesini silebilir.
+ */
+export function isScaffoldOutdated(content: string): boolean {
+  if (!hasMyclMarker(content)) return false;
+  const m = MYCL_MARKER_VERSION_RE.exec(content.slice(0, 400));
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const [curMajor, curMinor] = MYCL_SCAFFOLD_VERSION;
+  return major < curMajor || (major === curMajor && minor < curMinor);
+}
+
+/**
+ * SAF: dev komutu birden çok süreç başlatıyor mu (ör. ön yüz + arka uç birlikte)?
+ *
+ * NEDEN (2026-11-28, koşu 42 mahkeme notu): şablonun `webServer.env.PORT` değeri dev komutunun başlattığı
+ * HER sürece geçer. Komut tek süreçse (Vite/Next…) zararsız; ama `concurrently`/`npm-run-all`/`&` ile
+ * ön yüz ve arka uç birlikte kalkıyorsa ve arka uç `PORT` okuyorsa ikisi aynı portu ister → biri düşer ya
+ * da sayfa adresinde arka uç cevap verir. PORT'un verilip verilmeyeceğine shouldPassPortEnv karar verir.
+ */
+export function devScriptRunsMultipleProcesses(script: string): boolean {
+  return runsMultiple(script);
+}
+
+/**
+ * SAF: `webServer.env.PORT` verilmeli mi? Yalnız DEV BETİĞİ BİRDEN ÇOK SÜREÇ BAŞLATIYOR ve ön yüz Vite ise
+ * verilmez: Vite PORT'u zaten okumaz (kendi portu = profil varsayılanı), yani PORT yalnız yanındaki arka uca
+ * gidip çakışma yaratabilir. PORT'a göre port seçen ön yüzlerde (Next/Nuxt/CRA/Remix…) PORT KORUNUR — onlarsız
+ * ön yüz kendi varsayılan portunda kalkar ve Playwright'ın beklediği adres cevap vermez (eski davranış).
+ */
+export function shouldPassPortEnv(script: string | null): boolean {
+  if (!script || !runsMultiple(script)) return true;
+  const viteFrontend = /\bvite\b/.test(script);
+  const portFrontend = /\b(?:next|nuxt|nuxi|react-scripts|remix|astro|ng|gatsby)\b/.test(script);
+  return !(viteFrontend && !portFrontend);
+}
+
+function runsMultiple(script: string): boolean {
+  if (/\b(?:concurrently|npm-run-all|run-p|npm-run-all2)\b/.test(script)) return true;
+  // Tek `&` (arka plana atma). `&&` sıralı çalıştırmadır, `2>&1` / `&>` yönlendirmedir — sayılmaz.
+  return script.replace(/&&/g, " ").replace(/[<>]&|&>/g, " ").includes("&");
+}
+
+/** `npm run dev` / `pnpm dev` / `yarn dev` / `bun run dev` → package.json'daki betik metni; çözülemezse null. */
+async function resolveDevScript(projectRoot: string, devCommand: string): Promise<string | null> {
+  const m = /^\s*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)\s*$/.exec(devCommand);
+  if (!m?.[1]) return null;
+  try {
+    const pkg = JSON.parse(await readFile(join(projectRoot, "package.json"), "utf-8")) as {
+      scripts?: Record<string, unknown>;
+    };
+    const s = pkg.scripts?.[m[1]];
+    return typeof s === "string" ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ayar dosyasının ÜRETİLDİĞİ girdiler (port, dev komutu, PORT verilip verilmediği). Dosyanın 2. satırına damga
+ * olarak yazılır. Sürüm aynı kalsa bile girdiler değişirse (profil portu/dev komutu sonradan bilindi ya da
+ * değişti) dosya yenilenir — eski "içerik farklıysa yenile" ölçütünün taşıdığı tek meşru iş buydu; ajan/kullanıcı
+ * düzenlemesi girdileri değiştirmediği için korunur.
+ */
+interface ConfigInputs {
+  port: number;
+  dev: string | null;
+  passPort: boolean;
+}
+const CONFIG_INPUTS_RE = /^\/\/ MyCL inputs: (\{.*\})\s*$/m;
+
+function configInputsLine(inputs: ConfigInputs): string {
+  return `// MyCL inputs: ${JSON.stringify(inputs)}`;
+}
+
+/**
+ * SAF: damgadaki girdiler bugünkülerden farklı mı? Damga yoksa ya da okunamıyorsa false (dokunulmaz —
+ * "yalnız gerektiğinde yenile"; damgayı silen düzenleme korunur).
+ */
+export function configInputsChanged(content: string, current: ConfigInputs): boolean {
+  const m = CONFIG_INPUTS_RE.exec(content.slice(0, 800));
+  if (!m?.[1]) return false;
+  try {
+    const old = JSON.parse(m[1]) as Partial<ConfigInputs>;
+    return old.port !== current.port || (old.dev ?? null) !== current.dev || old.passPort !== current.passPort;
+  } catch {
+    return false;
+  }
+}
+
+function renderPlaywrightConfig(
+  defaultPort: number,
+  devCommand?: string | null,
+  opts: { passPort?: boolean } = {},
+): string {
+  const passPort = opts.passPort !== false;
   // Önden-doğru (YZLLM 2026-06-19, "sarı kalmasın"): dev komutu biliniyorsa webServer
   // bloğu ekle → Faz 16 E2E koşarken Playwright dev server'ı OTOMATİK başlatır (veya
   // ayaktaysa reuse eder) → "server yok" yüzünden fail-then-fix (sarı) OLMAZ. PORT env
@@ -383,16 +501,20 @@ function renderPlaywrightConfig(defaultPort: number, devCommand?: string | null)
     command: ${JSON.stringify(devCommand)},
     url: 'http://localhost:${defaultPort}',
     reuseExistingServer: true,
-    timeout: 120_000,
-    env: { PORT: '${defaultPort}' },
+    timeout: 120_000,${passPort ? `\n    env: { PORT: '${defaultPort}' },` : ""}
   },`
     : "";
   return `${MYCL_SCAFFOLD_MARKER} — bu dosya MyCL Studio tarafından oluşturuldu.
-// Düzenlemek için bu satırı silin; MyCL bir daha üzerine yazmaz.
+${configInputsLine({ port: defaultPort, dev: devCommand ?? null, passPort })}
+// İlk satır durdukça MyCL dosyayı yalnız şablon sürümü yükselince ya da yukarıdaki girdiler (port, dev
+// komutu) değişince yeniler; düzenlemeleriniz o zamana dek korunur. Hiç dokunulmasın istiyorsanız ilk satırı silin.
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
-  testDir: './tests',
+  // MyCL'in E2E testleri kendi klasöründe ve birim test koşucularının varsayılan desenine uymayan
+  // adla (*.e2e.ts) durur — projenin birim testleriyle çakışmaz.
+  testDir: './${MYCL_E2E_DIR}',
+  testMatch: '${MYCL_E2E_TEST_MATCH}',
   timeout: 30_000,
   retries: 0,
   reporter: 'list',${webServerBlock}
@@ -417,7 +539,8 @@ export default defineConfig({
 
 function renderSmokeSpec(): string {
   return `${MYCL_SCAFFOLD_MARKER} — bu dosya MyCL Studio tarafından oluşturuldu.
-// Düzenlemek için bu satırı silin; MyCL bir daha üzerine yazmaz.
+// Bu satır durdukça MyCL dosyayı yalnız şablon sürümü yükselince yeniler; düzenlemeleriniz o zamana dek
+// korunur. Hiç dokunulmasın istiyorsanız bu satırı silin.
 import { test, expect } from '@playwright/test';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -510,40 +633,53 @@ test('smoke: app loads (auth-aware) with content and no console errors', async (
       auth.submitSelector ??
       'button[type=submit], button:has-text("Giriş"), button:has-text("Login")';
 
-    await page.goto(loginPath, { waitUntil: 'networkidle', timeout: 20000 });
+    // v16.0 (2026-11-28, koşu 42): ağın susmasını ('networkidle') BEKLEME — geliştirme sunucusu canlı
+    // yenileme için kalıcı bağlantı tutar, o koşul hiç sağlanmaz. Sayfanın yüklenmesini bekle.
+    await page.goto(loginPath, { waitUntil: 'load', timeout: 20000 });
     await page.locator(userSel).first().fill(auth.username!);
     await page.locator(passSel).first().fill(auth.password!);
     await page.locator(submitSel).first().click();
 
-    // Login sonrası URL change veya networkidle bekle
+    // Login sonrası: verilen URL desenini, yoksa giriş sayfasından ayrılmayı bekle. Zaman aşımı
+    // burada yutulur; aşağıdaki "giriş sayfasında değil" denetimi asıl hükmü verir.
+    let urlPattern: RegExp | null = null;
     if (auth.successUrlPattern) {
-      // v15.8 (2026-05-28): User-input regex — invalid pattern throw'unu yakala,
-      // networkidle fallback ile devam et. ReDoS riski düşük (smoke test'i tek
-      // çalışmalı çalıştırılır).
-      let urlPattern: RegExp | null = null;
+      // v15.8 (2026-05-28): User-input regex — invalid pattern throw'unu yakala.
       try {
         urlPattern = new RegExp(auth.successUrlPattern);
       } catch (e) {
-        console.warn('successUrlPattern invalid regex, fallback to networkidle:', e);
+        console.warn('successUrlPattern invalid regex, fallback to leaving the login page:', e);
       }
-      if (urlPattern) {
-        await page.waitForURL(urlPattern, { timeout: 15000 });
-      } else {
-        await page.waitForLoadState('networkidle', { timeout: 15000 });
-      }
-    } else {
-      await page.waitForLoadState('networkidle', { timeout: 15000 });
     }
+    if (urlPattern) {
+      await page.waitForURL(urlPattern, { timeout: 15000 });
+    } else {
+      await page
+        .waitForURL((url) => !url.toString().includes(loginPath), { timeout: 15000 })
+        .catch(() => {});
+    }
+    await page.waitForLoadState('load', { timeout: 15000 });
   } else {
     // No auth — direkt / (anonim erişim varsayımı)
-    await page.goto('/', { waitUntil: 'networkidle', timeout: 20000 });
+    await page.goto('/', { waitUntil: 'load', timeout: 20000 });
   }
 
   // Title gerçek bir değer içermeli
   await expect(page).toHaveTitle(/.+/);
 
-  // Body render edilmiş olmalı — beyaz ekran fail sinyali
-  await expect(page.locator('body')).not.toBeEmpty();
+  // Görünür içerik olmalı — beyaz ekran fail sinyali. Yazı ya da görünür görsel/tuval öğesi gelene
+  // kadar bekler (istemci tarafında çizilen sayfalar yüklemeden sonra dolar).
+  await expect(page.locator('body')).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const text = (await page.locator('body').innerText()).trim();
+        if (text.length > 0) return true;
+        return (await page.locator('img:visible, canvas:visible, svg:visible, video:visible').count()) > 0;
+      },
+      { message: 'sayfada görünür içerik yok (boş ekran)', timeout: 15000 },
+    )
+    .toBe(true);
 
   // Auth flow sonrası login sayfasında DEĞİL olmalı (başarılı giriş garantisi)
   if (auth) {
@@ -587,18 +723,6 @@ test('smoke: app loads (auth-aware) with content and no console errors', async (
 `;
 }
 
-/** Bir dosyanın MyCL tarafından scaffold edilmiş olup olmadığını kontrol. */
-async function isMyclScaffolded(path: string): Promise<boolean> {
-  try {
-    const raw = await readFile(path, "utf-8");
-    // Sürüm-agnostik (düz substring, regex değil): herhangi `// MyCL scaffold vX.Y`
-    // markeri öneki taşır → eski sürümler de güncel şablona refresh edilir.
-    return raw.slice(0, 400).includes(MYCL_MARKER_PREFIX);
-  } catch {
-    return false;
-  }
-}
-
 /**
  * v15.7 (2026-05-28): Eski MyCL-generated scaffold tespiti (imza markeri
  * eklenmeden önce yazılmış dosyalar). 5 invariant + size cap; user-written
@@ -640,28 +764,128 @@ function isLegacyMyclSmoke(content: string): boolean {
   );
 }
 
-/**
- * Dosya içeriklerinin "MyCL şablonu açısından eşit" olup olmadığını kontrol.
- * Line ending (CRLF/LF), satır sonu boşluk, BOM gibi platformlar arası
- * farkları normalize eder. Aksi halde Windows checkout LF↔CRLF dönüşümünde
- * her çalıştırmada gereksiz refresh ederdi.
- */
-function scaffoldContentEqual(a: string, b: string): boolean {
-  const norm = (s: string) =>
-    s
-      .replace(/^﻿/, "") // BOM
-      .replace(/\r\n/g, "\n")
-      .replace(/[ \t]+$/gm, "")
-      .replace(/\n+$/g, "\n");
-  return norm(a) === norm(b);
+/** E2E dosyalarının duracağı yer: klasör (proje köküne göre) + dosya eki. */
+export interface E2eLayout {
+  dir: string;
+  suffix: string;
+}
+
+/** MyCL'in kendi ayar dosyası geçerliyken E2E yerleşimi. */
+export const MYCL_E2E_LAYOUT: E2eLayout = { dir: MYCL_E2E_DIR, suffix: MYCL_E2E_SUFFIX };
+
+/** Proje köküne göre E2E dosya yolu (ör. `mycl-e2e/bug-x.e2e.ts`). */
+export function e2eSpecPath(layout: E2eLayout, base: string): string {
+  return `${layout.dir}/${base}${layout.suffix}`;
+}
+
+function normalizeDir(dir: string): string {
+  const d = dir.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  return d === "" ? "." : d;
 }
 
 /**
- * Scaffold yoksa minimal config + smoke test yazar. Idempotent: zaten varsa
- * `already` döner ve dosyalara dokunmaz.
+ * SAF: ayar dosyası içeriğinden E2E yerleşimi.
+ *  - dosya yok ya da eski sürüm MyCL imzalı (yenilenecek) → MyCL yerleşimi;
+ *  - güncel MyCL imzalı → MyCL eki, klasör dosyadaki testDir (ajan değiştirdiyse ona uyulur);
+ *  - imzasız (kullanıcı/ajan dosyası, DOKUNULMAZ) → onun testDir'i (yoksa "tests") + `.spec.ts`
+ *    (Playwright'ın varsayılan deseni; eski davranış).
+ */
+export function layoutFromConfig(content: string | null): E2eLayout {
+  if (content === null) return MYCL_E2E_LAYOUT;
+  const m = content.match(/testDir\s*:\s*['"]([^'"]+)['"]/);
+  const dir = m?.[1] ? normalizeDir(m[1]) : null;
+  if (hasMyclMarker(content)) {
+    if (isScaffoldOutdated(content)) return MYCL_E2E_LAYOUT;
+    return { dir: dir ?? MYCL_E2E_DIR, suffix: MYCL_E2E_SUFFIX };
+  }
+  // İmzası silinmiş eski MyCL şablonu ya da `.e2e` deseni kuran kullanıcı dosyası: ek desene uymalı, yoksa
+  // Playwright testMatch ile dosyayı eler ("No tests found").
+  const testMatch = content.match(/testMatch\s*:\s*['"`]([^'"`]+)['"`]/)?.[1] ?? "";
+  const suffix = /\.e2e\b/.test(testMatch) ? MYCL_E2E_SUFFIX : ".spec.ts";
+  return { dir: dir ?? "tests", suffix };
+}
+
+/** Projedeki ayar dosyasına göre E2E yerleşimi (Faz 16 iskelesinden SONRA çağrılmalı). */
+export async function resolveE2eLayout(projectRoot: string): Promise<E2eLayout> {
+  return layoutFromConfig(await readPlaywrightConfig(projectRoot));
+}
+
+/** Doğrulama ajanının ürettiği E2E dosyalarının ilk satırı (verify-feature.ts sistem prompt'u). */
+export const MYCL_GENERATED_E2E_MARK = "// MyCL generated E2E";
+
+/**
+ * Eski düzenden taşıma (2026-11-28, koşu 42). Eskiden MyCL E2E dosyalarını `tests/` altına `.spec.ts`
+ * adıyla yazardı; orası projenin birim testleriyle ortak. YALNIZ MyCL imzalı dosyalara dokunulur:
+ *  - scaffold imzalı (ya da imza öncesi sürümün kalıbına uyan) `tests/smoke.spec.ts` → silinir (yerine yeni
+ *    klasöre güncel şablon yazılır);
+ *  - doğrulama ajanının ürettiği testler (ilk satır `// MyCL generated E2E`) → yeni klasöre yeni ekle
+ *    taşınır (göreli importlar aynı derinlikte kalır); hedef zaten varsa yeni düzendeki kazanır, eski silinir.
+ * İmzasız dosyalara dokunulmaz. Yalnız `tests/` klasörünün kendisi taranır (MyCL yalnız oraya yazardı).
+ * Dönüş: yapılan işlerin kısa listesi (log + kullanıcı mesajı).
+ */
+async function migrateLegacyMyclE2e(projectRoot: string, layout: E2eLayout): Promise<string[]> {
+  if (layout.dir === "tests") return [];
+  const legacyDir = join(projectRoot, "tests");
+  let entries: Array<{ name: string; isFile: boolean }>;
+  try {
+    entries = (await readdir(legacyDir, { withFileTypes: true })).map((e) => ({ name: e.name, isFile: e.isFile() }));
+  } catch {
+    return [];
+  }
+  const done: string[] = [];
+  for (const e of entries) {
+    if (!e.isFile || !e.name.endsWith(".spec.ts")) continue;
+    const src = join(legacyDir, e.name);
+    let content: string;
+    try {
+      content = await readFile(src, "utf-8");
+    } catch {
+      continue;
+    }
+    // İmzasız eski MyCL smoke'u (imza öncesi sürüm, isLegacyMyclSmoke) eski kod zaten MyCL'in sayıp üzerine
+    // yazıyordu; aynı güvenle silinir — yoksa birim test koşucusu onu toplamaya devam ederdi.
+    if (e.name === "smoke.spec.ts" && (hasMyclMarker(content) || isLegacyMyclSmoke(content))) {
+      await unlink(src);
+      done.push(`tests/${e.name} silindi`);
+      continue;
+    }
+    if (content.replace(/^﻿/, "").trimStart().startsWith(MYCL_GENERATED_E2E_MARK)) {
+      const targetRel = e2eSpecPath(layout, e.name.slice(0, -".spec.ts".length));
+      const target = join(projectRoot, targetRel);
+      if (await pathExists(target)) {
+        await unlink(src);
+        done.push(`tests/${e.name} silindi (${targetRel} zaten var)`);
+      } else {
+        await mkdir(join(projectRoot, layout.dir), { recursive: true });
+        await rename(src, target);
+        done.push(`tests/${e.name} → ${targetRel}`);
+      }
+    }
+  }
+  return done;
+}
+
+/** MyCL yerleşimi dışında kalan (artık Faz 16'da koşmayan) imzasız Playwright testlerinin klasörleri. */
+async function foreignPlaywrightDirs(projectRoot: string, layout: E2eLayout): Promise<string[]> {
+  const out: string[] = [];
+  for (const d of ["tests", "e2e", "playwright"]) {
+    if (d === layout.dir) continue;
+    if (await scanForTests(join(projectRoot, d), 2, { reads: MAX_FILE_READS })) out.push(`${d}/`);
+  }
+  return out;
+}
+
+/**
+ * Faz 16 iskelesi: ayar dosyası + smoke testi. Idempotent: yapılacak iş yoksa `already` döner, dokunmaz.
  *
- * Dev server `defaultPort`'ta çalışıyorsa smoke pass; çalışmıyorsa anlamlı
- * fail (kullanıcıya "dev server'ı başlat" sinyali).
+ * Kurallar:
+ *  - İmzasız ayar dosyası (kullanıcı/ajan) KORUNUR; smoke onun testDir'ine `.spec.ts` adıyla yazılır
+ *    (orada Playwright testi yoksa).
+ *  - MyCL ayar dosyası `mycl-e2e/*.e2e.ts`'e bakar; smoke orada HER ZAMAN bulunur.
+ *  - İmzalı dosya YALNIZ imzadaki sürüm eskiyse yenilenir (bkz. isScaffoldOutdated).
+ *  - MyCL ayar dosyası geçerliyse eski düzendeki (`tests/`) imzalı dosyalar taşınır/silinir.
+ *
+ * Dev server `defaultPort`'ta çalışıyorsa smoke pass; çalışmıyorsa anlamlı fail.
  */
 export async function ensurePlaywrightScaffold(
   projectRoot: string,
@@ -670,116 +894,82 @@ export async function ensurePlaywrightScaffold(
 ): Promise<ScaffoldResult> {
   const check = await checkPlaywrightScaffold(projectRoot);
   const configPath = join(projectRoot, "playwright.config.ts");
-  // specPath efektif testDir'e göre configIsStale sonrası hesaplanır (aşağıda).
+  const existingConfigPath = check.configPath ? join(projectRoot, check.configPath) : configPath;
 
-  // v15.7 (2026-05-27): MyCL-imzalı eski scaffold tespit edilirse şablon
-  // güncellendiyse refresh et. Kullanıcı manuel düzenlerse imza kaybolur →
-  // bir daha dokunulmaz (user-edited respected).
-  //
-  // v15.7 (2026-05-28): Legacy fallback — imza marker eklenmeden önce
-  // yazılmış MyCL scaffold'unu çoklu invariant heuristic ile tespit et,
-  // bir kerelik refresh et (imzalı yeni sürüm ile değiştir).
+  let existingConfig: string | null = null;
+  let configUnreadable = false;
+  if (check.hasConfig) {
+    try {
+      existingConfig = await readFile(existingConfigPath, "utf-8");
+    } catch {
+      configUnreadable = true; // okunamayan dosyaya dokunma (eski davranış)
+    }
+  }
+
   let configIsStale = false;
   let specIsStale = false;
   let legacyRefresh = false;
-  if (check.hasConfig) {
-    const existingConfig = check.configPath
-      ? join(projectRoot, check.configPath)
-      : configPath;
-    try {
-      const existing = await readFile(existingConfig, "utf-8");
-      if (await isMyclScaffolded(existingConfig)) {
-        const currentRendered = renderPlaywrightConfig(defaultPort, devCommand);
-        configIsStale = !scaffoldContentEqual(existing, currentRendered);
-      } else if (isLegacyMyclConfig(existing)) {
-        configIsStale = true;
-        legacyRefresh = true;
-        log.info("playwright-setup", "legacy config detected — will refresh", {
-          path: existingConfig,
-        });
-      }
-    } catch {
-      configIsStale = false;
+  const script = devCommand ? ((await resolveDevScript(projectRoot, devCommand)) ?? devCommand) : null;
+  const inputs: ConfigInputs = { port: defaultPort, dev: devCommand ?? null, passPort: shouldPassPortEnv(script) };
+  if (existingConfig !== null) {
+    if (hasMyclMarker(existingConfig)) {
+      configIsStale = isScaffoldOutdated(existingConfig) || configInputsChanged(existingConfig, inputs);
+    } else if (isLegacyMyclConfig(existingConfig)) {
+      configIsStale = true;
+      legacyRefresh = true;
+      log.info("playwright-setup", "legacy config detected — will refresh", { path: existingConfigPath });
     }
   }
 
-  // v15.10: smoke testini EFEKTİF config'in testDir'ine yaz. Ajan/kullanıcı
-  // config'i (örn. testDir: "tests/e2e") korunuyorsa (configIsStale=false) ona
-  // uy; MyCL kendi config'ini (./tests) yazıyorsa "tests". Aksi halde
-  // `playwright test` config.testDir'e bakar ama smoke tests/'tedir → "No tests
-  // found" (Faz 16 yanlış-fail).
-  let testDir = "tests";
-  if (check.hasConfig && !configIsStale) {
-    const existingConfig = check.configPath
-      ? join(projectRoot, check.configPath)
-      : configPath;
-    try {
-      const m = (await readFile(existingConfig, "utf-8")).match(
-        /testDir\s*:\s*['"]([^'"]+)['"]/,
-      );
-      if (m?.[1]) testDir = m[1].replace(/^\.\//, "").replace(/\/+$/, "");
-    } catch {
-      /* varsayılan "tests" */
-    }
+  const writeConfig = !check.hasConfig || configIsStale;
+  let finalConfig = existingConfig;
+  if (writeConfig) {
+    finalConfig = renderPlaywrightConfig(defaultPort, devCommand, { passPort: inputs.passPort });
   }
-  const specPath = join(projectRoot, testDir, "smoke.spec.ts");
-  // testDir-spesifik: genel hasTests entegrasyon (Vitest) testlerini de görebilir;
-  // Faz 16 için config'in testDir'inde ÇALIŞABİLİR bir Playwright spec'i olmalı.
-  const hasTestInDir = await scanForTests(join(projectRoot, testDir), 2, {
-    reads: MAX_FILE_READS,
-  });
+  const layout: E2eLayout = configUnreadable
+    ? { dir: "tests", suffix: ".spec.ts" }
+    : layoutFromConfig(finalConfig);
+  const myclOwned = finalConfig !== null && hasMyclMarker(finalConfig);
+  const specRel = e2eSpecPath(layout, "smoke");
+  const specPath = join(projectRoot, specRel);
 
-  if (await pathExists(specPath)) {
+  const specExists = await pathExists(specPath);
+  if (specExists) {
     try {
       const existing = await readFile(specPath, "utf-8");
-      if (await isMyclScaffolded(specPath)) {
-        const currentRendered = renderSmokeSpec();
-        specIsStale = !scaffoldContentEqual(existing, currentRendered);
+      if (hasMyclMarker(existing)) {
+        specIsStale = isScaffoldOutdated(existing);
       } else if (isLegacyMyclSmoke(existing)) {
         specIsStale = true;
         legacyRefresh = true;
-        log.info("playwright-setup", "legacy smoke detected — will refresh", {
-          path: specPath,
-        });
+        log.info("playwright-setup", "legacy smoke detected — will refresh", { path: specPath });
       }
     } catch {
       specIsStale = false;
     }
   }
+  // MyCL klasörü MyCL'indir → smoke her zaman orada olur. İmzasız ayar dosyasında eski kural: o testDir'de
+  // çalışabilir bir Playwright testi yoksa smoke yazılır (genel hasTests Vitest dosyalarını da görebilir).
+  const hasTestInDir = myclOwned
+    ? false
+    : await scanForTests(join(projectRoot, layout.dir), 2, { reads: MAX_FILE_READS });
+  const writeSpec = specIsStale || (!specExists && (myclOwned || !hasTestInDir));
 
-  if (check.hasConfig && hasTestInDir && !configIsStale && !specIsStale) {
-    return {
-      ok: true,
-      action: "already",
-      message: "Playwright scaffold zaten mevcut.",
-    };
-  }
+  let migrated: string[] = [];
   try {
-    if (!check.hasConfig || configIsStale) {
-      await writeFile(configPath, renderPlaywrightConfig(defaultPort, devCommand), "utf-8");
-      log.info("playwright-setup", "wrote playwright.config.ts", {
-        configPath,
-        refresh: configIsStale,
-      });
+    if (writeConfig && finalConfig !== null) {
+      await writeFile(configPath, finalConfig, "utf-8");
+      log.info("playwright-setup", "wrote playwright.config.ts", { configPath, refresh: configIsStale });
     }
-    if (!hasTestInDir || specIsStale) {
-      const testsDir = join(projectRoot, testDir);
-      await mkdir(testsDir, { recursive: true });
-      // Test dosyası başka isimle varsa (user-written) ona dokunma; sadece
-      // smoke.spec.ts'i MyCL kendi imzasıyla yönetir. specIsStale durumunda
-      // imzalı dosya üzerine yazılır; pathExists false ise yeni yazılır.
-      if (specIsStale || !(await pathExists(specPath))) {
-        await writeFile(specPath, renderSmokeSpec(), "utf-8");
-        log.info("playwright-setup", "wrote tests/smoke.spec.ts", { specPath });
-      }
+    if (writeSpec) {
+      await mkdir(join(projectRoot, layout.dir), { recursive: true });
+      await writeFile(specPath, renderSmokeSpec(), "utf-8");
+      log.info("playwright-setup", `wrote ${specRel}`, { specPath, refresh: specIsStale });
     }
-    return {
-      ok: true,
-      action: "scaffolded",
-      message: legacyRefresh
-        ? "Playwright test dosyaları güncellendi (yeni sürüme yükseltildi)."
-        : "Playwright test kurulumu otomatik yapıldı (ayar dosyası + örnek test).",
-    };
+    if (myclOwned) {
+      migrated = await migrateLegacyMyclE2e(projectRoot, layout);
+      if (migrated.length > 0) log.info("playwright-setup", "migrated legacy MyCL e2e files", { migrated });
+    }
   } catch (err) {
     const e = err as { message?: string };
     log.warn("playwright-setup", "scaffold write failed", err);
@@ -790,6 +980,24 @@ export async function ensurePlaywrightScaffold(
       error: String(e.message ?? err).slice(0, 400),
     };
   }
+
+  if (!writeConfig && !writeSpec && migrated.length === 0) {
+    return { ok: true, action: "already", message: "Playwright scaffold zaten mevcut." };
+  }
+  const upgraded = legacyRefresh || configIsStale || specIsStale || migrated.length > 0;
+  let message = upgraded
+    ? "Playwright test dosyaları güncellendi (yeni sürüme yükseltildi)."
+    : "Playwright test kurulumu otomatik yapıldı (ayar dosyası + örnek test).";
+  if (migrated.length > 0) message += ` Eski düzenden taşındı: ${migrated.join("; ")}.`;
+  // Görünür not (sessiz davranış değişikliği yok): MyCL ayar dosyası yalnız kendi klasörüne baktığından
+  // başka klasörlerdeki imzasız Playwright testleri Faz 16'da koşmaz. Yalnız bir şey yazıldığında söylenir.
+  if (myclOwned && (writeConfig || migrated.length > 0)) {
+    const foreign = await foreignPlaywrightDirs(projectRoot, layout);
+    if (foreign.length > 0) {
+      message += ` Not: ${foreign.join(", ")} altındaki Playwright testleri Faz 16'da koşmaz — MyCL ayar dosyası yalnız \`${layout.dir}/*${layout.suffix}\` dosyalarını koşar; koşmaları için o klasöre o adla taşıyın.`;
+    }
+  }
+  return { ok: true, action: "scaffolded", message };
 }
 
 // ---------------------------------------------------------------------------
@@ -948,8 +1156,12 @@ export interface Phase16Verification {
   authStatus: AuthStatus;
 }
 
-/** Test dizinlerini + root shallow tara, test dosyası yollarını topla. */
-async function collectTestFiles(projectRoot: string): Promise<string[]> {
+/** Test dizinlerini (+ istenirse root shallow) tara, test dosyası yollarını topla. */
+async function collectTestFiles(
+  projectRoot: string,
+  dirs: readonly string[] = TEST_DIRS,
+  includeRoot = true,
+): Promise<string[]> {
   const out: string[] = [];
   const seen = new Set<string>();
   const visit = async (dir: string, depth: number): Promise<void> => {
@@ -970,7 +1182,8 @@ async function collectTestFiles(projectRoot: string): Promise<string[]> {
       }
     }
   };
-  for (const d of TEST_DIRS) await visit(join(projectRoot, d), 0);
+  for (const d of dirs) await visit(join(projectRoot, d), 0);
+  if (!includeRoot) return out;
   try {
     const entries = await readdir(projectRoot, { withFileTypes: true });
     for (const e of entries) {
@@ -989,7 +1202,13 @@ async function collectTestFiles(projectRoot: string): Promise<string[]> {
 }
 
 async function assessSmokeKind(projectRoot: string): Promise<SmokeKind> {
-  const files = await collectTestFiles(projectRoot);
+  // MyCL ayar dosyası geçerliyse Faz 16 YALNIZ MyCL klasörünü koşar (2026-11-28) → yalnız orayı say;
+  // başka klasördeki koşmayan bir Playwright testi "gerçek test koştu" diye raporlanmasın (dürüst not).
+  const cfg = await readPlaywrightConfig(projectRoot);
+  const files =
+    cfg !== null && hasMyclMarker(cfg)
+      ? await collectTestFiles(projectRoot, [layoutFromConfig(cfg).dir], false)
+      : await collectTestFiles(projectRoot);
   let anyPlaywright = false;
   let anyReal = false;
   for (const f of files) {
@@ -1002,7 +1221,7 @@ async function assessSmokeKind(projectRoot: string): Promise<SmokeKind> {
     // Sadece gerçek Playwright testleri sayılır (içerik imzası — Vitest hariç).
     if (!/@playwright\/test/.test(content)) continue;
     anyPlaywright = true;
-    if (!content.slice(0, 400).includes(MYCL_MARKER_PREFIX)) anyReal = true;
+    if (!hasMyclMarker(content)) anyReal = true;
   }
   if (!anyPlaywright) return "none";
   // Kullanıcının gerçek (MyCL imzası olmayan) Playwright testi varsa "real".

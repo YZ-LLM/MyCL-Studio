@@ -59,7 +59,7 @@ export function pickCandidate(files: string[]): string | undefined {
   return files.find(
     (f) =>
       /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs)$/.test(f) &&
-      !/\.(test|spec)\./i.test(f) &&
+      !/\.(test|spec|e2e)\./i.test(f) && // .e2e. = MyCL E2E (mycl-e2e/*.e2e.ts)
       !/(^|\/)(tests?|__tests__|spec)(\/|$)/i.test(f) &&
       !/\.d\.ts$/.test(f),
   );

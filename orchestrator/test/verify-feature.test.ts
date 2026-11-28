@@ -145,8 +145,16 @@ describe("verify-feature · buildBugGateSystemPrompt (gerçek-app doğrulama)", 
   it("MOCK YASAK + hedef test yolu + '// MyCL generated E2E' ilk satır kuralı içerir", () => {
     expect(prompt).toMatch(/NO MOCKING/i);
     expect(prompt).toContain("page.route");
-    expect(prompt).toContain("tests/bug-profile-search.spec.ts");
+    // 2026-11-28: varsayılan yerleşim MyCL klasörü (birim testleriyle çakışmasın).
+    expect(prompt).toContain("mycl-e2e/bug-profile-search.e2e.ts");
+    expect(prompt).not.toContain("tests/bug-profile-search.spec.ts");
     expect(prompt).toContain("// MyCL generated E2E");
+  });
+
+  it("imzasız ayar dosyası yerleşimi verilirse test o testDir'e .spec.ts adıyla yazılır", () => {
+    const p = buildBugGateSystemPrompt("bug x", "slug-x", "snap", true, {}, { dir: "tests/e2e", suffix: ".spec.ts" });
+    expect(p).toContain("tests/e2e/slug-x.spec.ts");
+    expect(p).toContain("tests/e2e/smoke.spec.ts");
   });
 
   it("bug hâlâ varsa KIRMIZI bırak (sahte-yeşil yasağı) + 'empty may BE the bug' mantığı", () => {

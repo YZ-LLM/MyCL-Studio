@@ -46,7 +46,7 @@ export function pageFileSlug(file: string): string {
 
 function isTestFile(p: string): boolean {
   const l = p.toLowerCase();
-  return l.includes(".test.") || l.includes(".spec.") || l.includes("/test/") || l.includes("/__tests__/");
+  return l.includes(".test.") || l.includes(".spec.") || l.includes(".e2e.") || l.includes("/test/") || l.includes("/__tests__/");
 }
 
 /** Test dosyasını kaynağına indir: "x.test.js"→"x.js" (kaba; yalnız birim-çözümü için). */

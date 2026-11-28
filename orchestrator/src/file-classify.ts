@@ -38,6 +38,8 @@ export function hasSourceExt(p: string): boolean {
 const TEST_PATH_PATTERNS: RegExp[] = [
   /\.test\.[tj]sx?$/,
   /\.spec\.[tj]sx?$/,
+  // 2026-11-28: MyCL'in E2E dosyaları `mycl-e2e/*.e2e.ts` (birim test desenleriyle çakışmasın diye).
+  /\.e2e\.[cm]?[tj]sx?$/,
   /_test\.(py|go|rs)$/,
   /test_.*\.py$/,
   /(^|\/)__tests__\//,

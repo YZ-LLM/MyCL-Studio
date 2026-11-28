@@ -14,6 +14,10 @@ import {
   ensureAuthTemplate,
   ensurePlaywrightScaffold,
   configManagesServer,
+  devScriptRunsMultipleProcesses,
+  shouldPassPortEnv,
+  isScaffoldOutdated,
+  layoutFromConfig,
   readPlaywrightConfig,
 } from "../src/playwright-setup.js";
 
@@ -188,22 +192,114 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     expect(cfg).toContain("tests/e2e");
   });
 
-  it("MyCL imzalı eski scaffold + yeni şablon farklı → refresh (üzerine yazar)", async () => {
-    // Önce ensure çağır → MyCL imzalı dosyalar oluşturulsun.
+  it("KOŞU 42: imzası güncel sürüm ama içeriği farklı dosya KORUNUR (düzeltme ajanının düzenlemesi ezilmez)", async () => {
+    // Eskiden ölçüt içerik eşitliğiydi: ajan imzayı bırakıp dosyayı düzeltince her girişte eziliyordu.
     await ensurePlaywrightScaffold(projectRoot, 5173);
-
-    // Config içeriğini bir bayrak ile değiştir (mock "eski şablon")
     const fs = await import("node:fs/promises");
     const configPath = join(projectRoot, "playwright.config.ts");
-    const original = await fs.readFile(configPath, "utf-8");
-    // Mock "eski" şablon: marker var ama içerik farklı.
-    await fs.writeFile(configPath, original.replace(/5173/, "9999"), "utf-8");
+    const specPath = join(projectRoot, "mycl-e2e", "smoke.e2e.ts");
+    const editedConfig = (await fs.readFile(configPath, "utf-8")).replace("timeout: 30_000", "timeout: 45_000");
+    const editedSpec = (await fs.readFile(specPath, "utf-8")) + "\n// ajan düzeltmesi\n";
+    await fs.writeFile(configPath, editedConfig, "utf-8");
+    await fs.writeFile(specPath, editedSpec, "utf-8");
 
     const r2 = await ensurePlaywrightScaffold(projectRoot, 5173);
-    expect(r2.action).toBe("scaffolded"); // refresh
-    const refreshed = await fs.readFile(configPath, "utf-8");
-    expect(refreshed).toContain("5173");
-    expect(refreshed).not.toContain("9999");
+    expect(r2.action).toBe("already");
+    expect(await fs.readFile(configPath, "utf-8")).toBe(editedConfig);
+    expect(await fs.readFile(specPath, "utf-8")).toBe(editedSpec);
+  });
+
+  it("güncel sürüm ama girdiler (port/dev komutu) değişti → ayar dosyası yenilenir (profil sonradan bilindi)", async () => {
+    await ensurePlaywrightScaffold(projectRoot, 5173); // dev komutu yok, port yedek
+    const fs = await import("node:fs/promises");
+    const r2 = await ensurePlaywrightScaffold(projectRoot, 3000, "npm run dev");
+    expect(r2.action).toBe("scaffolded");
+    const cfg = await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8");
+    expect(cfg).toContain("http://localhost:3000");
+    expect(cfg).toContain("webServer");
+    // Aynı girdilerle üçüncü çağrı → dokunulmaz.
+    expect((await ensurePlaywrightScaffold(projectRoot, 3000, "npm run dev")).action).toBe("already");
+  });
+
+  it("KOŞU 42: E2E kendi klasöründe + birim test koşucularının desenine uymayan adla; ayar dosyası yalnız oraya bakar", async () => {
+    await ensurePlaywrightScaffold(projectRoot, 5173);
+    const fs = await import("node:fs/promises");
+    const cfg = await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8");
+    expect(cfg).toContain("testDir: './mycl-e2e'");
+    expect(cfg).toContain("testMatch: '**/*.e2e.?(c|m)[jt]s?(x)'");
+    expect(cfg).not.toContain("testDir: './tests'");
+    // .spec./.test. içermeyen ad → Vitest/Jest/Bun varsayılan desenleri toplamaz.
+    const spec = await fs.readFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "utf-8");
+    expect(spec).toContain("// MyCL scaffold v16.0");
+    const inTests = await fs.access(join(projectRoot, "tests", "smoke.spec.ts")).then(() => true, () => false);
+    expect(inTests).toBe(false);
+  });
+
+  it("KOŞU 42: smoke ağın susmasını beklemez; yüklenmeyi ve görünür içeriği bekler", async () => {
+    await ensurePlaywrightScaffold(projectRoot, 5173);
+    const fs = await import("node:fs/promises");
+    const spec = await fs.readFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "utf-8");
+    expect(spec).not.toMatch(/waitUntil:\s*'networkidle'|waitForLoadState\('networkidle'/);
+    expect(spec).toContain("waitUntil: 'load'");
+    expect(spec).toContain("sayfada görünür içerik yok");
+  });
+
+  it("KOŞU 42: eski düzen taşınır — imzalı smoke silinir, üretilmiş test taşınır, kullanıcı dosyasına dokunulmaz", async () => {
+    const fs = await import("node:fs/promises");
+    // v15.9 imzalı eski ayar dosyası (testDir ./tests) + tests/ altında karışık dosyalar.
+    await fs.writeFile(
+      join(projectRoot, "playwright.config.ts"),
+      "// MyCL scaffold v15.9 — bu dosya MyCL Studio tarafından oluşturuldu.\nexport default { testDir: './tests' };\n",
+      "utf-8",
+    );
+    await fs.mkdir(join(projectRoot, "tests"), { recursive: true });
+    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v15.9 — x\n// ajan düzenledi\n", "utf-8");
+    const generated = "// MyCL generated E2E\nimport { test } from '@playwright/test';\ntest('anket', async () => {});\n";
+    await fs.writeFile(join(projectRoot, "tests", "anket.spec.ts"), generated, "utf-8");
+    const unit = "import { it } from 'vitest';\nit('x', () => {});\n";
+    await fs.writeFile(join(projectRoot, "tests", "unit.test.ts"), unit, "utf-8");
+    const userPw = "import { test } from '@playwright/test';\ntest('user', async () => {});\n";
+    await fs.writeFile(join(projectRoot, "tests", "user.spec.ts"), userPw, "utf-8");
+
+    const r = await ensurePlaywrightScaffold(projectRoot, 5173);
+    expect(r.action).toBe("scaffolded");
+    expect(r.message).toContain("Eski düzenden taşındı");
+    // Görünür not: imzasız Playwright testi artık Faz 16'da koşmuyor.
+    expect(r.message).toContain("Faz 16'da koşmaz");
+
+    const exists = (p: string) => fs.access(join(projectRoot, p)).then(() => true, () => false);
+    expect(await exists("tests/smoke.spec.ts")).toBe(false);
+    expect(await exists("tests/anket.spec.ts")).toBe(false);
+    expect(await fs.readFile(join(projectRoot, "mycl-e2e", "anket.e2e.ts"), "utf-8")).toBe(generated);
+    expect(await fs.readFile(join(projectRoot, "tests", "unit.test.ts"), "utf-8")).toBe(unit);
+    expect(await fs.readFile(join(projectRoot, "tests", "user.spec.ts"), "utf-8")).toBe(userPw);
+    expect(await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8")).toContain("testDir: './mycl-e2e'");
+    expect(await exists("mycl-e2e/smoke.e2e.ts")).toBe(true);
+  });
+
+  it("imzasız ayar dosyasında eski düzen TAŞINMAZ (testDir'i tests olan kullanıcı dosyası)", async () => {
+    const fs = await import("node:fs/promises");
+    const userCfg = "export default { testDir: './tests' };\n";
+    await fs.writeFile(join(projectRoot, "playwright.config.ts"), userCfg, "utf-8");
+    await fs.mkdir(join(projectRoot, "tests"), { recursive: true });
+    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.0 — x\nimport { test } from '@playwright/test';\n", "utf-8");
+    const r = await ensurePlaywrightScaffold(projectRoot, 5173);
+    expect(r.action).toBe("already");
+    expect(await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8")).toBe(userCfg);
+    expect(await fs.access(join(projectRoot, "tests", "smoke.spec.ts")).then(() => true, () => false)).toBe(true);
+  });
+
+  it("dev betiği birden çok süreç başlatıyorsa webServer'a PORT verilmez (arka uç aynı portu istemesin)", async () => {
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(
+      join(projectRoot, "package.json"),
+      JSON.stringify({ scripts: { dev: 'concurrently "vite" "node server.js"' } }),
+      "utf-8",
+    );
+    await ensurePlaywrightScaffold(projectRoot, 5173, "npm run dev");
+    const cfg = await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8");
+    expect(cfg).toContain("webServer");
+    expect(cfg).not.toContain("PORT:");
   });
 
   it("eski sürüm imzalı (v15.7) smoke → sürüm-agnostik tespit + refresh (adminpanel bug'ı)", async () => {
@@ -212,17 +308,17 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     // isMyclScaffolded ile eski imzalı dosya da güncel (auth-aware) şablona yenilenmeli.
     await ensurePlaywrightScaffold(projectRoot, 5173);
     const fs = await import("node:fs/promises");
-    const specPath = join(projectRoot, "tests", "smoke.spec.ts");
+    const specPath = join(projectRoot, "mycl-e2e", "smoke.e2e.ts");
     const cur = await fs.readFile(specPath, "utf-8");
-    expect(cur).toContain("// MyCL scaffold v15.9"); // önkoşul: güncel imza yazıldı
-    // Marker'ı eski sürüme düşür → güncel şablondan farklı, imza hâlâ MyCL.
-    await fs.writeFile(specPath, cur.replace("v15.9", "v15.7"), "utf-8");
+    expect(cur).toContain("// MyCL scaffold v16.0"); // önkoşul: güncel imza yazıldı
+    // Marker'ı eski sürüme düşür → imza hâlâ MyCL, sürüm eski → yenilenmeli.
+    await fs.writeFile(specPath, cur.replace("v16.0", "v15.7"), "utf-8");
 
     const r2 = await ensurePlaywrightScaffold(projectRoot, 5173);
     // Fix öncesi: isMyclScaffolded false → "already" (refresh atlanırdı). Fix sonrası: refresh.
     expect(r2.action).toBe("scaffolded");
     const refreshed = await fs.readFile(specPath, "utf-8");
-    expect(refreshed).toContain("// MyCL scaffold v15.9");
+    expect(refreshed).toContain("// MyCL scaffold v16.0");
     expect(refreshed).not.toContain("v15.7");
   });
 
@@ -230,7 +326,7 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     await ensurePlaywrightScaffold(projectRoot, 5173);
     const fs = await import("node:fs/promises");
     const spec = await fs.readFile(
-      join(projectRoot, "tests", "smoke.spec.ts"),
+      join(projectRoot, "mycl-e2e", "smoke.e2e.ts"),
       "utf-8",
     );
     // axe paketi referansı (dynamic import specifier).
@@ -302,12 +398,14 @@ test('smoke: app loads and has a non-empty title', async ({ page }) => {
 
     // Yeni içerik MyCL marker (güncel sürüm) + headless:false içermeli
     const refreshedConfig = await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8");
-    expect(refreshedConfig).toContain("MyCL scaffold v15.9");
+    expect(refreshedConfig).toContain("MyCL scaffold v16.0");
     expect(refreshedConfig).toContain("headless: false");
 
-    const refreshedSmoke = await fs.readFile(join(projectRoot, "tests", "smoke.spec.ts"), "utf-8");
-    expect(refreshedSmoke).toContain("MyCL scaffold v15.9");
+    // Yeni düzende smoke MyCL klasöründe; imza öncesi MyCL smoke'u (eski kod da üzerine yazıyordu) silinir.
+    const refreshedSmoke = await fs.readFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "utf-8");
+    expect(refreshedSmoke).toContain("MyCL scaffold v16.0");
     expect(refreshedSmoke).toContain("consoleErrors");
+    expect(await fs.access(join(projectRoot, "tests", "smoke.spec.ts")).then(() => true, () => false)).toBe(false);
   });
 
   it("user-written config (legacy şablonla farklı) → already (dokunulmaz)", async () => {
@@ -513,5 +611,50 @@ describe("readPlaywrightConfig", () => {
     await writeFile(join(dir, "playwright.config.js"), "webServer: {}");
     expect(await readPlaywrightConfig(dir)).toContain("webServer");
     await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("isScaffoldOutdated — yenileme ölçütü sürüm", () => {
+  it("eski sürüm → true; güncel/yeni → false; imzasız ya da okunamayan sürüm → false", () => {
+    expect(isScaffoldOutdated("// MyCL scaffold v15.9 — x")).toBe(true);
+    expect(isScaffoldOutdated("// MyCL scaffold v16.0 — x\nfarklı içerik")).toBe(false);
+    expect(isScaffoldOutdated("// MyCL scaffold v17.2 — x")).toBe(false);
+    expect(isScaffoldOutdated("// kullanıcı dosyası")).toBe(false);
+    expect(isScaffoldOutdated("// MyCL scaffold vX — x")).toBe(false);
+  });
+});
+
+describe("layoutFromConfig — E2E dosyaları nereye yazılır", () => {
+  it("dosya yok / eski MyCL → mycl-e2e + .e2e.ts; imzasız → onun testDir'i + .spec.ts", () => {
+    expect(layoutFromConfig(null)).toEqual({ dir: "mycl-e2e", suffix: ".e2e.ts" });
+    expect(layoutFromConfig("// MyCL scaffold v15.9\ntestDir: './tests'")).toEqual({ dir: "mycl-e2e", suffix: ".e2e.ts" });
+    expect(layoutFromConfig("// MyCL scaffold v16.0\ntestDir: './mycl-e2e'")).toEqual({ dir: "mycl-e2e", suffix: ".e2e.ts" });
+    expect(layoutFromConfig("export default { testDir: 'tests/e2e' }")).toEqual({ dir: "tests/e2e", suffix: ".spec.ts" });
+    expect(layoutFromConfig("export default {}")).toEqual({ dir: "tests", suffix: ".spec.ts" });
+    // İmzası silinmiş MyCL şablonu: testMatch .e2e → ek .e2e.ts kalır (yoksa "No tests found").
+    expect(layoutFromConfig("testDir: './mycl-e2e',\n  testMatch: '**/*.e2e.?(c|m)[jt]s?(x)',")).toEqual({ dir: "mycl-e2e", suffix: ".e2e.ts" });
+  });
+});
+
+describe("devScriptRunsMultipleProcesses", () => {
+  it("concurrently / npm-run-all / tek & → true; tek süreç, && ve 2>&1 → false", () => {
+    expect(devScriptRunsMultipleProcesses('concurrently "vite" "node server.js"')).toBe(true);
+    expect(devScriptRunsMultipleProcesses("npm-run-all -p dev:*")).toBe(true);
+    expect(devScriptRunsMultipleProcesses("node server.js & vite")).toBe(true);
+    expect(devScriptRunsMultipleProcesses("vite")).toBe(false);
+    expect(devScriptRunsMultipleProcesses("tsc && vite")).toBe(false);
+    expect(devScriptRunsMultipleProcesses("vite 2>&1")).toBe(false);
+  });
+});
+
+describe("shouldPassPortEnv — webServer PORT", () => {
+  it("tek süreç ya da betik bilinmiyor → PORT verilir (eski davranış)", () => {
+    expect(shouldPassPortEnv(null)).toBe(true);
+    expect(shouldPassPortEnv("vite")).toBe(true);
+    expect(shouldPassPortEnv("next dev")).toBe(true);
+  });
+  it("Vite + arka uç birlikte → PORT verilmez; PORT'a göre port seçen ön yüz + arka uç → PORT korunur", () => {
+    expect(shouldPassPortEnv('concurrently "vite" "node server.js"')).toBe(false);
+    expect(shouldPassPortEnv('concurrently "next dev" "node api.js"')).toBe(true);
   });
 });

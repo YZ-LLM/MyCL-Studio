@@ -147,6 +147,7 @@ function isTestFile(p: string): boolean {
   return (
     lower.includes(".test.") ||
     lower.includes(".spec.") ||
+    lower.includes(".e2e.") || // MyCL E2E dosyaları (mycl-e2e/*.e2e.ts)
     lower.includes("/test/") ||
     lower.includes("/tests/") ||
     lower.includes("__tests__") ||

@@ -47,7 +47,7 @@ const SKIP_DIRS = new Set([
 ]);
 // Test/spec dosyaları TAMAMEN tarama-DIŞI: fixture'ları meşru 'unsafe-inline' ÖRNEKLERİ içerebilir
 // (uygulama davranışı DEĞİL). YZLLM 2026-06-17 canlı bulgu: csp.test.js fixture'ı yanlış-flag'leniyordu.
-const TEST_FILE_RE = /\.(test|spec)\.(jsx?|tsx?|mjs|cjs)$/i;
+const TEST_FILE_RE = /\.(test|spec|e2e)\.(jsx?|tsx?|mjs|cjs)$/i; // .e2e. = MyCL E2E dosyaları
 // Build/araç config (vite.config, next.config, …): eval/inline-style gibi build-zamanı yapıları yanlış-pozitif
 // verir → GENEL tarama-DIŞI. AMA Next.js/Vite header-CSP'si TAM BURADA tanımlanır → yalnız CSP `unsafe-*`
 // token'ı için TARANIR (YZLLM 2026-06-19: dev-CSP'de DE unsafe yasak — dev carve-out'u config'e kaçmasın).

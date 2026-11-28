@@ -39,6 +39,11 @@ import {
   ensureAuthTemplate,
   ensurePlaywrightInstalled,
   ensurePlaywrightScaffold,
+  e2eSpecPath,
+  MYCL_E2E_LAYOUT,
+  MYCL_GENERATED_E2E_MARK,
+  resolveE2eLayout,
+  type E2eLayout,
 } from "./playwright-setup.js";
 import { loadProfile } from "./profile-loader.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
@@ -150,14 +155,17 @@ function buildSystemPrompt(
   slug: string,
   snapshot: string,
   authConfigured: boolean,
+  layout: E2eLayout = MYCL_E2E_LAYOUT,
 ): string {
+  const specRel = e2eSpecPath(layout, slug);
+  const smokeRel = e2eSpecPath(layout, "smoke");
   return `You are MyCL Studio's feature-verification agent. Write ONE Playwright E2E test that GENUINELY exercises a specific feature in the running app, then stop.
 
 FEATURE TO TEST (English): ${featureEn}
 
 HARD RULES:
-- Write the test to EXACTLY this path: tests/${slug}.spec.ts
-- The file's FIRST line must be exactly: // MyCL generated E2E
+- Write the test to EXACTLY this path: ${specRel}
+- The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component for this feature in this project. Do NOT guess selectors blindly — ground every selector in what you actually find in the code.
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** Do NOT intercept, stub, fake, or mock the application's own API. That means: NO \`page.route(...)\`, NO \`route.fulfill(...)\`, NO \`route.abort(...)\`, NO \`routeFromHAR\`, NO MSW / \`setupServer\` / \`mockResponse\`, NO \`vi.mock\` / \`jest.mock\`. The test MUST hit the REAL running backend. A test that fakes a 201 success and asserts the resulting toast is a LIE — it proves nothing about whether the feature works.
 - **SUCCESS = PERSISTED END STATE, observed independently.** The test MUST do: (1) navigate to the feature's page, (2) perform the REAL user action (fill the form, click submit/create) — with a UNIQUE value (e.g. include Date.now() in the text), (3) then NAVIGATE to where the created item should appear (e.g. the list page) and ASSERT that the new item is actually there (e.g. the unique text appears in a list card/row). A success message / toast ALONE is NOT acceptable — the frontend can show it even when nothing was really saved.
@@ -165,7 +173,7 @@ HARD RULES:
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
 ${
   authConfigured
-    ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from tests/smoke.spec.ts (go to loginPath, fill username/password from auth.json, submit, wait for redirect) BEFORE testing the feature.`
+    ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from ${smokeRel} (go to loginPath, fill username/password from auth.json, submit, wait for redirect) BEFORE testing the feature.`
     : `- No login credentials are configured (.mycl/auth.json has placeholders or is missing). If the feature is behind login, note that the test may stop at the login wall — still write the most meaningful test you can for the public part.`
 }
 
@@ -191,7 +199,7 @@ VERIFICATION — "seems right" is never enough:
 APP STRUCTURE (auto-generated snapshot):
 ${snapshot}
 
-Work: explore with Read/Grep, then Write tests/${slug}.spec.ts (or explain why you can't). Use Bash only to inspect (e.g. ls); do NOT run the test yourself — MyCL runs it after you finish.`;
+Work: explore with Read/Grep, then Write ${specRel} (or explain why you can't). Use Bash only to inspect (e.g. ls); do NOT run the test yourself — MyCL runs it after you finish.`;
 }
 
 interface TestRunResult {
@@ -319,7 +327,12 @@ export async function verifyFeatureHandler(
   } catch {
     /* default kalsın */
   }
-  await ensurePlaywrightScaffold(state.project_root, defaultPort, devCommand);
+  // Yükseltme/taşıma notu (hangi dosyalar taşındı, hangi testler artık Faz 16'da koşmuyor) yalnız dosyalar
+  // değiştiğinde üretilir; bu yol ilk çağıran olabilir → görünür bas (sessiz davranış değişikliği yok).
+  const scaffold = await ensurePlaywrightScaffold(state.project_root, defaultPort, devCommand);
+  if (scaffold.action === "scaffolded" || scaffold.action === "failed") {
+    emitChatMessage("system", `${scaffold.ok ? "✅" : "❌"} ${scaffold.message}${scaffold.error ? ` (${scaffold.error.slice(0, 120)})` : ""}`);
+  }
   await ensureAuthTemplate(state.project_root);
   const pre = await assessPhase16Verification(state.project_root);
   const authConfigured = pre.authStatus === "configured";
@@ -333,7 +346,10 @@ export async function verifyFeatureHandler(
   // 4. Kodbase bağlamı
   const snapshot = await buildCodebaseSnapshot(state.project_root);
   const slug = slugifyFeature(featureEn);
-  const specRel = join("tests", `${slug}.spec.ts`);
+  // E2E dosyası ayar dosyasının koştuğu yere yazılır (MyCL: mycl-e2e/*.e2e.ts; imzasız ayar dosyası: onun
+  // testDir'i) — Playwright testDir dışındaki dosyayı bulamaz ("No tests found").
+  const layout = await resolveE2eLayout(state.project_root);
+  const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);
 
   const toolCtx: ToolContext = { project_root: state.project_root };
@@ -343,7 +359,7 @@ export async function verifyFeatureHandler(
   // 5. Test üretimi (ilk deneme) — fresh history
   await clearHistory(state.project_root, VERIFY_PHASE_ID);
   const codegenOutcome = await runCodegen(
-    buildSystemPrompt(featureEn, slug, snapshot, authConfigured),
+    buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout),
     `Write the Playwright E2E test for: ${featureEn}. Target file: ${specRel}.`,
     { state, config, modelId, apiKey, toolCtx },
   );
@@ -397,8 +413,8 @@ export async function verifyFeatureHandler(
     );
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
-      buildSystemPrompt(featureEn, slug, snapshot, authConfigured) +
-        `\n\nYOUR PREVIOUS ATTEMPT USED MOCKING (page.route/route.fulfill/etc.) — THIS IS FORBIDDEN AND INVALID. Rewrite tests/${slug}.spec.ts with NO mocking at all: hit the real backend, and verify the PERSISTED result by navigating to the list/where the item appears and asserting the new item (unique text) is really there.`,
+      buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
+        `\n\nYOUR PREVIOUS ATTEMPT USED MOCKING (page.route/route.fulfill/etc.) — THIS IS FORBIDDEN AND INVALID. Rewrite ${specRel} with NO mocking at all: hit the real backend, and verify the PERSISTED result by navigating to the list/where the item appears and asserting the new item (unique text) is really there.`,
       `Rewrite ${specRel} for: ${featureEn}. NO mocking — real backend + persisted-state assertion.`,
       { state, config, modelId, apiKey, toolCtx },
     );
@@ -431,7 +447,7 @@ export async function verifyFeatureHandler(
     );
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
-      buildSystemPrompt(featureEn, slug, snapshot, authConfigured) +
+      buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
         `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} produced this output:\n<<<\n${run.output.slice(-1500)}\n>>>\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
       `Fix the failing test at ${specRel} for: ${featureEn}.`,
       { state, config, modelId, apiKey, toolCtx },
@@ -517,7 +533,10 @@ export function buildBugGateSystemPrompt(
   snapshot: string,
   authConfigured: boolean,
   context: { rootCause?: string; fixLabel?: string },
+  layout: E2eLayout = MYCL_E2E_LAYOUT,
 ): string {
+  const specRel = e2eSpecPath(layout, slug);
+  const smokeRel = e2eSpecPath(layout, "smoke");
   const ctx = [
     context.rootCause ? `Diagnosed root cause: ${context.rootCause}` : "",
     context.fixLabel ? `Applied fix: ${context.fixLabel}` : "",
@@ -529,8 +548,8 @@ export function buildBugGateSystemPrompt(
 REPORTED BUG (English): ${bugEn}
 ${ctx ? `\n${ctx}\n` : ""}
 HARD RULES:
-- Write the test to EXACTLY this path: tests/${slug}.spec.ts
-- The file's FIRST line must be exactly: // MyCL generated E2E
+- Write the test to EXACTLY this path: ${specRel}
+- The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component involved in this bug. Ground every selector/URL in code you actually read — do NOT guess.
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** No \`page.route\`, \`route.fulfill\`, \`route.abort\`, \`routeFromHAR\`, MSW/\`setupServer\`, \`vi.mock\`/\`jest.mock\`. Hit the REAL running backend. Mocking proves nothing about whether the bug is fixed.
 - **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, submit that exact filter combination against real data, and ASSERT the result set is NOT empty (the matching rows appear). Observe the real DOM/result, not a toast.
@@ -538,7 +557,7 @@ HARD RULES:
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
 ${
   authConfigured
-    ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from tests/smoke.spec.ts BEFORE reproducing the bug.`
+    ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from ${smokeRel} BEFORE reproducing the bug.`
     : `- No login credentials configured (.mycl/auth.json placeholder/missing). If the bug is behind login, the test may stop at the login wall — still write the most meaningful reproduction you can.`
 }
 
@@ -554,7 +573,7 @@ RATIONALIZATIONS → REBUTTALS:
 APP STRUCTURE (auto-generated snapshot):
 ${snapshot}
 
-Work: explore with Read/Grep, then Write tests/${slug}.spec.ts (or explain why you can't). Use Bash only to inspect; do NOT run the test yourself — MyCL runs it after you finish.`;
+Work: explore with Read/Grep, then Write ${specRel} (or explain why you can't). Use Bash only to inspect; do NOT run the test yourself — MyCL runs it after you finish.`;
 }
 
 /**
@@ -609,7 +628,12 @@ export async function runRealAppBugGate(
   } catch {
     /* default */
   }
-  await ensurePlaywrightScaffold(state.project_root, defaultPort, devCommand);
+  // Yükseltme/taşıma notu (hangi dosyalar taşındı, hangi testler artık Faz 16'da koşmuyor) yalnız dosyalar
+  // değiştiğinde üretilir; bu yol ilk çağıran olabilir → görünür bas (sessiz davranış değişikliği yok).
+  const scaffold = await ensurePlaywrightScaffold(state.project_root, defaultPort, devCommand);
+  if (scaffold.action === "scaffolded" || scaffold.action === "failed") {
+    emitChatMessage("system", `${scaffold.ok ? "✅" : "❌"} ${scaffold.message}${scaffold.error ? ` (${scaffold.error.slice(0, 120)})` : ""}`);
+  }
   await ensureAuthTemplate(state.project_root);
   const pre = await assessPhase16Verification(state.project_root);
   const authConfigured = pre.authStatus === "configured";
@@ -655,12 +679,13 @@ export async function verifyIntentAgainstApp(
     deps.authConfigured ??
     (await assessPhase16Verification(state.project_root)).authStatus === "configured";
   const slug = slugifyFeature(`${deps.slugPrefix ?? "verify"} ${intentEn}`);
-  const specRel = join("tests", `${slug}.spec.ts`);
+  const layout = await resolveE2eLayout(state.project_root);
+  const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);
   const toolCtx: ToolContext = { project_root: state.project_root };
   const modelId = config.selected_models.main;
   const apiKey = config.api_keys.main;
-  const sysPrompt = buildBugGateSystemPrompt(intentEn, slug, snapshot, authConfigured, deps.context ?? {});
+  const sysPrompt = buildBugGateSystemPrompt(intentEn, slug, snapshot, authConfigured, deps.context ?? {}, layout);
 
   // Test üretimi
   await clearHistory(state.project_root, VERIFY_PHASE_ID);

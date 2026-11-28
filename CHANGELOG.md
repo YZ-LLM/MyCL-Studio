@@ -1,5 +1,54 @@
 ## 2026-11-28
 
+- **fix(Faz 16 iskelesi): E2E dosyaları kendi klasöründe; smoke ağın susmasını beklemiyor; düzeltmeler ezilmiyor.**
+  Koşu 42 (`not-defteri-sunucu-40`) doksan dakikanın 83'ünü Faz 16 döngüsünde geçirdi.
+  - **Kök neden (koddan):** şablon `testDir: './tests'` yazıyor, smoke'u da oraya koyuyordu; projenin birim testleri
+    de oradaydı, iki koşucu birbirinin dosyasını topladı ("Vitest failed to access its internal state", "Playwright
+    Test did not expect test() to be called here"). Smoke `networkidle` bekliyordu; geliştirme sunucusunun canlı
+    yenileme bağlantısı yüzünden bu hiç olmadı. İmzalı dosya içeriği şablondan farklıysa eziliyordu; düzeltme ajanı
+    imzayı bırakıp düzeltince düzeltme her girişte silindi (15:17:05 `refresh:true`).
+  - **Yeni düzen:** MyCL'in E2E dosyaları `mycl-e2e/<ad>.e2e.ts`. Bu ad Vitest, Jest, Bun, `node --test`, Mocha ve
+    Deno'nun varsayılan desenlerine uymaz; ayar dosyası `testDir: './mycl-e2e'` ve `testMatch: '**/*.e2e.?(c|m)[jt]s?(x)'`.
+    MyCL ayar dosyası geçerliyken smoke bu klasörde her zaman bulunur. Özellik doğrulama ve hata kapısı ajanları da
+    testi ayar dosyasının koştuğu yere yazar (`resolveE2eLayout`); önceden `tests/` sabitti.
+  - **Smoke:** `waitUntil: 'load'`; giriş sonrası verilen URL deseni ya da giriş sayfasından ayrılma beklenir; sonra
+    görünür yazı ya da görünür görsel/tuval/svg/video gelene kadar beklenir (eski "body boş değil" denetiminden güçlü).
+    Erişilebilirlik (axe) denetimi yerinde.
+  - **Yenileme ölçütü sürüm:** imza `// MyCL scaffold v16.0`. Yalnız imzadaki sürüm eskiyse yenilenir; sürümü güncel
+    ama içeriği farklı dosya korunur, okunamayan sürüm de korunur. Şablon değişince `MYCL_SCAFFOLD_VERSION` artırılmalı.
+    Eski içerik ölçütünün taşıdığı tek meşru iş (profilin portu ya da dev komutu sonradan bilinince ya da değişince
+    ayar dosyasını güncellemek) için ayar dosyasının 2. satırına girdi damgası yazılır
+    (`// MyCL inputs: {"port":…,"dev":…,"passPort":…}`); girdiler değişirse dosya yenilenir. Damgayı silen düzenleme
+    korunur.
+  - **Taşıma:** MyCL ayar dosyası geçerliyse `tests/` klasörünün kendisinde imzalı `smoke.spec.ts` (ve imza öncesi
+    sürümün kalıbına uyan smoke, eski kod da onun üzerine yazıyordu) silinir; `// MyCL generated E2E` ile başlayan
+    doğrulama testleri `mycl-e2e/<ad>.e2e.ts`'e taşınır (hedef varsa eskisi silinir). İmzasız dosyalara ve imzasız
+    ayar dosyasına dokunulmaz; imzasız ayar dosyasında eski kural sürer (onun `testDir`'i, `.spec.ts`; testMatch
+    `.e2e` deseni kuruyorsa `.e2e.ts`).
+  - **Bilerek değişen davranış ve yerine konan:** `tests/` altındaki imzasız Playwright testleri eskiden MyCL ayar
+    dosyasıyla Faz 16'da koşuyordu (aynı dosyaları birim test koşucusu da toplayıp kırıyordu). Artık koşmaz; dosya
+    yazıldığında sohbete "Faz 16'da koşmaz … o klasöre o adla taşıyın" notu düşer (Faz 16 hazırlığı, özellik doğrulama
+    ve hata kapısı yollarının üçünde de). Sohbet sisteminin Faz 8 yönergesi `e2e/*.spec.ts` yerine `mycl-e2e/*.e2e.ts`
+    diyor; eski yönergedeki `e2e/` klasörü zaten hiç koşmuyordu.
+  - **`env: { PORT }` (mahkeme notu):** koddan doğrulanan şu: şablon, MyCL'in kendi başlatıcısının
+    (`dev-server-launcher.ts`) verdiği `PORT`'un aynısını veriyor; dev betiği birden çok süreç başlatıyorsa değer
+    hepsine gider. Arka ucun `PORT` okuyup okumadığını projeyi açmadan bilemem. Temkinli seçim: yalnız betik birden
+    çok süreç başlatıyor (`concurrently`, `npm-run-all`, `run-p`, tek `&`) VE ön yüz Vite ise `PORT` verilmez (Vite
+    onu zaten okumaz). PORT'a göre port seçen ön yüzde (Next/Nuxt/CRA/Remix…) PORT korunur. Sınırlar: `concurrently
+    "npm:dev:*"` gibi iç betiğe yönlendiren komutlarda Vite görünmez, PORT korunur. Faz 5/6 başlatıcısı hâlâ her
+    zaman PORT veriyor; aynı çakışma orada da olabilir (hipotez, kanıt yok).
+  - **Test dosyası sayılır:** `.e2e.` artık `file-classify`, `dep-graph`, `test-validity` (mutasyon hedefi seçimi),
+    `csp-compliance` ve `route-resolver` için test dosyası; yoksa `mycl-e2e/` dosyaları üretim kodu sanılırdı.
+  - **Dürüst not:** MyCL ayar dosyası geçerliyken "gerçek test koştu mu" yalnız `mycl-e2e/`'ye bakar; koşmayan bir
+    `tests/` dosyası artık "gerçek" sayılmaz.
+  - **Değişmeyenler:** imzasız ayar dosyasına dokunmama; "ayar dosyası sunucuyu yönetiyorsa karışma"; erişilebilirlik
+    denetimi smoke'ta; Faz 16 kanıt taşıyan faz. Prototiplerdeki v15.9 imzalı dosyalar ilk Faz 16'da yenilenir.
+  - Kural 15: yeni modül yok; değişiklik var olan iskele modülünde.
+  - Üç mercekli inceleme beş bulgu buldu (imzası silinmiş şablonda yanlış ek, mutasyon hedefi seçimi, imza öncesi
+    smoke'un kalması, yükseltme notunun doğrulama yolunda kaybolması, PORT'un Next gibi ön yüzlerde düşmesi); hepsi
+    düzeltildi. İkinci inceleme port/dev komutu değişince ayar dosyasının yenilenmemesini ve gevşek bir test iddiasını
+    buldu; ikisi de düzeltildi (girdi damgası). Derlendi; testler koşturulmadı.
+
 - **refactor(paralel risk düzeltme silindi): her çağrıda hata verip seri yola düşen kod kaldırıldı.** Danışman kararı
   (kural 15). Davranış değişmedi: bugüne kadar her seferinde seri yol çalıştı.
   - **Kanıt:** dört koşunun (31, 32, 37, 38) dokuz denemesinin dokuzunda aynı hata oldu: `ERR_FS_CP_EINVAL … cannot

@@ -209,7 +209,7 @@ Her faz **SADECE KENDİ GÖREVİNİ** yapar — başka fazın işine karışmaz.
 
 ### E2E test framework — HARD RULE
 
-Faz 16 için **Playwright** zorunludur (web ve desktop projeler). Pipeline runner doğrudan `npx playwright test` çağırır. Kullanıcı "Cypress kullanalım", "Selenium ekle", "WebdriverIO daha iyi olur mu?" gibi alternatif önerirse: kibarca reddet ve "MyCL pipeline'ı Playwright ile çalışır, alternatif desteklenmiyor" de. Faz 8 (TDD) E2E testi yazarken de Playwright spec dosyaları (`e2e/*.spec.ts`) üretmelidir. API-only / library / CLI projelerinde Faz 16 zaten atlanır (`no has_ui`).
+Faz 16 için **Playwright** zorunludur (web ve desktop projeler). Pipeline runner doğrudan `npx playwright test` çağırır. Kullanıcı "Cypress kullanalım", "Selenium ekle", "WebdriverIO daha iyi olur mu?" gibi alternatif önerirse: kibarca reddet ve "MyCL pipeline'ı Playwright ile çalışır, alternatif desteklenmiyor" de. Faz 8 (TDD) E2E testi yazarken Playwright dosyalarını `mycl-e2e/<ad>.e2e.ts` olarak üretmelidir (MyCL'in Playwright ayar dosyası yalnız bu klasörü ve bu eki koşar; böylece birim test koşucusu bu dosyaları toplamaz). Projenin MyCL imzası taşımayan kendi Playwright ayar dosyası varsa onun `testDir`'ine yazılır. API-only / library / CLI projelerinde Faz 16 zaten atlanır (`no has_ui`).
 
 **Internal loops**:
 - Phase 6 `ui_tweak` → orchestrator sets `current_phase = 4` + Phase 5 enters tweak mode → back to Phase 6.
