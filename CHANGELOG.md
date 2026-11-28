@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **fix(CLI çağrısı): tek atışlık çağrı ilk sonuç olayıyla tamamlansın; süreç grubu kapatılsın.** Koşu 51
+  (`tarif-sunucu-51`): ajan arka planda süreç bıraktığında (`node server/index.ts` arka plan görevi, `npm run dev … &`)
+  CLI o görev bitene kadar çıkmadı, bitince bir tur daha atıp ikinci sonuç yazdı. Sonuçtan sonra boşta geçen: Faz 8 odaklı
+  düzeltmesi 9 dk 16 sn, mahkeme 9 dk, hata analizi 5 dk 25 sn (onarımın 40 dakikasının 23'ü).
+  - **Tamamlanma (`cli-run.ts runClaudeCli`, `codegen/cli-backend.ts CliCodegenBackend.run`):** ilk `result` olayında çağrı
+    o ana kadar toplananlarla (metin, araç çağrıları, tur sayısı, kullanım, hata) tamamlanır. Süreç `RESULT_GRACE_MS`
+    (3 sn, sabit) içinde kendiliğinden kapanırsa bugünkü kapanış yolu aynen; kapanmazsa grup kapatılır ve hüküm sonuç
+    olayından verilir. İlk sonuçtan sonraki satırlar (ek tur, ikinci sonuç) yok sayılır, kullanım iki kez sayılmaz. Hata
+    sonucu hata olarak tamamlanır; metin "claude exit=1 (result is_error; process group closed by MyCL) :: …" biçimindedir
+    ki oran sınırı tanıyıcısının çapası korunsun.
+  - **Süreç ağacı (`dev-server-launcher.ts killProcessGroupCounted`):** `pgrep -g` ile sayar, var olan `killProcessTree` ile
+    gruba SIGTERM, hâlâ yaşayan varsa SIGKILL; sayılamazsa (pgrep yok) yine SIGTERM + SIGKILL gönderilir. `cli-run.ts` artık
+    süreci `detached: true` (grup lideri) başlatır ve her tamamlanmada grubu kapatır (eskiden yalnız claude'a SIGTERM);
+    `cli-backend.ts` zaten böyleydi. Kalan süreç varsa her seferinde, sayılamadıysa süreç başına bir kez sohbette uyarı
+    (`warnGroupCloseResult`).
+  - **İz kaydı:** her çağrı `call completed` satırı yazar: `completion` (`result` | `close` | `idle` | `wall` |
+    `spawn-error`), sonuçtan sonra süreç kendiliğinden kapandı mı (`exitedAfterResult`), kapatmadan önce ve sonra süreç
+    sayısı (`processesBefore`, `processesRemaining`).
+  - **İnceleme bulguları (düzeltildi):** MyCL'in kendi kapatması sinyalle `close` (code=null) doğuruyordu; bu, sonuç
+    yolundan önce çağrıyı "exit=null" hatasıyla bitiriyordu (başarılı sonuç hataya dönüyordu). Artık kapatma başlarken
+    işaret konur, o `close` yok sayılır, hüküm sonuçtan verilir. Sayım yapılamadığında sessiz geçiş vardı; artık SIGKILL ve
+    görünür uyarı.
+  - **Bilerek değişen (kural 14):** çağrı sürecin kapanmasını beklemez (bu bekleyiş sonuçtan sonra gelen çıktı içindi;
+    sonuç olayı zaten son cevabı, tur sayısını, kullanımı taşır, kısa pay normal kapanışı yakalar). Sonuç hiç gelmezse
+    kurallar aynen: süreç kapanışı, boşta kalma ve toplam süre sınırları, iptal. Kalıcı oturum (`cli-session.ts`) değişmedi.
+  - **Testler:** `test/cli-result-completion.test.ts` (sahte süreç): sonuç + açık süreç → pay içinde tamamlanır, grup
+    kapatılır; kapatma sırasında `close(null)` → yine başarılı; sonuç yok + kapanış → bugünkü gibi; ikinci sonuç → ilk döner,
+    kullanım bir kez; hata sonucu → hata; kalıcı oturum bu payı kullanmaz.
+  - **Kural 15:** yeni modül yok; işlevler var olan `dev-server-launcher.ts` ve `codegen/cli-backend.ts` içinde.
+
 - **fix(Faz 8 ölçümü + check): vekil hatası kalıbındaki ham bayt düzeltildi; kaynakta ham denetim karakteri denetlensin.**
   `4917caf` için CI kırmızıydı (`phase-8-gate.test.ts` "izleyici vekil hatası kaydetti → düşer", `expected true to be
   false`). `phase-8.ts` `CONNECTION_FAILURE_LINE_RE` içinde `\b` yerine ham 0x08 baytı vardı (yazım sırasında kaçış tek

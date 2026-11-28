@@ -13,7 +13,7 @@
 // Mimari yasak: subprocess spawn kullanıcının kendi projesindeki bir komuta
 // yapılır; Claude CLI'a değil. Bu mimari yasak ihlali değildir (spec.md §v14).
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { connect as netConnect } from "node:net";
 import type { Readable } from "node:stream";
 import { promises as fs } from "node:fs";
@@ -351,6 +351,57 @@ export function killProcessTree(pid: number): void {
       /* ignore */
     }
   }
+}
+
+/** Süreç grubundaki canlı süreç sayısı (`pgrep -g`; macOS + Linux). Sayılamazsa null (pgrep yok / hata). */
+export function countProcessGroup(pgid: number): Promise<number | null> {
+  if (pgid <= 0 || platform() === "win32") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("pgrep", ["-g", String(pgid)], { timeout: 3_000 }, (err, stdout) => {
+      // pgrep eşleşme yoksa 1 ile çıkar → 0 süreç; başka hata (komut yok) → sayılamadı.
+      const code = (err as { code?: unknown } | null)?.code;
+      if (err && code !== 1) return resolve(null);
+      resolve(String(stdout ?? "").split("\n").filter((l) => l.trim()).length);
+    });
+  });
+}
+
+/**
+ * Süreç grubunu kapat ve SAY (2026-11-29, prompt 51): `killProcessTree` (SIGTERM gruba), kısa bekleme, hâlâ yaşayan
+ * varsa SIGKILL. Döner: kapatmadan önceki ve sonra kalan süreç sayısı (sayılamazsa null). Çağıran iz kaydına yazar ve
+ * kalan > 0 ise görünür uyarır. Grup lideri `detached: true` ile başlatılmış olmalı.
+ */
+export async function killProcessGroupCounted(pgid: number): Promise<{ before: number | null; remaining: number | null }> {
+  const before = await countProcessGroup(pgid);
+  killProcessTree(pgid);
+  if (before === null) {
+    // Sayılamıyor (pgrep yok/hata): doğrulanamayan SIGTERM'e güvenme → kısa bekleme + gruba SIGKILL (grup boşsa zararsız).
+    // Çağıran `remaining: null`ı görünür yazar (sessiz geçiş yok).
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      process.kill(-pgid, "SIGKILL");
+    } catch {
+      /* grup boşaldı */
+    }
+    return { before: null, remaining: null };
+  }
+  let remaining: number | null = null;
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    remaining = await countProcessGroup(pgid);
+    if (remaining === 0 || remaining === null) break;
+  }
+  // Boşaldığı doğrulanmadıysa (kalan > 0 ya da sonraki sayım düştü) SIGKILL — "SIGTERM + SIGKILL" uyarısı doğru kalsın.
+  if (remaining !== 0) {
+    try {
+      process.kill(-pgid, "SIGKILL");
+    } catch {
+      /* grup bu arada boşaldı */
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    remaining = await countProcessGroup(pgid);
+  }
+  return { before, remaining };
 }
 
 /**

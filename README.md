@@ -94,7 +94,7 @@ Ayarlar → Modeller → "Sağlayıcı (rol-başına)" altında çevirmen, ana a
 
 | Seçenek | Ne yapar |
 |---|---|
-| "Claude Abonelik" | `claude` komut satırı aracını (Claude Code CLI) alt süreç olarak çalıştırır. API anahtarı verilmez; çağrılar aboneliğe yazılır. `claude` önce `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` içinde, sonra giriş kabuğunda aranır. |
+| "Claude Abonelik" | `claude` komut satırı aracını (Claude Code CLI) alt süreç olarak çalıştırır. API anahtarı verilmez; çağrılar aboneliğe yazılır. `claude` önce `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` içinde, sonra giriş kabuğunda aranır. Tek atışlık çağrı (çeviri, mahkeme, hata analizi, kod yazımı ve odaklı düzeltme) ilk sonuç olayıyla tamamlanır: süreç 3 saniye içinde kendiliğinden kapanmazsa (ajan arka planda sunucu gibi bir süreç bıraktıysa) MyCL süreç grubunu kapatır, ikinci sonuç beklenmez. Kapatılamayan süreç kalırsa sohbette uyarı çıkar. Kalıcı oturumda her tur bir sonuçla biter ve oturum sürer. |
 | "Claude API" | Anthropic SDK ile API anahtarını kullanarak çağırır (çağrı başına ücretlendirilir). |
 | "Otomatik (Claude CLI↔API · önerilen)" | Abonelikle başlar. Abonelik limiti dolunca API'ye geçer, limitin açılma saatini sohbete yazar. Limitliyken iki dakikada bir aboneliği yeniden dener, açılınca aboneliğe döner. `claude` bulunamazsa doğrudan API kullanılır. |
 

@@ -45,7 +45,43 @@ import {
 } from "../cli-rate-limit.js";
 import type { CodegenOutcome, CodegenRunOpts } from "../base/codegen-controller.js";
 import type { CodegenBackend } from "./backend.js";
-import { killProcessTree } from "../dev-server-launcher.js";
+import { killProcessGroupCounted, killProcessTree } from "../dev-server-launcher.js";
+
+/**
+ * Tek atışlık çağrıda ilk `result` olayından sonra sürecin kendiliğinden kapanması için verilen sabit pay (prompt 51).
+ * Koşu 51: ajan arka planda süreç bıraktığında (`node server/index.ts &`) CLI o görev bitene kadar çıkmıyor, sonra bir tur
+ * daha atıp ikinci sonuç yazıyordu → çağrı 5-9 dk boşta bekledi. Sonuç olayı son cevabı, tur sayısını, kullanımı taşır;
+ * pay dolunca süreç grubu kapatılır ve çağrı ilk sonuçla tamamlanır. `cli-run.ts` de bu sabiti kullanır. Kalıcı oturum
+ * (`cli-session.ts`) kullanmaz: orada her tur bir sonuçla biter ve oturum sürer.
+ */
+export const RESULT_GRACE_MS = 3_000;
+
+let uncountedWarned = false;
+/**
+ * Sonuç sonrası grup kapatmasının görünür raporu (cli-run + cli-backend ortak; prompt 51). Kalan süreç varsa her seferinde
+ * uyarır; süreçler sayılamadıysa (pgrep yok/hata — grup yine SIGTERM + SIGKILL ile kapatıldı ama doğrulanamadı) süreç
+ * başına bir kez uyarır (her çağrıda tekrar eden gürültü olmasın).
+ */
+export function warnGroupCloseResult(
+  killed: { before: number | null; remaining: number | null },
+  pgid: number,
+  tag: string,
+): void {
+  if (killed.remaining !== null && killed.remaining > 0) {
+    log.warn(tag, "süreç grubu kapatılamadı", { pgid, ...killed });
+    emitChatMessage(
+      "system",
+      `⚠️ Ajan çağrısı bitti ama arka planda bıraktığı ${killed.remaining} süreç kapatılamadı (süreç grubu ${pgid}).`,
+    );
+  } else if (killed.remaining === null && !uncountedWarned) {
+    uncountedWarned = true;
+    log.warn(tag, "süreç grubu sayılamadı (pgrep yok ya da hata) — SIGTERM + SIGKILL gönderildi, doğrulanamadı", { pgid });
+    emitChatMessage(
+      "system",
+      "⚠️ Ajan çağrısından sonra kalan süreçler sayılamadı (`pgrep` bulunamadı ya da hata verdi); süreç grubu kapatıldı ama kapandığı doğrulanamadı.",
+    );
+  }
+}
 import { appendAudit } from "../audit.js";
 import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "../ipc.js";
 import { resolveCodebaseMemoryMcpConfig } from "../codebase-memory-setup.js";
@@ -428,11 +464,21 @@ export class CliCodegenBackend implements CodegenBackend {
       let settled = false;
       let idleTimer: ReturnType<typeof setTimeout>;
       let wallTimer: ReturnType<typeof setTimeout> | undefined;
-      const finish = (outcome: CodegenOutcome): void => {
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      // Sonuçtan sonra grubu MyCL kapatıyor: o kapatmanın doğurduğu `close` (sinyal, code=null) koşuyu hata diye BİTİRMEZ;
+      // hüküm sonuç olayındandır (prompt 51 inceleme bulgusu).
+      let closingAfterResult = false;
+      const finish = (
+        outcome: CodegenOutcome,
+        completion: "result" | "close" | "idle" | "wall" | "spawn-error" = "close",
+        extra: Record<string, unknown> = {},
+      ): void => {
         if (settled) return;
         settled = true;
         clearTimeout(idleTimer);
         if (wallTimer) clearTimeout(wallTimer);
+        if (graceTimer) clearTimeout(graceTimer);
+        log.info("cli-backend", "call completed", { tag: opts.tag, completion, kind: outcome.kind, turns: numTurns, ...extra });
         // Kuyrukta bekleyen yazma kanıtları: `result` gelmeden bittiysek (tavan/abort/spawn hatası)
         // engel bilgisi de yoktur → hepsi kanıt sayılır (bugünkü davranışın aynısı; kanıt kaybolmaz).
         this.flushWriteEvidence();
@@ -481,7 +527,7 @@ export class CliCodegenBackend implements CodegenBackend {
         }).catch((e) => log.warn("cli-backend", "budget-cap audit yazılamadı", e));
         // capped:true → kendi doğrulaması OLMAYAN caller (module-parallel worker) fail-closed olsun (doğrulanmamış
         // modül sessizce merge olmasın). Faz 5/8 bunu yok sayar (anchor/dev-server zaten hakem).
-        finish({ kind: "done", turns: numTurns, capped: true });
+        finish({ kind: "done", turns: numTurns, capped: true }, which);
       };
 
       const idleMs = CODEGEN_IDLE_MS;
@@ -496,6 +542,9 @@ export class CliCodegenBackend implements CodegenBackend {
 
       const rl = createInterface({ input: child.stdout! });
       rl.on("line", (line) => {
+        // İlk sonuçtan sonra gelen satırlar (arka plan görevi bitince atılan ek tur, ikinci sonuç) çağrının parçası DEĞİL:
+        // ilk sonuç döner, kullanım ve yazma kanıtı iki kez işlenmez (prompt 51).
+        if (resultSeen) return;
         resetIdle(); // aktif çıktı → idle sıfırla (yavaş-ama-aktif codegen ölmez; yalnız tam-sessizlik/wall-clock keser)
         const trimmed = line.trim();
         if (!trimmed) return;
@@ -520,6 +569,27 @@ export class CliCodegenBackend implements CodegenBackend {
         } catch (err) {
           log.warn("cli-backend", "event handler threw", err);
         }
+        // Sonuç olayı çağrının sonudur (prompt 51): süreç kısa pay içinde kendiliğinden kapanmazsa grubu kapat ve ilk
+        // sonuçla tamamla. Kapanırsa (normal durum) `close` dalı bugünkü gibi sonuçlandırır.
+        if (resultSeen && !graceTimer) {
+          graceTimer = setTimeout(() => {
+            void (async () => {
+              if (settled || !child.pid) return;
+              closingAfterResult = true;
+              const killed = await killProcessGroupCounted(child.pid);
+              if (settled) return;
+              warnGroupCloseResult(killed, child.pid, "cli-backend");
+              const extra = {
+                exitedAfterResult: false,
+                processesBefore: killed.before,
+                processesRemaining: killed.remaining,
+              };
+              if (this.aborted) finish({ kind: "aborted", turns: numTurns }, "result", extra);
+              else if (!resultIsError) finish({ kind: "done", turns: numTurns }, "result", extra);
+              else finish({ kind: "failed", reason: failureReason("1 (result is_error; process group closed by MyCL)") }, "result", extra);
+            })();
+          }, RESULT_GRACE_MS);
+        }
       });
 
       child.stderr!.on("data", (chunk: Buffer) => {
@@ -528,37 +598,41 @@ export class CliCodegenBackend implements CodegenBackend {
 
       child.on("error", (err) => {
         log.error("cli-backend", "spawn error", err);
-        finish({ kind: "failed", reason: `claude CLI spawn failed: ${String(err)}` });
+        finish({ kind: "failed", reason: `claude CLI spawn failed: ${String(err)}` }, "spawn-error");
       });
+
+      // Başarısızlık gerekçesi (süreç kapanışı ve sonuçla tamamlanma ortak; metin eskisiyle aynı biçim).
+      const failureReason = (exitLabel: string): string => {
+        // Auto Mode: hata usage/rate-limit imzası taşıyorsa CLI'yi limitli işaretle (hata-yolu) → fallback.
+        const rlErr = detectCliRateLimit(`${resultErrorText} ${stderrTail}`);
+        if (rlErr) noteCliRateLimitError(rlErr);
+        // Limit imzası yalnız result metnindeyse gerekçeye taşı ki çağıran bunu limit olarak tanısın ve var olan
+        // bekle ve devam et yoluna girsin. Limit değilse gerekçe eskisiyle birebir aynı kalır.
+        const limitHint = rlErr && !detectCliRateLimit(stderrTail) ? ` :: ${resultErrorText.slice(0, 300)}` : "";
+        // YZLLM 2026-06-17: 529 "Overloaded" exit-kodunu 1 yapar ama mesaj assistant-TEXT'te (stderr'de DEĞİL) →
+        // reason'a yansımıyordu → failPhase'in 529-branch'i eşleşmiyor → debug 3 dk boşa araştırıyordu. İmzayı taşı.
+        const transientHint = /529|Overloaded|overloaded_error/i.test(`${this.lastTextTail} ${stderrTail}`)
+          ? " :: API 529 Overloaded (transient — geçici sunucu yükü)"
+          : "";
+        return `claude CLI exit=${exitLabel}${stderrTail ? ` :: ${stderrTail.slice(0, 300)}` : ""}${limitHint}${transientHint}`;
+      };
 
       child.on("close", (code) => {
         if (settled) return; // timer/error zaten sonuçlandırdı (çift-resolve yok)
+        if (closingAfterResult) return; // MyCL'in sonuç sonrası kapatması → sonuç yolu sonuçlandırır
         // STRAY-CLEANUP: ajanın başlattığı (kuralları çiğneyen) arka-plan orphan'larını süpür —
         // claude grup-lideri olduğu için -pid grubu temizler (finish içinde de yapılır; burada erken cleanup).
+        const extra = resultSeen ? { exitedAfterResult: true } : {};
         if (this.aborted) {
-          finish({ kind: "aborted", turns: numTurns });
+          finish({ kind: "aborted", turns: numTurns }, "close", extra);
           return;
         }
         // Başarı: exit 0 + result event'i is_error=false (veya result hiç
         // gelmediyse exit 0'a güven).
         if (code === 0 && (!resultSeen || !resultIsError)) {
-          finish({ kind: "done", turns: numTurns });
+          finish({ kind: "done", turns: numTurns }, "close", extra);
         } else {
-          // Auto Mode: hata usage/rate-limit imzası taşıyorsa CLI'yi limitli işaretle (hata-yolu) → fallback.
-          const rlErr = detectCliRateLimit(`${resultErrorText} ${stderrTail}`);
-          if (rlErr) noteCliRateLimitError(rlErr);
-          // Limit imzası yalnız result metnindeyse gerekçeye taşı ki çağıran bunu limit olarak tanısın ve var olan
-          // bekle ve devam et yoluna girsin. Limit değilse gerekçe eskisiyle birebir aynı kalır.
-          const limitHint = rlErr && !detectCliRateLimit(stderrTail) ? ` :: ${resultErrorText.slice(0, 300)}` : "";
-          // YZLLM 2026-06-17: 529 "Overloaded" exit-kodunu 1 yapar ama mesaj assistant-TEXT'te (stderr'de DEĞİL) →
-          // reason'a yansımıyordu → failPhase'in 529-branch'i eşleşmiyor → debug 3 dk boşa araştırıyordu. İmzayı taşı.
-          const transientHint = /529|Overloaded|overloaded_error/i.test(`${this.lastTextTail} ${stderrTail}`)
-            ? " :: API 529 Overloaded (transient — geçici sunucu yükü)"
-            : "";
-          finish({
-            kind: "failed",
-            reason: `claude CLI exit=${code}${stderrTail ? ` :: ${stderrTail.slice(0, 300)}` : ""}${limitHint}${transientHint}`,
-          });
+          finish({ kind: "failed", reason: failureReason(String(code)) }, "close", extra);
         }
       });
     });

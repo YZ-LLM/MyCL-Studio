@@ -23,11 +23,12 @@ import {
   detectCliRateLimit,
   type RateLimitInfo,
 } from "./cli-rate-limit.js";
-import { claudeSpawnEnv, resolveClaudePath } from "./codegen/cli-backend.js";
+import { claudeSpawnEnv, RESULT_GRACE_MS, resolveClaudePath, warnGroupCloseResult } from "./codegen/cli-backend.js";
 import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js";
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
+import { killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
   effectiveDisallowedTools,
   isZeroToolPolicy,
@@ -183,6 +184,9 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
   return args;
 }
 
+/** Tamamlanma nedeni (iz kaydı; prompt 51). */
+export type CliCompletion = "result" | "close" | "idle" | "wall" | "spawn-error";
+
 /**
  * `claude` CLI'ı tek-atışta çalıştırır, tüm assistant metnini + tool_use'ları toplar.
  * Hata/timeout durumunda `{ ok:false, error }` döner — caller SDK'ya düşebilir.
@@ -240,16 +244,26 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
       // Öteki politikalarda boş: ortam eskisiyle aynı içerikte.
       env: { ...claudeSpawnEnv(), ...(opts.extraEnv ?? {}), ...zeroToolLaunchEnv(opts.disallowedTools) },
       stdio: ["ignore", "pipe", "pipe"],
+      // 2026-11-29 (prompt 51): grup lideri → ajanın arka planda bıraktığı süreçler (sunucu, izleyici) claude'un grubunda
+      // kalır ve çağrıyla birlikte kapatılır (`killProcessTree(-pid)`; codegen/cli-backend.ts ile aynı desen).
+      detached: true,
     });
 
     let timer: ReturnType<typeof setTimeout>;
     let wallTimer: ReturnType<typeof setTimeout> | undefined;
-    const done = (r: CliRunResult): void => {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    // Sonuçtan sonra grubu MyCL kapatıyor: o kapatmanın doğurduğu `close` (sinyal, code=null) çağrıyı hata diye BİTİRMEZ;
+    // hüküm sonuç olayındandır (prompt 51 inceleme bulgusu: yarışta başarılı sonuç "exit=null" hatasına dönüyordu).
+    let closingAfterResult = false;
+    const done = (r: CliRunResult, completion: CliCompletion, extra: Record<string, unknown> = {}): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (wallTimer) clearTimeout(wallTimer);
-      try { child.kill("SIGTERM"); } catch { /* zaten bitti */ }
+      if (graceTimer) clearTimeout(graceTimer);
+      // Grubu kapat (artık yalnız claude değil, ajanın bıraktığı alt süreçler de); sonuç yolu bunu sayarak zaten yaptı.
+      if (child.pid) killProcessTree(child.pid);
+      log.info("cli-run", "call completed", { completion, model: opts.modelId, ok: r.ok, turns: r.turns, ...extra });
       resolve(r);
     };
 
@@ -259,7 +273,7 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
       if (timeoutMs <= 0) return; // sınırsız (YZLLM): idle-kill kapalı
       timer = setTimeout(() => {
         log.warn("cli-run", "idle timeout — killing claude", { timeoutMs });
-        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli idle timeout ${timeoutMs}ms` });
+        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli idle timeout ${timeoutMs}ms` }, "idle");
       }, timeoutMs);
     };
     resetTimer();
@@ -275,12 +289,15 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
           model: opts.modelId,
           toolUsesSoFar: toolUses.length,
         });
-        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli wall-clock cap ${wallClockMs}ms aşıldı (olası sonsuz-döngü)` });
+        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli wall-clock cap ${wallClockMs}ms aşıldı (olası sonsuz-döngü)` }, "wall");
       }, wallClockMs);
     }
 
     const rl = createInterface({ input: child.stdout! });
     rl.on("line", (line) => {
+      // İlk sonuçtan sonra gelen satırlar (arka plan görevi bitince atılan ek tur, ikinci sonuç) çağrının parçası DEĞİL:
+      // ilk sonuç döner, kullanım iki kez sayılmaz (prompt 51).
+      if (resultSeen) return;
       resetTimer();
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -326,6 +343,22 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
             { sideTask: opts.sideTask },
           );
         }
+        // Sonuç olayı çağrının sonudur (prompt 51): süreç kısa pay içinde kendiliğinden kapanmazsa grubu kapat ve
+        // ilk sonuçla tamamla. Kapanırsa (normal durum) `close` dalı bugünkü gibi sonuçlandırır.
+        graceTimer = setTimeout(() => {
+          void (async () => {
+            if (settled || !child.pid) return;
+            closingAfterResult = true;
+            const killed = await killProcessGroupCounted(child.pid);
+            if (settled) return;
+            warnGroupCloseResult(killed, child.pid, "cli-run");
+            finalize(null, "result", {
+              exitedAfterResult: false,
+              processesBefore: killed.before,
+              processesRemaining: killed.remaining,
+            });
+          })();
+        }, RESULT_GRACE_MS);
       }
     });
 
@@ -335,11 +368,21 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
     });
 
     child.on("error", (err) => {
-      done({ ok: false, text: texts.join(""), toolUses, turns, error: `spawn failed: ${String(err)}` });
+      done({ ok: false, text: texts.join(""), toolUses, turns, error: `spawn failed: ${String(err)}` }, "spawn-error");
     });
 
-    child.on("close", (code) => {
-      const ok = code === 0 && (!resultSeen || !resultIsError);
+    // Sonuçlandırma: süreç kapandı (`close`, çıkış kodu) ya da sonuç olayından sonra MyCL kapattı (`result`).
+    const finalize = (
+      code: number | null,
+      completion: "close" | "result",
+      extra: Record<string, unknown> = {},
+    ): void => {
+      if (settled) return;
+      // Sonuçtan sonra MyCL kapattıysa çıkış kodu yoktur: hüküm sonuç olayından (is_error). Hata metni çıkış kodu
+      // çapasını korur ("claude exit=1 …": oran sınırı tanıyıcısı bu çapayı arar; gerçek CLI hata sonucunda 1 ile çıkar).
+      const byResult = completion === "result";
+      const ok = byResult ? resultSeen && !resultIsError : code === 0 && (!resultSeen || !resultIsError);
+      const exitLabel = byResult ? "1 (result is_error; process group closed by MyCL)" : String(code);
       // Auto Mode: hata abonelik usage/rate-limit imzası taşıyorsa CLI'yi limitli işaretle
       // (rate_limit_event GELMEYEN hata-yolu için) → backendForRole "auto" API'ye düşebilsin.
       if (!ok) {
@@ -366,11 +409,16 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
         // resultErrorText (result event — account/kredi hatası BURADA) + stderrTail; isApiAccountError görsün.
         error: ok
           ? undefined
-          : `claude exit=${code}` +
+          : `claude exit=${exitLabel}` +
             (resultErrorText ? ` :: ${resultErrorText.slice(0, 300)}` : "") +
             (stderrTail ? ` :: ${stderrTail.slice(0, 300)}` : "") +
             transientHint,
-      });
+      }, completion, extra);
+    };
+
+    child.on("close", (code) => {
+      if (closingAfterResult) return; // MyCL'in kendi kapatması → sonuç yolu sonuçlandırır
+      finalize(code, "close", resultSeen ? { exitedAfterResult: true } : {});
     });
   });
 
