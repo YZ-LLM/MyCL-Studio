@@ -11,8 +11,10 @@
 // ayar dosyalarındaki literal politika metnini değerlendirir (2026-11-27: ikisi birden); GERÇEK kötü
 // policy bulursa fail eder. Statik bulunamayan CSP (helmet/runtime/custom middleware) → GÖRÜNÜR atlama,
 // fail DEĞİL (kesin header-tabanlı değerlendirme sonraki turda — çalışan sunucuya bağlanır).
-// `script-src 'self'` (karar 2026-11-27): statik uygulamanın (sunucu paketi yok) meta politikasında
-// serbest, görünür uyarı basılır; sunucusu olan uygulamada, sunucu ayarında ve `--policy` yolunda yasak.
+// `script-src 'self'` (karar 2026-11-28, "politikayı kim gönderiyor"): giriş sayfasındaki meta politikasında
+// serbest — sunucu paketi olsa da (sayfa dosya olarak sunuluyor; sunucu yalnız API veriyor olabilir) — ve görünür
+// not basılır; sunucu ayar dosyasından okunan politikada ve `--policy` yolunda yasak. (2026-11-27'deki "sunucu
+// paketi yok" ölçütü yanlıştı: dört sunuculu projede Faz 5'in yazdırdığı meta'yı kapı reddediyordu.)
 //
 // Eşik (YZLLM 2026-06-04 "MEDIUM da bloklasın"): csp_evaluator severity'de DÜŞÜK
 // sayı = DAHA KÖTÜ (HIGH=10, SYNTAX=20, MEDIUM=30, HIGH_MAYBE=40, STRICT_CSP=45,
@@ -54,9 +56,9 @@ const BLOCK_THRESHOLD = 40; // severity <= 40 → blocking (HIGH/SYNTAX/MEDIUM/H
 
 /** SAF (YZLLM 2026-06-20): EXPLICIT `script-src` (veya `script-src-elem`) `'self'` taşıyor mu. CSP Evaluator
  *  `'self'`'i script-src'de yalnız UYARI verir; YZLLM YASAK istedi (aynı-origin JSONP/AngularJS/user-upload
- *  bypass). Bunu BLOKLAYAN kontrole çeviririz — KARAR 2026-11-27 (Ümit, "statik uygulamalarda kalksın"): yasak
- *  yalnız SUNUCUSU OLAN uygulamada ve sunucu tarafında verilen politikada geçerli; statik uygulamanın giriş
- *  sayfasındaki meta politikasında `'self'` serbest (bkz. evaluatePolicy `allowScriptSelf`).
+ *  bypass). Bunu BLOKLAYAN kontrole çeviririz — KARAR 2026-11-28 (danışman, prompt 37): yasak sunucunun
+ *  gönderdiği politikada (sunucu ayarı, `--policy`) geçerli; giriş sayfasındaki meta politikasında `'self'`
+ *  serbest (bkz. evaluatePolicy `allowScriptSelf`).
  *  NOT: script-src TANIMSIZ + default-src 'self' (script'ler fallback'le self'ten gelir) ayrı/ince bir vaka;
  *  template her zaman explicit script-src ürettiği için burada kapsanmaz (minimal default-src 'self' testi geçer). */
 export function scriptSrcHasSelf(policy) {
@@ -65,19 +67,19 @@ export function scriptSrcHasSelf(policy) {
 }
 
 /**
- * HTTP sunucu paketleri — "projenin kendi sunucusu var mı" ölçütü. headers-check.mjs `BACKEND` ile AYNI
- * liste olmalı (iki .mjs ayrı süreç olarak koşar ve içe aktarılınca çalışıp çıkar; ortak dosya yerine iki
- * kopyanın eşitliği test/csp-check.test.ts'te sınanır). Sunucu paketi yoksa (package.json yoksa da) proje
- * STATİK sayılır: giriş sayfası dosya olarak yayımlanır; paketleyicinin geliştirme sunucusu sunucu değildir.
+ * HTTP sunucu paketleri — yalnız ileti etiketi için (meta politikası notu "sunucu paketi var: …" der). 2026-11-28'den
+ * beri hiçbir kural bu listeye bağlı değil (`'self'` ölçütü "politikayı kim gönderiyor"); headers-check.mjs'in
+ * kendi listesiyle eşit olması gerekmez.
  */
 const BACKEND = ["express", "fastify", "koa", "@nestjs/core", "hapi", "@hapi/hapi", "next"];
 
 /**
  * Tek politikayı değerlendirir ve çıktıya yazar; ÇIKMAZ. Döner: engelleyen bulgu var mı.
- * `allowScriptSelf`: yalnız statik uygulamanın giriş sayfası meta politikasında true (karar 2026-11-27).
+ * `allowScriptSelf`: yalnız giriş sayfasının meta politikasında true (karar 2026-11-28).
+ * `selfAllowedNote`: `'self'` serbest bırakıldığında basılacak görünür not.
  * `selfBlockReason`: `'self'` engellendiğinde iletiye eklenecek neden.
  */
-function evaluatePolicy(policy, src, { allowScriptSelf, selfBlockReason }) {
+function evaluatePolicy(policy, src, { allowScriptSelf, selfAllowedNote, selfBlockReason }) {
   let findings;
   try {
     findings = new CspEvaluator(new CspParser(policy).csp).evaluate();
@@ -101,13 +103,13 @@ function evaluatePolicy(policy, src, { allowScriptSelf, selfBlockReason }) {
   let blocked = false;
   if (scriptSrcHasSelf(policy)) {
     if (allowScriptSelf) {
-      console.log("csp-check: [uyarı] script-src 'self' statik uygulamada serbest (karar 2026-11-27)");
+      console.log(`csp-check: [uyarı] ${selfAllowedNote ?? "script-src 'self' giriş sayfasının meta politikasında serbest"}`);
     } else {
       console.error(
         "csp-check: [BLOCK] script-src'de `'self'` YASAK (YZLLM 2026-06-20) — aynı-origin JSONP/AngularJS/user-upload " +
           `ile bypass'lanabilir. ${selfBlockReason} Çözüm: \`script-src 'nonce-<value>' 'strict-dynamic'\`, ` +
-          "politika sunucunun yanıt başlığıyla verilir. (`'self'` yalnız statik uygulamanın giriş sayfası meta " +
-          "politikasında serbest — karar 2026-11-27.)",
+          "politika sunucunun yanıt başlığıyla verilir. (`'self'` yalnız giriş sayfasının meta politikasında " +
+          "serbest — karar 2026-11-28.)",
       );
       blocked = true;
     }
@@ -146,6 +148,29 @@ const WEB_FRAMEWORKS = [
 const hasWebFramework = WEB_FRAMEWORKS.some((d) => d in deps);
 const backendPkgs = BACKEND.filter((d) => d in deps);
 const isStatic = backendPkgs.length === 0;
+
+// Sayfayı SUNUCU PROGRAMI mı üretiyor (SSR)? Ölçüt "politikayı kim gönderiyor" (karar 2026-11-28): sayfa dosya
+// olarak sunuluyorsa meta'daki `'self'` serbest; sunucu sayfayı üretiyorsa (giriş sayfasını şablon olarak okuyup
+// işliyor) meta politikası da sunucunun gönderdiği sayfadadır → yasak aynen. Kesin, kaynak tabanlı imzalar
+// (inceleme bulgusu: Vite SSR deseni index.html'i şablon olarak okur; meta yolu yasağı atlatıyordu).
+const SSR_SIGNATURE =
+  /\btransformIndexHtml\b|\bssrLoadModule\b|\brenderToString\b|\brenderToPipeableStream\b|\brenderToReadableStream\b|\bres\.render\(/;
+const SSR_SOURCE_CANDIDATES = [
+  "server.js", "server.ts", "server.mjs", "src/server.js", "src/server.ts", "server/index.js", "server/index.ts",
+  "app.js", "app.ts", "src/app.js", "src/app.ts", "index.js", "src/entry-server.js", "src/entry-server.ts",
+];
+function serverGeneratesPage() {
+  for (const rel of SSR_SOURCE_CANDIDATES) {
+    const p = join(projectDir, rel);
+    if (!existsSync(p)) continue;
+    try {
+      if (SSR_SIGNATURE.test(readFileSync(p, "utf8"))) return rel;
+    } catch {
+      return rel; // okunamayan sunucu dosyası: kuşkuda sayfayı sunucu üretiyor say → yasak sürer (fail-closed)
+    }
+  }
+  return null;
+}
 
 const HTML_CANDIDATES = ["index.html", "public/index.html", "src/index.html", "app/index.html", "dist/index.html"];
 const htmlPath = HTML_CANDIDATES.map((p) => join(projectDir, p)).find((p) => existsSync(p));
@@ -322,6 +347,7 @@ const SERVER_CSP_CANDIDATES = [
 // dosyaları hiç okunmuyordu → `'self'` yasağı sunucu tarafına bir meta eklenerek atlatılabilirdi.
 let anyPolicy = false;
 let anyBlocked = false;
+let serverPolicySeen = false;
 
 if (htmlPath) {
   let html = null;
@@ -353,11 +379,19 @@ if (htmlPath) {
   for (const policy of meta.policies) {
     anyPolicy = true;
     const src = `index.html meta (${htmlPath}; ${isStatic ? "statik uygulama: sunucu paketi yok" : `sunucu paketi var: ${backendPkgs.join(",")}`})`;
+    // Ölçüt "politikayı kim gönderiyor" (karar 2026-11-28): meta politikasını giriş sayfası dosyası taşır →
+    // `'self'` serbest, sunucu paketi olsa da. `unsafe-*`, joker ve öteki bütün denetimler aynen.
+    // Sunucu paketi listesinden BAĞIMSIZ (inceleme bulgusu): node:http/hono/h3 gibi listede olmayan bir sunucu da sayfayı üretebilir.
+    const ssrFile = serverGeneratesPage();
     const blocked = evaluatePolicy(policy, src, {
-      allowScriptSelf: isStatic,
-      selfBlockReason:
-        `Projede sunucu paketi var (${backendPkgs.join(",")}): sunucusu olan uygulamada politika yanıt başlığıyla ` +
-        "ve nonce ile verilir; meta ile verilse de yasak aynen geçerli.",
+      allowScriptSelf: ssrFile === null,
+      selfAllowedNote: isStatic
+        ? "script-src 'self' statik uygulamada serbest (karar 2026-11-27)"
+        : `script-src 'self' giriş sayfasının meta politikasında serbest (karar 2026-11-28) — giriş sayfası dosya ` +
+          `olarak sunuluyor; sunucu (${backendPkgs.join(",")}) kendi yanıtında politika gönderiyorsa orada yasak sürer.`,
+      selfBlockReason: ssrFile
+        ? `Sayfayı sunucu programı üretiyor (${ssrFile} sunucu tarafında işliyor): politika sunucunun gönderdiği sayfada; meta ile verilse de yasak aynen geçerli.`
+        : "",
     });
     if (blocked) anyBlocked = true;
   }
@@ -369,12 +403,21 @@ for (const cand of SERVER_CSP_CANDIDATES) {
   const cfgPolicy = cspFromSourceConfig(cfgPath);
   if (!cfgPolicy) continue;
   anyPolicy = true;
+  serverPolicySeen = true;
   const blocked = evaluatePolicy(cfgPolicy, `sunucu config (${basename(cfgPath)})`, {
     allowScriptSelf: false,
     selfBlockReason: "Politika sunucu tarafında tanımlı: yasak aynen geçerli.",
   });
   if (blocked) anyBlocked = true;
   break; // ilk çıkarılabilir sunucu politikası kazanır (eski davranış)
+}
+// Görünür not (inceleme bulgusu, 2026-11-28): meta değerlendirildi ama sunucu helmet ile (nesne biçiminde) politika
+// kuruyor olabilir — o politika statik okunamaz; "orada yasak sürer" notu onu kapsamaz, söylenir (sessiz geçiş yok).
+if (anyPolicy && !serverPolicySeen && ["helmet", "@fastify/helmet", "koa-helmet"].some((d) => d in deps)) {
+  console.log(
+    "csp-check: [uyarı] helmet tespit edildi; sunucunun yanıtta gönderdiği politika (varsa) statik değerlendirilemedi — " +
+      "yalnız giriş sayfasının meta politikası denetlendi.",
+  );
 }
 
 if (anyPolicy) {

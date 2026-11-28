@@ -10,80 +10,154 @@
 // (b) hiçbir kilit dosyası tanınmadı. İkisini karıştırmak sessiz sahte yeşildir. Bu yüzden ham komut
 // yerine bu sarmalayıcı: hiçbir kaynak taranmadıysa exit 3 (kapı bunu ATLAMA sayar, "geçti" DEĞİL).
 //
-// Çıkış kodları: 0 = tarandı ve temiz · 1 = zafiyet bulundu · 3 = taranacak kilit dosyası yok (atlama)
-//                127 = araç kurulu değil (mekanik runner bunu "aracı kur" işine çevirir)
+// Çıkış kodları: 0 = tarandı; kapıyı düşüren bulgu yok (7.0 altı bulgular "bilgi" olarak yazılır, sessiz temiz yok)
+//                1 = kapıyı düşüren bulgu var (CVSS 7.0 ve üstü ya da önemi okunamayan)
+//                3 = taranacak kilit dosyası yok (atlama) · 127 = araç kurulu değil ("aracı kur" işi)
+//
+// ÖNEM EŞİĞİ (2026-11-28, prompt 37): eskiden her bulguda düşüyordu, satırda ne önem ne bağımlılık türü vardı
+// (koşu 44: "17 zafiyet", 15'i geliştirme bağımlılığı); dört sunuculu projenin dördünde kabul edilerek geçildi.
+// Artık 7.0 ve üstü (ya da önemi okunamayan) bulgu kapıyı düşürür — üretim ya da geliştirme fark etmez
+// (geliştirme aracındaki kritik açık geliştiricinin makinesini etkiler; MyCL o araçları kendisi de koşturuyor).
+// Alanlar (osv-scanner 2.7.1): packages[].dependency_groups (geliştirmede ["dev"], üretimde alan yok),
+// packages[].groups[].max_severity (CVSS sayısı, metin), vulnerabilities[].database_specific.severity.
 import { spawnSync } from "node:child_process";
 
-const projectRoot = process.argv[2] ?? process.cwd();
+/** Kapıyı düşüren CVSS eşiği (dahil). */
+export const OSV_BLOCK_SCORE = 7.0;
+const MAX_LINES = 40;
 
-const probe = spawnSync("osv-scanner", ["--version"], { encoding: "utf-8" });
-if (probe.error) {
-  process.stderr.write("osv-scanner: command not found\n");
-  process.exit(127);
+/** SAF: bulgunun CVSS puanı (paketin `groups[]` kaydından, kimlik ya da takma adla eşleşen); okunamazsa null. */
+function scoreFor(pkg, vuln) {
+  const ids = new Set([vuln.id, ...(Array.isArray(vuln.aliases) ? vuln.aliases : [])].filter(Boolean));
+  const groups = Array.isArray(pkg.groups) ? pkg.groups : [];
+  for (const g of groups) {
+    const gIds = [...(Array.isArray(g.ids) ? g.ids : []), ...(Array.isArray(g.aliases) ? g.aliases : [])];
+    if (!gIds.some((id) => ids.has(id))) continue;
+    const n = Number.parseFloat(String(g.max_severity ?? ""));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
-// stderr KRİTİK: osv-scanner "0 bulgu" ile "0 kaynak tarandı"yı JSON'da AYIRT ETMİYOR — ikisinde de
-// `results: []` döner (ampirik olarak doğrulandı: temiz npm projesi de boş results verir). Gerçek sinyal
-// stderr'deki "Scanned <dosya> file and found N packages" satırlarıdır. Bu ayrım olmadan TEMİZ bir proje
-// kalıcı olarak "ölçülemedi" (sarı) görünürdü — kapatmaya çalıştığımız boşluğun aynısı.
-const res = spawnSync(
-  "osv-scanner",
-  ["scan", "source", "--recursive", "--format", "json", projectRoot],
-  { encoding: "utf-8", maxBuffer: 32 * 1024 * 1024 },
-);
-if (res.error) {
-  process.stderr.write(`osv-scanner çalıştırılamadı: ${res.error.message}\n`);
-  process.exit(127);
+function line(f) {
+  const score = f.score === null ? "okunamadı" : f.score.toFixed(1);
+  const level = f.level ? ` (${f.level})` : "";
+  const kind = f.dev ? "geliştirme bağımlılığı" : "üretim bağımlılığı";
+  return `  - ${f.pkg}@${f.version}: ${f.id} — önem ${score}${level} — ${kind}${f.summary ? ` — ${f.summary}` : ""}`;
 }
 
-let parsed;
-try {
-  parsed = JSON.parse(res.stdout || "{}");
-} catch {
-  // Çıktı ayrıştırılamadı → "temiz" DEME (fail-closed): araç sorunu olarak atlama bildir.
-  process.stderr.write(`osv-scanner çıktısı ayrıştırılamadı (ilk 300): ${(res.stdout || "").slice(0, 300)}\n`);
-  process.exit(3);
+function block(title, items) {
+  const shown = items.slice(0, MAX_LINES).map(line);
+  const more = items.length > MAX_LINES ? [`  … ve ${items.length - MAX_LINES} bulgu daha`] : [];
+  return [title, ...shown, ...more].join("\n");
 }
 
-const results = Array.isArray(parsed.results) ? parsed.results : [];
-// Gerçekten kaç kaynak tarandı? (stderr'den — JSON bunu söylemiyor)
-const scannedLines = (res.stderr || "").split("\n").filter((l) => /Scanned .* found \d+ package/i.test(l));
-const scannedSources = scannedLines.map((l) => {
-  const m = /Scanned (.+?) file and found/i.exec(l);
-  return m?.[1]?.split("/").slice(-1)[0] ?? "?";
-});
-const findings = results.flatMap((r) =>
-  (Array.isArray(r.packages) ? r.packages : []).flatMap((p) =>
-    (Array.isArray(p.vulnerabilities) ? p.vulnerabilities : []).map((v) => ({
-      pkg: p.package?.name ?? "?",
-      version: p.package?.version ?? "?",
-      id: v.id ?? "?",
-      summary: (v.summary ?? "").slice(0, 120),
-    })),
-  ),
-);
-
-if (scannedSources.length === 0) {
-  // SAHTE TEMİZ KORUMASI: hiçbir kaynak/kilit dosyası tanınmadı → tarama YAPILMADI say ("temiz" DEĞİL).
-  process.stdout.write("osv-scanner: taranacak bağımlılık kilidi bulunamadı (bu proje için kaynak tanınmadı)\n");
-  process.exit(3);
+/**
+ * SAF: osv-scanner JSON çıktısı + stderr → { exitCode, output }. Ağ ya da süreç yok (test edilebilir).
+ */
+export function evaluateOsv(parsed, stderr) {
+  const results = Array.isArray(parsed?.results) ? parsed.results : [];
+  // Gerçekten kaç kaynak tarandı? (stderr'den — JSON bunu söylemiyor)
+  const scannedLines = String(stderr || "").split("\n").filter((l) => /Scanned .* found \d+ package/i.test(l));
+  const scannedSources = scannedLines.map((l) => {
+    const m = /Scanned (.+?) file and found/i.exec(l);
+    return m?.[1]?.split("/").slice(-1)[0] ?? "?";
+  });
+  if (scannedSources.length === 0) {
+    // SAHTE TEMİZ KORUMASI: hiçbir kaynak/kilit dosyası tanınmadı → tarama YAPILMADI say ("temiz" DEĞİL).
+    return {
+      exitCode: 3,
+      output: "osv-scanner: taranacak bağımlılık kilidi bulunamadı (bu proje için kaynak tanınmadı)\n",
+    };
+  }
+  const seen = new Set();
+  const findings = [];
+  for (const r of results) {
+    for (const p of Array.isArray(r.packages) ? r.packages : []) {
+      const dev = Array.isArray(p.dependency_groups) && p.dependency_groups.includes("dev");
+      for (const v of Array.isArray(p.vulnerabilities) ? p.vulnerabilities : []) {
+        const f = {
+          pkg: p.package?.name ?? "?",
+          version: p.package?.version ?? "?",
+          id: v.id ?? "?",
+          summary: String(v.summary ?? "").slice(0, 120),
+          score: scoreFor(p, v),
+          level: typeof v.database_specific?.severity === "string" ? v.database_specific.severity : "",
+          dev,
+        };
+        const key = `${f.pkg}@${f.version}:${f.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        findings.push(f);
+      }
+    }
+  }
+  const sources = `${scannedSources.length} bağımlılık kaynağı tarandı (${scannedSources.join(", ")})`;
+  if (findings.length === 0) {
+    return { exitCode: 0, output: `osv-scanner: temiz — ${sources}\n` };
+  }
+  const blocking = findings.filter((f) => f.score === null || f.score >= OSV_BLOCK_SCORE);
+  const info = findings.filter((f) => !(f.score === null || f.score >= OSV_BLOCK_SCORE));
+  const byScore = (a, b) => (b.score ?? 99) - (a.score ?? 99);
+  blocking.sort(byScore);
+  info.sort(byScore);
+  const infoBlock = info.length
+    ? "\n" + block(`Bilgi — ${OSV_BLOCK_SCORE.toFixed(1)} altı, kapıyı düşürmez (${info.length}):`, info)
+    : "";
+  if (blocking.length === 0) {
+    return {
+      exitCode: 0,
+      output:
+        `osv-scanner: kapıyı düşüren bulgu yok — ${info.length} bulgu bilgi olarak kaldı (${sources})` +
+        infoBlock +
+        "\n",
+    };
+  }
+  return {
+    exitCode: 1,
+    output:
+      `osv-scanner: ${blocking.length} bulgu kapıyı düşürüyor, ${info.length} bulgu bilgi (${sources})\n` +
+      block(
+        `Kapıyı düşürenler — önem ${OSV_BLOCK_SCORE.toFixed(1)} ve üstü ya da okunamayan (${blocking.length}):`,
+        blocking,
+      ) +
+      infoBlock +
+      "\n",
+  };
 }
 
-if (findings.length === 0) {
-  process.stdout.write(
-    `osv-scanner: temiz — ${scannedSources.length} bağımlılık kaynağı tarandı (${scannedSources.join(", ")})\n`,
+function main() {
+  const projectRoot = process.argv[2] ?? process.cwd();
+  const probe = spawnSync("osv-scanner", ["--version"], { encoding: "utf-8" });
+  if (probe.error) {
+    process.stderr.write("osv-scanner: command not found\n");
+    process.exit(127);
+  }
+  // stderr KRİTİK: osv-scanner "0 bulgu" ile "0 kaynak tarandı"yı JSON'da AYIRT ETMİYOR — ikisinde de
+  // `results: []` döner (ampirik olarak doğrulandı: temiz npm projesi de boş results verir). Gerçek sinyal
+  // stderr'deki "Scanned <dosya> file and found N packages" satırlarıdır.
+  const res = spawnSync(
+    "osv-scanner",
+    ["scan", "source", "--recursive", "--format", "json", projectRoot],
+    { encoding: "utf-8", maxBuffer: 32 * 1024 * 1024 },
   );
-  process.exit(0);
+  if (res.error) {
+    process.stderr.write(`osv-scanner çalıştırılamadı: ${res.error.message}\n`);
+    process.exit(127);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(res.stdout || "{}");
+  } catch {
+    // Çıktı ayrıştırılamadı → "temiz" DEME (fail-closed): araç sorunu olarak atlama bildir.
+    process.stderr.write(`osv-scanner çıktısı ayrıştırılamadı (ilk 300): ${(res.stdout || "").slice(0, 300)}\n`);
+    process.exit(3);
+  }
+  const { exitCode, output } = evaluateOsv(parsed, res.stderr);
+  process.stdout.write(output);
+  process.exit(exitCode);
 }
 
-const bySeverity = new Map();
-for (const f of findings) bySeverity.set(f.id, f);
-process.stdout.write(
-  `osv-scanner: ${findings.length} zafiyet bulundu (${scannedSources.length} kaynak)\n` +
-    [...bySeverity.values()]
-      .slice(0, 40)
-      .map((f) => `  - ${f.pkg}@${f.version}: ${f.id} ${f.summary}`)
-      .join("\n") +
-    "\n",
-);
-process.exit(1);
+// Her zaman çalışır (yol karşılaştırması yok: paket içinde bağlantılı yolda "çalışmadı → çıkış 0 = sahte temiz"
+// riski olmasın). Yalnız test, içe aktarmadan ÖNCE bu değişkeni kurarak saf işlevi alır.
+if (process.env.MYCL_OSV_SCAN_IMPORT !== "1") main();

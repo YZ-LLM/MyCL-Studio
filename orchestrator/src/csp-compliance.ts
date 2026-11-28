@@ -20,8 +20,8 @@ import { log } from "./logger.js";
  * 2026-11-27: `frame-ancestors 'none'` ÇIKARILDI — meta ile verilince tarayıcı yok sayar, yalnız konsola
  * "directive 'frame-ancestors' is ignored when delivered via a <meta> element" yazar (koşu 6, Faz 6 kaydı;
  * MDN: "not supported in the <meta> element"). Hiçbir koruma kaybolmadı; çerçeveleme koruması barındırma
- * tarafında yanıt başlığıyla verilir. `script-src 'self'` kalır: statik uygulamanın meta politikasında
- * serbest (karar 2026-11-27, csp-check.mjs).
+ * tarafında yanıt başlığıyla verilir. `script-src 'self'` kalır: giriş sayfasının meta politikasında
+ * serbest, sunucu paketi olsa da (karar 2026-11-28, csp-check.mjs — "politikayı kim gönderiyor").
  */
 export const STRICT_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +

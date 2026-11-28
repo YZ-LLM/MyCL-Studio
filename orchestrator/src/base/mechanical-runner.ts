@@ -813,7 +813,11 @@ export class MechanicalRunnerBase {
         caller: "mycl-orchestrator",
         detail: `cmd="${extra.cmd}"`,
       });
-      emitChatMessage("system", `✅ ${extra.name} — geçti.`);
+      const passOut = extra.show_output_on_pass ? result.stdout.trim() : "";
+      emitChatMessage(
+        "system",
+        passOut ? `✅ ${extra.name} — geçti.\n${passOut.slice(0, 2000)}` : `✅ ${extra.name} — geçti.`,
+      );
       return "pass";
     }
 

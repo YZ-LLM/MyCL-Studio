@@ -1,5 +1,43 @@
 ## 2026-11-28
 
+- **fix(Faz 13): üç kalıcı bulgu kaynağında önlensin — güvenlik başlıkları, politika ölçütü, bağımlılık önem eşiği.**
+  Dört sunuculu deneme projesinin dördünde (`yapilacaklar-sunucu-28`, `alisveris-sunucu-33`, `not-defteri-sunucu-40`,
+  `kitaplik-sunucu-44`) Faz 13 aynı üç olayla düştü (`security-headers-fail`, `csp-evaluator-fail`,
+  `osv-scanner-fail`), hiçbiri düzeltilmedi, hepsi kabulle geçti; dördünün hükmü PARTIAL.
+  - **Güvenlik başlıkları (`phase-08-tdd.md`):** yeni zorunlu bölüm ve doğrulama maddesi — projenin kendi HTTP
+    sunucusu her yanıtta HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy gönderir;
+    çerçevenin standart ara katmanıyla (örnek: Express/Koa `helmet`, Fastify `@fastify/helmet`, başka stack'te
+    karşılığı) ya da elle; paket çalışma zamanı bağımlılığı; gerekçe Faz 13 kapısı. Sunucu yalnız API veriyorsa
+    sayfanın politikası sunucuda yeniden tanımlanmaz.
+  - **Politika ölçütü "politikayı kim gönderiyor" (`csp-check.mjs`):** giriş sayfasının meta politikasında
+    `script-src 'self'` sunucu paketi olsa da serbest; görünür not "giriş sayfası dosya olarak sunuluyor; sunucu
+    (…) kendi yanıtında politika gönderiyorsa orada yasak sürer". Sunucu ayar dosyasındaki politikada ve `--policy`
+    yolunda yasak aynen; iki kaynak birlikte; `unsafe-*`, joker ve öteki denetimler meta'da da aynen. İnceleme
+    bulgusu üzerine: sunucu kaynağında sayfa üretme imzası (`transformIndexHtml`, `ssrLoadModule`,
+    `renderToString`/`renderToPipeableStream`/`renderToReadableStream`, `res.render(`) varsa ya da sunucu dosyası
+    okunamazsa (sunucu paketi listesinden bağımsız) sayfayı sunucu üretiyor sayılır ve meta'daki `'self'` yasağı sürer (Vite SSR deseni yasağı meta yoluyla
+    atlatıyordu). helmet bağımlılığı varken sunucu politikası statik okunamadıysa bu da görünür not olarak yazılır.
+    `phase-05-ui.md` aynı ölçütü anlatıyor ("sayfa dosya olarak yayınlanıyor" ile "sayfayı sunucu programı
+    üretiyor"); "static app / app with a server" ayrımı ve nonce cümlesi buna göre değişti. `BACKEND` eşitlik testi
+    silindi: artık hiçbir kural csp-check'in listesine bağlı değil (liste yalnız ileti etiketi).
+  - **Bağımlılık taraması (`osv-scan.mjs`):** saf `evaluateOsv` işlevi. Kapıyı düşüren: CVSS `max_severity` ≥ 7.0 ya
+    da önemi okunamayan; üretim ya da geliştirme fark etmez. Her satır paket, sürüm, kimlik, önem (sayı ve düzey),
+    bağımlılık türü; önce "Kapıyı düşürenler", sonra "Bilgi — 7.0 altı" başlığı. Düşüren yoksa çıkış 0 ve ileti kaç
+    bulgunun bilgi olarak kaldığını söyler; mekanik koşucu bu tarayıcının çıktısını geçti satırının altına yazar
+    (yeni seçmeli `show_output_on_pass`, yalnız osv-scanner'da açık). Öteki çıkış kodları ve "kaynak taranmadı"
+    koruması aynen. Betik her zaman çalışır; yalnız test `MYCL_OSV_SCAN_IMPORT=1` ile saf işlevi içe aktarır (yol
+    karşılaştırması bilerek yok: paket içinde bağlantılı yolda "çalışmadı → çıkış 0" sahte temizi olmasın).
+  - **Bilerek değişen (kural 14):** sayfası dosya olarak sunulan, sunucu paketi olan uygulamada meta'daki `'self'`
+    artık kapıyı düşürmez → yerine görünür not, sunucunun gönderdiği politikada yasak, aynı projede güvenlik
+    başlıkları kapısı zorunlu. 7.0 altı bağımlılık bulguları kapıyı düşürmez → her koşuda "bilgi" başlığıyla listelenir.
+  - **Değişmeyenler:** `unsafe-*` ve joker yasakları, okunamayan meta korumaları, sunucu ayarı yolu, profilin
+    `npm audit` komutu, gitleaks ve semgrep yolları, Faz 13 düşünce akış.
+  - Testler: `csp-check.test.ts` (sunucu paketi + meta `'self'` → geçer ve not; SSR imzası → düşer; meta
+    `unsafe-inline` → düşer; sunucu ayarında `'self'` → düşer), yeni `osv-scan.test.ts` (5.3 → 0 ve bilgi; geliştirme
+    9.8 → düşer; boş önem → düşer; kaynak yok → 3).
+  - Kural 15: yeni modül yok (`show_output_on_pass` var olan ek tarama sözleşmesinde bir seçenek). Üç mercekli inceleme
+    iki bulgu buldu, ikinci inceleme bir tane daha (imza taraması yalnız listedeki sunucu paketlerinde koşuyordu); üçü de düzeltildi. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 17): hızlı sızma testi bitebilir olsun; kesilirse ne kadar ilerlediğini ve bulduklarını söylesin.**
   Koşu 45 (`kitaplik-sunucu-44`): 16:19:19 `starting nuclei scan {urls:4}`, 16:20:19 "⏱ … 60s sınırında durduruldu"
   → `phase-17-skipped scan_failed timeout`. Danışman ölçümü (boş deneme sunucusu, 4 adres, nuclei 3.11.1): eski hızlı

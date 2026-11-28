@@ -287,6 +287,11 @@ export interface MechanicalConfig {
      * Verilmezse eski mesaj aynen kullanılır (geriye uyumlu).
      */
     tool_error_note?: string;
+    /**
+     * Geçti durumunda tarayıcının stdout'u da sohbete yazılsın mı (2026-11-28, prompt 37: osv-scanner kapıyı
+     * düşürmeyen 7.0 altı bulguları "bilgi" olarak listeler — "sessiz temiz" olmasın). Verilmezse eski "geçti" satırı.
+     */
+    show_output_on_pass?: boolean;
   }>;
 }
 

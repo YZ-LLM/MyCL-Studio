@@ -7,7 +7,7 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { STRICT_CSP } from "../src/csp-compliance.js";
 
@@ -308,16 +308,62 @@ describe("csp-check · giriş sayfası meta politikası (tam okuma + statik uygu
     expect(r.stderr).not.toMatch(/RangeError/);
   });
 
-  it("meta'da script-src 'self', package.json'da express → exit 1; ileti nedeni söylüyor", async () => {
+  // KARAR 2026-11-28 (prompt 37; dört sunuculu deneme projesi): ölçüt "politikayı kim gönderiyor". Sunucu yalnız
+  // API veriyor, sayfa dosya olarak sunuluyor → Faz 5'in yazdığı meta `'self'` kapıyı düşürmez, görünür not basılır.
+  it("meta'da script-src 'self', package.json'da express → exit 0; not durumu doğru söylüyor", async () => {
     const dir = await proje({
       "package.json": JSON.stringify({ name: "x", dependencies: { express: "^4" }, devDependencies: { vite: "^5" } }),
       "index.html": metaSayfa(STRICT_CSP),
     });
     const r = runCsp(["--project", dir]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/\[uyarı\] script-src 'self' giriş sayfasının meta politikasında serbest/);
+    expect(r.stdout).toMatch(/giriş sayfası dosya olarak sunuluyor; sunucu \(express\) kendi yanıtında politika gönderiyorsa orada yasak sürer/);
+    expect(r.stdout).toMatch(/sunucu paketi var: express/);
+    expect(r.stderr).not.toMatch(/YASAK/);
+  });
+
+  it("sayfayı sunucu üretiyor (Vite SSR: server.js transformIndexHtml) + meta'da 'self' → exit 1 (yasak sürer)", async () => {
+    const dir = await proje({
+      "package.json": JSON.stringify({ name: "x", dependencies: { express: "^4" }, devDependencies: { vite: "^5" } }),
+      "index.html": metaSayfa(STRICT_CSP),
+      "server.js": "const html = await vite.transformIndexHtml(url, template);\nres.send(html);\n",
+    });
+    const r = runCsp(["--project", dir]);
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/script-src.*self.*YASAK/i);
-    expect(r.stderr).toMatch(/sunucu paketi var \(express\)/);
-    expect(r.stdout).not.toContain(UYARI);
+    expect(r.stderr).toMatch(/Sayfayı sunucu programı üretiyor \(server\.js/);
+  });
+
+  it("listede olmayan sunucu (hono) sayfayı üretiyorsa da meta'daki 'self' → exit 1", async () => {
+    const dir = await proje({
+      "package.json": JSON.stringify({ name: "x", dependencies: { "@hono/node-server": "^1" }, devDependencies: { vite: "^5" } }),
+      "index.html": metaSayfa(STRICT_CSP),
+      "server.js": "const html = await vite.transformIndexHtml(url, template);\n",
+    });
+    expect(runCsp(["--project", dir]).code).toBe(1);
+  });
+
+  it("sunucu paketi + meta'da `unsafe-inline` → exit 1 (öteki denetimler meta'da da aynen)", async () => {
+    const dir = await proje({
+      "package.json": JSON.stringify({ name: "x", dependencies: { express: "^4" }, devDependencies: { vite: "^5" } }),
+      "index.html": metaSayfa(STRICT_CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")),
+    });
+    const r = runCsp(["--project", dir]);
+    expect(r.code).toBe(1);
+  });
+
+  it("sunucu paketi + meta temiz + server.js'te `script-src 'self'` → exit 1 (sunucunun gönderdiği politikada yasak)", async () => {
+    const dir = await proje({
+      "package.json": JSON.stringify({ name: "x", dependencies: { express: "^4" }, devDependencies: { vite: "^5" } }),
+      "index.html": metaSayfa(STRICT_CSP),
+      "server.js":
+        'res.setHeader("Content-Security-Policy", ["default-src \'self\'", "script-src \'self\'", "object-src \'none\'"].join("; "));\n',
+    });
+    const r = runCsp(["--project", dir]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toMatch(/policy kaynağı = sunucu config \(server\.js\)/);
+    expect(r.stderr).toMatch(/script-src.*self.*YASAK/i);
   });
 
   it("meta temiz ve statik; server.js'te `script-src 'self'` → exit 1 (iki kaynak da değerlendirilir)", async () => {
@@ -345,15 +391,4 @@ describe("csp-check · giriş sayfası meta politikası (tam okuma + statik uygu
     expect(r.stderr).toMatch(/script-src.*self.*YASAK/i);
   });
 
-  it("'sunucu var mı' ölçütü tek: csp-check.mjs ve headers-check.mjs `BACKEND` listeleri birebir aynı", async () => {
-    const liste = async (dosya: string): Promise<string[]> => {
-      const src = await readFile(join(HERE, "..", dosya), "utf-8");
-      const m = /const BACKEND = (\[[^\]]*\]);/.exec(src);
-      expect(m, `${dosya}: BACKEND listesi bulunamadı`).not.toBeNull();
-      return JSON.parse(m![1]!) as string[];
-    };
-    const csp = await liste("csp-check.mjs");
-    expect(csp.length).toBeGreaterThan(0);
-    expect(csp).toEqual(await liste("headers-check.mjs"));
-  });
 });

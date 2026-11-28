@@ -446,6 +446,9 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
           cmd: `node "${securityToolPath("osv-scan.mjs")}" .`,
           // exit 3 = taranacak kaynak yok → bulgu değil, atlama (sahte temiz koruması).
           tool_error_codes: [3],
+          // 2026-11-28 (prompt 37): yalnız CVSS 7.0 ve üstü (ya da önemi okunamayan) bulgu düşürür; altı "bilgi"
+          // başlığıyla geçti satırının altında yazılır.
+          show_output_on_pass: true,
         },
         {
           // Güvenlik-baseline (Unit 3): secret-scan. Hard-coded API key/token/private-key.

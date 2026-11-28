@@ -360,6 +360,20 @@ Kullanıcı kimlik bilgileri DOĞRU olduktan SONRA, login-gerektiren sayfaları 
 - Kod üretici: 8-haneli, yalnız izinli alfabe, benzersiz; doğrulayıcı 3dk-expiry'yi uygular (saf, test edilir).
 - `/dogrulama` sayfası `pending` durumda korumalı veriyi SIZDIRMAZ.
 
+## Security headers — MANDATORY when the project has its own HTTP server
+
+When this iteration adds or touches the project's OWN HTTP server (any stack), that server sends the
+standard security headers on EVERY response: **Strict-Transport-Security, X-Frame-Options,
+X-Content-Type-Options, Referrer-Policy, Permissions-Policy**. Use the framework's standard middleware
+(examples: `helmet` for Express and Koa, `@fastify/helmet` for Fastify; in another stack, its
+equivalent — e.g. Django `SecurityMiddleware`, Rails default headers, a Go/PHP middleware) or set them by
+hand. A middleware package goes into the RUNTIME dependencies (not dev dependencies — dev dependencies
+are not installed in production). Why: the Faz 13 security-headers gate checks exactly this; if it is
+missing the phase fails and the work re-runs.
+**If the server only serves an API** (the page is published as a file — see Phase 5), do NOT redefine
+the page's Content-Security-Policy on the server: the page's policy is the meta element in the entry
+page. (A server that GENERATES the page sends the policy as a response header — Phase 5 rule.)
+
 ## Resilience — anticipate failure, don't just record it (when external calls exist)
 
 Error catalog + Observability make a failure *visible*; resilience keeps one flaky
@@ -477,10 +491,16 @@ Before declaring done, confirm with evidence you actually observed:
   ASLA zayıflatmaz — production politikasına `unsafe-inline`/`unsafe-eval`/`*` eklemek
   yok, üretilen hiçbir HTML'de satır-içi `<script>`/`<style>`/`on*=` yok, ve Phase 5
   bir istek-başına nonce `middleware`'i eklediyse o intact kalır + yeni sunucu-render
-  edilen işaretlemeye de uygulanır. Yeni uç noktalar güvenli başlık gönderir. Strict
+  edilen işaretlemeye de uygulanır. Sunucu yalnız API veriyorsa sayfanın politikasını
+  sunucuda yeniden TANIMLAMA (sayfanın politikası giriş sayfasındaki meta'dır). Strict
   politika geliştirme sunucusunda da AKTİF kalır (production-only'ye çevirme). Bu kural
   stack-bağımsızdır (Node/Python/Ruby/Go/PHP — hangi framework olursa). Faz 13 CSP
   kapısı bunu, politikanın gönderildiği yer ne olursa olsun, denetler.
+- **Security headers (projenin kendi HTTP sunucusu varsa)**: sunucu her yanıtta HSTS,
+  X-Frame-Options, X-Content-Type-Options, Referrer-Policy ve Permissions-Policy gönderir
+  (çerçevenin standart ara katmanı — örn. Express/Koa'da `helmet`, Fastify'da
+  `@fastify/helmet` — çalışma zamanı bağımlılıklarında, ya da elle). Faz 13 güvenlik
+  başlıkları kapısı bunu denetler; eksikse faz düşer.
 - **Clean supersession (iteration > 1)**: when this iteration replaces prior
   behavior, the superseded code is removed or migrated — no dead duplicate of
   the thing you just replaced remains (it would trip the zero-tech-debt scan).
