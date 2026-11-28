@@ -15,7 +15,7 @@ export interface Phase17Input {
   platform: NodeJS.Platform;
   /** Çalışan yerel sunucu bulundu mu (tarama hedefi). */
   devServerAlive: boolean;
-  /** nuclei kurulu mu (kurulum denemesinden SONRA ölçülür). */
+  /** nuclei kurulu mu — ortak kurucunun kurulum denemesinden SONRA ölçülür (prompt 42; index.ts runPhase17Pentest). */
   nucleiInstalled: boolean;
   /** katana kurulu mu — yoksa yalnız kök sayfa taranır (kapsam dürüstçe bildirilir). */
   katanaInstalled: boolean;

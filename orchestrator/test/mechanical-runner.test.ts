@@ -805,3 +805,63 @@ describe("envSignatureExcerpt (2026-11-28)", () => {
   });
 });
 
+
+// PROMPT 42: boru hattında eksik güvenlik aracı atlanıyordu; kurucu yalnız 🛡️ butonundaydı. Kurucu enjekte edilir.
+describe("MechanicalRunnerBase · eksik güvenlik aracını kur, taramayı yeniden koş", () => {
+  const mk = (installer: import("../src/base/mechanical-runner.js").ToolInstaller, cmd: string) =>
+    new MechanicalRunnerBase({
+      tag: "test-tool-install",
+      phaseId: 13,
+      state: fakeState(),
+      mechanical: { scan_cmd: "true", max_rescans: 0, skip_unless: "always", extra_scans: [{ name: "semgrep", cmd }] },
+      pass_event: "security-pass",
+      fail_event: "security-fail",
+      toolInstaller: installer,
+    });
+
+  it("araç yok ve tarifte → kurucu bir kez, tarama yeniden koşar ve geçer", async () => {
+    const mark = join(projectRoot, "installed.mark");
+    const cmd = `sh -c 'test -f "${mark}" && exit 0 || exit 127'`;
+    let calls = 0;
+    const out = await mk(
+      {
+        toolFor: () => "semgrep",
+        ensure: async (bin, onAttempt) => {
+          calls++;
+          await (await import("node:fs/promises")).writeFile(mark, "x");
+          await onAttempt(bin, true);
+          return true;
+        },
+      },
+      cmd,
+    ).run();
+    expect(calls).toBe(1);
+    expect(out.kind).toBe("pass");
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).toContain("security-tool-install");
+    expect(audit).toContain("semgrep-pass");
+    expect(audit).not.toContain("semgrep-skipped");
+  });
+
+  it("kurulum düştü → atlama (install_failed ayrıntısı), tarama yeniden koşmaz", async () => {
+    let calls = 0;
+    const out = await mk(
+      { toolFor: () => "semgrep", ensure: async () => { calls++; return false; } },
+      "sh -c 'exit 127'",
+    ).run();
+    expect(calls).toBe(1);
+    expect(out.kind).toBe("pass"); // ek tarama atlaması ana kapıyı düşürmez (eski davranış)
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).toContain("semgrep-skipped");
+    expect(audit).toContain("install_failed=semgrep");
+  });
+
+  it("tarifte olmayan araç → kurucu çağrılmaz, eski atlama", async () => {
+    let calls = 0;
+    await mk({ toolFor: () => null, ensure: async () => { calls++; return true; } }, "sh -c 'exit 127'").run();
+    expect(calls).toBe(0);
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).toContain("semgrep-skipped");
+    expect(audit).not.toContain("install_failed");
+  });
+});

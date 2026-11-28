@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(güvenlik araçları): boru hattında eksik araç atlanmasın, önce kurulsun.** Altı deneme koşusunun altısında
+  Faz 13'te `semgrep*`, `web-security`, `data-sanitization` ve Faz 10'da `code-quality` `missing_command` ile atlandı;
+  akış sonu hükmü her projede "güvenlik taraması atlandı" dedi. Kurucu (`tool-ensure.ts`) yalnız 🛡️ butonundaydı
+  (KATI #4: "güvenlik aracı eksikse atlamak YOK — ya kur ya görünür hata").
+  - **Ek taramalar (`mechanical-runner.ts runExtraScan`):** komut yoksa ve aracı tarifteyse (`securityToolForCommand`:
+    ilk sözcük, ya da MyCL'in osv sarmalayıcısı → `osv-scanner`) kurucu çağrılır; kurulum tutarsa aynı tarama bir kez
+    yeniden koşar. Tutmazsa bugünkü atlama aynen; ayrıntıya `install_failed=<araç>` eklenir ve atlama iletisi
+    "bu oturumda kurulamadı" der. Tarifte olmayan araçta davranış aynen. Kurucu enjekte edilebilir (`toolInstaller`).
+  - **Tek uçuş (`ensureSecurityToolOnce`):** süreç içinde araç başına tek kurulum; paralel taramalar aynı sözü bekler;
+    başarısız kurulum aynı süreçte yinelenmez. Denetim kaydına gerçek deneme başına bir `security-tool-install`
+    (`<araç> installed|failed (for <tarama>)`). 🛡️ butonu `ensureSecurityTool`'u doğrudan kullanmaya devam eder.
+  - **Faz 17:** ölçümden önce `nuclei` ve `katana` aynı kurucuyla kurulmaya çalışılır; "araç kurulumu denenmez"
+    yorumu güncellendi, `phase-17-decision.ts` yorumu artık doğru.
+  - **Tarifler:** `gitleaks` (brew `gitleaks`, go `github.com/gitleaks/gitleaks/v8@latest`) ve `osv-scanner` (brew
+    `osv-scanner`, go `github.com/google/osv-scanner/v2/cmd/osv-scanner@latest`) — setup.sh'teki `install_tool`
+    satırlarından birebir; uydurulmadı. Hepsi eklenebildiği için "aracı kur işi kalsın" istisnası gerekmedi.
+  - **İnceleme bulguları (düzeltildi):** kurucu `~/go/bin`'deki ikiliyi "kurulu" sayıyor ama taramalar aracı PATH'ten
+    buluyor → "kuruldu" denip tarama yine bulamıyordu; artık kurulum sonrası araç PATH'te değilse başarısız sayılır ve
+    "`~/go/bin`'i PATH'e ekle" görünür yazılır. Uçtan uca akış testi gerçek `brew install` başlatabilirdi → testte
+    `ensureSecurityToolOnce` taklit edildi.
+  - **Bilerek değişen (kural 14):** eski: araç yoksa tarama atlanır, akış sonunda "aracı kur" işi açılır. Yeni: araç o
+    anda kurulur, tarama aynı koşuda koşar; kurulamazsa eski yol aynen. İlk koşuda kurulum birkaç dakika sürebilir
+    (240 sn sınırı aynen). Değişmeyenler: 🛡️ yolu; `mycl_tool_broken`, `tool_error`, `ts_tool_not_applicable`;
+    "kaynak taranmadı" korumaları; araç kurulunca taramaların ölçütleri.
+  - Testler: yeni `tool-ensure.test.ts` (komut → araç, altı paralel çağrı → tek kurulum, düşen kurulum yinelenmez, PATH
+    dışı kurulum başarısız, kurucu hatası); `mechanical-runner.test.ts` (kur ve yeniden koş, düşen kurulum → atlama,
+    tarifte olmayan → kurucu yok). Kural 15: yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **fix(Faz 5 rötuşu): Faz 5 kapı düşüşünün düzeltme isteğinde ajan yazmadıysa hükmü kapılar versin.** Koşu 46:
   hata analizi "Kurulumu yeniden çalıştırın; çakışan sürüm zaten değiştirildi" dedi (manifest gerçekten düzeltilmişti),
   rötuş ajanı `Bash` denedi (engellendi), dosya yazmadı → "tweak mode: no ui-tweak-applied events" → üçüncü düşüşte

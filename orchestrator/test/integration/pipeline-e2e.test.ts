@@ -64,6 +64,9 @@ vi.mock("../../src/smoke-test.js", async (orig) => ({
 vi.mock("../../src/tool-ensure.js", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   ensureSecurityTools: vi.fn(async () => true),
+  // 2026-11-28 (prompt 42): boru hattı (ek taramalar + Faz 17) artık eksik aracı kurmayı dener → akış testi GERÇEK
+  // brew/go kurulumu başlatmasın (250 sn'lik kurulum testin süresini doldururdu). Kurulum "olmadı" sayılır: eski atlama.
+  ensureSecurityToolOnce: vi.fn(async () => false),
 }));
 
 // Phase 5 dev-server zinciri (codegen-dahil test için) — gerçek server/watcher/browser yerine sahte.

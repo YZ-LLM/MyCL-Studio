@@ -16,11 +16,108 @@ import { log } from "./logger.js";
 
 const INSTALL_TIMEOUT_MS = 240_000;
 
+// Tarifler setup.sh'teki `install_tool` satırlarıyla AYNI (tek kaynak orada; 2026-11-28 prompt 42: boru hattının
+// kullandığı gitleaks ve osv-scanner eklendi — paket ve modül yolları setup.sh'ten birebir alındı, uydurulmadı).
 const RECIPE: Record<string, { brew: string; go?: string }> = {
   nuclei: { brew: "nuclei", go: "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest" },
   katana: { brew: "katana", go: "github.com/projectdiscovery/katana/cmd/katana@latest" },
   semgrep: { brew: "semgrep" }, // go paketi yok → brew (mac) / pipx (linux)
+  gitleaks: { brew: "gitleaks", go: "github.com/gitleaks/gitleaks/v8@latest" },
+  "osv-scanner": { brew: "osv-scanner", go: "github.com/google/osv-scanner/v2/cmd/osv-scanner@latest" },
 };
+
+/** Bu araç için kurulum tarifi var mı. */
+export function hasInstallRecipe(bin: string): boolean {
+  return Object.prototype.hasOwnProperty.call(RECIPE, bin);
+}
+
+/**
+ * SAF (prompt 42): bir tarama komutunun kurulabilir güvenlik aracı. İlk sözcük tarifteyse o; MyCL'in osv-scanner
+ * sarmalayıcısı (`node …/osv-scan.mjs`) `osv-scanner`. Öteki komutlarda null (kurucu çağrılmaz, davranış aynen).
+ */
+export function securityToolForCommand(cmd: string): string | null {
+  const first = cmd.trim().split(/\s+/)[0] ?? "";
+  if (first === "node" && /osv-scan\.mjs/.test(cmd)) return "osv-scanner";
+  return hasInstallRecipe(first) ? first : null;
+}
+
+// Süreç içi tek uçuş (prompt 42): ek taramalar paralel koşar (altı semgrep taraması aynı anda) → araç başına TEK
+// kurulum; ötekiler aynı sözü bekler. Başarısız kurulum bu süreçte yeniden denenmez (her faz girişinde dört dakika
+// beklenmesin); sonuç her atlamada görünür kalır (çağıran `securityToolInstallFailed` ile iletiye ekler).
+const _inflight = new Map<string, Promise<boolean>>();
+const _failedInstalls = new Set<string>();
+
+/** Bu süreçte kurulumu denenip başarısız olan araç mı. */
+export function securityToolInstallFailed(bin: string): boolean {
+  return _failedInstalls.has(bin);
+}
+
+/** Yalnız test: süreç içi kurulum belleğini sıfırla. */
+export function _resetSecurityToolInstallState(): void {
+  _inflight.clear();
+  _failedInstalls.clear();
+}
+
+/**
+ * Boru hattı yolu: `ensureSecurityTool`'u araç başına tek uçuşla ve başarısızlık belleğiyle çağırır. `onAttempt`
+ * yalnız GERÇEK deneme yapan çağrıda bir kez çağrılır (denetim kaydı). 🛡️ butonu `ensureSecurityTool`'u doğrudan
+ * kullanmaya devam eder (davranışı aynen). `ensure` enjekte edilebilir (testte gerçek brew koşmaz).
+ */
+/** Araç PATH'te mi (taramalar aracı PATH'ten bulur; `installed()` ise ~/go/bin'i de sayar). */
+function onPath(bin: string): boolean {
+  try {
+    execFileSync("sh", ["-c", `command -v ${bin}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureSecurityToolOnce(
+  bin: string,
+  deps: {
+    ensure?: (bin: string) => Promise<boolean>;
+    onAttempt?: (bin: string, ok: boolean) => void | Promise<void>;
+    /** Taramanın aracı bulup bulamayacağı (PATH). Enjekte edilebilir. */
+    onPath?: (bin: string) => boolean;
+  } = {},
+): Promise<boolean> {
+  if (_failedInstalls.has(bin)) return false;
+  const running = _inflight.get(bin);
+  if (running) return running;
+  const p = (async () => {
+    let ok = false;
+    try {
+      ok = await (deps.ensure ?? ensureSecurityTool)(bin);
+    } catch (e) {
+      log.warn("tool-ensure", "kurulum hata verdi", { bin, error: String(e) });
+      ok = false;
+    }
+    // Kurucu ~/go/bin'deki ikiliyi de "kurulu" sayar; ama taramalar aracı PATH'ten bulur (inceleme bulgusu). PATH'te
+    // değilse "kuruldu" deyip tarama yine bulamazdı → başarısız say ve nedeni GÖRÜNÜR söyle.
+    if (ok && !(deps.onPath ?? onPath)(bin)) {
+      emitChatMessage(
+        "error",
+        `❌ \`${bin}\` kurulu ama PATH'te değil (büyük olasılıkla \`~/go/bin\`) — taramalar onu bulamıyor. ` +
+          "`~/go/bin` klasörünü PATH'e ekleyip MyCL'i yeniden başlat.",
+      );
+      ok = false;
+    }
+    if (!ok) _failedInstalls.add(bin);
+    try {
+      await deps.onAttempt?.(bin, ok);
+    } catch {
+      /* kayıt yazılamadı — kurulum sonucunu değiştirmez */
+    }
+    return ok;
+  })();
+  _inflight.set(bin, p);
+  try {
+    return await p;
+  } finally {
+    _inflight.delete(bin);
+  }
+}
 
 function installed(bin: string): boolean {
   try {

@@ -7,6 +7,7 @@
 //
 // Audit event isimleri faz başına PhaseSpec.required_audits[0] alınır.
 
+import { ensureSecurityToolOnce, securityToolForCommand } from "../tool-ensure.js";
 import { exec } from "node:child_process";
 import { access } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -59,7 +60,25 @@ export interface MechanicalRunOpts {
    * boş/undefined → tüm-proje (mevcut davranış).
    */
   changedScope?: string[];
+  /**
+   * Eksik güvenlik aracı kurucusu (prompt 42). Verilmezse gerçek kurucu (tool-ensure: tek uçuş + başarısızlık
+   * belleği). Testte enjekte edilir — gerçek brew/go koşmaz.
+   */
+  toolInstaller?: ToolInstaller;
 }
+
+/** Ek taramada eksik aracı kurma bağımlılığı (enjekte edilebilir). */
+export interface ToolInstaller {
+  /** Komutun kurulabilir güvenlik aracı; yoksa null (kurucu çağrılmaz). */
+  toolFor(cmd: string): string | null;
+  /** Aracı kurmayı dene (tek uçuş); `onAttempt` yalnız gerçek denemede bir kez. */
+  ensure(bin: string, onAttempt: (bin: string, ok: boolean) => void | Promise<void>): Promise<boolean>;
+}
+
+const DEFAULT_TOOL_INSTALLER: ToolInstaller = {
+  toolFor: securityToolForCommand,
+  ensure: (bin, onAttempt) => ensureSecurityToolOnce(bin, { onAttempt }),
+};
 
 export type MechanicalOutcome =
   | { kind: "pass"; rescans: number }
@@ -720,12 +739,38 @@ export class MechanicalRunnerBase {
       extra.scoped_cmd_template.includes("{files}")
         ? expandFilesPlaceholder(extra.scoped_cmd_template, opts.changedScope)
         : extra.cmd;
-    const result = await this.execCmd(effectiveCmd, timeout_ms);
+    let result = await this.execCmd(effectiveCmd, timeout_ms);
     log.info(opts.tag, "extra scan", {
       name: extra.name,
       cmd: effectiveCmd,
       code: result.code,
     });
+
+    // KATI #4 (prompt 42): güvenlik aracı eksikse atlamak YOK — tarifi olan araç önce kurulur (süreç içi tek uçuş;
+    // paralel taramalar aynı kurulumu bekler), kurulum tutarsa aynı tarama BİR kez yeniden koşar. Tutmazsa bugünkü
+    // atlama aynen (kurucunun görünür hata iletisiyle); tarifte olmayan araçta davranış aynen.
+    let installFailedTool: string | null = null;
+    if (isMissingCommand(result)) {
+      const installer = opts.toolInstaller ?? DEFAULT_TOOL_INSTALLER;
+      const tool = installer.toolFor(effectiveCmd);
+      if (tool) {
+        const ok = await installer.ensure(tool, (bin, success) =>
+          appendAudit(opts.state.project_root, {
+            ts: Date.now(),
+            phase: opts.phaseId,
+            event: "security-tool-install",
+            caller: "mycl-orchestrator",
+            detail: `${bin} ${success ? "installed" : "failed"} (for ${extra.name})`,
+          }),
+        );
+        if (ok) {
+          result = await this.execCmd(effectiveCmd, timeout_ms);
+          log.info(opts.tag, "extra scan (after tool install)", { name: extra.name, code: result.code });
+        } else {
+          installFailedTool = tool;
+        }
+      }
+    }
 
     if (isMissingCommand(result)) {
       await appendAudit(opts.state.project_root, {
@@ -733,12 +778,14 @@ export class MechanicalRunnerBase {
         phase: opts.phaseId,
         event: `${extra.name}-skipped`,
         caller: "mycl-orchestrator",
-        detail: `missing_command cmd="${extra.cmd}"`,
+        detail: `missing_command cmd="${extra.cmd}"${installFailedTool ? ` install_failed=${installFailedTool}` : ""}`,
       });
       if (shouldAnnounceSkip(skipKey, "missing_command"))
         emitChatMessage(
           "system",
-          `⏭ ${extra.name} atlandı — bu araç sistemde kurulu değil.`,
+          installFailedTool
+            ? `⏭ ${extra.name} atlandı — \`${installFailedTool}\` kurulu değil ve bu oturumda kurulamadı (elle kurulum yolu yukarıdaki iletide).`
+            : `⏭ ${extra.name} atlandı — bu araç sistemde kurulu değil.`,
         );
       return "skipped";
     }

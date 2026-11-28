@@ -83,7 +83,7 @@ import {
 import { decidePhase17 } from "./phase-17-decision.js";
 import { runDependencyAudit, dependencyAuditLine } from "./dependency-audit.js";
 import { runSemgrepScans, sastLine } from "./sast-scan.js";
-import { ensureSecurityTools } from "./tool-ensure.js";
+import { ensureSecurityToolOnce, ensureSecurityTools } from "./tool-ensure.js";
 import { setRecordContext } from "./record-context.js";
 import {
   appendTask,
@@ -8872,14 +8872,32 @@ async function runPhase17Pentest(
   // Tam kapsamli tarama 🛡️ Guvenlik Taramasi butonunda kalir (kullanici kontrollu, tum siddetler).
   const plat = process.platform;
   // ONDEN COZ (KATI #6): bu faz OTOMATIK kosuyor → icinde AGIR is baslatmaz.
-  //  - Arac KURULUMU denemez (brew/go install dakikalar surebilir + surpriz kurulum). Arac yoksa gorunur
-  //    atlama yazar; mevcut "araci kur + kapiyi gercekten kostur" isi zaten OTOMATIK acilir (missing_command).
+  //  - (2026-11-28, prompt 42 ile DEĞİŞTİ) Araç yoksa önce ortak kurucuyla kurulmaya çalışılır (aşağıda); kurulamazsa
+  //    görünür atlama yazar ve mevcut "aracı kur + kapıyı gerçekten koştur" işi açılır (missing_command).
   //  - Dev sunucu AYAGA KALDIRMAZ: Faz 5 sonrasi uygulama zaten ayakta olmali (KATI #8). Ayakta degilse bu
   //    fazin isi degil — gorunur atlama yazar (uygulamanin calismamasi kendi yolunda ele alinir).
   // Bu sayede kosamadigi durumda faz saniyeler icinde ve DURUSTCE gecer.
   // 2026-11-28 (prompt 30, danışman kararı — 2026-08-03 "sunucu başlatmaz" seçimini değiştirir): arayüzü boru hattı
   // kurduysa ve tarama koşabilecekse (platform + araç), "uygulama yok" demeden önce uygulamayı AÇMAYI dene (E2E
-  // hazırlığının yardımcısı, tarayıcı açmadan). Araç KURULUMU yine denenmez. Açılamazsa neden yazılır, atlama nötr sayılmaz.
+  // hazırlığının yardımcısı, tarayıcı açmadan). Açılamazsa neden yazılır, atlama nötr sayılmaz.
+  // 2026-11-28 (prompt 42, KATI #4 "güvenlik aracı eksikse atlamak YOK — ya kur ya görünür hata"): yukarıdaki "araç
+  // KURULUMU denenmez" kararı DEĞİŞTİ — nuclei ve katana ölçümden ÖNCE ortak kurucuyla (süreç içi tek uçuş, başarısızlık
+  // belleği; boru hattının ek taramalarıyla aynı) kurulmaya çalışılır. Kurulamazsa bugünkü görünür atlama aynen.
+  if (plat === "darwin" || plat === "linux") {
+    for (const bin of ["nuclei", "katana"]) {
+      if (toolInstalled(bin)) continue;
+      await ensureSecurityToolOnce(bin, {
+        onAttempt: (b, ok) =>
+          appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: 17,
+            event: "security-tool-install",
+            caller: "mycl-orchestrator",
+            detail: `${b} ${ok ? "installed" : "failed"} (for phase-17)`,
+          }),
+      });
+    }
+  }
   const nucleiInstalled = toolInstalled("nuclei");
   const canScan = (plat === "darwin" || plat === "linux") && nucleiInstalled;
   const opened = canScan ? await ensureAppForRealAppStep(state, 17) : null;
