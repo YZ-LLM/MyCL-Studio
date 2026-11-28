@@ -62,7 +62,10 @@ export function spawnDevServer(
   projectRoot: string,
   cmd: string = "npm run dev",
   port: number = 5173,
+  /** `passPortEnv: false` → ortama `PORT` konmaz (prompt 54; karar `shouldPassPortEnv`). Varsayılan eskisi gibi verilir. */
+  opts: { passPortEnv?: boolean } = {},
 ): DevServerHandle {
+  const passPortEnv = opts.passPortEnv !== false;
   const child = spawn(cmd, {
     cwd: projectRoot,
     detached: true,
@@ -73,7 +76,9 @@ export function spawnDevServer(
     // Güvenlik: hassas env'leri filtrele — kullanıcı projesinin script'i sadece
     // güvenli env + PORT görür. PORT env çoğu framework'ün (Next.js, Rails,
     // Flask) override sinyali; Vite görmezden gelir (kendi config'i kullanır).
-    env: { ...safeEnv(), PORT: String(port) },
+    // 2026-11-29 (prompt 54): çok süreçli + Vite ön yüzlü betikte PORT verilmez — yalnız yanındaki arka uca gidip onu
+    // arayüzün portuna oturtuyordu (koşu 53: `[dev:backend] … listening on port 5173`, vekil hedefi 3001 boş kaldı).
+    env: passPortEnv ? { ...safeEnv(), PORT: String(port) } : { ...safeEnv() },
   });
   child.unref();
   log.info("dev-server-launcher", "spawned", {
@@ -81,6 +86,7 @@ export function spawnDevServer(
     cwd: projectRoot,
     cmd,
     port,
+    portEnv: passPortEnv,
   });
   // GERÇEK çıktı yakalama (kör-teşhis fix): stderr+stdout BAŞ + SON (bkz. appendCapturedOutput) +
   // spawn 'error' (E2BIG "argument list too long" / ENOENT "command not found").
@@ -562,7 +568,9 @@ export async function tryDevServerChain(
     // vite landingi başarısızsa target BOŞ kalır → dürüst timeout (false-match değil).
     const cmd = augmentPortFlag(cand.cmd, target, viteHint) ?? cand.cmd;
     const forced = cmd !== cand.cmd;
-    const handle = spawnDevServer(projectRoot, cmd, target);
+    // PORT kuralı port bayrağı eklenmeden ÖNCEKİ özgün komutla sorulur (`npm run dev` → betik gövdesi; prompt 54).
+    const passPortEnv = await portEnvForCommand(projectRoot, cand.cmd);
+    const handle = spawnDevServer(projectRoot, cmd, target, { passPortEnv });
     const ready = await waitForDevServer(target, timeoutMsPerAttempt, { handle });
 
     if (ready && !handle.exited) {
@@ -625,6 +633,80 @@ export function delegatedScripts(
   for (const m of script.matchAll(/npm:([A-Za-z0-9:_-]+)/g)) adlar.add(m[1]!);
   for (const m of script.matchAll(/(?:npm run|yarn|pnpm run)\s+([A-Za-z0-9:_-]+)/g)) adlar.add(m[1]!);
   return [...adlar].map((ad) => scripts[ad]).filter((v): v is string => typeof v === "string");
+}
+
+/**
+ * SAF: komut birden çok süreç başlatıyor mu (ön yüz + arka uç birlikte)? `concurrently`/`npm-run-all`/`run-p` ya da tek `&`
+ * (arka plana atma). `&&` sıralı çalıştırmadır, `2>&1` / `&>` yönlendirmedir — sayılmaz. (2026-11-29, prompt 54:
+ * `playwright-setup.ts`'ten taşındı; başlatıcı ve Faz 16 ayarı aynı kuralı kullanır.)
+ */
+export function runsMultipleProcesses(script: string): boolean {
+  if (/\b(?:concurrently|npm-run-all|run-p|npm-run-all2)\b/.test(script)) return true;
+  return script.replace(/&&/g, " ").replace(/[<>]&|&>/g, " ").includes("&");
+}
+
+/** SAF: betik + devrettiği alt betik gövdeleri (en çok üç kat, tekrarsız). */
+function expandDelegatedScripts(script: string, scripts: Record<string, string>): string[] {
+  const out = [script];
+  let frontier = [script];
+  for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+    const next: string[] = [];
+    for (const s of frontier) {
+      for (const body of delegatedScripts(s, scripts)) {
+        if (!out.includes(body)) {
+          out.push(body);
+          next.push(body);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/**
+ * SAF (2026-11-28 prompt 33; 2026-11-29 prompt 54): dev süreçlerine `PORT` verilmeli mi? Yalnız DEV BETİĞİ BİRDEN ÇOK SÜREÇ
+ * BAŞLATIYOR ve ön yüz Vite ise verilmez: Vite PORT'u okumaz, PORT yalnız yanındaki arka uca gidip çakışma yaratır. PORT'a
+ * göre port seçen ön yüzlerde (Next/Nuxt/CRA/Remix…) PORT korunur. Karar betiğin kendi metnine ve `delegatedScripts`'in
+ * çözdüğü alt betiklere birlikte bakar (koşu 53: `concurrently "npm:dev:backend" "npm:dev:frontend"`, `vite` alt betikte).
+ * Betik bilinmiyorsa (null) verilir (eski davranış).
+ */
+export function shouldPassPortEnv(script: string | null, scripts: Record<string, string> = {}): boolean {
+  if (!script) return true;
+  const bodies = expandDelegatedScripts(script, scripts);
+  if (!bodies.some(runsMultipleProcesses)) return true;
+  const all = bodies.join("\n");
+  const viteFrontend = /\bvite\b/.test(all);
+  const portFrontend = /\b(?:next|nuxt|nuxi|react-scripts|remix|astro|ng|gatsby)\b/.test(all);
+  return !(viteFrontend && !portFrontend);
+}
+
+/**
+ * `npm run dev` / `pnpm dev` / `yarn dev` / `bun run dev` → package.json'daki betik gövdesi + bütün betikler; komut bir
+ * betik çağrısı değilse ya da çözülemezse `script: null` (çağıran komutun kendisine bakar).
+ */
+export async function resolvePackageScript(
+  projectRoot: string,
+  command: string,
+): Promise<{ script: string | null; scripts: Record<string, string> }> {
+  const m = /^\s*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)\s*$/.exec(command);
+  if (!m?.[1]) return { script: null, scripts: {} };
+  try {
+    const pkg = JSON.parse(await fs.readFile(join(projectRoot, "package.json"), "utf-8")) as {
+      scripts?: Record<string, unknown>;
+    };
+    const scripts: Record<string, string> = {};
+    for (const [k, v] of Object.entries(pkg.scripts ?? {})) if (typeof v === "string") scripts[k] = v;
+    return { script: scripts[m[1]] ?? null, scripts };
+  } catch {
+    return { script: null, scripts: {} };
+  }
+}
+
+/** Başlatıcının PORT kararı (prompt 54): komutun betiği çözülürse onunla, çözülemezse komutun kendisiyle. */
+export async function portEnvForCommand(projectRoot: string, command: string): Promise<boolean> {
+  const { script, scripts } = await resolvePackageScript(projectRoot, command);
+  return shouldPassPortEnv(script ?? command, scripts);
 }
 
 export async function buildDevServerFailMessage(

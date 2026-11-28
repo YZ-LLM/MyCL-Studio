@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **fix(uygulama başlatıcı): `PORT` kuralı devredilen betikleri görsün; başlatıcı da aynı kuralı kullansın.** Koşu 53
+  (`film-sunucu-53`): `phase-8-app-check-fail | data request /api/films returned 404`. Süreç çıktısı `[dev:backend] …
+  listening on port 5173` dedi: başlatıcı `PORT=5173`'ü koşulsuz bütün süreçlere verdi (`dev-server-launcher.ts`
+  `spawnDevServer`), `concurrently` ile kalkan arka uç arayüzün portuna oturdu, vekilin hedefi 3001 boş kaldı. Fazın içi
+  düzeltme projeyi MyCL'e göre eğdi (`PORT` → `BACKEND_PORT`). Var olan kural (`shouldPassPortEnv`, prompt 33) yalnız
+  dev betiğinin kendi metnine bakıyordu (`vite` alt betikteydi → "ver") ve yalnız Faz 16 ayarı kullanıyordu.
+  - **Tek kural (`dev-server-launcher.ts shouldPassPortEnv`):** `playwright-setup.ts`'ten taşındı (başlatıcının Faz 16
+    modülünü içe aktarması ters yön olurdu); betik ve `delegatedScripts`'in çözdüğü alt betikler (en çok üç kat) birlikte
+    değerlendirilir. Çok süreçli + Vite ön yüzlü → verme; tek süreç, çözülemeyen betik, `PORT` okuyan ön yüz (next, nuxt,
+    react-scripts, remix, astro, ng, gatsby) → ver. Yardımcılar: `runsMultipleProcesses`, `resolvePackageScript`,
+    `portEnvForCommand`.
+  - **İki çağıran:** `tryDevServerChain` her aday için port bayrağı eklenmeden önceki özgün komutla (`npm run dev`) sorar,
+    `spawnDevServer` `PORT`'u yalnız kural "ver" derse koyar; `spawned` iz satırı `portEnv` alanını yazar. Faz 16 ayarı
+    (`ensurePlaywrightScaffold`) aynı işlevi betik haritasıyla çağırır; `playwright-setup.ts` kuralı yeniden dışa açar,
+    kopya mantık kalmadı.
+  - **Bilerek değişen (kural 14):** dev betiği birden çok süreç başlatıyor VE ön yüz Vite ise başlatıcı artık `PORT`
+    vermez; arka uç kendi portunda kalır, arayüzün vekili ona ulaşır, Vite MyCL'in beklediği portta açılır (port bayrağı
+    ya da kendi varsayılanı). Aynen kalanlar: tek süreçli komutlar, Node dışı stack'ler, çözülemeyen betikler, `PORT`
+    okuyan ön yüzlü çok süreçli betikler (`PORT` verilir); `augmentPortFlag`, boş port bulma, aday sırası, bekleme
+    süreleri. Faz 16 ayarının `passPort` damgası değişirse var olan "girdi değişti" yoluyla yenilenir.
+  - **Testler:** koşu 53 biçimi (üç betik) → verme, satır içi `concurrently "vite" "node server.js"` → verme, `vite` /
+    `node server.js` / `concurrently "next dev" "node api.js"` / betik yok → ver; başlatıcıda geçici klasörde
+    `portEnvForCommand` ve başlatılan sürecin ortamında `PORT` olup olmadığı (gerçek Vite ve ağ gerekmez).
+  - **Kural 15:** yeni modül yok; işlevler var olan `dev-server-launcher.ts` içinde. README: kullanıcıya görünen davranış
+    değişmediği için güncellenmedi (`PORT` anlatılmıyor).
+
 - **fix(Faz 9): risk incelemesi şartnamenin kapsamını görsün; kapsam dışını uygulayan bulgu kod değişikliği olmasın.**
   Koşu 48 (`harcama-sunucu-48`, istek "Giriş olmasın"): bulucu "No authentication/authorization on any state-mutating
   endpoint" buldu, düzeltme imzalı oturum çerezi ekledi ve var olan testleri değiştirdi. Koşu 49'da aynı bulgu düzeltilip

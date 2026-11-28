@@ -11,6 +11,8 @@ import {
   isPortFree,
   isProcessAlive,
   killProcessTree,
+  portEnvForCommand,
+  spawnDevServer,
   stopActiveDevServer,
   tryDevServerChain,
   waitForDevServer,
@@ -287,4 +289,58 @@ describe("dev-server-launcher · tryDevServerChain FALSE-MATCH fix", () => {
     const foreignAlive = await isPortFree(squatPort);
     expect(foreignAlive).toBe(false); // hâlâ dolu (foreign yaşıyor)
   }, 20_000);
+});
+
+// Prompt 54 (koşu 53, film-sunucu-53): başlatıcı `PORT`'u koşulsuz bütün süreçlere veriyordu; `concurrently` ile kalkan
+// arka uç arayüzün portuna (5173) oturdu, vekilin hedefi (3001) boş kaldı.
+describe("dev-server-launcher · PORT kuralı (başlatıcı)", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "mycl-portenv-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("çok süreçli Vite betiği (koşu 53 biçimi) → verme; tek süreçli betik ve betik olmayan komut → ver", async () => {
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({
+        scripts: {
+          dev: 'concurrently "npm:dev:backend" "npm:dev:frontend"',
+          "dev:backend": "tsx watch server/index.ts",
+          "dev:frontend": "vite",
+          single: "vite",
+        },
+      }),
+      "utf-8",
+    );
+    expect(await portEnvForCommand(dir, "npm run dev")).toBe(false);
+    expect(await portEnvForCommand(dir, "npm run single")).toBe(true);
+    expect(await portEnvForCommand(dir, "node server.js")).toBe(true);
+    expect(await portEnvForCommand(dir, "npm run yok")).toBe(true);
+  });
+
+  /** Başlatılan sürecin gördüğü PORT değerini dosyaya yazdır (gerçek vite ve ağ gerekmez). */
+  async function portSeenBySpawned(passPortEnv: boolean | undefined): Promise<string> {
+    const out = join(dir, "port.txt");
+    const cmd = `node -e "require('fs').writeFileSync(process.argv[1], process.env.PORT ?? 'NONE')" "${out}"`;
+    const h = spawnDevServer(dir, cmd, 5999, passPortEnv === undefined ? {} : { passPortEnv });
+    const { readFile } = await import("node:fs/promises");
+    for (let i = 0; i < 100; i++) {
+      try {
+        return await readFile(out, "utf-8");
+      } catch {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    killProcessTree(h.pid);
+    throw new Error("spawned process did not write its PORT");
+  }
+
+  it("spawnDevServer: passPortEnv false → ortamda PORT yok; varsayılan → PORT verilir (eski davranış)", async () => {
+    expect(await portSeenBySpawned(false)).toBe("NONE");
+    await rm(join(dir, "port.txt"), { force: true });
+    expect(await portSeenBySpawned(undefined)).toBe("5999");
+  }, 15_000);
 });

@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { log } from "./logger.js";
 import { safeEnv } from "./safe-env.js";
+import { resolvePackageScript, runsMultipleProcesses, shouldPassPortEnv } from "./dev-server-launcher.js";
 
 const execp = promisify(exec);
 const INSTALL_TIMEOUT_MS = 180_000;
@@ -412,44 +413,14 @@ export function isScaffoldOutdated(content: string): boolean {
  * HER sürece geçer. Komut tek süreçse (Vite/Next…) zararsız; ama `concurrently`/`npm-run-all`/`&` ile
  * ön yüz ve arka uç birlikte kalkıyorsa ve arka uç `PORT` okuyorsa ikisi aynı portu ister → biri düşer ya
  * da sayfa adresinde arka uç cevap verir. PORT'un verilip verilmeyeceğine shouldPassPortEnv karar verir.
+ * (2026-11-29, prompt 54: kural `dev-server-launcher.ts`'e taşındı; başlatıcı da aynısını kullanır.)
  */
 export function devScriptRunsMultipleProcesses(script: string): boolean {
-  return runsMultiple(script);
+  return runsMultipleProcesses(script);
 }
 
-/**
- * SAF: `webServer.env.PORT` verilmeli mi? Yalnız DEV BETİĞİ BİRDEN ÇOK SÜREÇ BAŞLATIYOR ve ön yüz Vite ise
- * verilmez: Vite PORT'u zaten okumaz (kendi portu = profil varsayılanı), yani PORT yalnız yanındaki arka uca
- * gidip çakışma yaratabilir. PORT'a göre port seçen ön yüzlerde (Next/Nuxt/CRA/Remix…) PORT KORUNUR — onlarsız
- * ön yüz kendi varsayılan portunda kalkar ve Playwright'ın beklediği adres cevap vermez (eski davranış).
- */
-export function shouldPassPortEnv(script: string | null): boolean {
-  if (!script || !runsMultiple(script)) return true;
-  const viteFrontend = /\bvite\b/.test(script);
-  const portFrontend = /\b(?:next|nuxt|nuxi|react-scripts|remix|astro|ng|gatsby)\b/.test(script);
-  return !(viteFrontend && !portFrontend);
-}
-
-function runsMultiple(script: string): boolean {
-  if (/\b(?:concurrently|npm-run-all|run-p|npm-run-all2)\b/.test(script)) return true;
-  // Tek `&` (arka plana atma). `&&` sıralı çalıştırmadır, `2>&1` / `&>` yönlendirmedir — sayılmaz.
-  return script.replace(/&&/g, " ").replace(/[<>]&|&>/g, " ").includes("&");
-}
-
-/** `npm run dev` / `pnpm dev` / `yarn dev` / `bun run dev` → package.json'daki betik metni; çözülemezse null. */
-async function resolveDevScript(projectRoot: string, devCommand: string): Promise<string | null> {
-  const m = /^\s*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)\s*$/.exec(devCommand);
-  if (!m?.[1]) return null;
-  try {
-    const pkg = JSON.parse(await readFile(join(projectRoot, "package.json"), "utf-8")) as {
-      scripts?: Record<string, unknown>;
-    };
-    const s = pkg.scripts?.[m[1]];
-    return typeof s === "string" ? s : null;
-  } catch {
-    return null;
-  }
-}
+/** Tek kural iki çağıran (prompt 54): Faz 16 ayarı ve uygulama başlatıcısı. Var olan içe aktarmalar için yeniden dışa açılır. */
+export { shouldPassPortEnv };
 
 /**
  * Ayar dosyasının ÜRETİLDİĞİ girdiler (port, dev komutu, PORT verilip verilmediği). Dosyanın 2. satırına damga
@@ -909,8 +880,13 @@ export async function ensurePlaywrightScaffold(
   let configIsStale = false;
   let specIsStale = false;
   let legacyRefresh = false;
-  const script = devCommand ? ((await resolveDevScript(projectRoot, devCommand)) ?? devCommand) : null;
-  const inputs: ConfigInputs = { port: defaultPort, dev: devCommand ?? null, passPort: shouldPassPortEnv(script) };
+  const resolved = devCommand ? await resolvePackageScript(projectRoot, devCommand) : null;
+  const script = devCommand ? (resolved?.script ?? devCommand) : null;
+  const inputs: ConfigInputs = {
+    port: defaultPort,
+    dev: devCommand ?? null,
+    passPort: shouldPassPortEnv(script, resolved?.scripts ?? {}),
+  };
   if (existingConfig !== null) {
     if (hasMyclMarker(existingConfig)) {
       configIsStale = isScaffoldOutdated(existingConfig) || configInputsChanged(existingConfig, inputs);

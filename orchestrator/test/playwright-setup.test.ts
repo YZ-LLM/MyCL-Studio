@@ -657,4 +657,17 @@ describe("shouldPassPortEnv — webServer PORT", () => {
     expect(shouldPassPortEnv('concurrently "vite" "node server.js"')).toBe(false);
     expect(shouldPassPortEnv('concurrently "next dev" "node api.js"')).toBe(true);
   });
+  // Prompt 54 (koşu 53): `vite` dev betiğinin kendi metninde değil, devredilen alt betikte.
+  it("devredilen alt betikler de görülür: koşu 53 biçimi → verme; tek süreç → ver", () => {
+    const scripts = {
+      dev: 'concurrently "npm:dev:backend" "npm:dev:frontend"',
+      "dev:backend": "tsx watch server/index.ts",
+      "dev:frontend": "vite",
+    };
+    expect(shouldPassPortEnv(scripts.dev, scripts)).toBe(false);
+    expect(shouldPassPortEnv("node server.js", scripts)).toBe(true);
+    expect(shouldPassPortEnv("npm run dev:frontend", scripts)).toBe(true);
+    const next = { dev: 'concurrently "npm:web" "npm:api"', web: "next dev", api: "node api.js" };
+    expect(shouldPassPortEnv(next.dev, next)).toBe(true);
+  });
 });
