@@ -50,3 +50,51 @@ export function stepSecurityConvergence(
     state.prevFindings !== null && curFindings >= state.prevFindings ? state.noProgress + 1 : 0;
   return { prevFindings: curFindings, noProgress, converging: noProgress < threshold };
 }
+
+/** Faz 13'ün kendi düzeltmesinin bir koşudaki deneme tavanı (prompt 47). */
+export const SECURITY_AUTOFIX_MAX = 3;
+
+/**
+ * SAF (2026-11-28, prompt 47): kapının çıktısından KAPIYI DÜŞÜREN bulgu sayısı. Çıktı mekanik koşucunun birleşimidir:
+ * ana tarama çıktısı + her düşen ek tarama için `[ad]\n…` bloğu, `\n\n---\n\n` ile ayrılmış. Blok başına: semgrep
+ * "N Code Findings" toplamı, MyCL osv sarmalayıcısının "N bulgu kapıyı düşürüyor" sayısı, öteki her düşen tarama (ve
+ * başlıksız ana tarama çıktısı) 1. Boş/okunamayan çıktı → null (karar "dur" — tahminle yineleme yok).
+ */
+export function countBlockingSecurityFindings(stderr: string | undefined | null): number | null {
+  if (!stderr || !stderr.trim()) return null;
+  const parts = stderr.split("\n\n---\n\n").filter((p) => p.trim());
+  if (parts.length === 0) return null;
+  let n = 0;
+  for (const p of parts) {
+    const sem = [...p.matchAll(/(\d+)\s+Code Findings/gi)];
+    if (sem.length > 0) {
+      n += sem.reduce((a, m) => a + Number(m[1]), 0);
+      continue;
+    }
+    const osv = /osv-scanner:\s+(\d+)\s+bulgu kapıyı düşürüyor/.exec(p);
+    if (osv) {
+      n += Number(osv[1]);
+      continue;
+    }
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * SAF (prompt 47): Faz 13'ün kendi düzeltmesi bir kez daha denensin mi? İlk düşüşte (0 deneme) her zaman dene;
+ * sonra yalnız kapıyı düşüren bulgu sayısı bir önceki denemeye göre KESİN azaldıysa ve tavana varılmadıysa. Sayı
+ * okunamıyorsa dur (bugünkü analiz yolu). Sonsuz döngü yok: kesin azalma şartı + tavan.
+ */
+export function securityAutofixNext(input: {
+  attempts: number;
+  prevCount: number | null;
+  curCount: number | null;
+  max?: number;
+}): "try" | "stop" {
+  const max = input.max ?? SECURITY_AUTOFIX_MAX;
+  if (input.attempts === 0) return "try";
+  if (input.attempts >= max) return "stop";
+  if (input.prevCount === null || input.curCount === null) return "stop";
+  return input.curCount < input.prevCount ? "try" : "stop";
+}

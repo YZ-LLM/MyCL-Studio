@@ -188,7 +188,13 @@ import {
 } from "./model-catalog.js";
 import { predictPipelineCost } from "./cost-forecast.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
-import { sumSecurityFindings, stepSecurityConvergence } from "./security-convergence.js";
+import {
+  countBlockingSecurityFindings,
+  SECURITY_AUTOFIX_MAX,
+  securityAutofixNext,
+  stepSecurityConvergence,
+  sumSecurityFindings,
+} from "./security-convergence.js";
 import { runQualityAudit, DEFAULT_QUALITY_QUESTIONS } from "./quality-audit.js";
 import { captureRegressionBaseline, runRegressionGuard } from "./regression-guard.js";
 import { withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
@@ -8302,16 +8308,26 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             "🔧 Faz 13 (Güvenlik) — bulguları fazın içinde düzeltiyorum + güvenliği yeniden doğruluyorum (Faz 8'e dönmeden).",
           );
           emitForeignAutoFixNotice("Faz 13 güvenlik düzeltmesi");
-          // 2026-11-28 (koşu 32): düzeltmeden ÖNCE test temeli → regresyon guard yalnız YENİ kırılmada düşer.
+          // 2026-11-28 (prompt 47; koşu 47/48): fazın kendi düzeltmesi ilerleme sağlıyorsa (kapıyı düşüren bulgu KESİN
+          // azaldıysa) fazın içinde bir deneme daha; azalmadıysa ya da 3 denemeye varıldıysa bugünkü analiz yolu.
+          // Koşu 48'de ilk deneme bulguyu 2'ye indirdi, ağır yol 18 dk sürdü; sonra aynı düzeltme 21 sn'de bitirdi.
+          // Karar saf işlevde (securityAutofixNext); her denemede korumalar aynen (yedek, test temeli, kurulum, kapı, gerileme).
+          let sec13Attempts = 0;
+          let sec13Prev = countBlockingSecurityFindings(outcome.stderr);
+          let sec13Resolved = false;
+          // 2026-11-28 (koşu 32): düzeltmeden ÖNCE test temeli → regresyon guard yalnız YENİ kırılmada düşer. Temel İLK
+          // denemeden önce BİR kez alınır: her denemede yeniden alınsaydı önceki denemenin kırdığı test temele girip gizlenirdi.
           const rgBase13 = await captureRegressionBaseline(state, 13);
-          const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
-          // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
-          const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fix13.editedFiles) : null;
-          if (inst13?.kind === "failed") {
-            outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst13.cmd} — ${inst13.reason}]` };
-          }
-          const fixRan = fixHeld(fix13, inst13);
-          if (fixRan) {
+          // İlk düşüşte her zaman bir deneme (bugünkü davranış); sonrakiler securityAutofixNext'e bağlı.
+          for (;;) {
+            const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
+            sec13Attempts++;
+            // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
+            const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fix13.editedFiles) : null;
+            if (inst13?.kind === "failed") {
+              outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst13.cmd} — ${inst13.reason}]` };
+            }
+            if (!fixHeld(fix13, inst13)) break;
             const reRunner = new MechanicalRunnerBase({
               tag: "phase-13",
               displayLabel: phaseLabelTR(13, spec),
@@ -8331,29 +8347,42 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               emitPhaseIdle();
             }
             if (reOutcome.kind === "pass" || reOutcome.kind === "skipped") {
-              disarmRollback();
-              await appendAuditModule(state.project_root, {
-                ts: Date.now(),
-                phase: 13,
-                event: "phase-13-complete",
-                caller: "mycl-orchestrator",
-                detail: "gate_autofix_resolved",
-              });
-              gateFailStreak.delete(13); // gate kendi içinde çözüldü (ilerleme) → döngü sayacı sıfır.
-              emitChatMessage("system", "✅ Faz 13 kendi içinde düzeltildi — güvenlik geçti (Faz 8'e dönülmedi).");
-              _securityFindingsPrev = null; // yakınsama-kırıcı sıfırla (güvenlik çözüldü)
-              _securityNoProgress = 0;
-              // Güvenlik düzeltmesi kodu değiştirdi → testleri bozmuş olabilir; regresyon guard (YZLLM 2026-06-12).
-              const rg13 = await runRegressionGuard(state, cfg, 13, rgBase13);
-              if (rg13.ran && rg13.pass === false) {
-                outcome = { kind: "fail", rescans: 0, stderr: "regression-guard: security fix broke tests" };
-                // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
-              } else {
-                cur = 13;
-                continue;
-              }
+              sec13Resolved = true;
+              break;
+            }
+            outcome = reOutcome; // hâlâ fail → güncel çıktı (sonraki deneme ya da analiz yolu bunu kullanır)
+            const cur13 = countBlockingSecurityFindings(outcome.stderr);
+            if (securityAutofixNext({ attempts: sec13Attempts, prevCount: sec13Prev, curCount: cur13 }) === "try") {
+              emitChatMessage(
+                "system",
+                `🔁 Faz 13 düzeltmesi: kapıyı düşüren bulgu ${sec13Prev} → ${cur13} azaldı, bir deneme daha (${sec13Attempts + 1}/${SECURITY_AUTOFIX_MAX}).`,
+              );
+              sec13Prev = cur13;
+              continue;
+            }
+            break;
+          }
+          if (sec13Resolved) {
+            disarmRollback();
+            await appendAuditModule(state.project_root, {
+              ts: Date.now(),
+              phase: 13,
+              event: "phase-13-complete",
+              caller: "mycl-orchestrator",
+              detail: "gate_autofix_resolved",
+            });
+            gateFailStreak.delete(13); // gate kendi içinde çözüldü (ilerleme) → döngü sayacı sıfır.
+            emitChatMessage("system", "✅ Faz 13 kendi içinde düzeltildi — güvenlik geçti (Faz 8'e dönülmedi).");
+            _securityFindingsPrev = null; // yakınsama-kırıcı sıfırla (güvenlik çözüldü)
+            _securityNoProgress = 0;
+            // Güvenlik düzeltmesi kodu değiştirdi → testleri bozmuş olabilir; regresyon guard (YZLLM 2026-06-12).
+            const rg13 = await runRegressionGuard(state, cfg, 13, rgBase13);
+            if (rg13.ran && rg13.pass === false) {
+              outcome = { kind: "fail", rescans: 0, stderr: "regression-guard: security fix broke tests" };
+              // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
             } else {
-              outcome = reOutcome; // hâlâ fail → güncel çıktıyla aşağıdaki analiz/accept-continue'a düş
+              cur = 13;
+              continue;
             }
           }
         }

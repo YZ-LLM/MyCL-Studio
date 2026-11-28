@@ -39,11 +39,82 @@ function scoreFor(pkg, vuln) {
   return null;
 }
 
+/**
+ * SAF: sürüm karşılaştırma. YALNIZ sayısal noktalı çekirdek (+ isteğe bağlı `-önsürüm`, `+derleme` yok sayılır) kabul
+ * edilir; harfli çekirdek (PEP 440 `1.0rc1`, `1.9.post1`) okunamaz sayılır → null → çağıran bütün düzeltilmiş sürümleri
+ * listeler (inceleme bulgusu: metin karşılaştırması yanlış aralığı seçip ajanı başka sürüm çizgisine yolluyordu).
+ */
+export function compareVersions(a, b) {
+  const parse = (v) => {
+    const s = String(v ?? "").trim().replace(/^v/i, "").split("+", 1)[0];
+    const m = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(s);
+    if (!m) return null;
+    return { core: m[1].split(".").map(Number), pre: m[2] ?? null };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) return null;
+  const n = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa.core[i] ?? 0;
+    const y = pb.core[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  // Ön sürüm (1.0.0-beta) ana sürümden (1.0.0) küçüktür.
+  if (pa.pre === pb.pre) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+/**
+ * SAF (2026-11-28, prompt 47): açığın bu paket için düzeltildiği sürüm(ler). `affected[]` içinde paket adı eşleşen
+ * girdinin SEMVER/ECOSYSTEM aralıklarında (`events`: introduced/fixed çiftleri) kurulu sürümü kapsayan aralığın `fixed`
+ * değeri seçilir. Kapsayan aralık seçilemezse (sürüm okunamadı) paketin bütün `fixed` değerleri; hiç yoksa boş liste
+ * ("düzeltilmiş sürüm yayımlanmamış"). Koşu 48'de ajan bu değeri bulmak için dört kez kayıt defterini sorguladı.
+ */
+export function fixedVersionsFor(vuln, pkgName, installed) {
+  const all = [];
+  let covering = null;
+  // Okunabilir sürüm aralığı gördük mü? Görmediysek "yayımlanmamış" DEMEYİZ, "okunamadı" deriz (inceleme bulgusu).
+  let sawRange = false;
+  const want = String(pkgName ?? "").toLowerCase();
+  for (const a of Array.isArray(vuln?.affected) ? vuln.affected : []) {
+    // Ad karşılaştırması büyük küçük harf duyarsız (kayıtlar ve tarayıcı adı farklı yazabilir).
+    if (a?.package?.name && String(a.package.name).toLowerCase() !== want) continue;
+    for (const r of Array.isArray(a?.ranges) ? a.ranges : []) {
+      if (r?.type && r.type !== "SEMVER" && r.type !== "ECOSYSTEM") continue; // GIT: commit kimliği, sürüm değil
+      sawRange = true;
+      let introduced = null;
+      for (const ev of Array.isArray(r?.events) ? r.events : []) {
+        if (ev && typeof ev.introduced === "string") introduced = ev.introduced;
+        if (ev && typeof ev.fixed === "string") {
+          all.push(ev.fixed);
+          if (covering === null && introduced !== null) {
+            // [introduced, fixed): "0" = baştan beri.
+            const atOrAboveLow = introduced === "0" ? true : (compareVersions(installed, introduced) ?? -1) >= 0;
+            const hi = compareVersions(installed, ev.fixed);
+            if (atOrAboveLow && hi !== null && hi < 0) covering = ev.fixed;
+          }
+          introduced = null;
+        }
+      }
+    }
+  }
+  return { covering, all: [...new Set(all)], known: sawRange };
+}
+
+function fixText(f) {
+  if (f.fixedCovering) return ` — düzeltildiği sürüm: ${f.fixedCovering}`;
+  if (f.fixedAll.length > 0) return ` — düzeltildiği sürümler: ${f.fixedAll.join(", ")}`;
+  return f.fixedKnown ? " — düzeltilmiş sürüm yayımlanmamış" : " — düzeltilmiş sürüm okunamadı";
+}
+
 function line(f) {
   const score = f.score === null ? "okunamadı" : f.score.toFixed(1);
   const level = f.level ? ` (${f.level})` : "";
   const kind = f.dev ? "geliştirme bağımlılığı" : "üretim bağımlılığı";
-  return `  - ${f.pkg}@${f.version}: ${f.id} — önem ${score}${level} — ${kind}${f.summary ? ` — ${f.summary}` : ""}`;
+  return `  - ${f.pkg}@${f.version}: ${f.id} — önem ${score}${level} — ${kind}${fixText(f)}${f.summary ? ` — ${f.summary}` : ""}`;
 }
 
 function block(title, items) {
@@ -85,6 +156,10 @@ export function evaluateOsv(parsed, stderr) {
           level: typeof v.database_specific?.severity === "string" ? v.database_specific.severity : "",
           dev,
         };
+        const fx = fixedVersionsFor(v, f.pkg, f.version);
+        f.fixedCovering = fx.covering;
+        f.fixedAll = fx.all;
+        f.fixedKnown = fx.known;
         const key = `${f.pkg}@${f.version}:${f.id}`;
         if (seen.has(key)) continue;
         seen.add(key);

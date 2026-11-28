@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **perf(Faz 13): kendi düzeltmesi bulgu azalırken fazın içinde yinelensin; bağımlılık satırı düzeltildiği sürümü
+  söylesin.** Koşu 48 (`harcama-sunucu-48`): ilk deneme (63 sn) kapıyı düşüren bulguyu 2'ye indirdi, tek deneme hakkı
+  bittiği için ağır yol (hata analizi, Faz 0, Faz 8 düzeltmesi, Faz 9 yeniden, beş risk düzeltmesi) 18 dakika sürdü ve
+  Faz 13 yine 2 bulguyla düştü; sonra fazın kendi düzeltmesi 21 saniyede `overrides` içine `tinypool` ekleyip bitirdi.
+  Koşu 47'de de aynı örüntü (4 → 2, ardından 45 dakika). İlk denemede ajan doğru sürüm için dört kez `npm view` koştu;
+  değer tarayıcı çıktısındaydı.
+  - **Yineleme (`index.ts` Faz 13 dalı):** saf `securityAutofixNext` (`security-convergence.ts`): ilk düşüşte dene;
+    sonra yalnız kapıyı düşüren bulgu sayısı bir önceki denemeye göre KESİN azaldıysa ve 3 deneme tavanına varılmadıysa
+    bir deneme daha; sayı okunamıyorsa ya da azalmadıysa bugünkü analiz yolu. Sayaç `countBlockingSecurityFindings`:
+    kapının birleşik çıktısında blok başına semgrep "N Code Findings", osv "N bulgu kapıyı düşürüyor", öteki düşen
+    tarama ve başlıksız ana tarama çıktısı 1. Her denemede korumalar aynen (yedek, kurulum, kapının yeniden koşması);
+    test temeli ilk denemeden ÖNCE bir kez alınır (her denemede alınsaydı önceki denemenin kırdığı test temele girip
+    gizlenirdi), gerileme koruması geçişte ona karşı koşar. Sohbete deneme başına tek satır ("kapıyı düşüren bulgu 4 → 2
+    azaldı, bir deneme daha (2/3)").
+  - **Düzeltildiği sürüm (`osv-scan.mjs`):** her satıra kurulu sürümü kapsayan aralığın `fixed` değeri ("düzeltildiği
+    sürüm: 3.2.6"); seçilemezse paketin bütün `fixed` değerleri; aralık var ama düzeltme yoksa "düzeltilmiş sürüm
+    yayımlanmamış"; aralık bilgisi hiç okunamazsa (yalnız GIT aralığı, `versions[]` listesi, eşleşmeyen kayıt)
+    "düzeltilmiş sürüm okunamadı" (inceleme bulgusu: eskiden yanlışlıkla "yayımlanmamış" derdi). Sürüm karşılaştırma
+    yalnız sayısal noktalı çekirdeği kabul eder; harfli sürümde (PEP 440 `1.9.post1`) aralık seçilmez, bütün değerler
+    listelenir (inceleme bulgusu: metin karşılaştırması yanlış sürüm çizgisini seçiyordu). Paket adı eşleşmesi büyük
+    küçük harf duyarsız. Çıkış kodları ve eşik aynen.
+  - **Düzeltme yönergesi (`gate-autofix.ts`):** iç içe bağımlılıktaki açık için üst paketi yükseltmek ya da paket
+    yöneticisinin sürüm geçersiz kılma alanını kullanmak serbest; satırdaki "düzeltildiği sürüm" hedef alınır.
+  - **Bilerek değişen (kural 14):** Faz 13'ün kendi düzeltmesi bir yerine en çok üç kez koşabilir (her deneme yaklaşık
+    yarım ya da bir dakika); sonsuz döngü yok (kesin azalma + tavan). Değişmeyenler: öteki fazlarda tek deneme; analiz
+    yolu, bulgu kuyruğu, yakınsama kırıcı; oto cevap kapalıyken sorma; önem eşiği.
+  - Testler: yeni `security-convergence.test.ts` (4→2 dene, 2→2 düş, 2→3 düş, tavan, ilk düşüş, okunamayan sayı; sayaç);
+    `osv-scan.test.ts` (kapsayan aralık, seçilemezse hepsi, yayımlanmamış, okunamadı, PEP 440, satır metni). Kural 15:
+    yeni modül yok. Derlendi; testler koşturulmadı.
+
 - **perf(akış): geç fazın düzeltmesinden sonra doğrudan kesin kapılara dön.** Koşu 47 (`anket-sunucu-47`, 88 dk): Faz 13'e
   ilk varış 17:51:14, temiz geçiş 18:36:28; aradaki 45 dakikada asıl iki düzeltme toplam 2 dk 15 sn sürdü. Kalanı Faz 9
   risk incelemesinin iki kez baştan yürümesi (her geçişte yeni risk: 6, 6, 4 — düzeltme dönüşlerinde yakınsamıyor) ve

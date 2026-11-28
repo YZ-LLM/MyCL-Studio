@@ -7,11 +7,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 type Evaluate = (parsed: unknown, stderr: string) => { exitCode: number; output: string };
 let evaluateOsv: Evaluate;
+type FixedFor = (vuln: unknown, pkg: string, installed: string) => { covering: string | null; all: string[]; known: boolean };
+let fixedVersionsFor: FixedFor;
 
 beforeAll(async () => {
   process.env.MYCL_OSV_SCAN_IMPORT = "1"; // içe aktarınca main() koşmasın
   try {
-    ({ evaluateOsv } = (await import(pathToFileURL(join(HERE, "..", "osv-scan.mjs")).href)) as { evaluateOsv: Evaluate });
+    ({ evaluateOsv, fixedVersionsFor } = (await import(pathToFileURL(join(HERE, "..", "osv-scan.mjs")).href)) as {
+      evaluateOsv: Evaluate;
+      fixedVersionsFor: FixedFor;
+    });
   } finally {
     delete process.env.MYCL_OSV_SCAN_IMPORT; // aynı işçide başka bir test sarmalayıcıyı gerçekten koşturabilir
   }
@@ -69,5 +74,62 @@ describe("osv-scan · önem eşiği", () => {
     const r = evaluateOsv({ results: [] }, STDERR);
     expect(r.exitCode).toBe(0);
     expect(r.output).toMatch(/osv-scanner: temiz/);
+  });
+});
+
+// PROMPT 47 (koşu 48): ajan düzeltilmiş sürümü bulmak için dört kez kayıt defterini sorguladı; değer tarayıcı çıktısındaydı.
+describe("osv-scan · düzeltildiği sürüm", () => {
+  const vuln = {
+    id: "GHSA-5xrq-8626-4rwp",
+    affected: [
+      {
+        package: { name: "vitest", ecosystem: "npm" },
+        ranges: [
+          { type: "SEMVER", events: [{ introduced: "0" }, { fixed: "3.2.6" }] },
+          { type: "SEMVER", events: [{ introduced: "4.0.0" }, { fixed: "4.1.0" }] },
+        ],
+      },
+    ],
+  };
+  it("kurulu sürümü kapsayan aralığın fixed değeri seçilir", () => {
+    expect(fixedVersionsFor(vuln, "vitest", "2.1.9").covering).toBe("3.2.6");
+    expect(fixedVersionsFor(vuln, "vitest", "4.0.3").covering).toBe("4.1.0");
+  });
+  it("aralık seçilemezse bütün fixed değerleri", () => {
+    const r = fixedVersionsFor(vuln, "vitest", "?");
+    expect(r.covering).toBeNull();
+    expect(r.all).toEqual(["3.2.6", "4.1.0"]);
+  });
+  it("hiç fixed yoksa boş; satırda 'yayımlanmamış' yazar", () => {
+    expect(fixedVersionsFor({ id: "X", affected: [{ package: { name: "a" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }] }] }, "a", "1.0.0").all).toEqual([]);
+    const noFix = { id: "X", affected: [{ package: { name: "a" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }] }] };
+    const out = evaluateOsv(
+      { results: [{ packages: [{ package: { name: "a", version: "1.0.0" }, groups: [{ ids: ["X"], max_severity: "9.1" }], vulnerabilities: [noFix] }] }] },
+      "Scanned /p/package-lock.json file and found 3 packages\n",
+    ).output;
+    expect(out).toContain("düzeltilmiş sürüm yayımlanmamış");
+  });
+  it("aralık bilgisi hiç okunamazsa 'yayımlanmamış' DEMEZ, 'okunamadı' der", () => {
+    const out = evaluateOsv(
+      { results: [{ packages: [{ package: { name: "a", version: "1.0.0" }, groups: [{ ids: ["X"], max_severity: "9.1" }], vulnerabilities: [{ id: "X", affected: [] }] }] }] },
+      "Scanned /p/package-lock.json file and found 3 packages\n",
+    ).output;
+    expect(out).toContain("düzeltilmiş sürüm okunamadı");
+  });
+  it("harfli (PEP 440) sürümde aralık seçilmez, bütün düzeltilmiş sürümler listelenir; ad büyük küçük harf duyarsız", () => {
+    const v = {
+      id: "PYSEC-1",
+      affected: [{ package: { name: "Django" }, ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "1.9.5" }, { introduced: "1.10a1" }, { fixed: "1.10.4" }] }] }],
+    };
+    const r = fixedVersionsFor(v, "django", "1.9.post1");
+    expect(r.covering).toBeNull();
+    expect(r.all).toEqual(["1.9.5", "1.10.4"]);
+  });
+  it("satırda düzeltildiği sürüm yazar", () => {
+    const out = evaluateOsv(
+      { results: [{ packages: [{ package: { name: "vitest", version: "2.1.9" }, dependency_groups: ["dev"], groups: [{ ids: [vuln.id], max_severity: "9.8" }], vulnerabilities: [vuln] }] }] },
+      "Scanned /p/package-lock.json file and found 3 packages\n",
+    ).output;
+    expect(out).toMatch(/vitest@2\.1\.9: GHSA-5xrq-8626-4rwp — önem 9\.8 — geliştirme bağımlılığı — düzeltildiği sürüm: 3\.2\.6/);
   });
 });
