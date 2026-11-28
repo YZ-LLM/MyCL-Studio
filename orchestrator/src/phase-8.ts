@@ -44,7 +44,7 @@ import {
   changedFilesVsSnapshot,
   type FixSnapshot,
 } from "./fix-snapshot.js";
-import { CODE_MAP_REPORT_INSTRUCTION, countCodeMapUse, prepareFromCodeMap, recordCodeMapAfterGate } from "./code-map.js";
+import { CODE_MAP_REPORT_INSTRUCTION, countCodeMapUse, looksLikeSecret, prepareFromCodeMap, recordCodeMapAfterGate } from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
 import { parseFailures, computeRegression, baselineFromRun } from "./regression-diff.js";
 import {
@@ -76,6 +76,7 @@ import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { isProcessAliveSync } from "./process-utils.js";
 import { probeEntryPage, type ProbedRequest } from "./visual-regression.js";
 import { runtimeLinesSince } from "./runtime-error-watcher.js";
+import { stripAnsi } from "./strip-ansi.js";
 import { devServerCandidates } from "./dev-server-command.js";
 import { detectStack, readNodeScripts } from "./intent-router/handlers/command.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
@@ -185,6 +186,52 @@ export interface TddGateDecision {
 // ama süreç hiç yeniden başlatılmadı ve hiçbir kapı arayüzün API çağrılarını ölçmedi → teslim edilen uygulama tarayıcıda
 // çalışmadı (vekil hatası 11 kez kaydedildi, kimse okumadı). Faz 8 geçince MyCL'in başlattığı süreç yeniden başlatılır ve
 // giriş sayfasının veri istekleri ölçülür.
+
+/** Ölçümün hazır olmayı bekleme sınırı ve yoklama aralığı (prompt 52; sabit, iletilerde görünür). */
+export const APP_READY_WAIT_MS = 30_000;
+export const APP_PROBE_INTERVAL_MS = 2_500;
+
+/**
+ * SAF (prompt 52): yoklama denemeleri + geçen süre → geç, bekle ya da düş. Son deneme temizse geçer (önceki denemelerin
+ * düşüşü — erken ölçümün vekil hatası dahil — sayılmaz); değilse bir sonraki deneme sınırı aşmayacaksa bekle, aşacaksa düş.
+ */
+export function appProbeStep(p: {
+  attempts: readonly { pass: boolean }[];
+  elapsedMs: number;
+  limitMs: number;
+  intervalMs: number;
+}): "pass" | "retry" | "fail" {
+  const last = p.attempts[p.attempts.length - 1];
+  if (last?.pass) return "pass";
+  return p.elapsedMs + p.intervalMs <= p.limitMs ? "retry" : "fail";
+}
+
+/** Düşüş nedenine giren geliştirme süreci çıktısı: en çok bu kadar son satır, satır başına bu kadar karakter (prompt 52). */
+export const DEV_OUTPUT_MAX_LINES = 40;
+export const DEV_OUTPUT_MAX_CHARS = 240;
+
+/**
+ * SAF (prompt 52): geliştirme sürecinin ham çıktısından düşüş nedenine girecek kuyruk — boş satırlar atılır, son
+ * DEV_OUTPUT_MAX_LINES satır, her biri DEV_OUTPUT_MAX_CHARS'ta kırpılır. Sır kalıbı taşıyan satır (var olan
+ * `code-map.ts looksLikeSecret`) yazılmaz, yerine işaret konur. ANSI kaçışları çağıran temizler (`strip-ansi.ts`).
+ */
+export function devOutputTail(lines: readonly string[]): string[] {
+  return lines
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0)
+    .slice(-DEV_OUTPUT_MAX_LINES)
+    .map((l) => (looksLikeSecret(l) ? "[line hidden: looks like a secret]" : l.length > DEV_OUTPUT_MAX_CHARS ? `${l.slice(0, DEV_OUTPUT_MAX_CHARS)}…` : l));
+}
+
+/** SAF (prompt 52): sohbet iletisindeki süreç çıktısı bloğu (yoksa boş). */
+export function devOutputChatBlock(devOutput: readonly string[]): string {
+  return devOutput.length > 0 ? `\nGeliştirme sürecinin son ${devOutput.length} satırı:\n\`\`\`\n${devOutput.join("\n")}\n\`\`\`` : "";
+}
+
+/** SAF (prompt 52): `phase-8-app-check-fail` ayrıntısı — yakalanan satırlar, ardından süreç çıktısı. */
+export function appCheckFailDetail(lines: readonly string[], devOutput: readonly string[]): string {
+  return lines.join(" | ") + (devOutput.length > 0 ? ` || dev output: ${devOutput.join(" ⏎ ")}` : "");
+}
 
 /** SAF (prompt 50): şablonun `{{DEV_COMMAND}}` değeri — profilin geliştirme komutu; yoksa açık bir tarif. */
 export function templateDevCommand(profileCommand: string | null | undefined): string {
@@ -772,7 +819,9 @@ export class Phase8Controller {
    * arka plan tarayıcısıyla yokla ve izleyicinin o penceredeki satırlarıyla karar ver (prompt 50).
    */
   private async restartAndMeasureApp(): Promise<
-    { kind: "pass" } | { kind: "fail"; text: string; lines: string[] } | { kind: "unmeasured"; reason: string }
+    | { kind: "pass" }
+    | { kind: "fail"; text: string; lines: string[]; devOutput: string[] }
+    | { kind: "unmeasured"; reason: string }
   > {
     const windowStart = Date.now();
     const oldPid = this.state.dev_server_pid;
@@ -783,32 +832,79 @@ export class Phase8Controller {
     const restart = await restartDevServerSimple(this.state, this.config, { openBrowser: false, phaseLabel: "Faz 8" });
     this.statePatch = { ...this.statePatch, dev_server_pid: this.state.dev_server_pid };
     const devCommand = await this.appDevCommand();
-    if (!restart.ok) {
-      const lines = [`app did not start: ${(restart.firstError ?? restart.reason ?? "unknown").slice(0, 240)}`];
-      const runtime = runtimeLinesSince(windowStart);
+    // Düşüş nedeni geliştirme sürecinin KENDİ çıktısını taşır (prompt 52): arka ucun başlangıç hatası, kapı çakışması.
+    const failWith = async (
+      lines: string[],
+      runtime: readonly { line: string }[],
+      extraText = "",
+    ): Promise<{ kind: "fail"; text: string; lines: string[]; devOutput: string[] }> => {
+      // Başlatıcının yakaladığı çıktı (baştan beri, baş + son; izleyici ancak sunucu hazır olunca bağlanır, başlangıç
+      // çıktısını görmez). Başlatma düştüyse çıktı zaten `failReason`da.
+      const devOutput = devOutputTail(stripAnsi(restart.recentOutput?.() ?? "").split("\n"));
       return {
         kind: "fail",
         lines,
-        text: appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
-          (restart.failReason ? `\n\n${restart.failReason.slice(0, 1500)}` : ""),
+        devOutput,
+        text:
+          appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
+          extraText +
+          (devOutput.length > 0 ? `\ndev process output (last ${devOutput.length} lines):\n${devOutput.join("\n")}` : ""),
       };
-    }
-    const probe = await probeEntryPage(`http://localhost:${restart.port ?? 5173}`);
-    const runtime = runtimeLinesSince(windowStart);
-    if (!probe.ran) {
-      if (!probe.pageUnreachable) return { kind: "unmeasured", reason: probe.reason };
-      const lines = [probe.reason.slice(0, 240)];
-      return { kind: "fail", lines, text: appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) };
-    }
-    const d = decideAppWholeResponse({ pageUrl: probe.pageUrl, requests: probe.requests, runtimeLines: runtime });
-    if (d.pass) return { kind: "pass" };
-    return {
-      kind: "fail",
-      lines: d.lines,
-      text:
-        appWholeFailureText({ lines: d.lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
-        (probe.pageErrors.length > 0 ? `\nbrowser console:\n${probe.pageErrors.map((e) => `- ${e}`).join("\n")}` : ""),
     };
+    if (!restart.ok) {
+      const lines = [`app did not start: ${(restart.firstError ?? restart.reason ?? "unknown").slice(0, 240)}`];
+      return failWith(lines, runtimeLinesSince(windowStart), restart.failReason ? `\n\n${restart.failReason.slice(0, 1500)}` : "");
+    }
+    // HAZIR OLMAYI BEKLE (prompt 52): arayüz kapısı hazır olunca arka uç henüz dinlemiyor olabilir (koşu 51: iki ölçüm de
+    // başlatmadan ~2 sn sonra). Yoklama düşerse APP_READY_WAIT_MS içinde APP_PROBE_INTERVAL_MS aralıkla yinelenir; karar
+    // saf `appProbeStep`'te. İzleyici satırları yalnız o denemenin penceresinden sayılır.
+    const url = `http://localhost:${restart.port ?? 5173}`;
+    const waitStart = Date.now();
+    const attempts: { pass: boolean; lines: string[] }[] = [];
+    let last: { lines: string[]; runtime: readonly { line: string }[]; pageErrors: string[] } = {
+      lines: [],
+      runtime: [],
+      pageErrors: [],
+    };
+    for (;;) {
+      // İlk deneme yeniden başlatmadan bu yana yakalananları da sayar (eski tek atışlı ölçümle aynı pencere); sonraki
+      // denemeler yalnız kendi penceresini (erken denemenin vekil hatası geçen ölçümü düşürmesin).
+      const attemptStart = attempts.length === 0 ? windowStart : Date.now();
+      const probe = await probeEntryPage(url);
+      const runtime = runtimeLinesSince(attemptStart);
+      if (!probe.ran && !probe.pageUnreachable) return { kind: "unmeasured", reason: probe.reason };
+      const d = probe.ran
+        ? decideAppWholeResponse({ pageUrl: probe.pageUrl, requests: probe.requests, runtimeLines: runtime })
+        : { pass: false, lines: [probe.reason.slice(0, 240)] };
+      attempts.push(d);
+      last = { lines: d.lines, runtime, pageErrors: probe.ran ? probe.pageErrors : [] };
+      const step = appProbeStep({
+        attempts,
+        elapsedMs: Date.now() - waitStart,
+        limitMs: APP_READY_WAIT_MS,
+        intervalMs: APP_PROBE_INTERVAL_MS,
+      });
+      if (step === "pass") {
+        if (attempts.length > 1) {
+          emitChatMessage("system", `✅ Faz 8: uygulama ${attempts.length}. yoklamada hazırdı (${Math.round((Date.now() - waitStart) / 1000)} sn).`);
+        }
+        return { kind: "pass" };
+      }
+      if (step === "fail") break;
+      if (attempts.length === 1) {
+        emitChatMessage(
+          "system",
+          `⏳ Faz 8: uygulama henüz tam yanıt vermiyor — hazır olmasını en çok ${APP_READY_WAIT_MS / 1000} sn bekleyip ${APP_PROBE_INTERVAL_MS / 1000} sn arayla yeniden yokluyorum.`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, APP_PROBE_INTERVAL_MS));
+    }
+    return failWith(
+      last.lines,
+      last.runtime,
+      `\nwaited up to ${APP_READY_WAIT_MS / 1000}s for the app to become ready (${attempts.length} probes); this is the last probe` +
+        (last.pageErrors.length > 0 ? `\nbrowser console:\n${last.pageErrors.map((e) => `- ${e}`).join("\n")}` : ""),
+    );
   }
 
   /**
@@ -872,13 +968,13 @@ export class Phase8Controller {
       appProcessAlive: pid !== undefined && isProcessAliveSync(pid),
       lastAppCheckFailed: lastAppCheckFailed(events, this.state.iteration_started_at ?? 0),
     });
-    const audit = (event: string, detail: string): Promise<void> =>
+    const audit = (event: string, detail: string, max = 400): Promise<void> =>
       appendAudit(this.state.project_root, {
         ts: Date.now(),
         phase: 8,
         event,
         caller: "mycl-orchestrator",
-        detail: detail.slice(0, 400),
+        detail: detail.slice(0, max),
       }).catch(() => {});
     if (step === "no-ui") {
       log.info("phase-8", "app check not run (no pipeline-built UI)");
@@ -906,9 +1002,10 @@ export class Phase8Controller {
     }
     emitChatMessage(
       "system",
-      `❌ Faz 8: uygulama bütün hâlinde yanıt vermiyor (testler yeşil, ama arayüzün veri istekleri sunucuya ulaşmıyor):\n${m.lines.map((l) => `• ${l}`).join("\n")}`,
+      `❌ Faz 8: uygulama bütün hâlinde yanıt vermiyor (testler yeşil, ama arayüzün veri istekleri sunucuya ulaşmıyor):\n${m.lines.map((l) => `• ${l}`).join("\n")}` +
+        devOutputChatBlock(m.devOutput),
     );
-    await audit("phase-8-app-check-fail", m.lines.join(" | "));
+    await audit("phase-8-app-check-fail", appCheckFailDetail(m.lines, m.devOutput), 4000);
     if (this.userAborted) return { ok: false, reason: m.text };
     emitChatMessage("system", "🔧 Faz 8 — uygulamanın çalıştırma komutunu ve API hedefini fazın içinde düzeltiyorum (tek deneme).");
     await audit("phase-8-app-check-autofix", m.lines[0] ?? "");
@@ -944,7 +1041,9 @@ export class Phase8Controller {
         ? "✅ Faz 8: düzeltmeden sonra uygulama bütün hâlinde yanıt veriyor — faz sürüyor."
         : m.kind === "unmeasured"
           ? `⚠️ Faz 8: düzeltmeden sonra ölçüm yapılamadı (${m.reason}) — bu ölçüm bu koşuda doğrulanmadı.`
-          : `⚠️ Faz 8: düzeltmeden sonra da uygulama bütün hâlinde yanıt vermiyor:\n${m.lines.map((l) => `• ${l}`).join("\n")}\nNormal hata yoluna düşülüyor.`,
+          : `⚠️ Faz 8: düzeltmeden sonra da uygulama bütün hâlinde yanıt vermiyor:\n${m.lines.map((l) => `• ${l}`).join("\n")}` +
+            devOutputChatBlock(m.devOutput) +
+            "\nNormal hata yoluna düşülüyor.",
     );
     return m.kind === "fail" ? { ok: false, reason: m.text } : { ok: true };
   }

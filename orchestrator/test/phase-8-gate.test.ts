@@ -40,6 +40,11 @@ import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
   apiTargetsFromText,
+  appCheckFailDetail,
+  appProbeStep,
+  devOutputChatBlock,
+  devOutputTail,
+  DEV_OUTPUT_MAX_CHARS,
   appRestartStep,
   lastAppCheckFailed,
   appWholeFailureText,
@@ -399,5 +404,57 @@ describe("decideAppWholeResponse — sayfanın kendi iptal ettiği istek", () =>
       runtimeLines: [],
     });
     expect(d.pass).toBe(true);
+  });
+});
+
+// Prompt 52: koşu 51'de iki ölçüm de yeniden başlatmadan ~2 sn sonra yapıldı (arka uç henüz dinlemiyor olabilirdi);
+// düşüş nedeninde geliştirme sürecinin kendi çıktısı yoktu.
+describe("appProbeStep — ölçüm hazır olmayı bekler", () => {
+  const LIMIT = 30_000;
+  const STEP = 2_500;
+  it("ilk yoklama geçti → hemen geçer", () => {
+    expect(appProbeStep({ attempts: [{ pass: true }], elapsedMs: 1_000, limitMs: LIMIT, intervalMs: STEP })).toBe("pass");
+  });
+  it("ilk yoklama düştü, süre var → bekle; ikinci geçti → geçer", () => {
+    expect(appProbeStep({ attempts: [{ pass: false }], elapsedMs: 2_000, limitMs: LIMIT, intervalMs: STEP })).toBe("retry");
+    expect(
+      appProbeStep({ attempts: [{ pass: false }, { pass: true }], elapsedMs: 5_000, limitMs: LIMIT, intervalMs: STEP }),
+    ).toBe("pass");
+  });
+  it("hepsi düştü ve süre doldu → düşer", () => {
+    const attempts = Array.from({ length: 10 }, () => ({ pass: false }));
+    expect(appProbeStep({ attempts, elapsedMs: 28_000, limitMs: LIMIT, intervalMs: STEP })).toBe("fail");
+  });
+  it("erken denemedeki vekil satırı geçen son yoklamayı düşürmez (her deneme kendi penceresiyle karar verir)", () => {
+    const early = decideAppWholeResponse({
+      pageUrl: "http://localhost:5173/",
+      requests: [],
+      runtimeLines: [{ category: "vite", line: "[vite] http proxy error: /api/recipes" }],
+    });
+    const late = decideAppWholeResponse({ pageUrl: "http://localhost:5173/", requests: [], runtimeLines: [] });
+    expect(early.pass).toBe(false);
+    expect(appProbeStep({ attempts: [early, late], elapsedMs: 6_000, limitMs: LIMIT, intervalMs: STEP })).toBe("pass");
+  });
+});
+
+describe("devOutputTail — düşüş nedenine giren süreç çıktısı", () => {
+  it("son 40 satır, boş satır atılır, satır başına kırpma", () => {
+    const lines = Array.from({ length: 60 }, (_, i) => `[dev:backend] line ${i}`);
+    lines.push("", "   ", "x".repeat(500));
+    const out = devOutputTail(lines);
+    expect(out).toHaveLength(40);
+    expect(out[0]).toBe("[dev:backend] line 21");
+    expect(out[39]).toBe(`${"x".repeat(DEV_OUTPUT_MAX_CHARS)}…`);
+  });
+  it("sır kalıbı taşıyan satır yazılmaz", () => {
+    expect(devOutputTail(["ANTHROPIC_API_KEY=sk-ant-abcdefghijklmnop123"])).toEqual(["[line hidden: looks like a secret]"]);
+  });
+  it("sohbet bloğu ve denetim ayrıntısı süreç çıktısını taşır; çıktı yoksa eklenmez", () => {
+    expect(devOutputChatBlock([])).toBe("");
+    expect(devOutputChatBlock(["[dev:backend] Error: listen EADDRINUSE :4000"])).toContain(
+      "[dev:backend] Error: listen EADDRINUSE :4000",
+    );
+    expect(appCheckFailDetail(["data request /api/recipes returned 500"], [])).toBe("data request /api/recipes returned 500");
+    expect(appCheckFailDetail(["a"], ["b", "c"])).toBe("a || dev output: b ⏎ c");
   });
 });

@@ -39,7 +39,17 @@ describe("runHypothesisInvestigations", () => {
     expect(opts.allowedTools).toEqual(["Read", "Grep", "Glob", "Bash"]);
     // READ_ONLY_DISALLOWED_TOOLS: yazma araçları + alt-ajan doğuranlar (Agent/Task). acceptEdits altında
     // deny-list TEK gerçek engel olduğundan Agent/Task burada OLMALI (salt-okunur fazda kaçış+donma vektörü).
-    expect(opts.disallowedTools).toEqual(["Write", "Edit", "NotebookEdit", "Agent", "Task"]);
+    expect(opts.disallowedTools).toEqual([
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "Agent",
+      "Task",
+      // prompt 52: salt okunur roller MyCL'in yönettiği süreçlere dokunamaz
+      "Bash(pkill *)",
+      "Bash(killall *)",
+      "Bash(kill *)",
+    ]);
     expect(opts.cwd).toBe("/tmp/proj");
     // hypothesis rolü → balanced tier → model_tiers.balanced
     expect(opts.modelId).toBe("claude-bal");

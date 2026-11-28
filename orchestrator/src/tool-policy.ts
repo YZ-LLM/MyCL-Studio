@@ -1,3 +1,5 @@
+import { managedAppUrl } from "./process-utils.js";
+
 // tool-policy — claude CLI araç-izin politikası (tek doğruluk kaynağı).
 //
 // KÖK NEDEN (YZLLM 2026-06-13, gerçek trace): cli-session/cli-run/persistent-cli-session
@@ -28,11 +30,19 @@ export const SUBAGENT_SPAWN_TOOLS = ["Agent", "Task"] as const;
 export const WRITE_TOOLS = ["Write", "Edit", "NotebookEdit"] as const;
 
 /**
+ * Süreç öldürme komutları (2026-11-29, prompt 52). Koşu 51: odaklı düzeltme `pkill -f "node server/index.ts"; pkill -f
+ * "vite"` koşturdu — MyCL'in yönettiği arayüz sürecini ve makinedeki başka Vite süreçlerini de öldürebilirdi. Uygulamayı
+ * MyCL yönetir; ajanın kendi bıraktığı süreçleri çağrı bitince MyCL kapatır (prompt 51). Salt okunur rollerin ve odaklı
+ * düzeltmenin (`codegen/cli-backend.ts` `gate-autofix` etiketi) ret listesine girer; yazan öteki rollerde liste aynen.
+ */
+export const PROCESS_KILL_DENY: readonly string[] = ["Bash(pkill *)", "Bash(killall *)", "Bash(kill *)"];
+
+/**
  * Salt-okunur ANALİZ fazları için deny-list: yazma + alt-ajan yasak, ama Bash AÇIK kalır
  * (faz kodu Read/Grep/Glob/Bash ile inceler). Örn: phase-0 D1, error-analysis, living-docs,
  * hypothesis-investigation.
  */
-export const READ_ONLY_DISALLOWED_TOOLS: string[] = [...WRITE_TOOLS, ...SUBAGENT_SPAWN_TOOLS];
+export const READ_ONLY_DISALLOWED_TOOLS: string[] = [...WRITE_TOOLS, ...SUBAGENT_SPAWN_TOOLS, ...PROCESS_KILL_DENY];
 
 /**
  * Saf akıl-yürütme / kabuk-gerektirmeyen fazlar için deny-list: yazma + alt-ajan + Bash yasak.
@@ -190,8 +200,34 @@ export const READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED = [
   "- A fix you apply yourself is NOT evidence; judge from reads, searches and the gate output you were given.",
 ].join("\n");
 
-/** SAF: salt okunur rolün sistem yönergesine kuralı ekle (`enforced:false` → çekirdek korumasız yolun dürüst metni). */
-export function withReadOnlyProject(systemPrompt: string, opts: { enforced?: boolean } = {}): string {
+/**
+ * SAF (prompt 52): "uygulamayı MyCL yönetir" yönergesi. Koşu 51'de üç ajan (odaklı düzeltme, hata analizi) nedeni bulmak
+ * için sunucuyu kendisi başlattı ve biri süreç öldürdü. Adres biliniyorsa yazılır, bilinmiyorsa cümle adresi atlar.
+ */
+export function managedAppInstruction(appUrl: string | null, opts: { ownServerAllowed?: boolean } = {}): string {
+  return [
+    "## THE APP IS MANAGED BY MYCL",
+    appUrl ? `- MyCL manages the app and it is running at ${appUrl}.` : "- MyCL manages the app (it starts, stops and restarts it).",
+    opts.ownServerAllowed
+      ? // Yeniden üretmek için kendi sunucusunu açma yetkisi bilerek verilmiş roller (Faz 0 araştırması, mahkeme:
+        // `localBinding`) bu yeteneği korur — yalnız yönetilen uygulamaya dokunmadan (prompt 52 inceleme bulgusu, kural 14).
+        "- Do NOT start, stop or restart the MyCL-managed app, and do NOT kill processes (not in the background either). " +
+        "If reproducing needs a server, start your own temporary instance on a DIFFERENT port than the app and its " +
+        "backend, in the foreground with a time limit (e.g. `timeout 20 <command>`); MyCL closes what is left when your call ends."
+      : "- Do NOT start, stop or restart any server, and do NOT kill processes (not in the background either).",
+    "- You MAY send HTTP requests to the running app.",
+    "- After a change, MyCL restarts the app and measures it.",
+  ].join("\n");
+}
+
+/**
+ * Salt okunur rolün sistem yönergesine kuralı ekle (`enforced:false` → çekirdek korumasız yolun dürüst metni). Ardından
+ * yönetilen uygulama yönergesi gelir (adres o anki kayıttan: `process-utils.ts managedAppUrl`).
+ */
+export function withReadOnlyProject(
+  systemPrompt: string,
+  opts: { enforced?: boolean; ownServerAllowed?: boolean } = {},
+): string {
   const text = opts.enforced === false ? READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED : READ_ONLY_PROJECT_INSTRUCTION;
-  return `${systemPrompt}\n\n${text}`;
+  return `${systemPrompt}\n\n${text}\n\n${managedAppInstruction(managedAppUrl(), { ownServerAllowed: opts.ownServerAllowed })}`;
 }

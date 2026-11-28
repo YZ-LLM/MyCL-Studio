@@ -82,3 +82,27 @@ export function isProcessAliveSync(pid: number): boolean {
     return e.code === "EPERM";
   }
 }
+
+
+// ───────── MyCL'in yönettiği uygulama (2026-11-29, prompt 52) ─────────
+// Uygulamayı başlatan yerler (Faz 5, `smoke-test.ts restartDevServerSimple`, gerçek uygulama doğrulaması) adresi buraya
+// yazar; `dev-server-launcher.ts stopActiveDevServer` siler. Ajan yönergeleri (`tool-policy.ts withReadOnlyProject`,
+// `gate-autofix.ts`) "uygulamayı MyCL yönetir, şu adreste" cümlesini buradan kurar. Bağımlılıksız modülde durur ki araç
+// politikası döngüsel içe aktarma yaratmadan okuyabilsin.
+let managedApp: { pid: number; url: string } | null = null;
+
+/** Yönetilen uygulamanın sürecini ve adresini kaydet. */
+export function noteManagedApp(pid: number, port: number | undefined): void {
+  managedApp = port ? { pid, url: `http://localhost:${port}` } : null;
+}
+
+/** Yönetilen uygulama kaydını sil (süreç durduruldu). */
+export function clearManagedApp(): void {
+  managedApp = null;
+}
+
+/** Yönetilen uygulamanın adresi — süreci hâlâ yaşıyorsa; yoksa null (yönerge adresi atlar). */
+export function managedAppUrl(): string | null {
+  if (!managedApp) return null;
+  return isProcessAliveSync(managedApp.pid) ? managedApp.url : null;
+}

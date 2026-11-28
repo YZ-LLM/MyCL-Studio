@@ -36,6 +36,7 @@ import { launchWithProvision } from "../../service-provision.js";
 import { loadProfile, resolveCommand } from "../../profile-loader.js";
 import { log } from "../../logger.js";
 import { replaceActiveWatcher } from "../../runtime-error-watcher.js";
+import { noteManagedApp } from "../../process-utils.js";
 import { safeEnv } from "../../safe-env.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "../../vite-runtime-injector.js";
 import type { State, StackId } from "../../types.js";
@@ -600,6 +601,7 @@ async function runDevServer(
 
     const handle = chainResult.handle;
     const usedCmd = chainResult.cmd;
+    noteManagedApp(handle.pid, handle.port); // ajan yönergesi uygulamanın adresini bilsin (prompt 52)
     replaceActiveWatcher({
       pid: handle.pid,
       stdout: handle.stdout,

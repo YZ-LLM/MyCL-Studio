@@ -22,7 +22,7 @@ import type { CodegenOutcome } from "./base/codegen-controller.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
 import { tryDevServerChain } from "./dev-server-launcher.js";
-import { isProcessAliveSync } from "./process-utils.js";
+import { isProcessAliveSync, noteManagedApp } from "./process-utils.js";
 import { clearHistory } from "./history.js";
 import { save as saveState } from "./state.js";
 import {
@@ -254,6 +254,7 @@ async function ensureDevServerAlive(
     DEV_SERVER_TIMEOUT_MS,
   );
   if (chain.ok && chain.handle) {
+    noteManagedApp(chain.handle.pid, chain.handle.port);
     return {
       alive: true,
       statePatch: { dev_server_pid: chain.handle.pid },

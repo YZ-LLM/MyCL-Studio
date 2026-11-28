@@ -10,7 +10,10 @@ import {
   PURE_REASONING_DISALLOWED_TOOLS,
   ZERO_TOOLS_DISALLOWED,
   effectiveDisallowedTools,
+  managedAppInstruction,
+  PROCESS_KILL_DENY,
 } from "../src/tool-policy.js";
+import { codegenDisallowedTools } from "../src/codegen/cli-backend.js";
 
 describe("withDangerousBashDeny (bypassPermissions güvenlik baseline'ı)", () => {
   it("undefined deny-list → yalnız tehlikeli-Bash baseline", () => {
@@ -63,5 +66,37 @@ describe("effectiveDisallowedTools (verilmeyen politika = araçsız)", () => {
 
   it("kod üretim yolunun sabiti değişmedi: withDangerousBashDeny(undefined) yalnız tabandır", () => {
     expect(withDangerousBashDeny(undefined)).toEqual(DANGEROUS_BASH_DENY);
+  });
+});
+
+// Prompt 52 (koşu 51): odaklı düzeltme `pkill -f "vite"` koşturdu, üç ajan sunucuyu kendisi başlattı.
+describe("ajanlar MyCL'in yönettiği süreçlere dokunmaz", () => {
+  it("salt okunur roller ve odaklı düzeltme süreç öldürme komutlarını yasaklar", () => {
+    expect([...PROCESS_KILL_DENY]).toEqual(["Bash(pkill *)", "Bash(killall *)", "Bash(kill *)"]);
+    for (const p of PROCESS_KILL_DENY) {
+      expect(READ_ONLY_DISALLOWED_TOOLS).toContain(p);
+      expect(codegenDisallowedTools("gate-autofix")).toContain(p);
+    }
+  });
+  it("yazan öteki roller: liste bugünkü gibi", () => {
+    for (const tag of ["phase-5", "phase-8", "verify-feature"]) {
+      expect(codegenDisallowedTools(tag)).toEqual(withDangerousBashDeny(undefined));
+    }
+  });
+  it("yönerge: adres biliniyorsa yazılır, bilinmiyorsa atlanır; başlatma/durdurma/öldürme yok, HTTP serbest", () => {
+    const withUrl = managedAppInstruction("http://localhost:5173");
+    expect(withUrl).toContain("running at http://localhost:5173");
+    expect(withUrl).toContain("Do NOT start, stop or restart any server, and do NOT kill processes");
+    expect(withUrl).toContain("You MAY send HTTP requests to the running app.");
+    expect(withUrl).toContain("After a change, MyCL restarts the app and measures it.");
+    const noUrl = managedAppInstruction(null);
+    expect(noUrl).not.toContain("running at");
+    expect(noUrl).toContain("MyCL manages the app");
+  });
+  it("kendi sunucusunu açma yetkisi olan roller (Faz 0 araştırması, mahkeme) bunu korur: yalnız başka kapıda, süre sınırıyla", () => {
+    const t = managedAppInstruction("http://localhost:5173", { ownServerAllowed: true });
+    expect(t).toContain("Do NOT start, stop or restart the MyCL-managed app, and do NOT kill processes");
+    expect(t).toContain("on a DIFFERENT port than the app and its backend");
+    expect(t).not.toContain("Do NOT start, stop or restart any server");
   });
 });

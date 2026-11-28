@@ -30,7 +30,7 @@ import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { replaceActiveWatcher } from "./runtime-error-watcher.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "./vite-runtime-injector.js";
-import { isProcessAliveSync } from "./process-utils.js";
+import { isProcessAliveSync, noteManagedApp } from "./process-utils.js";
 import { readAuditLog } from "./audit.js";
 import type { State } from "./types.js";
 
@@ -45,6 +45,11 @@ export interface RestartResult {
    * ya da başlatma çıktısı. Faz 6 bunu Faz 5'in düşüşü olarak `failPhase(5)`'e verir.
    */
   failReason?: string;
+  /**
+   * Başarılıysa başlatılan sürecin baştan beri yakalanan çıktısı (başlatıcının `recentOutput`'u; prompt 52). Faz 8
+   * ölçümü düşünce son satırları düşüş nedenine girer (başlangıçta çöken arka uç, kapı çakışması dahil).
+   */
+  recentOutput?: () => string;
 }
 
 /** SAF: başlatma düşüşünün düzeltme yoluna giden metni (çıktının başı + sonu). */
@@ -192,6 +197,7 @@ export async function restartDevServerSimple(
   }
   if (result.ok && result.handle) {
     state.dev_server_pid = result.handle.pid;
+    noteManagedApp(result.handle.pid, result.handle.port);
     replaceActiveWatcher({
       pid: result.handle.pid,
       stdout: result.handle.stdout,
@@ -211,7 +217,7 @@ export async function restartDevServerSimple(
       // okur (phase-05-ui mandate); desteklemeyen app param'ı yoksayar → zararsız.
       openBrowser(`http://localhost:${result.handle.port}?theme=dark`);
     }
-    return { ok: true, port: result.handle.port };
+    return { ok: true, port: result.handle.port, recentOutput: result.handle.recentOutput };
   }
   // Tanı, ÇAĞIRAN fazın adıyla ve gerçek bağımlılık durumuyla üretilir: Faz 6 incelemesinden gelen
   // hata "Faz 5" dememeli, ve bağımlılıklar hiç kurulmamışsa sebep script yapısı diye gösterilmemeli.

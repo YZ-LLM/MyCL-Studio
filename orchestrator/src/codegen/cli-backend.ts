@@ -89,7 +89,7 @@ import { resolveCogneeMcpConfig } from "../cognee-setup.js";
 import { log } from "../logger.js";
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv } from "../safe-env.js";
-import { withDangerousBashDeny } from "../tool-policy.js";
+import { PROCESS_KILL_DENY, withDangerousBashDeny } from "../tool-policy.js";
 import { extractTokenUsage } from "../cli-json.js";
 
 /** Tehlikeli bash → CLI --disallowedTools (tek kaynak: tool-policy.DANGEROUS_BASH_DENY).
@@ -98,6 +98,14 @@ import { extractTokenUsage } from "../cli-json.js";
 // çıplak sabiti push'luyordu → sarmalayıcı sertleştirilirse codegen sessizce almazdı. Bugün davranış birebir aynı
 // (per-call liste yok → yalnız baseline döner); sarmalayıcıya bağlanmak gelecek sertleştirmeyi otomatik kapsar.
 const DISALLOWED_TOOLS = withDangerousBashDeny(undefined);
+
+/**
+ * SAF (prompt 52): etikete göre ret listesi. Odaklı düzeltme (`gate-autofix`) MyCL'in yönettiği süreçlere dokunmasın diye
+ * süreç öldürme komutlarını da yasaklar (koşu 51: `pkill -f "vite"`). Yazan öteki etiketlerde liste aynen.
+ */
+export function codegenDisallowedTools(tag: string): string[] {
+  return tag === "gate-autofix" ? [...DISALLOWED_TOOLS, ...PROCESS_KILL_DENY] : DISALLOWED_TOOLS;
+}
 
 /** Codegen'in ihtiyaç duyduğu araçlar (auto-approve allowlist). */
 const ALLOWED_TOOLS = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"];
@@ -804,7 +812,7 @@ export class CliCodegenBackend implements CodegenBackend {
       "--allowedTools",
       ...ALLOWED_TOOLS,
       "--disallowedTools",
-      ...DISALLOWED_TOOLS,
+      ...codegenDisallowedTools(opts.tag),
       "--add-dir",
       opts.state.project_root,
       "--no-session-persistence",

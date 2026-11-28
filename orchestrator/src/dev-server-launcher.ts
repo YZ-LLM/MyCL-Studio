@@ -21,7 +21,7 @@ import { get as httpGet } from "node:http";
 import { platform } from "node:os";
 import { join } from "node:path";
 import { log } from "./logger.js";
-import { isProcessAliveSync } from "./process-utils.js";
+import { clearManagedApp, isProcessAliveSync } from "./process-utils.js";
 import { safeEnv } from "./safe-env.js";
 import { detachActiveWatcher } from "./runtime-error-watcher.js";
 
@@ -416,6 +416,7 @@ export async function killProcessGroupCounted(pgid: number): Promise<{ before: n
  */
 export function stopActiveDevServer(state: { dev_server_pid?: number }): void {
   detachActiveWatcher();
+  clearManagedApp(); // ajan yönergesindeki "uygulama şu adreste" bayatlamasın (prompt 52)
   if (state.dev_server_pid !== undefined) {
     killProcessTree(state.dev_server_pid);
     state.dev_server_pid = undefined;

@@ -1,5 +1,39 @@
 ## 2026-11-28
 
+- **fix(Faz 8 ölçümü): ölçüm hazır olmayı beklesin, düşerse sürecin kendi çıktısını göstersin; ajanlar MyCL'in yönettiği
+  süreçlere dokunmasın.** Prompt 50'deki ölçüm, uygulama yeniden başlatıldıktan hemen sonra tek atışla yapılıyordu (koşu 51:
+  iki ölçüm de başlatmadan ~2 sn sonra, `/api/recipes returned 500`; arka ucun o an dinleyip dinlemediği bilinmiyor). Düşüş
+  nedeninde geliştirme sürecinin çıktısı yoktu; üç ajan nedeni bulmak için sunucuyu kendisi başlattı ve odaklı düzeltme
+  `pkill -f "node server/index.ts"; pkill -f "vite"` koşturdu.
+  - **Hazır olmayı bekleme (`phase-8.ts restartAndMeasureApp`, saf `appProbeStep`):** yoklama düşerse `APP_PROBE_INTERVAL_MS`
+    (2,5 sn) arayla en çok `APP_READY_WAIT_MS` (30 sn) yinelenir; bir yoklama temiz geçerse kapı geçer, süre dolunca son
+    yoklamaya göre düşer. Bekleme sohbette görünür ("hazır olmasını en çok 30 sn bekleyip…"). İzleyici satırları ilk denemede
+    yeniden başlatmadan bu yana (eski pencere), sonraki denemelerde yalnız o denemenin penceresinden sayılır.
+  - **Süreç çıktısı:** başlatıcının baştan beri yakaladığı çıktı (`recentOutput`, `smoke-test.ts RestartResult`; izleyici
+    ancak sunucu hazır olunca bağlandığı için başlangıç çıktısını görmez) ANSI temizlenip saf `devOutputTail` ile son 40
+    satıra, satır başına 240 karaktere kırpılır; sır gibi görünen satır (`code-map.ts looksLikeSecret`) gizlenir. Düşüş
+    nedenine, sohbet iletisine (`devOutputChatBlock`) ve `phase-8-app-check-fail` ayrıntısına (`appCheckFailDetail`) girer.
+  - **Yönetilen uygulama (`process-utils.ts noteManagedApp/managedAppUrl`):** uygulamayı başlatan yerler (Faz 5, yeniden
+    başlatıcı, gerçek uygulama doğrulaması, kullanıcının çalıştır komutu) adresi yazar, `stopActiveDevServer` siler.
+    `tool-policy.ts managedAppInstruction` salt okunur rollerin yönergesine (`withReadOnlyProject`) ve odaklı düzeltmeninkine
+    (`gate-autofix.ts`) eklenir: "uygulamayı MyCL yönetir, şu adreste; sunucu başlatma/durdurma/yeniden başlatma ve süreç
+    öldürme yok; HTTP isteği serbest; değişiklikten sonra MyCL yeniden başlatıp ölçer". Adres bilinmiyorsa cümle adresi atlar.
+  - **Kesin engel:** `PROCESS_KILL_DENY` (`Bash(pkill *)`, `Bash(killall *)`, `Bash(kill *)`) salt okunur rollerin ret
+    listesine (`READ_ONLY_DISALLOWED_TOOLS`, dolayısıyla saf akıl ve sıfır araç listelerine de) ve CLI kod yazımında yalnız
+    `gate-autofix` etiketine (`codegen/cli-backend.ts codegenDisallowedTools`) girer; yazan öteki etiketlerde liste aynen.
+  - **İnceleme bulguları (düzeltildi):** izleyiciye eklenen ayrı çıktı tamponu başlangıç çıktısını kaçırıyordu → kaldırıldı,
+    başlatıcının var olan tutucusu kullanılıyor. Çalıştır komutu adres yazmıyordu → eklendi. Hatayı yeniden üretmek için
+    yerel kapı izni bilerek verilmiş roller (Faz 0 araştırması CLI ve API yolu, mahkeme CLI ve API yolu) "hiç sunucu
+    başlatma" yönergesiyle bu yeteneği kaybediyordu (kural 14) → bu roller `ownServerAllowed` ile yönetilen uygulamaya
+    dokunmadan, farklı kapıda ve süre sınırıyla kendi geçici sunucusunu açabilir (çağrı bitince MyCL kapatır, prompt 51).
+    İlk yoklamanın penceresi daralmıştı → eski pencere geri geldi.
+  - **Bilerek değişen (kural 14):** ölçüm en çok 30 sn bekleyebilir; geç açılan arka uç yanlışlıkla düşmez, gerçekten yanıt
+    vermeyen uygulama süre dolunca yine düşer (düşüş yolu ve tek fazın içi düzeltme aynen). Ajanlar süreç öldüremez.
+    Değişmeyenler: ölçümün neyi düşüş saydığı, yeniden başlatma, `app check fail:` öneki, arayüzsüz projede ölçüm yok.
+    Şablon dosyalarına dokunulmadı.
+  - **Kural 15:** yeni modül yok; işlevler var olan `phase-8.ts`, `tool-policy.ts`, `process-utils.ts`, `smoke-test.ts`
+    içinde.
+
 - **fix(CLI çağrısı): tek atışlık çağrı ilk sonuç olayıyla tamamlansın; süreç grubu kapatılsın.** Koşu 51
   (`tarif-sunucu-51`): ajan arka planda süreç bıraktığında (`node server/index.ts` arka plan görevi, `npm run dev … &`)
   CLI o görev bitene kadar çıkmadı, bitince bir tur daha atıp ikinci sonuç yazdı. Sonuçtan sonra boşta geçen: Faz 8 odaklı

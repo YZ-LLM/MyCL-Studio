@@ -473,7 +473,7 @@ export class Phase0Controller {
       phaseId: 0,
       state: this.state,
       config: this.config,
-      systemPrompt: withReadOnlyProject(systemPrompt, { enforced: false }),
+      systemPrompt: withReadOnlyProject(systemPrompt, { enforced: false, ownServerAllowed: true }),
       modelId: modelChoice.modelId,
       apiKey: this.config.api_keys.main,
       initialUserMessage:
@@ -866,7 +866,7 @@ CEVABININ TAMAMI tek bir JSON bloğu olsun (blok DIŞINDA düz metin YAZMA): {"k
 Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
     emitClaudeStream({ sub: "init", text: "cli-phase-0-d1", model: modelId, cwd: this.state.project_root });
     const res = await runClaudeCli({
-      systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE),
+      systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE, { ownServerAllowed: true }), // localBinding ile aynı rol
       userMessage:
         'D1 — investigate with Read/Grep/Bash, then conclude by emitting the {"kind":"root_cause",...} JSON block (root_cause_en + 2-4 fix_options + recommended_index = 0-based index of the option YOU would apply; it is auto-applied).' +
         (contextSuffix ? `\n\n${contextSuffix}` : ""),
@@ -899,7 +899,7 @@ Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
         caller: "mycl-orchestrator",
       });
       const retry = await runClaudeCli({
-        systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE),
+        systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE, { ownServerAllowed: true }), // localBinding ile aynı rol
         userMessage:
           'You investigated but did NOT emit the required JSON block. Your ENTIRE reply MUST be ONE {"kind":"root_cause", root_cause_en, confidence, fix_options (2-4, each with plan_kind), recommended_index} JSON block and NOTHING else. Do minimal extra checking — give your best guess from what you already found. Omitting any field fails.' +
           (contextSuffix ? `\n\n${contextSuffix}` : ""),

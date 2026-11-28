@@ -17,6 +17,8 @@ import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
 import { isAbsolute, relative } from "node:path";
+import { managedAppInstruction } from "./tool-policy.js";
+import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
 
@@ -182,6 +184,9 @@ export async function runGateAutofix(
     "  ignore the failure. Do NOT lower thresholds or exclude files from the check.",
     "- The goal is a GENUINELY correct codebase, not a green checkmark. A suppressed/weakened gate is a failure.",
     "- After fixing, STOP (no further tool calls). Do not run the linter yourself — the gate re-runs automatically.",
+    "",
+    // 2026-11-29 (prompt 52): koşu 51'de odaklı düzeltme sunucuyu kendisi başlattı ve `pkill` koşturdu.
+    managedAppInstruction(managedAppUrl()),
   ].join("\n");
   try {
     // Otomatik kod düzenlemesinden ÖNCE snapshot (git checkpoint veya .mycl/backups) → yanlışsa geri alınır.

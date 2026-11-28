@@ -54,6 +54,7 @@ import { globalConfigDir } from "./paths.js";
 import { safeEnv } from "./safe-env.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { AuditEvent, PhaseSpec, State } from "./types.js";
+import { noteManagedApp } from "./process-utils.js";
 
 const execAsync = promisify(exec);
 
@@ -1286,6 +1287,7 @@ export class Phase5Controller {
     const usedCmd = chainResult.cmd;
     // Birleştir, ezme: rötuş kipinde yukarıda konan `pending_ui_tweak: undefined` korunmalı.
     this.statePatch = { ...this.statePatch, dev_server_pid: handle.pid };
+    noteManagedApp(handle.pid, handle.port);
     replaceActiveWatcher({
       pid: handle.pid,
       stdout: handle.stdout,

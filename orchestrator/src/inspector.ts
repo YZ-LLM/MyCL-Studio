@@ -81,7 +81,7 @@ async function runInspectorTurn(
   }
   // CLI/abonelik → claude binary. env undefined (abonelik) → ambient Claude auth; varsa extraEnv ile Claude key.
   const res = await runClaudeCli({
-    systemPrompt: withReadOnlyProject(opts.systemPrompt),
+    systemPrompt: withReadOnlyProject(opts.systemPrompt, { ownServerAllowed: true }), // localBinding ile aynı rol
     userMessage: opts.userMessage,
     modelId: opts.modelId,
     cwd: opts.projectRoot,
@@ -114,7 +114,7 @@ async function runInspectorSdkLoop(
   warnReadOnlyUnenforcedOnce();
   return runReadOnlySdkLoop(config, apiKey, {
     ...opts,
-    systemPrompt: withReadOnlyProject(opts.systemPrompt, { enforced: false }),
+    systemPrompt: withReadOnlyProject(opts.systemPrompt, { enforced: false, ownServerAllowed: true }),
     toolNames: INSPECTOR_TOOL_NAMES,
     maxTurns: MAX_INSPECTOR_SDK_TURNS,
     toolResultCap: TOOL_RESULT_CAP,
