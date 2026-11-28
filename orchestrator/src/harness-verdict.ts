@@ -262,9 +262,35 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
  * `*-fail` olayı yetiyordu → düşüp düzelen faz da kalıcı kırmızıydı). skipped başarısızlık SAYILMAZ.
  * NOT: çapraz-iterasyon carryover'ı önlemek için ÇAĞIRMADAN ÖNCE eventsSince ile süz.
  */
+/**
+ * SAF (2026-11-28, prompt 48; koşu 48): "isteğin kendisi çalışan uygulamada sınandı mı" boşlukları. Özet ve hüküm
+ * AYNI listeden beslenir (koşu 48'de aynı saniyede iz kaydı PASS, sohbet özeti KISMÎ dedi). Bu yinelemede
+ * `realapp-verify-pass` varsa (temel senaryo gerçek uygulamada, gerçek arka uçla sınandı) boşluk yok. Yoksa: Faz 16'da
+ * koşan tek test MyCL'in genel açılış testiyse ya da giriş bilgisi yer tutucuysa bugünkü iki uyarı. `phase16` verilmezse
+ * boş liste — eski davranış (harness.mjs de artık `phase16` verir ve önce uygulamanın `pipeline_end` hükmünü kullanır).
+ */
+export function featureVerificationGaps(
+  events: readonly AuditEvent[],
+  phase16?: { smokeKind: string; authStatus: string },
+): string[] {
+  if (!phase16) return [];
+  if (events.some((e) => e.event === "realapp-verify-pass")) return [];
+  const gaps: string[] = [];
+  if (phase16.smokeKind === "placeholder") {
+    gaps.push("E2E testi genel bir sayfa kontrolüydü; istediğin özellik **özel olarak test edilmedi**.");
+  }
+  if (phase16.authStatus === "placeholder") gaps.push("Giriş yapılmadı (giriş bilgisi yer tutucu).");
+  return gaps;
+}
+
 export function computeVerdict(
   events: AuditEvent[],
-  opts?: { deliverableExists?: boolean; auditTampered?: boolean },
+  opts?: {
+    deliverableExists?: boolean;
+    auditTampered?: boolean;
+    /** featureVerificationGaps çıktısı (prompt 48). Doluysa PASS yerine PARTIAL; verilmezse eski davranış. */
+    verificationGaps?: readonly string[];
+  },
 ): HarnessVerdict {
   const completed = events.some((e) => COMPLETE_EVENTS.has(e.event));
 
@@ -360,6 +386,11 @@ export function computeVerdict(
     summary = realAppSkipped.every((x) => x === "app-open-unavailable")
       ? "Pipeline tamamlandı ve gate'ler patlamadı AMA çalışan uygulama gereken adım için uygulama açılamadı — o ölçüm doğrulanmadı."
       : "Pipeline tamamlandı ve gate'ler patlamadı AMA gerçek uygulama doğrulaması koşamadı (Playwright/dev-server yok) — fix yalnız birim-doğrulandı, çalışan app'te kanıtlanmadı.";
+  } else if (opts?.verificationGaps && opts.verificationGaps.length > 0) {
+    // Gate'ler yeşil AMA isteğin kendisi çalışan uygulamada sınanmadı (prompt 48) → özetle aynı: PASS değil PARTIAL.
+    verdict = "PARTIAL";
+    exitCode = 2;
+    summary = `Pipeline tamamlandı ve gate'ler yeşil AMA isteğin kendisi çalışan uygulamada sınanmadı: ${opts.verificationGaps.join(" ")}`;
   } else {
     verdict = "PASS";
     exitCode = 0;

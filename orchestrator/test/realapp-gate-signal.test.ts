@@ -129,8 +129,14 @@ describe("decideFullDevelopGate (tam-develop gerçek-app sentezi — MAHKEME BUL
   it("Faz 0 marker'ı zaten var → sentezleme (o kapı halleder)", () => {
     expect(decideFullDevelopGate({ ...baseFd, hasPhase0Marker: true }).run).toBe(false);
   });
-  it("Faz 6 insan tarafından incelendi (varsayılan mod / greenfield) → sentezleme (insan doğruladı)", () => {
-    expect(decideFullDevelopGate({ ...baseFd, phase6HumanReviewed: true }).run).toBe(false);
+  // PROMPT 48 (koşu 44/48): Faz 6 incelemesi arka uç yazılmadan ÖNCE yapılıyor → isteğin çalıştığını göremez; doğrulamayı engellemez.
+  it("Faz 6 insan tarafından incelendi + web + niyet var → YİNE koşar", () => {
+    expect(decideFullDevelopGate({ ...baseFd, phase6HumanReviewed: true }).run).toBe(true);
+  });
+  it("insan incelemesi olsa da Playwright kapalıysa ya da niyet yoksa koşmaz; Faz 0 işareti varsa sentez yok", () => {
+    expect(decideFullDevelopGate({ ...baseFd, phase6HumanReviewed: true, playwrightEnabled: false }).run).toBe(false);
+    expect(decideFullDevelopGate({ ...baseFd, phase6HumanReviewed: true, hasIntent: false }).run).toBe(false);
+    expect(decideFullDevelopGate({ ...baseFd, phase6HumanReviewed: true, hasPhase0Marker: true }).run).toBe(false);
   });
   it("niyet yok → sentezleme (doğrulama hedefi yok)", () => {
     expect(decideFullDevelopGate({ ...baseFd, hasIntent: false }).run).toBe(false);

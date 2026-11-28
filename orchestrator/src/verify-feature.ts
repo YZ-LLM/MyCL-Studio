@@ -583,10 +583,15 @@ Work: explore with Read/Grep, then Write ${specRel} (or explain why you can't). 
  */
 export async function runRealAppBugGate(
   marker: RealAppVerifyMarker,
-  deps: { state: State; config: MyclConfig },
+  deps: { state: State; config: MyclConfig; /** Tam geliştirmede niyetten sentezlendi mi (ileti metni; prompt 48). */ synthesized?: boolean },
 ): Promise<{ result: RealAppGateOutcome; statePatch?: Partial<State> }> {
   const { state, config } = deps;
-  emitChatMessage("system", "🔬 Gerçek uygulama doğrulaması (E2E) — bildirilen bug gerçekten çözüldü mü, çalışan app'te kontrol ediyorum… (~1-3 dk)");
+  emitChatMessage(
+    "system",
+    deps.synthesized
+      ? "🔬 Gerçek uygulama doğrulaması (E2E) — isteğin temel senaryosunu çalışan uygulamada, gerçek arka uçla uçtan uca deniyorum… (~1-3 dk)"
+      : "🔬 Gerçek uygulama doğrulaması (E2E) — bildirilen bug gerçekten çözüldü mü, çalışan app'te kontrol ediyorum… (~1-3 dk)",
+  );
 
   // TR bug → EN (main ajan İngilizce çalışır). bug_intent_en verilmişse (tam-develop sentezi, intent_summary zaten
   // İngilizce) çeviriyi ATLA — İngilizceyi TR→EN çevirmeni bozar/no-op yapar.

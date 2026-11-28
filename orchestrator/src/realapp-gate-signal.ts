@@ -140,9 +140,11 @@ export function decideFullDevelopGate(s: FullDevelopGateSignals): RealAppGateDec
   if (!isSynthDriveable(s.projectType, s.hasUiFiles)) {
     return { run: false, reason: `sürülebilir UI değil (tip=${s.projectType ?? "unknown"}, ui-dosya=${s.hasUiFiles})` };
   }
-  if (s.phase6HumanReviewed) return { run: false, reason: "Faz 6'da insan UI'yi inceledi — ayrıca gerçek-app kapısı gereksiz" };
+  // 2026-11-28 (prompt 48; koşu 44/48): Faz 6'daki insan incelemesi doğrulamayı ENGELLEMEZ — inceleme arka uç (Faz 8)
+  // yazılmadan ÖNCE yapılıyor; insan arayüz kabuğunu görür, isteğin çalıştığını göremez (koşu 44 Faz 6: "Loading…",
+  // /api/… 404). Alan imza uyumu için duruyor, karara girmez.
   if (!s.hasIntent) return { run: false, reason: "doğrulanacak niyet (intent_summary) yok" };
-  return { run: true, reason: "tam-develop + gerçek UI + Faz 6 insan-incelemesi yok → gerçek-app doğrulaması sentezle" };
+  return { run: true, reason: "tam-develop + gerçek UI + niyet var → gerçek-app doğrulaması sentezle" };
 }
 
 /**

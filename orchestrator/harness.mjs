@@ -18,7 +18,8 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-import { computeVerdict } from "./dist/harness-verdict.js";
+import { computeVerdict, featureVerificationGaps } from "./dist/harness-verdict.js";
+import { assessPhase16Verification } from "./dist/playwright-setup.js";
 import { pickHarnessAnswer } from "./harness-answer.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -68,6 +69,8 @@ const child = spawn("node", [entry], { cwd: HERE, stdio: ["pipe", "pipe", "inher
 const send = (kind, data) => child.stdin.write(`${JSON.stringify({ kind, data })}\n`);
 
 const answered = new Set();
+// Uygulamanın kendi akış sonu hükmü (prompt 48): özet ve `pipeline_end` aynı girdiden beslenir; harness da onu esas alır.
+let pipelineEnd = null;
 // Betiğin bilerek CEVAPLAMADIĞI sorular (insan kararı). Koşu sonunda raporlanır: takılmanın nedeni görünür olsun.
 const unanswered = [];
 const rl = createInterface({ input: child.stdout });
@@ -78,6 +81,10 @@ rl.on("line", (line) => {
   try {
     ev = JSON.parse(t);
   } catch {
+    return;
+  }
+  if (ev.kind === "pipeline_end" && ev.data?.verdict) {
+    pipelineEnd = ev.data;
     return;
   }
   if (ev.kind === "askq" && ev.data?.id && !answered.has(ev.data.id)) {
@@ -103,18 +110,31 @@ send("open_project", { path: projectDir });
 await new Promise((r) => setTimeout(r, 600));
 send("user_message", { text: intent });
 
-// phase-17-complete'e (veya deadline'a) kadar audit'i poll et.
+// Uygulamanın `pipeline_end` hükmüne (ya da deadline'a) kadar bekle. 2026-11-28 (prompt 48): eskiden phase-17-complete
+// görülünce çıkılıyordu; akış sonundaki gerçek uygulama doğrulaması (özetten ve hükümden önce koşar) hiç bitmeyebiliyor
+// ve harness o koşuya uygulamanın hükmünden farklı bir sonuç verebiliyordu.
 const deadline = Date.now() + timeoutMs;
 let completed = false;
-while (Date.now() < deadline && !completed) {
+let completedAt = 0;
+// Faz 17 bittikten sonra akış sonu işleri (gerçek uygulama doğrulaması ~1-3 dk) için pay; pipeline_end hiç gelmezse
+// (özet üretimi patladı) sonsuz beklenmez.
+const END_GRACE_MS = 10 * 60_000;
+while (Date.now() < deadline && !pipelineEnd && !(completedAt && Date.now() - completedAt > END_GRACE_MS)) {
   await new Promise((r) => setTimeout(r, 2000));
   completed = (await readAudit()).some(
     (e) => e.event === "phase-17-complete" || e.event === "phase-20-complete",
   );
+  if (completed && !completedAt) completedAt = Date.now();
 }
 
 const events = await readAudit();
-const verdict = computeVerdict(events);
+// Yedek hesap (pipeline_end gelmediyse): uygulamanın kullandığı AYNI boşluk kuralıyla (featureVerificationGaps).
+const v16 = await assessPhase16Verification(projectDir).catch(() => undefined);
+const local = computeVerdict(events, { verificationGaps: featureVerificationGaps(events, v16) });
+const EXIT = { PASS: 0, PARTIAL: 2, FAIL: 1 };
+const verdict = pipelineEnd
+  ? { ...local, verdict: pipelineEnd.verdict, exitCode: EXIT[pipelineEnd.verdict] ?? 1, source: "pipeline_end" }
+  : { ...local, source: "harness" };
 try {
   send("shutdown");
 } catch {
@@ -128,7 +148,7 @@ try {
 
 console.log(
   JSON.stringify(
-    { ...verdict, timedOut: !completed, auditEvents: events.length, unansweredQuestions: unanswered },
+    { ...verdict, timedOut: !pipelineEnd, completed, auditEvents: events.length, unansweredQuestions: unanswered },
     null,
     2,
   ),

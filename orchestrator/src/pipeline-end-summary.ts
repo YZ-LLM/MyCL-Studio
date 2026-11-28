@@ -51,6 +51,10 @@ export interface PipelineEndInput {
   costs: PipelineEndCost[];
   /** Uygulamanın çalıştığına dair pozitif kanıtlar (verilmezse satır basılmaz). */
   evidence?: RunEvidence;
+  /** Hükümle AYNI "istek sınandı mı" boşlukları (harness-verdict featureVerificationGaps; prompt 48). */
+  verificationGaps?: string[];
+  /** Bu yinelemede `realapp-verify-pass` var mı (olumlu satır). */
+  featureVerified?: boolean;
 }
 
 /**
@@ -98,13 +102,21 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       );
     }
   }
-  if (v16.smokeKind === "placeholder") {
-    uyarilar.push(
-      "E2E testi genel bir sayfa kontrolüydü; istediğin özellik **özel olarak test edilmedi**.",
-    );
+  // Prompt 48: hükümle AYNI girdi (featureVerificationGaps). Verilmezse eski v16 kuralı (geriye uyum; testler).
+  if (input.verificationGaps) {
+    uyarilar.push(...input.verificationGaps);
+  } else {
+    if (v16.smokeKind === "placeholder") {
+      uyarilar.push(
+        "E2E testi genel bir sayfa kontrolüydü; istediğin özellik **özel olarak test edilmedi**.",
+      );
+    }
+    if (v16.authStatus === "placeholder") {
+      uyarilar.push("Giriş yapılmadı (giriş bilgisi yer tutucu).");
+    }
   }
-  if (v16.authStatus === "placeholder") {
-    uyarilar.push("Giriş yapılmadı (giriş bilgisi yer tutucu).");
+  if (input.featureVerified) {
+    lines.push("• ✅ İsteğin temel senaryosu çalışan uygulamada uçtan uca doğrulandı (gerçek arka uçla).");
   }
 
   // SAHTE YEŞİL KÖK FİX (2026-09-15, canlı kanıt: cüzdan koşusu). Aşağıdaki dal "Sonuç" satırını

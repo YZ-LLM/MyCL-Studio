@@ -379,7 +379,10 @@ export function isSecretFileName(name: string): boolean {
  * MYCL_PROTOTYPES_DIR ile override edilebilir; overwrite=tazele) +
  * meta yazar. NON-BLOCKING — asla throw etmez (yan-yarar). Yeşil değilse / stack yoksa no-op.
  */
-export async function snapshotPrototype(state: State, opts?: { force?: boolean }): Promise<void> {
+export async function snapshotPrototype(
+  state: State,
+  opts?: { force?: boolean; /** Akış sonu özetinin hükmü (prompt 48): verilirse yeşillik buradan okunur. */ verdict?: string },
+): Promise<void> {
   try {
     const baseStack = state.stack;
     if (!baseStack || baseStack === "unknown") return;
@@ -398,7 +401,8 @@ export async function snapshotPrototype(state: State, opts?: { force?: boolean }
       const events = await readAuditLog(state.project_root);
       const verdict = computeVerdict(eventsSince(events, state.iteration_started_at ?? 0));
       if (!verdict.completed) return; // en azından iterasyon SONUNA ulaşmış olmalı (yarım koşu prototip olmaz)
-      green = verdict.verdict === "PASS";
+      // Özetin hükmü verildiyse o esas (prompt 48: isteği sınanmamış koşu PASS sayılmaz → tam prototip olmaz).
+      green = (opts?.verdict ?? verdict.verdict) === "PASS";
     }
 
     // BOŞ-BUILD KORUMASI (2026-06-24): deliverable üretilmemiş projeden prototip KAYDETME — boş/iskelet

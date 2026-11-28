@@ -329,3 +329,48 @@ describe("uygulama açılamadı uyarısı (2026-11-28, prompt 30)", () => {
   });
 });
 
+
+// PROMPT 48 (koşu 48): aynı saniyede iz kaydı PASS, sohbet özeti KISMÎ dedi. Özet ve hüküm aynı girdiden beslenir.
+import { computeVerdict, featureVerificationGaps } from "../src/harness-verdict.js";
+import type { AuditEvent } from "../src/types.js";
+
+describe("özet ile hüküm aynı girdiden (featureVerificationGaps)", () => {
+  const ev = (event: string, phase = 17, detail?: string): AuditEvent =>
+    ({ ts: 1, phase, event, caller: "mycl-orchestrator", ...(detail ? { detail } : {}) }) as AuditEvent;
+  const PLACEHOLDER: Phase16Verification = { smokeKind: "placeholder", authStatus: "placeholder" };
+  const run48 = [ev("phase-16-complete", 16), ev("phase-17-complete", 17)];
+
+  it("koşu 48 olay kümesi (genel açılış testi, giriş yer tutucu, doğrulama yok) → hüküm de özet de KISMÎ", () => {
+    const gaps = featureVerificationGaps(run48, PLACEHOLDER);
+    const v = computeVerdict(run48, { verificationGaps: gaps });
+    expect(v.verdict).toBe("PARTIAL");
+    const out = buildPipelineEndLines({ intent: "harcama", v16: PLACEHOLDER, verdict: v, costs: [], verificationGaps: gaps, featureVerified: false }).join("\n");
+    expect(out).toMatch(/KISMÎ/);
+    expect(out).toMatch(/genel bir sayfa kontrolüydü/);
+  });
+
+  it("realapp-verify-pass varken iki uyarı yok, olumlu satır var; hüküm PASS", () => {
+    const events = [...run48, ev("realapp-verify-pass", 16)];
+    const gaps = featureVerificationGaps(events, PLACEHOLDER);
+    expect(gaps).toEqual([]);
+    const v = computeVerdict(events, { verificationGaps: gaps });
+    expect(v.verdict).toBe("PASS");
+    const out = buildPipelineEndLines({ intent: "harcama", v16: PLACEHOLDER, verdict: v, costs: [], verificationGaps: gaps, featureVerified: true }).join("\n");
+    expect(out).not.toMatch(/genel bir sayfa kontrolüydü/);
+    expect(out).not.toMatch(/Giriş yapılmadı/);
+    expect(out).toMatch(/İsteğin temel senaryosu çalışan uygulamada uçtan uca doğrulandı/);
+    expect(out).toMatch(/✅ Tamamlandı/);
+  });
+
+  it("realapp-verify-fail varken sonuç yeşil değil", () => {
+    const events = [...run48, ev("realapp-verify-fail", 16, "senaryo geçmedi")];
+    const gaps = featureVerificationGaps(events, PLACEHOLDER);
+    const v = computeVerdict(events, { verificationGaps: gaps });
+    expect(v.verdict).not.toBe("PASS");
+  });
+
+  it("phase16 verilmezse (arayüzsüz harness) eski davranış: boşluk yok", () => {
+    expect(featureVerificationGaps(run48)).toEqual([]);
+    expect(computeVerdict(run48).verdict).toBe("PASS");
+  });
+});

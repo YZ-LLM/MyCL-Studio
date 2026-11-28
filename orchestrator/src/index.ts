@@ -62,6 +62,7 @@ import {
   classifyCompletionDetail,
   computeVerdict,
   eventsSince,
+  featureVerificationGaps,
   type HarnessVerdict,
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
@@ -6603,7 +6604,6 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
     marker = built.pending_realapp_verify;
     synthesized = true;
     if (!marker) return; // teorik; buildRealAppVerifyMarker fromErrorAnalysis=false → daima döner
-    emitChatMessage("system", "🔬 Bu iterasyonda UI insan tarafından incelenmedi (Faz 6 atlandı) — çalışan uygulamayı niyete karşı gerçek-app doğrulamasından geçiriyorum.");
   }
 
   // Marker'ı TÜKET (tek-uçuş) — sentezlenen marker state'te yoktu, yalnız Faz 0 marker'ını temizle+kaydet.
@@ -6661,7 +6661,7 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
         root_cause_tr: marker.root_cause_tr,
         fix_label: marker.fix_label,
       },
-      { state, config: cfg },
+      { state, config: cfg, synthesized },
     );
     result = r.result;
     statePatch = r.statePatch;
@@ -6734,7 +6734,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
     });
     emitChatMessage(
       "system",
-      "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.",
+      synthesized
+        ? "❌ Gerçek uygulama doğrulaması BAŞARISIZ — isteğin temel senaryosu çalışan uygulamada geçmedi. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak."
+        : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.",
     );
     if (taskId) {
       await returnTaskToPending(
@@ -7309,49 +7311,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     if (next === null || next === undefined) {
       // v15.8 (2026-05-30): Akış sonu DÜRÜST özet — istenen vs gerçekte
       // doğrulanan. Yanlış "her şey tamam" hissini önler.
-      await emitPipelineEndSummary(state);
-      // v15.11: Yaşayan dökümantasyon + UI kılavuzu güncelle (projeye dokunuldu).
-      // Non-blocking — fail görünür uyarı, pipeline'ı bloklamaz.
-      // 2026-08-03: bayatlık kontrolünden geçer — kaynak değişmediyse LLM çağrısı YOK (ucuz).
-      await refreshDocsIfStale(state, cfg, { origin: "pipeline-end" }).catch((e: unknown) =>
-        log.warn("orchestrator", "living-docs update failed (non-fatal)", e),
-      );
-      // Faz 4 (devs/ yapısı, YZLLM 2026-06-16): iterasyon-sonu — _pending/<ts>/ artefaktlarını
-      // resolver ile iş-birimi klasörlerine (pages/endpoints/tables/<key>/<ts>/) taşı/böl. Fail-soft.
-      const devsOutcome = await finalizeDevsArtifacts(state).catch((e: unknown) => {
-        log.warn("orchestrator", "devs finalize failed (non-fatal)", e);
-        return null;
-      });
-      // Faz 4b: dokunulan birimler + iter-spec'ten kök GENEL spec (.mycl/spec.md) + per-birim
-      // page-spec.md'yi tazele (orkestratör rolü, salt-okunur, CLI modu). Fail-soft.
-      if (devsOutcome) {
-        await refreshDevsSpecs(state, cfg, devsOutcome).catch((e: unknown) =>
-          log.warn("orchestrator", "devs spec refresh failed (non-fatal)", e),
-        );
-      }
-      // Prototip-cache (item 4): koşu YEŞİL (gate-fail yok) + stack biliniyorsa baseline
-      // dosyalarını golden prototip olarak kaydet (bu stack'te sonraki proje hızlı başlasın).
-      // Non-blocking — snapshotPrototype kendi içinde yeşil/stack kontrolü yapar + throw etmez.
-      await snapshotPrototype(state);
-      // Faz-Katkı Mahkemesi (YZLLM 2026-06-22): her fazın bu koşuya katkı yüzdesini mahkeme değerlendirip
-      // Türkçe rapor chat'e basar → kullanıcı gereksiz fazı görüp KENDİ budar. Flag-gated + fail-soft.
-      await runPhaseContributionReport(state, cfg).catch((e: unknown) =>
-        log.warn("orchestrator", "phase-contribution report failed (non-fatal)", e),
-      );
-      // Katman-Maliyet Raporu (YZLLM 2026-07-12): faz-katkı raporunun katman-düzeyi kardeşi — her doğrulama
-      // katmanının {süre, token, ne-yakaladı} DETERMİNİSTİK (LLM yok) chat'e → kullanıcı pahalı/az-değerli katmanı
-      // görüp KENDİ budar (oto-budama YOK). Flag-gated + fail-soft.
-      await runLayerCostReport(state, cfg).catch((e: unknown) =>
-        log.warn("orchestrator", "layer-cost report failed (non-fatal)", e),
-      );
-      // YZLLM 2026-06-14: app-içi kılavuzun ekran görüntüleri — .mycl/help-pages.json route'larının ss'leri
-      // hedef-app public/docs/guide-shots/'a (dev server ayaktaysa; bayat-temizlikli). updateLivingDocs SONRASI,
-      // PDF ÖNCESİ. Non-blocking, fail-soft (dev server kapalıysa görünür skip).
-      await generateGuideShots(state).catch((e: unknown) =>
-        log.warn("orchestrator", "guide-shots generation failed (non-fatal)", e),
-      );
-      // NOT (YZLLM 2026-06-19): PDF kullanım kılavuzu ÜRETİMİ KALDIRILDI — yalnız app-içi
-      // kılavuz (yukarıdaki guide-shots + her sayfada "?" popup) yeterli.
+      // 2026-11-28 (prompt 48; koşu 48): GERÇEK UYGULAMA DOĞRULAMASI hükümden ÖNCE — eskiden özet ve `pipeline_end`
+      // hükmü ÖNCE yazılıyor, doğrulama SONRA koşuyordu: sonucu o koşunun hükmüne ve özetine giremiyordu (harness
+      // `pipeline_end` ile çıktığı için doğrulama hiç bitmeyebiliyordu). Prototip kaydı da aynı hükmü kullanır.
       // v15.9: scoped kapsam + fix checkpoint ref tüketildi — temizle (sonraki
       // iterasyonda stale scope yanlış daraltma yapmasın).
       if (state.changed_scope || state.fix_checkpoint_ref) {
@@ -7395,6 +7357,49 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         }
       }
       state = runtime.state ?? state; // gate marker'ı tüketti + statePatch uygulamış olabilir → yerel state tazele
+      const endVerdict = await emitPipelineEndSummary(state);
+      // v15.11: Yaşayan dökümantasyon + UI kılavuzu güncelle (projeye dokunuldu).
+      // Non-blocking — fail görünür uyarı, pipeline'ı bloklamaz.
+      // 2026-08-03: bayatlık kontrolünden geçer — kaynak değişmediyse LLM çağrısı YOK (ucuz).
+      await refreshDocsIfStale(state, cfg, { origin: "pipeline-end" }).catch((e: unknown) =>
+        log.warn("orchestrator", "living-docs update failed (non-fatal)", e),
+      );
+      // Faz 4 (devs/ yapısı, YZLLM 2026-06-16): iterasyon-sonu — _pending/<ts>/ artefaktlarını
+      // resolver ile iş-birimi klasörlerine (pages/endpoints/tables/<key>/<ts>/) taşı/böl. Fail-soft.
+      const devsOutcome = await finalizeDevsArtifacts(state).catch((e: unknown) => {
+        log.warn("orchestrator", "devs finalize failed (non-fatal)", e);
+        return null;
+      });
+      // Faz 4b: dokunulan birimler + iter-spec'ten kök GENEL spec (.mycl/spec.md) + per-birim
+      // page-spec.md'yi tazele (orkestratör rolü, salt-okunur, CLI modu). Fail-soft.
+      if (devsOutcome) {
+        await refreshDevsSpecs(state, cfg, devsOutcome).catch((e: unknown) =>
+          log.warn("orchestrator", "devs spec refresh failed (non-fatal)", e),
+        );
+      }
+      // Prototip-cache (item 4): koşu YEŞİL (gate-fail yok) + stack biliniyorsa baseline
+      // dosyalarını golden prototip olarak kaydet (bu stack'te sonraki proje hızlı başlasın).
+      // Non-blocking — snapshotPrototype kendi içinde yeşil/stack kontrolü yapar + throw etmez.
+      await snapshotPrototype(state, endVerdict ? { verdict: endVerdict.verdict } : undefined);
+      // Faz-Katkı Mahkemesi (YZLLM 2026-06-22): her fazın bu koşuya katkı yüzdesini mahkeme değerlendirip
+      // Türkçe rapor chat'e basar → kullanıcı gereksiz fazı görüp KENDİ budar. Flag-gated + fail-soft.
+      await runPhaseContributionReport(state, cfg).catch((e: unknown) =>
+        log.warn("orchestrator", "phase-contribution report failed (non-fatal)", e),
+      );
+      // Katman-Maliyet Raporu (YZLLM 2026-07-12): faz-katkı raporunun katman-düzeyi kardeşi — her doğrulama
+      // katmanının {süre, token, ne-yakaladı} DETERMİNİSTİK (LLM yok) chat'e → kullanıcı pahalı/az-değerli katmanı
+      // görüp KENDİ budar (oto-budama YOK). Flag-gated + fail-soft.
+      await runLayerCostReport(state, cfg).catch((e: unknown) =>
+        log.warn("orchestrator", "layer-cost report failed (non-fatal)", e),
+      );
+      // YZLLM 2026-06-14: app-içi kılavuzun ekran görüntüleri — .mycl/help-pages.json route'larının ss'leri
+      // hedef-app public/docs/guide-shots/'a (dev server ayaktaysa; bayat-temizlikli). updateLivingDocs SONRASI,
+      // PDF ÖNCESİ. Non-blocking, fail-soft (dev server kapalıysa görünür skip).
+      await generateGuideShots(state).catch((e: unknown) =>
+        log.warn("orchestrator", "guide-shots generation failed (non-fatal)", e),
+      );
+      // NOT (YZLLM 2026-06-19): PDF kullanım kılavuzu ÜRETİMİ KALDIRILDI — yalnız app-içi
+      // kılavuz (yukarıdaki guide-shots + her sayfada "?" popup) yeterli.
       // İTERASYON GATE OVERLAY KAPISI (Faz C) — gerçek-app kapısının KARDEŞİ; aynı yerde, aynı
       // fail-closed sarmalayıcıyla. Kapı gövdesindeki çıplak await'ler (audit/task-queue) pipeline'ı
       // çökertmesin AMA sessizce "tamamlandı"ya da düşmesin: istisna → done ENGELLENİR + görünür uyarı.
@@ -11202,7 +11207,8 @@ async function emitPhase16HonestyNote(state: State): Promise<void> {
  * doğrulandığını karşılaştırır; her şey gerçek doğrulanmadıysa açıkça söyler
  * (yanlış "tamamlandı" hissi verme). Fail-safe.
  */
-async function emitPipelineEndSummary(state: State): Promise<void> {
+async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | null> {
+  let verdictOut: HarnessVerdict | null = null;
   try {
     const intent = (state.intent_summary ?? "").trim();
     const v16 = await assessPhase16Verification(state.project_root);
@@ -11212,6 +11218,8 @@ async function emitPipelineEndSummary(state: State): Promise<void> {
     // gerçeği çıkarır: gate-fail veya güvenlik-skip varsa hüküm PASS değildir.
     let verdict: HarnessVerdict | null = null;
     let runEvidence: ReturnType<typeof collectRunEvidence> | null = null;
+    let verificationGaps: string[] | undefined;
+    let featureVerified = false;
     try {
       // SARI-GATE KÖK FIX (YZLLM 2026-06-20, canlı remax_BO iter#2 bulgusu): verdict YALNIZ BU İTERASYONUN
       // olaylarına baksın. audit.jsonl append-only + tüm iterasyonları tutar → eski computeVerdict TÜM log'u
@@ -11260,9 +11268,13 @@ async function emitPipelineEndSummary(state: State): Promise<void> {
         );
       }
       const iterEvents = eventsSince(allEvents, state.iteration_started_at ?? 0);
+      // Özet ve hüküm AYNI girdiden (prompt 48): "isteğin kendisi sınandı mı" boşlukları tek saf işlevden.
+      verificationGaps = featureVerificationGaps(iterEvents, v16);
+      featureVerified = iterEvents.some((e) => e.event === "realapp-verify-pass");
       verdict = computeVerdict(iterEvents, {
         deliverableExists,
         ...(anchor.status === "tampered" || ledgerProblem ? { auditTampered: true } : {}),
+        verificationGaps,
       });
       // Çalışma kanıtı: hepsi ZATEN üretilen sinyaller; tek yaptığımız bir satırda toplamak.
       runEvidence = collectRunEvidence(iterEvents);
@@ -11287,6 +11299,7 @@ async function emitPipelineEndSummary(state: State): Promise<void> {
         verdict,
         costs,
         ...(runEvidence ? { evidence: runEvidence } : {}),
+        ...(verificationGaps ? { verificationGaps, featureVerified } : {}),
       }).join("\n"),
     );
     // Frontend'e yapılandırılmış hüküm — sidebar başarısız gate'lere ⚠️ bassın,
@@ -11304,12 +11317,15 @@ async function emitPipelineEndSummary(state: State): Promise<void> {
       // Bilinen non-green değerle (PARTIAL) emit et: chip "tam doğrulanmadı" göstersin.
       emit("pipeline_end", { verdict: "PARTIAL", gateFailures: [], securitySkipped: [] });
     }
+    verdictOut = verdict;
   } catch (err) {
     // FROZEN-GOAL #15: özet üretimi patlarsa eski kod yalnız log.warn yapıyordu → kullanıcı pipeline'ın
     // hükümsüz bittiğini hiç görmüyordu (sessiz). Görünür kıl.
     log.error("orchestrator", "pipeline end summary failed", err);
     emitChatMessage("system", "⚠️ Pipeline sonu özeti üretilemedi — gate sonuçlarını elle kontrol et.");
   }
+  // Prototip kaydı AYNI hükmü kullanır (prompt 48): özetin PASS demediği koşu "yeşil" prototip olmaz.
+  return verdictOut;
 }
 
 // v15.1.4: dispatch switch IpcRouter sınıfına taşındı. Handler'lar register

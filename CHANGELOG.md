@@ -1,5 +1,38 @@
 ## 2026-11-28
 
+- **fix(akış sonu): gerçek uygulama doğrulaması her tam geliştirmede ve hükümden ÖNCE koşsun; özet ile hüküm aynı
+  girdiden beslensin.** Koşu 48 (`harcama-sunucu-48`) 19:26:35: aynı saniyede iz kaydında `pipeline_end` PASS (harness
+  çıkış 0), sohbet özetinde "istediğin özellik özel olarak test edilmedi … Giriş yapılmadı … KISMÎ". Özet haklıydı:
+  Faz 16'da koşan tek test genel açılış testiydi, isteğin senaryosu tarayıcıda sınanmadı.
+  - **Koşul (`realapp-gate-signal.ts decideFullDevelopGate`):** Faz 6'daki insan incelemesi doğrulamayı artık engellemez
+    (inceleme arka uç yazılmadan önce yapılıyor; koşu 44 Faz 6: "Loading…", `/api/…` 404). Öteki koşullar aynen:
+    sürülebilir arayüz, niyet, Playwright açık, Faz 0 işareti yok.
+  - **Sıra (`index.ts` akış sonu):** gerçek uygulama doğrulaması (ve önündeki kapsam/checkpoint temizliği) özetten,
+    `pipeline_end` hükmünden ve prototip kaydından ÖNCE koşar; sonucu (`realapp-verify-pass/-fail/-skipped`) aynı koşunun
+    hükmüne ve özetine girer. Düşerse ya da koşamazsa bugünkü davranış aynen (iş "tamamlandı" damgalanmaz).
+  - **Tek girdi (`harness-verdict.ts featureVerificationGaps`):** bu yinelemede `realapp-verify-pass` yoksa genel açılış
+    testi ve yer tutucu giriş boşlukları; `computeVerdict` bunları alınca PASS yerine PARTIAL verir, `buildPipelineEndLines`
+    aynı listeyi uyarı olarak yazar. Doğrulama geçtiyse iki uyarı yazılmaz, yerine "✅ İsteğin temel senaryosu çalışan
+    uygulamada uçtan uca doğrulandı" satırı gelir. Karar (danışman): doğrulama koşmadıysa sonuç kısmi sayılır, hüküm de
+    PASS demez.
+  - **Prototip kaydı:** özetin hükmünü kullanır (`snapshotPrototype(state, { verdict })`). Bunun sonucu (açıkça):
+    isteği çalışan uygulamada sınanmamış koşu artık PASS sayılmadığı için TAM prototip olarak değil, yalnız temel iskelet
+    olarak kaydedilir.
+  - **İleti metinleri:** sentezlenen doğrulamada başlangıç ve başarısızlık iletileri "isteğin temel senaryosu" der
+    ("bildirilen bug" yalnız Faz 0 işaretli düzeltmede).
+  - **İnceleme bulgusu (düzeltildi):** `harness.mjs` Faz 17 biter bitmez çıkıp kendi hesabını boşluk kuralı olmadan
+    yapıyordu (aynı koşuya PASS diyebilirdi; akış sonu doğrulaması bitmeden çıkıyordu). Artık uygulamanın `pipeline_end`
+    hükmünü bekler (Faz 17'den sonra en çok 10 dk) ve onu kullanır; gelmezse aynı boşluk kuralıyla yedek hesap yapar.
+  - **Bilerek değişen (kural 14):** tam geliştirme sonunda 1-3 dakikalık adım koşar; akış sonu sırası değişti (yaşayan
+    belge, prototip, raporlar, kılavuz görüntülerinin kendi koşulları aynen). Değişmeyenler: Faz 0 işaretli düzeltmenin
+    doğrulaması (yalnız sırası öne geldi), "uygulanamaz" nötr sonucu, sahte test koruması, Faz 6, Faz 16 genel açılış
+    testi. Sınır: iterasyon kapısı denetimi (overlay) hâlâ özetten sonra yazılıyor; onun `-fail`i o koşunun
+    `pipeline_end`ine girmez (ayrı iş).
+  - Testler: `realapp-gate-signal.test.ts` (insan incelemesi + web + niyet → koşar; Playwright kapalı / niyet yok / Faz 0
+    işareti → koşmaz); `pipeline-end-summary.test.ts` (koşu 48 olay kümesi → hüküm de özet de KISMÎ; pass → uyarı yok,
+    olumlu satır, PASS; fail → yeşil değil; `phase16` yoksa eski davranış). Kural 15: yeni modül yok. Derlendi; testler
+    koşturulmadı.
+
 - **perf(Faz 13): kendi düzeltmesi bulgu azalırken fazın içinde yinelensin; bağımlılık satırı düzeltildiği sürümü
   söylesin.** Koşu 48 (`harcama-sunucu-48`): ilk deneme (63 sn) kapıyı düşüren bulguyu 2'ye indirdi, tek deneme hakkı
   bittiği için ağır yol (hata analizi, Faz 0, Faz 8 düzeltmesi, Faz 9 yeniden, beş risk düzeltmesi) 18 dakika sürdü ve
