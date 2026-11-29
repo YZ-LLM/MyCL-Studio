@@ -3,10 +3,14 @@
 # artığı / tip-suppress kaçağı sızmasın. Faz 10 (Lint) extra_scan (semgrep). Bozuk kural /
 # araç-crash (exit 2 veya 7) → runner tool_error_codes ile skip (yanlış-blocking yapmaz).
 #
-# MUAFİYET (yanlış-pozitif tasarımı): bilerek yapılan istisna (best-effort cleanup, meşru
-# durum) için `// nosemgrep: <kural-id>` (Python'da `# nosemgrep: <id>`) + GEREKÇE ekle.
-# semgrep eşleşmenin BAŞLANGIÇ satırında bastırır → muafiyeti DOĞRU satıra koy:
-#   • JS/TS hata yutma: `} catch (e) {}` satırına (kural catch'te başlar).
+# MUAFİYET (yanlış-pozitif tasarımı): gerekçesi yazılmış yutma serbest, gerekçesiz olan yasak.
+#   • JS/TS `try/catch` (2026-11-29, prompt 55): gerekçe `catch` bloğunun İÇİNE yorum olarak
+#     yazılır — `} catch { /* best-effort: logging must never throw */ }` ya da çok satırlı blokta
+#     `// best-effort: …` satırı. Bloğun DIŞINDAKİ (önce/sonra) yorum sayılmaz. Şablonlar
+#     (phase-05-ui.md, phase-08-tdd.md) bu biçimi öğretir; kural onunla çelişmesin.
+#   • Öteki durumlar için `// nosemgrep: <kural-id>` (Python'da `# nosemgrep: <id>`) + GEREKÇE.
+#     semgrep eşleşmenin BAŞLANGIÇ satırında bastırır → yönergeyi DOĞRU satıra koy:
+#   • JS/TS promise `.catch(() => {})`: aynı satıra yönerge + gerekçe (gövdedeki yorum sayılmaz).
 #   • Python hata yutma: `try:` satırına (Python except tek başına pattern olamaz → kural
 #     try/except bloğunu eşler, başlangıç `try:` satırıdır).
 #   • Tek-satır kurallar (debugger, @ts-ignore): kendi satırına.
@@ -24,9 +28,10 @@ rules:
     severity: ERROR
     message: >
       Boş catch — hata sessizce yutuluyor (Florian: "asla hata yutma, propagate et").
-      Hatayı işle, yeniden-fırlat (throw) veya en azından logla. Bilerek yutuyorsan
-      `} catch ... {}` SATIRINA `// nosemgrep: mycl-swallowed-error-js` + gerekçe ekle
-      (örn. best-effort cleanup).
+      Hatayı işle, yeniden-fırlat (throw) veya en azından logla. Bilerek yutuyorsan gerekçeyi
+      `catch` bloğunun İÇİNE yorum olarak yaz, örn. `} catch { /* best-effort: logging must
+      never throw */ }` (bloğun dışındaki yorum sayılmaz). Boş `.catch(() => {})` için aynı
+      SATIRA `// nosemgrep: mycl-swallowed-error-js` + gerekçe ekle.
     patterns:
       - pattern-either:
           # try/catch: boş gövde (bare catch → eşleşme catch satırında başlar)
@@ -38,6 +43,11 @@ rules:
           - pattern: "$P.catch(($E) => {})"
           - pattern: "$P.catch(function () {})"
           - pattern: "$P.catch(function ($E) {})"
+      # Gövdesinde gerekçe yorumu olan try/catch bloğu bulgu değil (prompt 55; şablonların söz verdiği davranış).
+      # Yorumlar sözdizim ağacında olmadığı için `catch {}` kalıbı yorumlu bloğu da eşliyordu. Yalnız `catch (…) {`
+      # ile başlayıp gövdesi yalnız yorumdan oluşan blok dışlanır; `.catch(...)` biçimleri dışlanmaz (`(?<!\.)`: önünde
+      # nokta olan `catch` promise yöntemidir — yoksa `.catch(function (e) { /* … */ })` da parantez grubuyla dışlanırdı).
+      - pattern-not-regex: '(?<!\.)catch\s*(\([^)]*\))?\s*\{\s*((//[^\n]*|/\*[\s\S]*?\*/)\s*)+\}'
 
   # ── Hata yutma: Python (swallowed error) ──────────────────────────────────
   - id: mycl-swallowed-error-python

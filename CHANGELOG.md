@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(Faz 10 hata yutma kuralı): gövdesinde gerekçe yorumu olan `catch` bloğu bulgu sayılmasın.** MyCL kendisiyle
+  çelişiyordu: şablonlar (`phase-05-ui.md`, `phase-08-tdd.md`) ajana `catch { /* best-effort: … */ }` biçimini öğretiyor,
+  Faz 10 kuralı (`mycl-swallowed-error-js`) aynı kodu düşürüyordu (yorumlar sözdizim ağacında olmadığı için `catch {}`
+  kalıbı yorumlu bloğu da eşliyordu). Son dört koşunun dördünde düştü, üçünü (49, 50, 53) KISMÎ bıraktı; koşu 53'te
+  düzeltme ajanı yönergeyi bloğun içine yazdı, kapı yine düştü.
+  - **Kural (`assets/quality-rules/code-quality.yml`):** `pattern-not-regex` ile gövdesi yalnız yorumdan oluşan
+    `try/catch` bloğu dışlanır (danışmanın 17 biçimde ölçtüğü satır; önüne `(?<!\.)` eklendi ki
+    `.catch(function (e) { /* … */ })` parantez grubu yüzünden dışlanmasın). Politika: gerekçesi bloğun içinde yorum
+    olarak yazılmış yutma serbest, gerekçesiz olan yasak. İleti ve dosya başı notu buna göre yazıldı (`try/catch`:
+    yorum bloğun İÇİNDE, dışındaki sayılmaz; `.catch(() => {})`: aynı satıra `nosemgrep` + gerekçe).
+  - **Davranış kilidi (`scripts/check.sh` adım 6, `scripts/semgrep-fixtures/swallowed-error.js`):** semgrep örnek dosyayı
+    tarar; raporlanan satırlar işaret satırlarının (`EXPECT_FINDING_NEXT_LINE`) bir altındakilerle birebir aynı olmalı.
+    Raporlanmalı: yalın boş `catch {}`, `catch (e) {}`, `catch (e) { ; }`, çok satırlı boş blok, yorumu bloktan önce ya da
+    sonra olan boş blok, boş ve yorumlu `.catch(() => …)`, boş ve yorumlu `.catch(function …)`. Raporlanmamalı: gövdesinde
+    yorum olan bütün biçimler, hatayı işleyen `catch`, `catch` ya da `.catch` satırındaki `nosemgrep`. semgrep yoksa var
+    olan kural aynen (yerelde atla, CI'da düş); tarama hata verirse adım görünür düşer.
+  - **Bilerek değişen (kural 14):** gövdesinde yorum olan boş `catch` artık Faz 10'u düşürmez (şablonların söz verdiği
+    davranış). Bilinen sınır (danışman kararı): yorumun içeriği denetlenmez. Aynen kalanlar: yalın boş `catch` ve boş ya
+    da yorumlu `.catch(...)` düşer; `catch` satırındaki `nosemgrep` çalışır; Python, `debugger` ve `@ts-ignore` kuralları,
+    Faz 10'un öteki kapıları ve fazın içindeki düzeltme akışı; şablon metinleri.
+  - **Kural 15:** yeni kural ya da modül yok; var olan kurala bir satır. README: `check.sh` 6. adımının tanımı güncellendi.
+
 - **fix(uygulama başlatıcı): `PORT` kuralı devredilen betikleri görsün; başlatıcı da aynı kuralı kullansın.** Koşu 53
   (`film-sunucu-53`): `phase-8-app-check-fail | data request /api/films returned 404`. Süreç çıktısı `[dev:backend] …
   listening on port 5173` dedi: başlatıcı `PORT=5173`'ü koşulsuz bütün süreçlere verdi (`dev-server-launcher.ts`
