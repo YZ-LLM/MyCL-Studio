@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **fix(gerileme koruması): düşünce kırılan testlerin adı ve test çıktısının özeti hata analizine ve mahkemeye gitsin.**
+  Koşu 54: `runRegressionGuard` yeni kırılanları ve çıktıyı biliyordu ama yalnız `{ran, pass, note}` döndürüyordu; iki çağıran
+  düşüş nedenine sabit "regression-guard: fix broke tests" koyuyordu. Mahkeme 4 dk ve 35 araç çağrısıyla aynı testi yeniden
+  buldu ve yanlış hüküm verdi ("düzeltmeden önce de vardı"); oysa test düzeltmeden hemen önceki temelde geçiyordu.
+  - **Metin (`regression-diff.ts`, saf `regressionFailureText`):** yeni kırılan testler (en çok beş, gerisi sayıyla), düzeltmeden
+    önce de kırık olanların sayısı, yeni kırılanların temelde geçtiği; temel yoksa ya da çıktı ayrıştırılamadıysa bunu söyleyen
+    satır; ardından var olan `testFailureDigest`. En çok 1400 karakter (`REGRESSION_FAILURE_TEXT_MAX`; çağıranın 1500 kesmesine
+    sığar). Ad satırı `Kırık testler (` önekiyle başlar ki `withoutTestNamesLine` onu ortam/hesap/yoğunluk taramasından
+    çıkarsın (inceleme bulgusu: adı "…Overloaded" geçen bir test akışı yanlışlıkla API yoğunluğu beklemesine sokabilirdi).
+  - **Çağıranlar (`index.ts`):** `RegressionResult.failureText` düşüşte dolar; Faz 13 ve Faz 9+ kapı bloğu düşüş nedenini
+    `regression-guard: [security ]fix broke tests\n\n<failureText>` biçiminde verir.
+  - **Değişmeyenler:** gerileme kararı (`regressionVerdict`), ortam ve hesap hatası dalı, korumanın denetim satırları ve sohbet
+    iletileri, `outcome.stderr.slice(0, 1500)` kesmesi. **Bilerek değişen (kural 14):** Faz 13 güvenlik düzeltmesi gerilemeyle
+    düşüp otomatik kabule giderse, o sohbet iletisinin eklediği düşüş nedeni kesiti (ilk 700 karakter) artık sabit satır yerine
+    kırılan testleri ve özeti de gösterir.
+  - **Testler:** yeni kırık + önceden kırık sayısı, temel yok, ayrıştırılamayan kırmızı çıktı, yeşil/yeni kırık yok; README
+    37. satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(düşman testi): yalnız projede bildirilmiş paketlerle test yazsın, paket kurmasın; araç çağrıları iz kaydına düşsün.**
   Koşu 54: düşman testi ajanı `package.json`'da olmayan `light-my-request` ile test yazdı; test üç tam takım koşusunda geçti.
   Faz 10 lint düzeltmesi `package.json`'a paket ekleyince MyCL kurulum koştu, bildirilmemiş paket budandı, regresyon koruması

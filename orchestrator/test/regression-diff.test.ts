@@ -1,7 +1,7 @@
 // regression-diff — fix öncesi/sonrası fail farkı. Parser TUTARLI olmalı (mükemmel değil); fark yeni kırılmayı verir.
 
 import { describe, expect, it } from "vitest";
-import { parseFailures, computeRegression, baselineFromRun, regressionVerdict, testFailureDigest, withoutTestNamesLine } from "../src/regression-diff.js";
+import { parseFailures, computeRegression, baselineFromRun, regressionFailureText, regressionVerdict, REGRESSION_FAILURE_TEXT_MAX, testFailureDigest, withoutTestNamesLine } from "../src/regression-diff.js";
 
 describe("regression-diff · parseFailures", () => {
   it("vitest '×' satırlarını + 'FAIL dosya'yı yakalar, süreyi (5ms) soyar", () => {
@@ -140,3 +140,36 @@ describe("regression-diff · testFailureDigest (koşu 37)", () => {
   });
 });
 
+
+// Prompt 58 (koşu 54): düşüş nedeni yalnız "regression-guard: fix broke tests" idi; mahkeme testi yeniden aradı.
+describe("regression-diff · regressionFailureText", () => {
+  const red = " × tests/a.test.ts > keeps plants 4ms\n × tests/b.test.ts > old break 2ms\n Test Files  2 failed (2)\n";
+  it("yeni kırık ve önceden kırık sayısı + temelde geçtikleri + özet", () => {
+    const base = { failures: new Set(["tests/b.test.ts > old break"]), green: false };
+    const v = regressionVerdict(base, 1, red);
+    const t = regressionFailureText(v, true, red);
+    expect(t).toContain("Kırık testler (newly broken by the fix, 1): tests/a.test.ts > keeps plants");
+    // Ad satırı ortam/hesap/yoğunluk imzası taramasından çıkar (withoutTestNamesLine).
+    expect(withoutTestNamesLine(t).split("\n").some((l) => l.startsWith("Kırık testler ("))).toBe(false);
+    expect(t).toContain("Already broken before the fix (not caused by it): 1.");
+    expect(t).toContain("PASSED in the baseline taken right before the fix");
+    expect(t).toContain(testFailureDigest(red, "").slice(0, 40));
+    expect(t.length).toBeLessThanOrEqual(REGRESSION_FAILURE_TEXT_MAX);
+  });
+  it("temel yok → bunu söyleyen satır + özet", () => {
+    const t = regressionFailureText(regressionVerdict(null, 1, red), false, red);
+    expect(t.startsWith("Tests are red after the fix; no baseline was taken before the fix — counted as a regression.")).toBe(true);
+    expect(t).toContain("tests/a.test.ts > keeps plants");
+  });
+  it("ayrıştırılamayan kırmızı çıktı (temel var) → bunu söyleyen satır + özet", () => {
+    const out = "Error: something exploded\n    at run (x.js:1:1)\n";
+    const base = { failures: new Set<string>(), green: true };
+    const t = regressionFailureText(regressionVerdict(base, 1, out), true, out);
+    expect(t.startsWith("Tests are red after the fix, but no failing test could be parsed from the output")).toBe(true);
+    expect(t).toContain("Kırık test adı ayrıştırılamadı");
+  });
+  it("yeşil ya da yeni kırık yok → boş", () => {
+    expect(regressionFailureText({ kind: "green" }, true, "")).toBe("");
+    expect(regressionFailureText({ kind: "no-new", preExisting: 2 }, true, red)).toBe("");
+  });
+});

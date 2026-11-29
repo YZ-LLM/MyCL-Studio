@@ -8405,7 +8405,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             // Güvenlik düzeltmesi kodu değiştirdi → testleri bozmuş olabilir; regresyon guard (YZLLM 2026-06-12).
             const rg13 = await runRegressionGuard(state, cfg, 13, rgBase13);
             if (rg13.ran && rg13.pass === false) {
-              outcome = { kind: "fail", rescans: 0, stderr: "regression-guard: security fix broke tests" };
+              // Prompt 58: düşüş nedeni kırılan testlerin adını ve çıktı özetini taşır (mahkeme ve hata analizi görsün).
+              outcome = {
+                kind: "fail",
+                rescans: 0,
+                stderr: `regression-guard: security fix broke tests${rg13.failureText ? `\n\n${rg13.failureText}` : ""}`,
+              };
               // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
             } else {
               cur = 13;
@@ -8766,7 +8771,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             if (next >= 9) {
               const rg = await runRegressionGuard(state, cfg, next, rgBase);
               if (rg.ran && rg.pass === false) {
-                outcome = { kind: "fail", rescans: 0, stderr: "regression-guard: fix broke tests" };
+                // Prompt 58: düşüş nedeni kırılan testlerin adını ve çıktı özetini taşır (mahkeme ve hata analizi görsün).
+                outcome = {
+                  kind: "fail",
+                  rescans: 0,
+                  stderr: `regression-guard: fix broke tests${rg.failureText ? `\n\n${rg.failureText}` : ""}`,
+                };
                 // continue ETME — aşağıdaki investigate+solve bu regresyonu ele alsın.
                 // Mahkeme yönlendirmeli denemede: değişiklik geri alınır, bugünkü yol (escalate kabulü) sürer.
                 await reportCourtFix(false, "gerileme koruması testleri kırmızı buldu");

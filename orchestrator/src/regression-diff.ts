@@ -146,6 +146,39 @@ export function testFailureDigest(stdout: string, stderr: string, envLines: read
   return parts.join("\n\n");
 }
 
+/** Gerileme düşüş metninin üst sınırı: çağıranlar önüne kısa bir ilk satır koyar, hata analizi 1500'den keser (prompt 58). */
+export const REGRESSION_FAILURE_TEXT_MAX = 1400;
+
+/**
+ * SAF (2026-11-29, prompt 58): gerileme koruması düşünce hata analizine ve mahkemeye giden metin. Koşu 54'te düşüş nedeni
+ * yalnız "regression-guard: fix broke tests" idi; mahkeme aynı testi 4 dk / 35 araç çağrısıyla yeniden buldu ve yanlış
+ * hüküm verdi ("düzeltmeden önce de vardı" — oysa test temelde geçiyordu). Metin: yeni kırılan testler (birkaç tane,
+ * gerisi sayıyla), önceden kırık sayısı, temelde geçtikleri; temel yoksa ya da çıktı ayrıştırılamadıysa bunu söyleyen satır;
+ * ardından `testFailureDigest`. Yeşil / yeni kırık yok → boş.
+ */
+export function regressionFailureText(v: RegressionVerdict, hasBaseline: boolean, output: string): string {
+  if (v.kind === "green" || v.kind === "no-new") return "";
+  const lines: string[] = [];
+  if (v.kind === "new") {
+    const shown = v.regressed.slice(0, 5).map((s) => (s.length > 100 ? `${s.slice(0, 100)}…` : s));
+    // Satır `TEST_NAMES_PREFIX` ile başlar ki `withoutTestNamesLine` onu ortam/hesap/yoğunluk imzası taramasından çıkarsın
+    // (test ADI "retries when Overloaded" gibi olabilir; inceleme bulgusu).
+    lines.push(
+      `${TEST_NAMES_PREFIX}newly broken by the fix, ${v.regressed.length}): ${shown.join(" | ")}` +
+        (v.regressed.length > shown.length ? ` (+${v.regressed.length - shown.length} more)` : ""),
+    );
+    lines.push(`Already broken before the fix (not caused by it): ${v.preExisting}.`);
+    lines.push("The newly broken tests PASSED in the baseline taken right before the fix — this fix broke them.");
+  } else {
+    lines.push(
+      hasBaseline
+        ? "Tests are red after the fix, but no failing test could be parsed from the output — counted as a regression."
+        : "Tests are red after the fix; no baseline was taken before the fix — counted as a regression.",
+    );
+  }
+  return `${lines.join("\n")}\n\n${testFailureDigest(output, "")}`.slice(0, REGRESSION_FAILURE_TEXT_MAX);
+}
+
 /** `testFailureDigest`'in ad satırı öneki — `withoutTestNamesLine` ile AYNI sabit (ikisi ayrışmasın). */
 const TEST_NAMES_PREFIX = "Kırık testler (";
 

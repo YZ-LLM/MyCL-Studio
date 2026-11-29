@@ -15,7 +15,7 @@ import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
-import { baselineFromRun, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
+import { baselineFromRun, regressionFailureText, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
 
 const execAsync = promisify(exec);
 
@@ -64,6 +64,8 @@ export interface RegressionResult {
   ran: boolean; // test takımı gerçekten koşturuldu mu
   pass?: boolean; // koştuysa geçti mi
   note: string;
+  /** Düşüşte dolu (prompt 58): yeni kırılan testler + önceden kırık sayısı + test çıktısı özeti (`regressionFailureText`). */
+  failureText?: string;
 }
 
 /**
@@ -136,5 +138,10 @@ export async function runRegressionGuard(
             `${v.preExisting > 0 ? ` (önceden kırık ${v.preExisting} test ayrı)` : ""}. Düzeltilmeli.`
           : "🔴 Regresyon guard: düzeltmeden sonra testler kırmızı; düzeltme öncesi durum bilinmediği ya da çıktı ayrıştırılamadığı için kırmızı regresyon sayıldı.",
   );
-  return { ran: true, pass, note: pass ? (v.kind === "no-new" ? "yeni kırılma yok" : "geçti") : "regresyon" };
+  return {
+    ran: true,
+    pass,
+    note: pass ? (v.kind === "no-new" ? "yeni kırılma yok" : "geçti") : "regresyon",
+    ...(pass ? {} : { failureText: regressionFailureText(v, baseline !== null, out) }),
+  };
 }
