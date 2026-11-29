@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 10 lint ayarı): tek kaynaktan gelsin — Faz 5 şablonu iskeletteki ayarı versin, kod haritası lint ayarını
+  taşımasın.** Faz 10 lint kapısı Faz 10'a varan son altı koşunun altısında (48, 49, 50, 53, 54, 55) ilk geçişte düştü; her
+  seferinde mahkeme ve fazın içi düzeltme gerekti. Kaynaklar: şablon örneği (`js.configs.recommended` + ignores) JSX'i
+  ayrıştırmıyor, küresel ve React eklentisi içermiyordu; ajanlar ayarı elle tamamlıyor (eksik `console`/`URL`, ya
+  `react.configs.recommended` → `react/prop-types`, ya hiç React kuralı yok → `no-unused-vars` 'Route'). Koşu 55'te ise ayarı
+  kod haritası koşu 48'in bozuk kaydından yerleştirdi (harita Faz 5 kapısında kaydediyor, lint Faz 10'da koşuyor).
+  - **Şablon (`assets/templates/phase-05-ui.md`):** projede ESLint ayarı yoksa MyCL'in tam yeşil iskeletlerindeki ayar
+    (`prototypes/node-npm_react_next/eslint.config.mjs`; TS: `prototypes/node-npm_typescript_react_next/eslint.config.js`):
+    `globals` paketinden `builtin` + `browser` + `node`, `react/jsx-uses-vars: error`, `react/jsx-uses-react: off`,
+    `no-unused-vars` `_` deseniyle; `ignores`: `dist/`, `node_modules/`, `coverage/`, `.mycl/`. "Bu ayarı olduğu gibi kullan;
+    önerilen React kural setini ya da elle seçilmiş küresel listesi ekleme." Başka çatıda o çatının resmî düz ayarı + aynı
+    `globals` bloğu. Geliştirme bağımlılıkları: `globals`, JS React'te `eslint-plugin-react`, TS'de `typescript-eslint`.
+    Var olan ayara dokunma kuralı yalnız projede zaten bulunan ayar için. İskelet sürümünden fark: `settings.react.version`
+    `"detect"` (proje React sürümü 18 olmayabilir); TS iskeletindeki `tests/integration/` dışlaması alınmadı (testler lint'ten
+    kaçmasın).
+  - **Kod haritası (`code-map.ts`, saf `isLintConfigPath`):** `eslint.config.{js,mjs,cjs,ts,mts,cts}` ve `.eslintrc*` ne
+    kaydedilir (`verifyFile`, nedeni `LINT_CONFIG_SKIP_REASON`) ne tazeleme karşılaştırmasına girer ne yerleştirilir (eski
+    kayıtta olsa da; yerleştirme iletisi atlanan dosyayı nedeniyle yazar). Benzer adlar (`src/eslint-helpers.js`) süzülmez.
+  - **Değişmeyenler:** Faz 10 lint komutu ve kapısı, düzeltme yönergesinin lint ayarını gevşetmeme kuralı, haritanın öteki
+    dosyaları ve puanlaması, prototip önbelleği.
+  - **Bilinen sınır (inceleme bulgusu, önceden var olan; kapsam dışı bırakıldı):** prototip önbelleği PASS olmayan
+    koşuların temel dosyalarında `eslint.config.*`'i de saklayıp sonraki yeni projeye Faz 5 başında kopyalayabiliyor; şablon
+    "var olan ayara dokunma" dediği için o ayar kalır. Bu yol bu işte kapatılmadı (danışman kararı: prototip önbelleği
+    değişmeyecek).
+  - **Testler:** süzgeç (sayılan adlar süzülür, benzerleri süzülmez); eski kayıttaki `eslint.config.js` yerleştirilmez ve
+    nedeni atlananlara girer. README: kod haritası satırı ve Faz 5 satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(gerileme koruması): düşünce kırılan testlerin adı ve test çıktısının özeti hata analizine ve mahkemeye gitsin.**
   Koşu 54: `runRegressionGuard` yeni kırılanları ve çıktıyı biliyordu ama yalnız `{ran, pass, note}` döndürüyordu; iki çağıran
   düşüş nedenine sabit "regression-guard: fix broke tests" koyuyordu. Mahkeme 4 dk ve 35 araç çağrısıyla aynı testi yeniden

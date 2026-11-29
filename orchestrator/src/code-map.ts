@@ -150,6 +150,21 @@ export function isSecretPath(rel: string): boolean {
   return false;
 }
 
+/**
+ * SAF (2026-11-29, prompt 59): ESLint ayar dosyası mı (`eslint.config.{js,mjs,cjs,ts,mts,cts}`, `.eslintrc*`). Bu dosyalar
+ * haritaya ne kaydedilir ne yerleştirilir: harita Faz 5 kapısı geçince kaydediyor, lint ise Faz 10'da koşuyor — bozuk
+ * ayar "kapı geçmişti" diye kayıtta kalıp yeni projelere taşınıyordu (koşu 55: `react.configs.recommended`'lı ayar koşu
+ * 48'den yerleşti). Lint ayarının TEK kaynağı Faz 5 şablonudur. Kayıt (`verifyFile`), tazeleme karşılaştırması ve
+ * yerleştirme (`placeScenarioFiles`) bunu kullanır.
+ */
+export function isLintConfigPath(rel: string): boolean {
+  const base = basename(rel.split(sep).join("/")).toLowerCase();
+  return /^eslint\.config\.(js|mjs|cjs|ts|mts|cts)$/.test(base) || base.startsWith(".eslintrc");
+}
+
+/** Lint ayarı süzgecinin iletideki nedeni (kayıt ve yerleştirme aynı metni kullanır). */
+export const LINT_CONFIG_SKIP_REASON = "ESLint ayarı haritaya girmez (Faz 5 şablonundan gelir)";
+
 /** SAF: proje-göreli, güvenli yol mu (mutlak değil, `..` yok, DENY_SEGMENTS yok, gizli dosya değil, ajan talimat
  *  dosyası değil — `CLAUDE.md`, `.mcp.json`, `.claude/`; büyük küçük harf katlanır, macOS duyarsız). */
 export function isSafeRelPath(rel: string): boolean {
@@ -393,6 +408,7 @@ async function verifyFile(
   pairs: Array<{ name: string; value: string }>,
 ): Promise<{ text: string; template: string; pathTemplate: string } | { reason: string }> {
   if (!isSafeRelPath(rel)) return { reason: `güvensiz ya da gizli dosya yolu '${rel}'` };
+  if (isLintConfigPath(rel)) return { reason: LINT_CONFIG_SKIP_REASON };
   const abs = resolve(projectRoot, rel);
   if (!abs.startsWith(resolve(projectRoot) + sep)) return { reason: "yol proje dışında" };
   if (!(await realInsideProject(projectRoot, abs))) return { reason: "yol sembolik bağla proje dışına çıkıyor" };
@@ -499,7 +515,7 @@ async function refreshStaleScenarios(
       const f = byId.get(fid);
       if (!f || f.level !== "file") continue;
       const rel = renderTemplate(f.path_template, values);
-      if (rel === null || !isSafeRelPath(rel)) continue;
+      if (rel === null || !isSafeRelPath(rel) || isLintConfigPath(rel)) continue; // lint ayarı karşılaştırılmaz (prompt 59)
       const text = await readDisk(rel);
       if (text === null || renderTemplate(f.template, values) !== text) same = false;
       if (text !== null) rels.push(rel);
@@ -850,6 +866,11 @@ export async function placeScenarioFiles(
     }
     if (!isSafeRelPath(rel)) {
       skipped.push({ path: rel, reason: "güvensiz ya da gizli yol" });
+      continue;
+    }
+    // Eski kayıtlarda varsa da yerleştirilmez; içerik Faz 5 şablonundan gelir (prompt 59).
+    if (isLintConfigPath(rel)) {
+      skipped.push({ path: rel, reason: LINT_CONFIG_SKIP_REASON });
       continue;
     }
     const abs = resolve(root, rel);

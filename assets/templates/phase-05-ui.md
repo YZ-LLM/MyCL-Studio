@@ -164,7 +164,9 @@ task as an **extension** of that work, not a green-field rewrite.
      okuma/tarama — HİÇBİRİ senin işin DEĞİL; kurulumu hiç çalıştırmıyorsun.
 
    **DevDependencies — package.json `devDependencies`'e EKLE** (kurma, yalnız yaz):
-   - `eslint` + uygun config (örn. `@eslint/js`, framework eklentisi) — Phase 10
+   - `eslint`, `@eslint/js` ve `globals`; ayrıca JavaScript React projesinde `eslint-plugin-react`,
+     TypeScript projesinde `typescript-eslint`, başka çatıda o çatının resmî ESLint eklentisi
+     — Phase 10 (ayar aşağıda)
    - `vitest` — Phase 14/15 (zaten varsa dokunma)
    - `@playwright/test` — Phase 16 (sadece **`PLAYWRIGHT_ENABLED=true`** ise — aşağı bak)
    - `@types/node` — Vite + TS projeleri için
@@ -177,15 +179,71 @@ task as an **extension** of that work, not a green-field rewrite.
    - Eğer `false`: `@playwright/test` EKLEME, `test:e2e` script ekleme.
      Faz 16 zaten orchestrator tarafından atlanacak.
 
-   **eslint config** mevcut değilse minimal `eslint.config.js` ekle (flat
-   config — yeni standart):
+   **ESLint ayarı (Phase 10 lint kapısı bununla koşar).** Projede zaten bir ESLint ayarı
+   (`eslint.config.*`, `.eslintrc*`) VARSA ona dokunma. YOKSA aşağıdaki ayarı yaz — bu ayar
+   MyCL'in tam yeşil geçmiş iskeletlerinden gelir. Bu ayarı olduğu gibi kullan; önerilen
+   React kural setini (`react.configs.recommended`) ya da elle seçilmiş küresel listesi ekleme.
+   (`react/jsx-uses-vars` JSX içinde kullanılan import'ları "kullanılmıyor" saymaz; küreseller
+   `globals` paketinden gelir — `console`, `URL`, `window`, `process` elle sayılmaz.)
+
+   JavaScript (`eslint.config.js`):
    ```js
    import js from "@eslint/js";
+   import globals from "globals";
+   import react from "eslint-plugin-react";
+
    export default [
+     { ignores: ["dist/", "node_modules/", "coverage/", ".mycl/"] },
      js.configs.recommended,
-     { ignores: ["dist/", "node_modules/", "coverage/"] },
+     {
+       files: ["**/*.{js,jsx,mjs}"],
+       plugins: { react },
+       settings: { react: { version: "detect" } },
+       languageOptions: {
+         ecmaVersion: 2023,
+         sourceType: "module",
+         parserOptions: { ecmaFeatures: { jsx: true } },
+         globals: { ...globals.builtin, ...globals.browser, ...globals.node },
+       },
+       rules: {
+         "react/jsx-uses-vars": "error",
+         "react/jsx-uses-react": "off",
+         "no-unused-vars": [
+           "error",
+           { argsIgnorePattern: "^_", varsIgnorePattern: "^_", ignoreRestSiblings: true },
+         ],
+       },
+     },
    ];
    ```
+
+   TypeScript (`eslint.config.js`):
+   ```js
+   import js from "@eslint/js";
+   import tseslint from "typescript-eslint";
+   import globals from "globals";
+
+   export default tseslint.config(
+     { ignores: ["dist/", "node_modules/", "coverage/", ".mycl/"] },
+     js.configs.recommended,
+     ...tseslint.configs.recommended,
+     {
+       languageOptions: {
+         globals: { ...globals.builtin, ...globals.browser, ...globals.node },
+       },
+       rules: {
+         "no-undef": "off",
+         "@typescript-eslint/no-unused-vars": [
+           "error",
+           { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+         ],
+       },
+     },
+   );
+   ```
+
+   Başka bir arayüz çatısında (Vue, Svelte, …) çatının resmî düz (flat) ESLint ayarını kullan ve
+   aynı `globals` bloğunu ve `ignores` listesini ekle.
 
    **Test:integration dizini** mevcut değilse: `tests/integration/.gitkeep`
    placeholder dosya oluştur (Phase 8 TDD integration test'leri buraya

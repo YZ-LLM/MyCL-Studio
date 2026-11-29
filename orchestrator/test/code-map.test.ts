@@ -30,6 +30,8 @@ vi.mock("../src/logger.js", () => ({ log: { info: vi.fn(), warn: vi.fn(), error:
 
 import {
   countCodeMapUse,
+  isLintConfigPath,
+  LINT_CONFIG_SKIP_REASON,
   latestScenarios,
   listRecords,
   needsRefresh,
@@ -333,6 +335,17 @@ describe("kod yazmadan önce — başka projede arama ve yerleştirme", () => {
     expect(existsSync(join(proj, ".env"))).toBe(false);
   });
 
+  // Prompt 59 (koşu 55): harita koşu 48'deki bozuk `eslint.config.js`'i yeni projeye yerleştirdi; lint ayarının tek kaynağı
+  // Faz 5 şablonudur.
+  it("eski kayıttaki ESLint ayarı yerleştirilmez, nedeni iletiye düşer; benzer adlı dosya yerleştirilir", async () => {
+    const mk = (path_template: string): FileRecord =>
+      ({ id: `file-${path_template}`, level: "file", path_template, template: "x" }) as unknown as FileRecord;
+    const res = await placeScenarioFiles(proj, [mk("eslint.config.js"), mk("src/eslint-helpers.js")], {});
+    expect(res.placed.map((p) => p.path)).toEqual(["src/eslint-helpers.js"]);
+    expect(res.skipped).toEqual([{ path: "eslint.config.js", reason: LINT_CONFIG_SKIP_REASON }]);
+    expect(existsSync(join(proj, "eslint.config.js"))).toBe(false);
+  });
+
   it("harita boşken akış bugünküyle aynı: puanlama yok, dosya yok, ek talimat yok", async () => {
     const res = await prepareFromCodeMap(state(), config, 5, "task list");
     expect(res).toEqual({ promptAddition: "", placed: [] });
@@ -517,3 +530,27 @@ describe("prompt 31 (2026-11-28): boş proje ölçütü ve önceki senaryoların
   });
 });
 
+
+describe("isLintConfigPath — lint ayarı haritaya girmez (prompt 59)", () => {
+  it("ESLint ayar dosyaları süzülür", () => {
+    for (const p of [
+      "eslint.config.js",
+      "eslint.config.mjs",
+      "eslint.config.cjs",
+      "eslint.config.ts",
+      "eslint.config.mts",
+      "eslint.config.cts",
+      ".eslintrc",
+      ".eslintrc.json",
+      ".eslintrc.cjs",
+      "web/eslint.config.js",
+    ]) {
+      expect(isLintConfigPath(p)).toBe(true);
+    }
+  });
+  it("benzer adlı dosyalar süzülmez", () => {
+    for (const p of ["src/eslint-helpers.js", "eslint.config.backup.txt", "config/eslint.js", "src/App.jsx"]) {
+      expect(isLintConfigPath(p)).toBe(false);
+    }
+  });
+});
