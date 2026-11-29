@@ -3,8 +3,16 @@
 // codegenWallClockMs (YZLLM 2026-07-07, zaman-kaybı planı): CLI codegen wall-clock tavanı faz-türüne göre.
 // Eşikler kritik bir karar (medyan×5-8 pay: normal koşuya dokunmaz, patolojiyi keser) → regresyon guard.
 
-import { describe, expect, it } from "vitest";
-import { codegenWallClockMs, parseTestResultMarkers } from "./cli-backend.js";
+import { describe, expect, it, vi } from "vitest";
+
+// Araç olayları akışa köprülenir (emitClaudeStream); testte yan etki olmasın.
+vi.mock("../ipc.js", async (orig) => ({
+  ...(await orig<typeof import("../ipc.js")>()),
+  emitClaudeStream: vi.fn(),
+  emitChatMessage: vi.fn(),
+}));
+
+import { CliCodegenBackend, codegenWallClockMs, parseTestResultMarkers, toolResultsFromUserEvent } from "./cli-backend.js";
 
 describe("codegenWallClockMs", () => {
   it("Faz 8 (TDD) → 90 dk (medyan ~12dk, patoloji 288dk)", () => {
@@ -43,5 +51,51 @@ describe("parseTestResultMarkers", () => {
   });
   it("green/red dışı marker değeri yok sayılır", () => {
     expect(parseTestResultMarkers("MYCL_TEST_RESULT: maybe\n")).toEqual([]);
+  });
+});
+
+// Prompt 56: araç sonuçları stream-json `user` olayında gelir; Faz 8 "önce kırmızı" kanıtını ajanın test çıktısından okur.
+describe("araç sonucu (tool_result) köprüsü", () => {
+  const toolUse = (id: string, command: string) => ({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] },
+  });
+  const userResult = (id: string, content: unknown, isError = false) => ({
+    type: "user",
+    message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] },
+  });
+  type Handle = { handleEvent(ev: Record<string, unknown>, onResult: () => void): void };
+  const backend = (onToolResult?: (r: unknown) => void) =>
+    new CliCodegenBackend({ tag: "phase-8", onToolResult } as unknown as ConstructorParameters<typeof CliCodegenBackend>[0]) as unknown as Handle;
+
+  it("toolResultsFromUserEvent: metin ve dizi içerik; başka olay boş", () => {
+    expect(toolResultsFromUserEvent(userResult("a", "çıktı"))).toEqual([{ tool_use_id: "a", isError: false, text: "çıktı" }]);
+    expect(
+      toolResultsFromUserEvent(userResult("b", [{ type: "text", text: "x" }, { type: "image" }, { type: "text", text: "y" }], true)),
+    ).toEqual([{ tool_use_id: "b", isError: true, text: "x\ny" }]);
+    expect(toolResultsFromUserEvent({ type: "assistant", message: { content: [] } })).toEqual([]);
+  });
+
+  it("eşleşen tool_use ile geri çağırma doğru ad, girdi, isError ve metinle çağrılır", () => {
+    const seen: unknown[] = [];
+    const b = backend((r) => seen.push(r));
+    b.handleEvent(toolUse("t1", "npx vitest run 2>&1 | tail -5"), () => {});
+    b.handleEvent(userResult("t1", [{ type: "text", text: " FAIL  tests/a.test.ts > x" }]), () => {});
+    expect(seen).toEqual([
+      { name: "Bash", input: { command: "npx vitest run 2>&1 | tail -5" }, isError: false, text: " FAIL  tests/a.test.ts > x" },
+    ]);
+  });
+
+  it("eşleşmeyen tool_use_id yok sayılır", () => {
+    const seen: unknown[] = [];
+    const b = backend((r) => seen.push(r));
+    b.handleEvent(userResult("yok", "x"), () => {});
+    expect(seen).toEqual([]);
+  });
+
+  it("geri çağırma verilmediyse user olayı hiçbir şey yapmaz", () => {
+    const b = backend(undefined);
+    b.handleEvent(toolUse("t2", "npm test"), () => {});
+    expect(() => b.handleEvent(userResult("t2", "x"), () => {})).not.toThrow();
   });
 });

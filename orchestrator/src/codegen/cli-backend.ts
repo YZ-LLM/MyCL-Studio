@@ -326,7 +326,7 @@ export function parsePermissionDenials(
 /**
  * SAF: kuyruğa alınmış yazma kanıtlarından ENGELLENENLERİ düşürür.
  *
- * NEDEN (TUZAK 2 — sahte yeşil): stream-json tool_result taşımadığı için gözlemci her
+ * NEDEN (TUZAK 2 — sahte yeşil): gözlemci tool_use anında (araç sonucu gelmeden) çağrıldığı için her
  * tool_use'u BAŞARILI sayıyordu; kancayla reddedilen bir Write de "ui-file-write" kanıtı
  * üretiyordu → engellenmiş iterasyon tamamlanmış görünüyordu. Engel bilgisi ancak `result`
  * olayında geldiği için yazma kanıtları o ana kadar KUYRUKTA bekletilir, sonra süzülür.
@@ -351,6 +351,8 @@ export class CliCodegenBackend implements CodegenBackend {
     input: Record<string, unknown>;
   }> = [];
   private deniedToolUseIds = new Set<string>();
+  /** Bu koşuda görülen `tool_use`lar (id → ad + girdi); `tool_result` eşlemesi için (prompt 56). */
+  private toolUsesById = new Map<string, { name: string; input: Record<string, unknown> }>();
   private evidenceFlushed = false;
   /**
    * Boşaltma İŞİ (dolu ise beklenir). NEDEN: kanıt olayları normalde stream anında yazılıyordu,
@@ -412,6 +414,7 @@ export class CliCodegenBackend implements CodegenBackend {
     this.overlayActive = overlay !== null;
     this.pendingWriteEvidence = [];
     this.deniedToolUseIds = new Set();
+    this.toolUsesById = new Map();
     this.evidenceFlushed = false;
     const args = this.buildArgs(effort, overlay);
 
@@ -687,9 +690,11 @@ export class CliCodegenBackend implements CodegenBackend {
         } else if (b.type === "tool_use") {
           const name = String(b.name ?? "");
           const input = (b.input as Record<string, unknown>) ?? {};
+          if (typeof b.id === "string" && b.id) this.toolUsesById.set(b.id, { name, input });
           emitClaudeStream({ sub: "tool_use", tool_name: name, tool_input: input });
-          // Observer köprüsü — Phase 5 "ui-file-write" audit'i bu sayede çalışır.
-          // stream-json tool_result'ı ayrı vermediği için is_error=false varsayılır.
+          // Observer köprüsü — Phase 5 "ui-file-write" audit'i bu sayede çalışır. Gözlemci araç sonucunu BEKLEMEDEN
+          // tool_use anında çağrılır (is_error=false varsayılır); araç sonucu ayrıca `user` olayında gelir ve yalnız
+          // `onToolResult` geri çağırmasına verilir (prompt 56 — eski "stream-json tool_result taşımaz" varsayımı yanlıştı).
           if (this.opts.observer) {
             if (this.overlayActive && isWriteTool(name)) {
               // Overlay açıkken YAZMA kanıtı hemen üretilmez: bu çağrının kanca tarafından
@@ -702,6 +707,18 @@ export class CliCodegenBackend implements CodegenBackend {
                 .catch((err) => log.warn("cli-backend", "observer threw", err));
             }
           }
+        }
+      }
+      return;
+    }
+    if (type === "user") {
+      // 2026-11-29 (prompt 56): araç sonuçları `user` olayında `message.content[]` içinde `tool_result` blokları olarak
+      // gelir (Claude Code 2.1.332, MyCL bayraklarıyla ölçüldü). Aynı koşudaki `tool_use` ile eşlenir; eşleşmeyen yok sayılır.
+      if (this.opts.onToolResult) {
+        for (const r of toolResultsFromUserEvent(ev)) {
+          const use = this.toolUsesById.get(r.tool_use_id);
+          if (!use) continue;
+          this.opts.onToolResult({ name: use.name, input: use.input, isError: r.isError, text: r.text });
         }
       }
       return;
@@ -852,8 +869,39 @@ export class CliCodegenBackend implements CodegenBackend {
 }
 
 /**
+ * SAF (prompt 56): stream-json `user` olayındaki `tool_result` blokları → id + `is_error` + metin. `content` metin ya da
+ * `{type:"text", text}` blok dizisi olabilir; dizide metin blokları birleştirilir. Başka olaylarda boş.
+ */
+export function toolResultsFromUserEvent(
+  ev: Record<string, unknown>,
+): Array<{ tool_use_id: string; isError: boolean; text: string }> {
+  if (ev.type !== "user") return [];
+  const msg = ev.message as { content?: unknown } | undefined;
+  const content = Array.isArray(msg?.content) ? (msg!.content as unknown[]) : [];
+  const out: Array<{ tool_use_id: string; isError: boolean; text: string }> = [];
+  for (const block of content) {
+    const b = block as Record<string, unknown>;
+    if (!b || b.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
+    let text = "";
+    if (typeof b.content === "string") text = b.content;
+    else if (Array.isArray(b.content)) {
+      text = (b.content as unknown[])
+        .map((c) => {
+          const cb = c as Record<string, unknown>;
+          return cb && cb.type === "text" && typeof cb.text === "string" ? cb.text : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+    }
+    out.push({ tool_use_id: b.tool_use_id, isError: b.is_error === true, text });
+  }
+  return out;
+}
+
+/**
  * v15.8: Ajan metnindeki `MYCL_TEST_RESULT: green|red[: <neden>]` marker'larını
- * çıkar (Faz 8 TDD self-report; CLI stream-json tool_result.is_error taşımaz).
+ * çıkar (Faz 8 TDD self-report). Araç sonucu stream-json `user` olayında gelir (prompt 56) ama `is_error` borulu test
+ * komutunda (`… | tail -5`) güvenilmez; çıktısı tanınmayan test aracında bu işaret geri dönüş olarak kalır.
  * REGEX YOK — düz substring satır taraması (kullanıcı kuralı). Saf + test edilebilir.
  */
 export function parseTestResultMarkers(

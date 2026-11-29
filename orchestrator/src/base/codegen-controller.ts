@@ -133,6 +133,13 @@ export interface CodegenRunOpts {
    */
   onTestResult?: (green: boolean, detail: string) => void;
   /**
+   * 2026-11-29 (prompt 56): CLI backend'e özel — stream-json `user` olayındaki her `tool_result`, aynı koşuda görülen
+   * `tool_use` ile eşlenip verilir (ad, girdi, `is_error`, metin). Faz 8 "önce kırmızı" kanıtını ajanın test komutunun
+   * ÇIKTISINDAN kendisi okur. `is_error` borulu komutta (`… | tail -5`) güvenilmez; karar metinden verilir. SDK backend
+   * KULLANMAZ. Verilmezse davranış aynı.
+   */
+  onToolResult?: (r: { name: string; input: Record<string, unknown>; isError: boolean; text: string }) => void;
+  /**
    * 2026-11-27 (kod haritası): ajanın metin akışı (CLI: her metin bloğu; SDK: her metin parçası). Faz 5/8 bunu biriktirip
    * iş sonu `{"kind":"code_map",…}` bildirimini okur (code-map.ts). Verilmezse davranış aynı.
    */

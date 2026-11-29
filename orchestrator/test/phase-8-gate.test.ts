@@ -39,6 +39,9 @@ import { substitute } from "../src/template-engine.js";
 import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
+  hasReproRedThenGreen,
+  observedTestRed,
+  reproEventsForPass,
   apiTargetsFromText,
   appCheckFailDetail,
   appProbeStep,
@@ -456,5 +459,44 @@ describe("devOutputTail — düşüş nedenine giren süreç çıktısı", () =>
     );
     expect(appCheckFailDetail(["data request /api/recipes returned 500"], [])).toBe("data request /api/recipes returned 500");
     expect(appCheckFailDetail(["a"], ["b", "c"])).toBe("a || dev output: b ⏎ c");
+  });
+});
+
+// Prompt 56 (koşu 48-54): "kırmızı önce" kapısı 14 kez düştü — ajanlar testleri koştu ama yalnız `green` işareti yazdı.
+// Kırmızıyı MyCL ajanın test komutunun çıktısından kendisi görür; karar `is_error`'a değil çıktıya dayanır.
+describe("observedTestRed — ajanın test çıktısında MyCL'in gördüğü kırmızı", () => {
+  const none = new Set<string>();
+  const failing = "\n FAIL  tests/a.test.ts > x\n × a > x 3ms\n Test Files  1 failed (1)\n";
+  it("boruyla biten kırık vitest çıktısı → kırmızı", () => {
+    const r = observedTestRed("npx vitest run tests/a.test.ts 2>&1 | tail -40", failing, none);
+    expect(r.red).toBe(true);
+    expect(r.red && r.detail).toContain("MyCL observed agent test output: 2 failing (first: tests/a.test.ts > x)");
+  });
+  it("yalnız düzeltme öncesi temeldeki kırıkları taşıyan çıktı → değil", () => {
+    expect(observedTestRed("npm test 2>&1 | tail -60", failing, new Set(["tests/a.test.ts > x", "a > x"])).red).toBe(false);
+  });
+  it("geçen çıktı ve 'command not found' → değil", () => {
+    expect(observedTestRed("npx vitest run", " ✓ tests/a.test.ts (3 tests) 12ms\n Test Files  1 passed (1)\n", none).red).toBe(false);
+    expect(observedTestRed("npm test", "sh: vitest: command not found\n", none).red).toBe(false);
+  });
+  it("test komutu olmayan Bash → değil", () => {
+    expect(observedTestRed("cat tests/a.test.ts", failing, none).red).toBe(false);
+    expect(observedTestRed("npx eslint .", failing, none).red).toBe(false);
+  });
+});
+
+describe("reproEventsForPass — düzeltme kipinde kanıt yalnız bu geçişten", () => {
+  const ev = (event: string, ts: number) => ({ event, ts });
+  it("ana geçişte kırmızı, düzeltme geçişinde yalnız yeşil → kapı düşer", () => {
+    const events = [ev("tdd-red", 10), ev("tdd-green", 20), ev("tdd-green", 110)];
+    expect(hasReproRedThenGreen(reproEventsForPass(events, true, 100))).toBe(false);
+  });
+  it("düzeltme geçişinde gözlenen kırmızı sonra yeşil → geçer", () => {
+    const events = [ev("tdd-green", 20), ev("tdd-red", 105), ev("tdd-green", 120)];
+    expect(hasReproRedThenGreen(reproEventsForPass(events, true, 100))).toBe(true);
+  });
+  it("düzeltme kipi dışında bütün olaylar (eskisi gibi)", () => {
+    const events = [ev("tdd-red", 10), ev("tdd-green", 20)];
+    expect(reproEventsForPass(events, false, 100)).toEqual(events);
   });
 });

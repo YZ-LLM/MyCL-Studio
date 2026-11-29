@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 8 "önce kırmızı"): kanıt ajanın bildiriminden değil, MyCL'in test çıktısını kendisinin görmesinden gelsin.**
+  Faz 9 risk düzeltmelerinde (Faz 8 düzeltme kipi) kapı koşu 48-54'te 14 kez düştü; 14'ünde de ajan testleri 2-5 kez koştu
+  ama yalnız `MYCL_TEST_RESULT: green` yazdı. Kapı kırmızıyı yalnız bu işaretten okuyordu; düzeltme tutulduğu hâlde kullanıcıya
+  "Risk düzeltilemedi" bildiriliyordu (koşu 49: altıdan beşi). Kök neden: "stream-json araç sonucunu taşımaz" varsayımı artık
+  doğru değil — araç sonuçları `user` olayında `tool_result` bloğu olarak geliyor (danışman ölçümü, Claude Code 2.1.332);
+  ama `… | tail -5` ile biten komutta test kırıkken bile `is_error:false`, yani karar çıktıya dayanmalı.
+  - **Araç sonucu köprüsü (`codegen/cli-backend.ts`):** `handleEvent` `user` olaylarını okur (saf `toolResultsFromUserEvent`:
+    metin ya da metin blok dizisi), `tool_use_id`'yi aynı koşudaki `tool_use` ile eşler, sonucu isteğe bağlı
+    `onToolResult({ name, input, isError, text })` geri çağırmasıyla verir (`base/codegen-controller.ts`). Eşleşmeyen yok
+    sayılır; geri çağırma yoksa davranış aynı; `observer` çağrıları ve yazma kanıtı kuyruğu değişmedi.
+  - **Gözlenen kırmızı (`phase-8.ts`, yalnız CLI kipi; saf `observedTestRed`):** `Bash` + `isTestCommand` ve var olan
+    `parseFailures` çıktıda düzeltme öncesi temelde (`this.baseline.failures`; temel yoksa boş küme) olmayan en az bir kırık
+    buluyorsa `tdd-red` yazılır (`caller: mycl-orchestrator`, ayrıntı MyCL gözlemi olduğunu, kırık sayısını, ilk kırığı ve
+    komutun başını söyler). Yazım `testResultWrites` sırasında, MyCL'in kendi tam takım koşusundan önce oturur. Kırık
+    ayrıştırılamazsa yazılmaz; gözlemden yeşil yazılmaz.
+  - **Kanıt bu geçişle sınırlı (saf `reproEventsForPass`):** düzeltme kipinde `evaluateReproFirst` yalnız ajanın başladığı
+    andan (`fixPassStartTs`, temel ve yedek alındıktan sonra) sonraki Faz 8 olaylarını alır — ana geçişin olağan TDD
+    kırmızıları aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin. `evaluateReproFirst` ve `hasReproRedThenGreen`
+    imzaları aynı.
+  - **Kapı gerekçesi (`decideTddGate`):** "final tam-suite KIRMIZI" yalnız son sonuç olayı kırmızıysa; `reds > 0` tek başına
+    seçmez (ana geçişte artık gözlenen kırmızılar da olur; MyCL'in kendi koşusu yapılamadıysa "doğrulaması yapılamadı").
+  - Yanlış varsayımı söyleyen yorumlar düzeltildi. README: Faz 8 satırına MyCL'in kırmızıyı kendisinin gördüğü yazıldı.
+  - **Bilerek değişen (kural 14):** CLI kipinde ajanın test çıktısındaki yeni kırık `tdd-red` olur (ana geçişte de; yeşil ölçüsü
+    ve kabul ölçütü kapsaması etkilenmez). Değişmeyenler: API kipi (`observeTool`'un `is_error` dalı), MyCL'in kendi tam takım
+    koşusu, mutasyon probu, düşman testi, işaret satırı talimatı (çıktısı tanınmayan araçlar için geri dönüş).
+  - **İnceleme bulguları (düzeltildi):** yalnız iki yorum yeri (belge bloğunun yeri, olmayan bir işlev adı).
+  - **Kural 15:** yeni modül yok.
+
 - **fix(Faz 10 hata yutma kuralı, prompt 55 eki): blok yorumu kendi kapanışını geçmesin.** `937cd8e`'deki dışlama
   kalıbının blok yorumu parçası (`/\*[\s\S]*?\*/`) eşleşme tutmayınca ilerideki bir `*/ }` çiftine kadar uzanabiliyordu:
   yorumla başlayan ama boş olmayan bir `catch` (`catch (e) { /* note */ g(e); }`) eşleşmeyi başlatıp aradaki gerçekten

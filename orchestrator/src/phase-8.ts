@@ -376,7 +376,9 @@ export function decideTddGate(i: TddGateInput): TddGateDecision {
     if (!greensOk) reasons.push(`yeşil sonuç bildirimi yetersiz: ${i.greens}/${i.minGreens}`);
     if (i.lastEvent !== "tdd-green" || !i.finalSuiteRun) {
       reasons.push(
-        i.lastEvent === "tdd-red" || i.reds > 0
+        // Prompt 56: yalnız SON sonuç kırmızıysa "KIRMIZI" — ana geçişte artık gözlenen kırmızılar da olur (`reds > 0`
+        // tek başına seçmez); MyCL'in kendi koşusu yapılamadıysa doğru metin "doğrulaması yapılamadı".
+        i.lastEvent === "tdd-red"
           ? "final tam-suite KIRMIZI — son doğrulama (npm test) geçmedi"
           : "final tam-suite doğrulaması yapılamadı (yeşil sonuç yok)",
       );
@@ -576,6 +578,14 @@ export async function evaluateReproFirst(i: ReproFirstInput): Promise<ReproFirst
 }
 
 /**
+ * SAF (prompt 56): "önce kırmızı" kararına giden olaylar. Düzeltme kipinde yalnız bu düzeltme geçişinin (ajanın başladığı
+ * andan sonraki) olayları; ana geçişte olduğu gibi bütün yineleme olayları.
+ */
+export function reproEventsForPass<T extends { ts: number }>(events: readonly T[], isFixMode: boolean, passStartTs: number): T[] {
+  return isFixMode ? events.filter((e) => e.ts >= passStartTs) : [...events];
+}
+
+/**
  * Fix modu repro-first kontrolü: olay akışında bir `tdd-red` (repro testi
  * başarısız = bug üretildi) ardından DAHA SONRA bir `tdd-green` var mı? Bu sıra
  * "önce bug'ı kırmızıyla üret, sonra yeşil yap" disiplinini objektifleştirir.
@@ -738,6 +748,26 @@ export function isTestCommand(cmd: string): boolean {
   return TEST_CMD_PATTERNS.some((re) => re.test(cmd));
 }
 
+/**
+ * SAF (2026-11-29, prompt 56): ajanın test komutunun çıktısından MyCL'in kendi gördüğü kırmızı. Koşu 48-54'te "kırmızı
+ * önce" kapısı 14 kez düştü: ajanlar testleri koşturdu ama yalnız `green` işareti yazdı. Karar `is_error`'a değil çıktıya
+ * dayanır (ajanlar `… 2>&1 | tail -N` koşar; borunun çıkış kodu tail'in). Test komutu değilse, kırık ayrıştırılamazsa ya
+ * da kırıkların hepsi düzeltme öncesi temelde varsa kırmızı DEĞİL (testler koşmamış olabilir; ajanın işareti geçerli kalır).
+ */
+export function observedTestRed(
+  cmd: string,
+  output: string,
+  baselineFailures: ReadonlySet<string>,
+): { red: false } | { red: true; detail: string } {
+  if (!isTestCommand(cmd)) return { red: false };
+  const fresh = [...parseFailures(output)].filter((id) => !baselineFailures.has(id));
+  if (fresh.length === 0) return { red: false };
+  return {
+    red: true,
+    detail: `MyCL observed agent test output: ${fresh.length} failing (first: ${fresh[0]!.slice(0, 80)}) — cmd: ${cmd.slice(0, 60)}`,
+  };
+}
+
 // YZLLM 2026-06-12 (#2): son regresyon imzası (escalation retry'leri arası — her retry yeni Phase8Controller).
 // Anahtar `proje::iterasyon`; aynı imza tekrarlarsa tırmanma kesilir. Yeni iterasyon farklı anahtar (bayat eşleşme
 // yok); başarıda temizlenir. clearRegressionSig() index.ts yeni-iterasyon/temizlikte çağırabilir.
@@ -755,6 +785,8 @@ export class Phase8Controller {
   private lastTestCmd: string | null = null;
   /** Marker self-report audit yazımları — anchor'dan ÖNCE settle edilir (sıra/yarış). */
   private testResultWrites: Promise<void>[] = [];
+  /** Ajanın bu geçişte başladığı an (prompt 56): düzeltme kipinde "önce kırmızı" kanıtı yalnız bu andan sonraki olaylardan. */
+  private fixPassStartTs = 0;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
   public lastFailReason?: string;
   // YZLLM 2026-06-12: gate-fail model+efor tırmanmasıyla düzelebilir mi? Saf AC-kapsama/etiketleme fail'i
@@ -1195,9 +1227,9 @@ export class Phase8Controller {
       return "fail";
     }
 
-    // v15.8: main='Claude Code Aboneliği' → CLI. CLI stream-json test exit-code
-    // taşımadığı için TDD red/green ajanın MYCL_TEST_RESULT marker'ından gelir;
-    // MyCL ayrıca son testi kendi koşup gate'i deterministik çapayla doğrular.
+    // v15.8: main='Claude Code Aboneliği' → CLI. TDD yeşili ajanın MYCL_TEST_RESULT işaretinden gelir; kırmızıyı MyCL
+    // ayrıca ajanın test komutunun ÇIKTISINDAN kendisi görür (prompt 56: araç sonucu stream-json `user` olayında gelir,
+    // ama borulu komutta `is_error` güvenilmez → karar metinden). MyCL son testi kendi koşup deterministik çapayla doğrular.
     this.cliMode = backendForRole(this.config, "main") === "cli";
     if (this.cliMode && !isClaudeAvailable()) {
       const m =
@@ -1311,6 +1343,15 @@ export class Phase8Controller {
             this.testResultWrites.push(this.recordTestResult(green, detail));
           }
         : undefined,
+      // CLI (prompt 56): ajanın test komutunun çıktısında düzeltme öncesi temelde olmayan kırık görülürse tdd-red. Gözlemden
+      // yeşil YAZILMAZ (yeşil sayısı ve ölçüt kapsaması işaretten ve MyCL'in kendi koşusundan gelir).
+      onToolResult: this.cliMode
+        ? (r) => {
+            if (r.name !== "Bash") return;
+            const seen = observedTestRed(String(r.input.command ?? ""), r.text, this.baseline?.failures ?? new Set());
+            if (seen.red) this.testResultWrites.push(this.recordObservedRed(seen.detail));
+          }
+        : undefined,
       // Kod haritası iş sonu bildirimi için ajanın metni biriktirilir (son 400 KB).
       onAssistantText: (t) => {
         this.agentText = (this.agentText + t).slice(-400_000);
@@ -1367,6 +1408,9 @@ export class Phase8Controller {
       }
     }
 
+    // Prompt 56: düzeltme kipinde "önce kırmızı" kanıtı yalnız BU geçişten (ana Faz 8 geçişinin olağan TDD kırmızıları
+    // aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin). Temel ve yedek alındıktan sonra, ajan başlamadan önce.
+    this.fixPassStartTs = Date.now();
     const outcome = await this.base.run();
     if (outcome.kind === "aborted") {
       await this.rollbackFixIfNeeded();
@@ -1545,7 +1589,7 @@ export class Phase8Controller {
       pendingBackendFix: Boolean(this.state.pending_backend_fix),
       checkpointRef: this.checkpointRef,
       fixSnapshot: this.fixSnapshot,
-      events: p9,
+      events: reproEventsForPass(p9, this.isFixMode, this.fixPassStartTs),
     });
     const reproOk = repro.reproOk;
     // Son karar SAF işlevde (decideTddGate): düzeltme kipi dışında ölçüt adı taşıyan akışta yeşil ölçüsü ölçüt
@@ -1761,6 +1805,18 @@ export class Phase8Controller {
         `🔴 Otomatik geri alma BAŞARISIZ (${via}) — proje başarısız/regresyonlu fix'le KALDI, bu hâliyle "temiz" DEĞİL. Değişiklikleri elle geri alman gerekebilir.`,
       );
     }
+  }
+
+  /** Prompt 56: MyCL'in ajanın test çıktısında gördüğü kırmızı (ajanın işareti değil, MyCL gözlemi). */
+  private async recordObservedRed(detail: string): Promise<void> {
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: "tdd-red",
+      caller: "mycl-orchestrator",
+      detail: detail.slice(0, 200),
+    });
+    log.info("phase-8", "cli test red observed", { detail: detail.slice(0, 120) });
   }
 
   /**
@@ -2195,8 +2251,8 @@ export class Phase8Controller {
       const cmd = String(input.command ?? "");
       if (isTestCommand(cmd)) {
         if (this.cliMode) {
-          // CLI: is_error güvenilmez (stream-json hep false). tdd-green/red
-          // MYCL_TEST_RESULT marker'ından (recordTestResult) gelir; burada sadece
+          // CLI: gözlemci araç sonucu gelmeden çağrılır (is_error burada hep false). Yeşil MYCL_TEST_RESULT işaretinden
+          // (recordTestResult), kırmızı ayrıca çıktı gözleminden (createCodegenBackend'e verilen onToolResult, prompt 56) gelir; burada yalnız
           // komutu sakla — MyCL anchor'da bu komutu KENDİ koşar (otoriter final).
           this.lastTestCmd = cmd;
         } else {
