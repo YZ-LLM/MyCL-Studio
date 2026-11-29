@@ -29,9 +29,10 @@ rules:
     message: >
       Boş catch — hata sessizce yutuluyor (Florian: "asla hata yutma, propagate et").
       Hatayı işle, yeniden-fırlat (throw) veya en azından logla. Bilerek yutuyorsan gerekçeyi
-      `catch` bloğunun İÇİNE yorum olarak yaz, örn. `} catch { /* best-effort: logging must
-      never throw */ }` (bloğun dışındaki yorum sayılmaz). Boş `.catch(() => {})` için aynı
-      SATIRA `// nosemgrep: mycl-swallowed-error-js` + gerekçe ekle.
+      işleyicinin GÖVDESİNE yorum olarak yaz — `catch {}` ve `.catch(() => {})` için aynı kural:
+      `} catch { /* best-effort: logging must never throw */ }` ya da
+      `.catch(() => { /* best-effort: logging must never throw */ })` (gövdenin dışındaki yorum
+      sayılmaz).
     patterns:
       - pattern-either:
           # try/catch: boş gövde (bare catch → eşleşme catch satırında başlar)
@@ -50,6 +51,11 @@ rules:
       # Blok yorumu kendi `*/` kapanışını geçmemeli (`([^*]|\*(?!/))*`): geçebilseydi eşleşme ilerideki bir `*/ }` çiftine
       # kadar uzanıp aradaki gerçekten boş `catch` bloklarını da bulgu olmaktan çıkarırdı (prompt 55 eki).
       - pattern-not-regex: '(?<!\.)catch\s*(\([^)]*\))?\s*\{\s*((//[^\n]*|/\*([^*]|\*(?!/))*\*/)\s*)+\}'
+      # Gövdesinde gerekçe yorumu olan söz zinciri `.catch(...)` işleyicisi de bulgu değil (prompt 77; koşu 63): şablonun
+      # istediği `fetch(…).catch(() => { // best-effort … })` düşüyordu, `nosemgrep`'in doğru satırı (eşleşmenin başladığı
+      # satır) ajan için bulunamadı. İki biçim artık aynı muameleyi görür; boş işleyici bulgu kalır. Ok (parantezli ya da
+      # parantezsiz tek parametre) ve `function` biçimi; blok yorumu kendi `*/` kapanışını geçmez (yukarıdaki gerekçe).
+      - pattern-not-regex: '\.catch\(\s*(?:(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|function\s*[\w$]*\s*\([^)]*\))\s*\{\s*(?:(?://[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)\s*)+\}\s*\)'
 
   # ── Hata yutma: Python (swallowed error) ──────────────────────────────────
   - id: mycl-swallowed-error-python

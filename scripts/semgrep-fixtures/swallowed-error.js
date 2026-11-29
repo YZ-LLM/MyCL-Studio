@@ -1,7 +1,7 @@
-// Fixture for the Faz 10 rule mycl-swallowed-error-js (assets/quality-rules/code-quality.yml), prompt 55.
+// Fixture for the Faz 10 rule mycl-swallowed-error-js (assets/quality-rules/code-quality.yml), prompts 55 and 77.
 // scripts/check.sh step 6 runs semgrep on this file: a line holding the marker comment (see MARK below) says the NEXT
-// line must be reported; no other line may be reported. Policy: a try/catch swallow whose reason is written as a
-// comment INSIDE the catch block is allowed; an empty one is not; empty or commented `.catch(...)` handlers are not.
+// line must be reported; no other line may be reported. Policy: a swallow whose reason is written as a comment INSIDE
+// the handler body is allowed — try/catch and promise `.catch(...)` alike (prompt 77, run 63); an empty one is not.
 // MARK = EXPECT_FINDING_NEXT_LINE
 /* eslint-disable */
 async function f() {
@@ -45,16 +45,14 @@ f().catch(() => {});
 // EXPECT_FINDING_NEXT_LINE
 f().catch((e) => {});
 
-// 9. commented promise handler still needs the directive on its line
-// EXPECT_FINDING_NEXT_LINE
+// 9. commented promise handler is allowed (prompt 77; was a finding before)
 f().catch(() => { /* best-effort */ });
 
 // 10. empty function-style promise handler
 // EXPECT_FINDING_NEXT_LINE
 f().catch(function () {});
 
-// 11. commented function-style promise handler still needs the directive
-// EXPECT_FINDING_NEXT_LINE
+// 11. commented function-style promise handler is allowed (prompt 77; was a finding before)
 f().catch(function (e) { /* best-effort */ });
 
 // ── must NOT be reported ────────────────────────────────────────────────────
@@ -125,3 +123,34 @@ try {
 // 25. last line stays a bare empty catch so any future over-reaching exclusion shows up
 // EXPECT_FINDING_NEXT_LINE
 try { f(); } catch {}
+
+// ── promise `.catch(...)` with a reason comment in the body (prompt 77, run 63) ──
+
+// 26. run 63 form: multi-line fetch chain, line comment inside the handler — allowed
+fetch("/api/log-error", { method: "POST", body: "{}" }).catch(() => {
+  // best-effort: logging must never throw, retry, or recurse
+});
+
+// 27. commented and empty handler on the same line — only the empty one is reported (reported on this line)
+// EXPECT_FINDING_NEXT_LINE
+f().catch(() => { /* best-effort: optional */ }); f().catch(() => {});
+
+// 28. unparenthesised parameter, empty — reported
+// EXPECT_FINDING_NEXT_LINE
+f().catch(e => {});
+
+// 29. unparenthesised parameter, reason comment inside — allowed
+f().catch(e => { /* best-effort: optional prefetch */ });
+
+// 30. `{}` inside the comment does not end the body — allowed
+f().catch(() => { /* best-effort: ignore {} payloads */ });
+
+// 31. commented handler on one line, empty handler on the next — the empty one is still reported
+f().catch(() => { /* best-effort: telemetry */ });
+// EXPECT_FINDING_NEXT_LINE
+f().catch(() => {});
+
+// 32. multi-line empty handler — reported (match starts on the f() line)
+// EXPECT_FINDING_NEXT_LINE
+f().catch(() => {
+});

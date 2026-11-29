@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Faz 10 hata yutma kuralı): gövdesinde gerekçe yorumu olan söz zinciri `.catch(...)` işleyicisi de bulgu sayılmasın.**
+  Koşu 63'te (PARTIAL, `gateFailures: [10]`) Faz 5 ajanı şablonun istediği sessiz yutmayı yazdı
+  (`fetch("/api/log-error", …).catch(() => { // best-effort: … })`); `mycl-swallowed-error-js` bunu bulgu saydı, çünkü prompt
+  55'in muafiyeti bilerek yalnız try/catch'e uygulanıyordu ve `nosemgrep`'in doğru satırı (eşleşmenin başladığı `fetch(`
+  satırı) ajan için bulunamadı. Düzeltici notu gövdeye yazdı, kural yine düştü, değişiklik geri alındı. Kurala ikinci
+  `pattern-not-regex` eklendi (danışmanın semgrep 1.187.0 ile ölçtüğü ifade): ok (parantezli ya da parantezsiz tek parametre)
+  ve `function` biçimli işleyicinin gövdesi yalnız yorumdan oluşuyorsa dışlanır; boş işleyici bulgu kalır. İleti: gerekçeyi
+  işleyicinin GÖVDESİNE yorum olarak yaz, `catch {}` ve `.catch(() => {})` için aynı kural ("aynı satıra nosemgrep"
+  yönlendirmesi kaldırıldı). Davranış kilidi `scripts/semgrep-fixtures/swallowed-error.js`: yorumlu söz zinciri biçimlerinin
+  (9, 11) işareti kaldırıldı; eklendi: koşu 63'ün çok satırlı biçimi (bulgu değil), aynı satırda yorumlu ve boş (yalnız boş
+  olan bulgu), parantezsiz parametre boş (bulgu) ve yorumlu (bulgu değil), yorumda `{}` geçen biçim, yorumlu satırın ardından
+  boş biçim ve çok satırlı boş biçim (bulgu). README güncellendi. Değişmeyen: try/catch muafiyeti (prompt 55 ve eki), Python
+  kuralı, öteki kalite kuralları. Hakem CI'daki `check.sh` 6. adımı (yerelde koşturulmadı).
+
 - **fix(Faz 5 şablonu): ESLint ayarı projedeki TypeScript dosyalarını da lint etsin.** Bu projelerde arayüz JSX, sunucu
   TypeScript (koşu 60: `server/db.ts`, `server/logger.ts`, `server/app.ts`, `server/index.ts`; koşu 62: `server/db.ts`,
   `server/app.ts`). Şablonun JS ayarı `files: ["**/*.{js,jsx,mjs}"]` ile kuruluyordu; ESLint 9 düz ayarında hiçbir `files`

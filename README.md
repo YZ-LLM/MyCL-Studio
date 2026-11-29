@@ -429,7 +429,7 @@ Her değişiklikten sonra çalıştırılacak tek komut `npm run check`'tir ([sc
 | 3 | Arayüz tip denetimi (`tsc --noEmit`) |
 | 4 | Git'in izlediği dosyalar arasında `secrets.json`, `auth.json`, `.env`, `.key`, `.pem` adlı dosya ya da `sk-ant-` ile başlayan anahtar var mı |
 | 5 | Eskimiş ifadeler taraması |
-| 6 | MyCL'in kendi semgrep kurallarının geçerliliği; ayrıca Faz 10'un hata yutma kuralı örnek dosyada (`scripts/semgrep-fixtures/swallowed-error.js`) tam olarak işaretli satırları raporluyor mu (gerekçesi bloğun içinde yorum olarak yazılmış `catch` serbest, boş `catch` ve boş ya da yorumlu `.catch(...)` bulgu). `semgrep` yoksa yerelde atlanır, CI'da düşer; CI semgrep'i sabit sürümle (`semgrep==1.187.0`) kurduğu için orada adım hep çalışır. |
+| 6 | MyCL'in kendi semgrep kurallarının geçerliliği; ayrıca Faz 10'un hata yutma kuralı örnek dosyada (`scripts/semgrep-fixtures/swallowed-error.js`) tam olarak işaretli satırları raporluyor mu (gerekçesi işleyicinin gövdesine yorum olarak yazılmış `catch` ve `.catch(...)` serbest, boş `catch` ve boş `.catch(...)` bulgu). `semgrep` yoksa yerelde atlanır, CI'da düşer; CI semgrep'i sabit sürümle (`semgrep==1.187.0`) kurduğu için orada adım hep çalışır. |
 | 7 | Kodun kullandığı her dış aracı `setup.sh` kuruyor mu |
 | 8 | Her ölçüm boyutu ya tüm profillerde tanımlı ya da dilden bağımsız bir taramaya sahip mi |
 | 9 | İzlenen kaynak ve şablon dosyalarında (`orchestrator/src`, `orchestrator/*.mjs`, `orchestrator/test`, `assets/templates`) ham denetim karakteri (sekme, satır sonu ve satır başı dışında 0x00-0x1F) var mı; varsa dosya ve satırıyla düşer. Bilinçli kullanım kaçış dizisiyle yazılır (`"\0"`, `"\x1f"`) |
