@@ -34,6 +34,9 @@ import {
   LINT_CONFIG_SKIP_REASON,
   lockedBindings,
   pinLockedValues,
+  parseCodeMapReport,
+  removeUnusedPlaced,
+  selectUnplaceable,
   latestScenarios,
   listRecords,
   needsRefresh,
@@ -643,5 +646,52 @@ describe("lockedBindings — değeri kaynakta kalması gereken bağlamalar (prom
   it("pinLockedValues yalnız kilitlileri kaynak değere çeker", () => {
     const binds = [b("a", "lang"), b("c", "tasks")];
     expect(pinLockedValues({ a: "app-lang", c: "notes" }, binds, [{ name: "a" }])).toEqual({ a: "lang", c: "notes" });
+  });
+});
+
+// Prompt 63 (koşu 56): harita Faz 8'de dört TS dosyası yerleştirdi, ajan JS yazdı; silemediği için dosyalar tek satırlık
+// yönlendirmeye döndü ve iki risk düzeltmesi "düzeltilemedi" sayıldı. Ajan bildirir, MyCL yalnız kendi yerleştirdiğini kaldırır.
+describe("unused_placed — haritanın yerleştirdiği kullanılmayan dosyalar", () => {
+  it("bildirimde unused_placed ayrıştırılıyor; alan yoksa boş", () => {
+    expect(parseCodeMapReport(agentText({ scenarios: [], unused_placed: ["server/app.ts", "./tests/x.test.ts"] }))?.unused_placed).toEqual([
+      "server/app.ts",
+      "./tests/x.test.ts",
+    ]);
+    expect(parseCodeMapReport(agentText({ scenarios: [] }))?.unused_placed).toEqual([]);
+  });
+
+  it("selectUnplaceable: yalnız bu geçişte yerleştirilenler; './' normalleşir", () => {
+    expect(selectUnplaceable(["./server/app.ts", "src/app.js"], ["server/app.ts"])).toEqual({
+      remove: ["server/app.ts"],
+      ignored: [{ path: "src/app.js", reason: "bu geçişte haritadan yerleştirilmedi" }],
+    });
+  });
+
+  it("yalnız bu geçişte yerleştirilmiş yol silinir; kullanıcının dosyası ve proje dışı yol silinmez, iletiye düşer", async () => {
+    await mkdir(join(proj, "server"), { recursive: true });
+    await mkdir(join(proj, "src"), { recursive: true });
+    await writeFile(join(proj, "server", "app.ts"), "export {};\n");
+    await writeFile(join(proj, "src", "app.js"), "// kullanıcının\n");
+    const res = await removeUnusedPlaced(
+      state(),
+      8,
+      agentText({ scenarios: [], unused_placed: ["server/app.ts", "src/app.js", "../outside.js"] }),
+      [{ path: "server/app.ts", recordId: "file-x" }],
+    );
+    expect(res.removed).toEqual(["server/app.ts"]);
+    expect(existsSync(join(proj, "server", "app.ts"))).toBe(false);
+    expect(existsSync(join(proj, "src", "app.js"))).toBe(true);
+    expect(res.ignored.map((x) => x.path)).toEqual(["src/app.js", "../outside.js"]);
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("1 yerleştirilmiş dosya kaldırıldı: server/app.ts"))).toBe(true);
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("src/app.js (bu geçişte haritadan yerleştirilmedi)"))).toBe(true);
+  });
+
+  it("alan yoksa hiçbir şey yapılmaz (davranış aynı)", async () => {
+    await mkdir(join(proj, "server"), { recursive: true });
+    await writeFile(join(proj, "server", "app.ts"), "export {};\n");
+    const res = await removeUnusedPlaced(state(), 8, agentText({ scenarios: [] }), [{ path: "server/app.ts", recordId: "file-x" }]);
+    expect(res).toEqual({ removed: [], ignored: [] });
+    expect(existsSync(join(proj, "server", "app.ts"))).toBe(true);
+    expect(chatMock).not.toHaveBeenCalled();
   });
 });

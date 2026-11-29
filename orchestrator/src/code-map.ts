@@ -98,6 +98,11 @@ interface ReportScenario {
 export interface CodeMapReport {
   frameworks: string[];
   scenarios: ReportScenario[];
+  /**
+   * Prompt 63: bu geçişte haritadan yerleşip ajanın KULLANMADIĞI dosyalar (proje-göreli). Ajan dosya silemez (`rm` yasak);
+   * MyCL bu geçişte kendi yerleştirdiği dosyalardan bunları kapıdan önce kaldırır. İsteğe bağlı; yoksa boş.
+   */
+  unused_placed: string[];
 }
 
 // ───────── Yollar ─────────
@@ -341,7 +346,7 @@ export function parseCodeMapReport(text: string): CodeMapReport | null {
       bindings,
     });
   }
-  return { frameworks: strArr(block.frameworks), scenarios };
+  return { frameworks: strArr(block.frameworks), scenarios, unused_placed: strArr(block.unused_placed) };
 }
 
 /** Ajan talimatı (İngilizce — ana ajan dili). Faz 5 (rötuş dışı) ve Faz 8 sistem istemine eklenir. */
@@ -359,6 +364,8 @@ export const CODE_MAP_REPORT_INSTRUCTION = [
   "- bindings: every PROJECT-SPECIFIC piece in those files or their paths (feature/entity names, labels, storage keys, routes,",
   "  paths). value must be the exact text as it appears. Generic code is NOT a binding. One list per use case.",
   '- Never list secrets or .env files. If nothing is reusable, emit {"kind":"code_map","scenarios":[]}.',
+  '- Optional "unused_placed":["<project-relative path>", …]: files the CODE MAP placed for you in this phase that you did NOT',
+  "  use. MyCL removes them before the gate (you cannot delete files). Never list a file MyCL did not place.",
 ].join("\n");
 
 // ───────── Depo ─────────
@@ -784,6 +791,89 @@ async function visible(state: State, phase: number, event: string, text: string)
 
 // ───────── Kod yazmadan önce: ara + yerleştir ─────────
 
+/**
+ * SAF (2026-11-29, prompt 63): ajanın `unused_placed` listesinden kaldırılabilecek yollar — yalnız bu geçişte MyCL'in
+ * yerleştirdiği listede olanlar (yerleştirme var olanın üzerine yazmaz → kaldırmak projeyi yerleştirme öncesine döndürür,
+ * kullanıcı dosyasına dokunmaz). Öteki yollar nedeniyle döner. Yollar `./` ve ters eğik çizgi açısından normalleşir.
+ */
+export function selectUnplaceable(
+  requested: readonly string[],
+  placedThisPass: readonly string[],
+): { remove: string[]; ignored: Array<{ path: string; reason: string }> } {
+  const norm = (p: string) => p.trim().split("\\").join("/").replace(/^(\.\/)+/, "");
+  const placed = new Set(placedThisPass.map(norm));
+  const remove: string[] = [];
+  const ignored: Array<{ path: string; reason: string }> = [];
+  for (const raw of [...new Set(requested.map(norm))].filter(Boolean)) {
+    if (placed.has(raw)) remove.push(raw);
+    else ignored.push({ path: raw, reason: "bu geçişte haritadan yerleştirilmedi" });
+  }
+  return { remove, ignored };
+}
+
+/**
+ * Prompt 63: ajanın iş sonu bildirimindeki `unused_placed` dosyalarını, bu geçişte MyCL yerleştirdiyse ve hâlâ normal bir
+ * dosya olarak duruyorsa kaldır (kapıdan ÖNCE çağrılır). Her silme `code-map-unplaced` denetim satırına, özet sohbete düşer;
+ * yok sayılan yollar nedeniyle yazılır. Liste boşsa hiçbir şey yapmaz. ASLA throw etmez.
+ */
+export async function removeUnusedPlaced(
+  state: State,
+  phase: number,
+  agentText: string,
+  placedThisPass: readonly PlacedFile[],
+): Promise<{ removed: string[]; ignored: Array<{ path: string; reason: string }> }> {
+  const report = parseCodeMapReport(agentText);
+  const requested = report?.unused_placed ?? [];
+  if (requested.length === 0) return { removed: [], ignored: [] };
+  const { remove, ignored } = selectUnplaceable(
+    requested,
+    placedThisPass.map((p) => p.path),
+  );
+  const root = resolve(state.project_root);
+  const removed: string[] = [];
+  for (const rel of remove) {
+    try {
+      if (!isSafeRelPath(rel)) {
+        ignored.push({ path: rel, reason: "güvensiz yol" });
+        continue;
+      }
+      const abs = resolve(root, rel);
+      if (!abs.startsWith(root + sep) || !(await realInsideProject(root, abs))) {
+        ignored.push({ path: rel, reason: "proje dışı" });
+        continue;
+      }
+      const st = await fs.lstat(abs).catch(() => null);
+      if (!st) {
+        ignored.push({ path: rel, reason: "zaten yok" });
+        continue;
+      }
+      if (!st.isFile()) {
+        ignored.push({ path: rel, reason: "normal dosya değil" });
+        continue;
+      }
+      await fs.rm(abs);
+      removed.push(rel);
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: phase as PhaseId,
+        event: "code-map-unplaced",
+        caller: "mycl-orchestrator",
+        detail: rel,
+      }).catch(() => {});
+    } catch (e) {
+      ignored.push({ path: rel, reason: `silinemedi (${(e as { code?: string }).code ?? "hata"})` });
+    }
+  }
+  const ign = ignored.length
+    ? ` Kaldırılmayan ${ignored.length}: ${ignored.slice(0, 5).map((x) => `${x.path} (${x.reason})`).join("; ")}.`
+    : "";
+  emitChatMessage(
+    "system",
+    `🗺️ Kod haritası: ajanın kullanmadığını bildirdiği ${removed.length} yerleştirilmiş dosya kaldırıldı${removed.length ? `: ${removed.join(", ")}` : ""}.${ign}`,
+  );
+  return { removed, ignored };
+}
+
 export interface PlacedFile {
   path: string;
   recordId: string;
@@ -1099,6 +1189,8 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       res.present.length > 0 ? `These files from the map were already present with the same content: ${res.present.join(", ")}.` : "",
       "FIRST review ALL of them together against the spec (bird's-eye: names, labels, keys, routes, behaviour), fix what differs,",
       "then write ONLY what is still missing. Do not rewrite these files from scratch.",
+      "If you will NOT use a placed file, do NOT turn it into a redirect, stub or placeholder: list it under \"unused_placed\" in",
+      "your final code_map report and MyCL removes it before the gate.",
       locked.length > 0
         ? `These bindings KEPT their source value (they occur inside identifiers or paths, or contain no letters, so replacing them would corrupt the files): ${locked.map((l) => `${l.name} = ${JSON.stringify(placeValues[l.name])}`).join(", ")}. Adapt those names yourself where the spec needs different ones.`
         : "",

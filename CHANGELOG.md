@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **feat(kod haritası): haritanın bu geçişte yerleştirdiği ama ajanın kullanmadığı dosyaları MyCL kaldırsın.** Koşu 56: Faz 9'un
+  beş risk düzeltmesinden ikisi dosya silmeyi gerektirdiği için geri alındı ("Dead/duplicate server module files",
+  "Superseded duplicate test file"); dört dosyanın dördünü de harita Faz 8'de yerleştirmişti. Ajan sunucuyu JavaScript'le yazdı,
+  yerleşen TS dosyalarını silemediği için tek satırlık yönlendirmelere çevirdi (`rm` ret listesinde, proje git deposu değil).
+  - **Bildirim (`code-map.ts`):** `CodeMapReport.unused_placed` (isteğe bağlı; `parseCodeMapReport` okur). İş sonu yönergesi ve
+    haritanın ajana giden bölümü: yerleşen dosyayı kullanmayacaksan yönlendirmeye ya da yer tutucuya çevirme, `unused_placed`'e yaz.
+  - **Kaldırma (saf `selectUnplaceable` + `removeUnusedPlaced`):** ajan bitince, KAPIDAN ÖNCE (Faz 5 rötuş dışı; Faz 8 düzeltme
+    kipi dışı, MyCL'in tam takım koşusundan önce): listede olup bu geçişte MyCL'in yerleştirdiği (`PlacementResult.placed`) ve
+    hâlâ proje içinde normal dosya olarak duran yollar silinir — yerleştirme var olanın üzerine yazmadığı için bu, projeyi
+    yerleştirme öncesine döndürür, kullanıcı dosyasına dokunmaz. Öteki yollar (yerleştirilmemiş, proje dışı, güvensiz, zaten
+    yok, normal dosya değil) nedeniyle sohbete yazılır. Her silme `code-map-unplaced` denetim satırı.
+  - **Değişmeyenler:** `DANGEROUS_BASH_DENY` (`rm` yasağı), yerleştirme ve kilit kuralı (prompt 61), kayıt ve puanlama, geri alma
+    kararı; alan yoksa hiçbir şey olmaz. README: kod haritası satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **feat(Faz 12): ölçümlerden önce proje profilin derleme komutuyla derlensin; derleme düşerse faz düşsün, paket boyutu
   ölçümü bu çıktıyı ölçsün.** Faz 12'nin paket boyutu ölçümü koşu 49, 50, 53, 54 ve 55'in beşinde de "build çıktısı bulunamadı"
   diye atlandı: boru hattında hiçbir faz projeyi derlemiyordu (koşu 53-55'in denetim kaydında tek bir derleme olayı yok).

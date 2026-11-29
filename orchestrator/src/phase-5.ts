@@ -12,7 +12,14 @@ import { basename, join } from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { appendAudit, readAuditLog, readAuditLogTail } from "./audit.js";
-import { CODE_MAP_REPORT_INSTRUCTION, countCodeMapUse, prepareFromCodeMap, recordCodeMapAfterGate } from "./code-map.js";
+import {
+  CODE_MAP_REPORT_INSTRUCTION,
+  countCodeMapUse,
+  prepareFromCodeMap,
+  recordCodeMapAfterGate,
+  removeUnusedPlaced,
+  type PlacedFile,
+} from "./code-map.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { scanCspViolations, ensureCspMeta } from "./csp-compliance.js";
@@ -256,6 +263,8 @@ export class Phase5Controller {
   private codeMapEligible = false;
   private agentText = "";
   private mapScenarioId: string | undefined;
+  /** Prompt 63: bu geçişte haritadan yerleşen dosyalar (ajanın kullanmadıklarını MyCL kapıdan önce kaldırır). */
+  private mapPlaced: PlacedFile[] = [];
 
   private base: CodegenBackend | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
@@ -656,6 +665,7 @@ export class Phase5Controller {
       );
       codeMapAddition = prep.promptAddition;
       this.mapScenarioId = prep.scenarioId;
+      this.mapPlaced = prep.placed;
     }
     const initialUserMessage = isTweakMode
       ? `UI tweak requested: ${tweakDescEn}\n\nApply only the requested change. Do NOT rewrite the whole UI. ${backendFixTweak ? "This fix plan targets backend code: backend paths are allowed for THIS fix only." : "Backend paths are denied."} Edit the minimal set of files; the dev server is already running (HMR will refresh the browser). Stop when \`${buildCmd}\` succeeds.`
@@ -779,6 +789,9 @@ export class Phase5Controller {
       }
       return "fail";
     }
+
+    // Prompt 63: ajanın kullanmadığını bildirdiği, bu geçişte haritadan yerleşen dosyalar kapıdan ÖNCE kaldırılır.
+    if (this.codeMapEligible) await removeUnusedPlaced(this.state, 5, this.agentText, this.mapPlaced);
 
     // Çıktı bazlı doğrulama — Claude'un belirli bir marker echo etmesine
     // güvenmek yerine **diskte gerçekte ne var** ile karar verilir.

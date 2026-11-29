@@ -44,7 +44,15 @@ import {
   changedFilesVsSnapshot,
   type FixSnapshot,
 } from "./fix-snapshot.js";
-import { CODE_MAP_REPORT_INSTRUCTION, countCodeMapUse, looksLikeSecret, prepareFromCodeMap, recordCodeMapAfterGate } from "./code-map.js";
+import {
+  CODE_MAP_REPORT_INSTRUCTION,
+  countCodeMapUse,
+  looksLikeSecret,
+  prepareFromCodeMap,
+  recordCodeMapAfterGate,
+  removeUnusedPlaced,
+  type PlacedFile,
+} from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
 import { parseFailures, computeRegression, baselineFromRun } from "./regression-diff.js";
 import {
@@ -902,6 +910,8 @@ export class Phase8Controller {
   /** Kod haritası (2026-11-27): ajanın metni (iş sonu code_map bildirimi). */
   private agentText = "";
   private mapScenarioId: string | undefined;
+  /** Prompt 63: bu geçişte haritadan yerleşen dosyalar (ajanın kullanmadıklarını MyCL kapıdan önce kaldırır). */
+  private mapPlaced: PlacedFile[] = [];
   /** v15.7 (2026-05-27): Faz 7'den gelen pending migration not — initialMessage'a eklenir. */
   private pendingMigrationNote = "";
   /** v15.7 (2026-05-27): Phase 0 D2 backend-only fix routing'ten gelen plan. */
@@ -1408,6 +1418,7 @@ export class Phase8Controller {
       );
       initialMessage += prep.promptAddition;
       this.mapScenarioId = prep.scenarioId;
+      this.mapPlaced = prep.placed;
     }
 
     // YZLLM 2026-06-10: "silme kararı → önce yedek." TDD codegen ajanı dosya silebilir/üstüne yazabilir. Fix modu
@@ -1536,6 +1547,10 @@ export class Phase8Controller {
       await this.rollbackFixIfNeeded();
       return "fail";
     }
+
+    // Prompt 63: ajanın kullanmadığını bildirdiği, bu geçişte haritadan yerleşen dosyalar MyCL'in tam takım koşusundan ve
+    // kapıdan ÖNCE kaldırılır (yerleştirme yalnız düzeltme kipi dışında yapılır).
+    if (!this.isFixMode) await removeUnusedPlaced(this.state, 8, this.agentText, this.mapPlaced);
 
     // v15.9 BÜTÜNLÜK ÇAPASI (HER İKİ MOD): ajanın testine körü körüne güvenme —
     // MyCL profilden gelen DETERMİNİSTİK TAM-SUITE'i KENDİ koşar (gerçek exit code).
