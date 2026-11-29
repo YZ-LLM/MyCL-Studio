@@ -8,7 +8,7 @@
 //
 // Gerçek git/dosya sistemi kullanılmaz: değişen dosya listesi ve denetim yazımı taklit edilir.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { changedVsSnapshotMock, getChangedFilesMock, appendAuditMock, logInfoMock } = vi.hoisted(() => ({
   changedVsSnapshotMock: vi.fn(),
@@ -39,6 +39,8 @@ import { substitute } from "../src/template-engine.js";
 import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
+  baselineFixedProof,
+  baselineFixedTests,
   hasReproRedThenGreen,
   observedTestRed,
   reproEventsForPass,
@@ -498,5 +500,110 @@ describe("reproEventsForPass — düzeltme kipinde kanıt yalnız bu geçişten"
   it("düzeltme kipi dışında bütün olaylar (eskisi gibi)", () => {
     const events = [ev("tdd-red", 10), ev("tdd-green", 20)];
     expect(reproEventsForPass(events, false, 100)).toEqual(events);
+  });
+});
+
+// Prompt 60 (koşu 55): düşman testi AC5 ihlalini kırık testlerle gösterdi; düzeltme yalnız üretim kodunu değiştirdi ve MyCL'in
+// kendi koşusu geçti (iki kırık test yeşile döndü) — kapı yine "önce kırmızı yok" dedi.
+describe("baselineFixedTests — temelde kırık olup yeşile dönenler", () => {
+  const base = new Set(["tests/adv.test.js > AC5 a", "tests/adv.test.js > AC5 b"]);
+  it("koşu geçti → temeldekilerin hepsi", () => {
+    expect(baselineFixedTests(base, 0, "")).toEqual(["tests/adv.test.js > AC5 a", "tests/adv.test.js > AC5 b"]);
+  });
+  it("kırmızı ve ayrıştırılabilir → temel ∖ şimdi; fark boşsa boş", () => {
+    expect(baselineFixedTests(base, 1, " × tests/adv.test.js > AC5 b 3ms\n")).toEqual(["tests/adv.test.js > AC5 a"]);
+    expect(baselineFixedTests(base, 1, " × tests/adv.test.js > AC5 a 1ms\n × tests/adv.test.js > AC5 b 3ms\n")).toEqual([]);
+  });
+  it("ayrıştırılamayan kırmızı ya da temel yok → boş", () => {
+    expect(baselineFixedTests(base, 1, "Error: boom\n")).toEqual([]);
+    expect(baselineFixedTests(null, 0, "")).toEqual([]);
+  });
+});
+
+describe("baselineFixedProof — saf karar", () => {
+  const ok = {
+    isFixMode: true,
+    listState: "liste-güvenilir" as const,
+    changed: ["src/lib/weeklyTotal.js"],
+    newTestFiles: new Set<string>(),
+    baselineFixed: ["t1", "t2"],
+  };
+  it("temelde 2 kırık yeşile döndü, test dosyası değişmedi → kanıt var", () => {
+    expect(baselineFixedProof(ok)).toBe(true);
+  });
+  it("var olan bir test dosyası değişti → yok; yalnız yeni test dosyası eklendi → var", () => {
+    expect(baselineFixedProof({ ...ok, changed: [...ok.changed, "tests/adv.test.js"] })).toBe(false);
+    expect(
+      baselineFixedProof({ ...ok, changed: [...ok.changed, "tests/new.test.js"], newTestFiles: new Set(["tests/new.test.js"]) }),
+    ).toBe(true);
+  });
+  it("test ayarı, manifest ya da tanınmayan uzantılı test değişti → yok (kanıt yalnız üretim kodu düzeltmesiyle)", () => {
+    expect(baselineFixedProof({ ...ok, changed: [...ok.changed, "vitest.config.ts"] })).toBe(false);
+    expect(baselineFixedProof({ ...ok, changed: [...ok.changed, "package.json"] })).toBe(false);
+    expect(baselineFixedProof({ ...ok, changed: [...ok.changed, "src/a.test.mjs"] })).toBe(false);
+  });
+  it("yeşile dönen yok, düzeltme kipi değil ya da liste güvenilmez → yok", () => {
+    expect(baselineFixedProof({ ...ok, baselineFixed: [] })).toBe(false);
+    expect(baselineFixedProof({ ...ok, isFixMode: false })).toBe(false);
+    expect(baselineFixedProof({ ...ok, listState: "kopya-okunamadı", changed: null })).toBe(false);
+  });
+});
+
+describe("evaluateReproFirst — temelde kırık testin yeşile dönmesi kanıtı (kopya yedek yolu)", () => {
+  let snapDir = "";
+  beforeEach(async () => {
+    changedVsSnapshotMock.mockReset();
+    logInfoMock.mockClear();
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    snapDir = await mkdtemp(join(tmpdir(), "mycl-p60-snap-"));
+    await mkdir(join(snapDir, "tests"), { recursive: true });
+    await writeFile(join(snapDir, "tests", "adv.test.js"), "// düşman testi (geçişten önce vardı)\n");
+  });
+  afterEach(async () => {
+    const { rm } = await import("node:fs/promises");
+    await rm(snapDir, { recursive: true, force: true });
+  });
+  const girdi = () => ({
+    projectRoot: "/tmp/mycl-p60-proje",
+    isFixMode: true,
+    pendingBackendFix: true,
+    checkpointRef: null,
+    fixSnapshot: { method: "copy" as const, dir: snapDir },
+    events: [{ event: "tdd-green" }],
+    baselineFixed: ["tests/adv.test.js > AC5 a", "tests/adv.test.js > AC5 b"],
+  });
+  const iz = (): Record<string, unknown> =>
+    logInfoMock.mock.calls.find((c) => c[1] === "gate repro")![2] as Record<string, unknown>;
+
+  it("yalnız üretim kodu değişti → geçer, kaynak baseline-fixed, sayı izde", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js"]);
+    const r = await evaluateReproFirst(girdi());
+    expect(r.reproOk).toBe(true);
+    expect(r.reproSource).toBe("baseline-fixed");
+    expect(iz().repro_source).toBe("baseline-fixed");
+    expect(iz().baseline_fixed_count).toBe(2);
+  });
+  it("geçişten önce var olan test dosyası değişti → kanıt yok", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js", "tests/adv.test.js"]);
+    const r = await evaluateReproFirst(girdi());
+    expect(r.reproOk).toBe(false);
+    expect(r.reproSource).toBe("none");
+  });
+  it("yalnız yeni test dosyası eklendi → kanıt var", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js", "tests/new.test.js"]);
+    expect((await evaluateReproFirst(girdi())).reproOk).toBe(true);
+  });
+  it("yeşile dönen test yok → bugünkü gibi düşer", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js"]);
+    const r = await evaluateReproFirst({ ...girdi(), baselineFixed: [] });
+    expect(r.reproOk).toBe(false);
+    expect(r.reproSource).toBe("none");
+  });
+  it("gözlenen kırmızı→yeşil varsa kaynak observed-red (bugünkü yol)", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js"]);
+    const r = await evaluateReproFirst({ ...girdi(), events: [{ event: "tdd-red" }, { event: "tdd-green" }] });
+    expect(r.reproSource).toBe("observed-red");
   });
 });

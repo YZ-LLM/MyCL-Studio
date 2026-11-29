@@ -29,7 +29,7 @@ import {
   isFeatureFile,
   isRuntimeProdFile,
 } from "./file-classify.js";
-import { getChangedFiles, getDiffSinceRef } from "./git.js";
+import { fileExistsAtRef, getChangedFiles, getDiffSinceRef } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -434,6 +434,11 @@ export interface ReproFirstInput {
   checkpointRef: string | null;
   fixSnapshot: FixSnapshot | null;
   events: Array<{ event: string }>;
+  /**
+   * Prompt 60: düzeltme öncesi temelde kırık olup MyCL'in düzeltme sonrası kendi tam takım koşusunda artık kırık olmayan
+   * testler (`baselineFixedTests`; çağıran çapadan verir). Boş/verilmezse bu kanıt yok.
+   */
+  baselineFixed?: readonly string[];
 }
 
 /** Değişen dosya listesinin durumu (`gate repro` izinde ayrı ayrı). */
@@ -453,6 +458,57 @@ export interface ReproFirstResult {
   listState: ReproListState;
   /** Git yolunda statik kanıt denemesi: "denenmedi" | "tuttu" | "kanıt tutmadı ya da yeni dosya var" | "okunamadı". */
   staticProof: string;
+  /** Prompt 60: kararı veren kanıt. */
+  reproSource: ReproSource;
+  /** Prompt 60: düzeltmeyle yeşile dönen (temelde kırık) test sayısı. */
+  baselineFixedCount: number;
+}
+
+/** "Önce kırmızı" kararını veren kanıt (prompt 60; iz satırı ve kapı iletisi). */
+export type ReproSource = "not-required" | "observed-red" | "baseline-fixed" | "none";
+
+/**
+ * SAF (2026-11-29, prompt 60): düzeltme sonrası MyCL'in kendi tam takım koşusunda yeşile dönen, temelde kırık testler.
+ * Koşu geçtiyse temeldekilerin hepsi; kırmızı ve ayrıştırılabilir çıktıda `temel ∖ şimdi`; ayrıştırılamayan kırmızıda boş.
+ */
+export function baselineFixedTests(baselineFailures: ReadonlySet<string> | null, code: number, output: string): string[] {
+  if (!baselineFailures || baselineFailures.size === 0) return [];
+  if (code === 0) return [...baselineFailures];
+  const now = parseFailures(output);
+  if (now.size === 0) return [];
+  return [...baselineFailures].filter((id) => !now.has(id));
+}
+
+/**
+ * SAF (prompt 60): "temelde kırık test yeşile döndü" kanıtı geçerli mi. Koşu 55: düşman testi AC5 ihlalini kırık testlerle
+ * gösterdi, düzeltme yalnız üretim kodunu değiştirdi, MyCL'in koşusu geçti — kırmızıyı da yeşili de MyCL ölçtü ama kapı
+ * reddetti. Koşullar: düzeltme kipi; değişen dosya listesi güvenilir; listede bu geçişten önce VAR OLAN bir test dosyası
+ * yok (değişen ya da silinen; yeni eklenen test dosyası engel değil — `newTestFiles` yalnız yeni olduğu KANITLANANları
+ * taşır, belirsiz olan değişmiş sayılır); yeşile dönen en az bir test.
+ */
+export function baselineFixedProof(p: {
+  isFixMode: boolean;
+  listState: ReproListState;
+  changed: readonly string[] | null;
+  newTestFiles: ReadonlySet<string>;
+  baselineFixed: readonly string[];
+}): boolean {
+  if (!p.isFixMode || p.listState !== "liste-güvenilir" || !p.changed) return false;
+  if (p.baselineFixed.length === 0) return false;
+  // İnceleme bulgusu: kanıt yalnız ÜRETİM kodu düzeltilerek gelmeli. Test ayarı (`vitest.config.*`), manifest (test
+  // betiği), tanınmayan uzantılı test (`*.test.mjs`) değişikliği testi "yeşile döndürebilir" ama hiçbir şey düzeltmez →
+  // değişen her dosya ya çalışan üretim dosyası (test benzeri değil), ya kozmetik, ya yeni olduğu kanıtlanmış test olmalı.
+  return p.changed.every(
+    (f) =>
+      p.newTestFiles.has(f) ||
+      (!looksLikeTestFile(f) && (isRuntimeProdFile(f) || isCosmeticFile(f))),
+  );
+}
+
+/** SAF: test dosyası gibi mi (`isTestPath` + `__tests__/`, `test(s)/`, `spec/` klasörü, `.test|.spec` + js/ts/mjs/cjs). */
+export function looksLikeTestFile(f: string): boolean {
+  const n = f.split("\\").join("/");
+  return isTestPath(n) || /(^|\/)(__tests__|tests?|spec)\//.test(n) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(n);
 }
 
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
@@ -468,6 +524,8 @@ export function reproTraceFields(isFixMode: boolean, r: ReproFirstResult): Recor
     exempt_category: r.exemptCategory,
     list_state: r.listState,
     static_proof: r.staticProof,
+    repro_source: r.reproSource,
+    baseline_fixed_count: r.baselineFixedCount,
     changed_count: r.changed === null ? null : changed.length,
     changed: cap(changed),
     runtime_prod_count: runtime.length,
@@ -563,7 +621,29 @@ export async function evaluateReproFirst(i: ReproFirstInput): Promise<ReproFirst
       }).catch((e) => log.error("phase-8", "repro-exempt audit yazılamadı (denetim izi eksik)", { error: String(e) }));
     }
   }
-  const reproOk = !reproRequired || hasReproRedThenGreen(i.events);
+  const observedOk = hasReproRedThenGreen(i.events);
+  const baselineFixed = i.baselineFixed ?? [];
+  // Prompt 60: gözlenen kırmızı→yeşil yoksa "temelde kırık test yeşile döndü" kanıtına bakılır. Değişen test dosyalarının
+  // yeni olup olmadığı yalnız gerekince (kanıt adayı varken) sorulur.
+  let baselineFixedOk = false;
+  if (reproRequired && !observedOk && i.isFixMode && listState === "liste-güvenilir" && changedForRepro && baselineFixed.length > 0) {
+    const newTestFiles = await provenNewTestFiles(i, changedForRepro.filter((f) => looksLikeTestFile(f)));
+    baselineFixedOk = baselineFixedProof({
+      isFixMode: i.isFixMode,
+      listState,
+      changed: changedForRepro,
+      newTestFiles,
+      baselineFixed,
+    });
+  }
+  const reproOk = !reproRequired || observedOk || baselineFixedOk;
+  const reproSource: ReproSource = !reproRequired
+    ? "not-required"
+    : observedOk
+      ? "observed-red"
+      : baselineFixedOk
+        ? "baseline-fixed"
+        : "none";
   const result: ReproFirstResult = {
     reproRequired,
     reproOk,
@@ -571,10 +651,34 @@ export async function evaluateReproFirst(i: ReproFirstInput): Promise<ReproFirst
     changed: changedForRepro,
     listState,
     staticProof,
+    reproSource,
+    baselineFixedCount: baselineFixed.length,
   };
   // İz satırı (kapının kararını değiştirmez): `gate evaluate` satırına dokunulmadı, bu ikinci satırdır.
   log.info("phase-8", "gate repro", reproTraceFields(i.isFixMode, result));
   return result;
+}
+
+/**
+ * Prompt 60: değişen test dosyalarından bu geçişten ÖNCE olmadığı kanıtlananlar (yeni eklenenler). Git yedeğinde dosya
+ * yedek commit'inde yoksa yeni; kopya yedeğinde yedek klasöründe yoksa yeni. Belirsiz olan kümeye girmez (değişmiş sayılır).
+ */
+async function provenNewTestFiles(i: ReproFirstInput, changedTests: readonly string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const rel of changedTests) {
+    let existed: boolean | null = null;
+    if (i.checkpointRef) existed = await fileExistsAtRef(i.projectRoot, i.checkpointRef, rel);
+    else if (
+      i.fixSnapshot?.method === "copy" &&
+      i.fixSnapshot.dir &&
+      existsSync(i.fixSnapshot.dir) && // yedek klasörü yoksa "dosya yoktu" denemez (belirsiz → değişmiş sayılır)
+      !rel.split(/[\\/]/).includes("..")
+    ) {
+      existed = existsSync(join(i.fixSnapshot.dir, rel));
+    }
+    if (existed === false) out.add(rel);
+  }
+  return out;
 }
 
 /**
@@ -819,6 +923,8 @@ export class Phase8Controller {
   // GERİ-AL-MI-TUT-MU kanıtı (YZLLM yol haritası "kararı MyCL versin"): SON anchor koşusunun baseline'a göre
   // temizliği. null = anchor hiç koşmadı (erken fail/spawn faultu) → rollbackFixIfNeeded kanıtsızlıkta geri alır.
   private anchorEvidence: { cleanVsBaseline: boolean; newRegressions: string[] } | null = null;
+  /** Prompt 60: çapada yeşile dönen, temelde kırık testler (düzeltme kipi; yoksa boş). */
+  private baselineFixedTests: string[] = [];
 
   private readonly state: State;
   private readonly config: MyclConfig;
@@ -1590,6 +1696,7 @@ export class Phase8Controller {
       checkpointRef: this.checkpointRef,
       fixSnapshot: this.fixSnapshot,
       events: reproEventsForPass(p9, this.isFixMode, this.fixPassStartTs),
+      baselineFixed: this.baselineFixedTests,
     });
     const reproOk = repro.reproOk;
     // Son karar SAF işlevde (decideTddGate): düzeltme kipi dışında ölçüt adı taşıyan akışta yeşil ölçüsü ölçüt
@@ -1622,6 +1729,12 @@ export class Phase8Controller {
       return "fail";
     }
     if (gate.pass) {
+      if (repro.reproSource === "baseline-fixed") {
+        emitChatMessage(
+          "system",
+          `✅ Faz 8 "önce kırmızı" kanıtı: düzeltmeden önce kırık ${repro.baselineFixedCount} test, var olan test dosyalarına dokunulmadan MyCL'in kendi koşusunda yeşile döndü.`,
+        );
+      }
       await appendAudit(this.state.project_root, {
         ts: Date.now(),
         phase: 8,
@@ -1629,7 +1742,7 @@ export class Phase8Controller {
         // açıklaması yok" yanlış-negatifi → faz tekrar-tekrar koşar (döngü).
         event: "phase-8-complete",
         caller: "mycl-orchestrator",
-        detail: `green=${greens}/${minGreens} debt=${techDebtCount} tdd=${tddOk} suite=${finalSuiteRun} repro=${reproOk} ac=${acCoverageOk} ${gate.measureText}`,
+        detail: `green=${greens}/${minGreens} debt=${techDebtCount} tdd=${tddOk} suite=${finalSuiteRun} repro=${reproOk} repro_source=${repro.reproSource} ac=${acCoverageOk} ${gate.measureText}`,
       });
       // Kod haritası: Faz 8'in kapısı geçti → kayıt (kapı geçti) + haritadan kullanılan senaryonun kullanım sayısı.
       await recordCodeMapAfterGate({
@@ -1675,7 +1788,7 @@ export class Phase8Controller {
     // imzası `lastFailReason`ın başından üretilir, metin değişirse kayar).
     const reproNote = reproOk
       ? ""
-      : ` (kırmızı önce: değişen dosya listesi=${repro.listState}` +
+      : ` (kırmızı önce: kanıt yok — gözlenen kırmızı→yeşil yok, düzeltmeyle yeşile dönen temel testi ${repro.baselineFixedCount}; değişen dosya listesi=${repro.listState}` +
         (repro.changed ? `, ${repro.changed.length} dosya, çalışan üretim dosyası ${repro.changed.filter((f) => isRuntimeProdFile(f)).length}` : "") +
         (repro.staticProof !== "denenmedi" ? `, statik kanıt: ${repro.staticProof}` : "") +
         ")";
@@ -1971,6 +2084,10 @@ export class Phase8Controller {
     // GERİ-AL-MI-TUT-MU kanıtı: bu anchor'ın nihai hükmü (pass = yeşil YA DA regresyonsuz) + yeni kırılanlar.
     // Kırmızı + parser 0 fail (runner anlaşılamadı) → cleanVsBaseline=false, regresyon boş → karar yine geri-al.
     this.anchorEvidence = { cleanVsBaseline: pass, newRegressions: anchorNewRegressions };
+    // Prompt 60: düzeltme kipinde temelde kırık olup bu koşuda artık kırık olmayan testler ("önce kırmızı" kanıtı adayı).
+    this.baselineFixedTests = this.isFixMode
+      ? baselineFixedTests(this.baseline?.failures ?? null, res.code, `${res.stdout}\n${res.stderr}`)
+      : [];
     await appendAudit(this.state.project_root, {
       ts: Date.now(),
       phase: 8,

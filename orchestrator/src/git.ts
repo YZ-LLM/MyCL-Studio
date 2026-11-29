@@ -451,6 +451,27 @@ export async function createCheckpoint(projectRoot: string): Promise<CheckpointR
   return { ok: true, ref: r.stdout.trim() };
 }
 
+/**
+ * Dosya verilen commit'te var mıydı (2026-11-29, prompt 60)? true / false; belirsizse (geçersiz ref, güvensiz yol, git
+ * hatası) null — çağıran belirsizi "var olan dosya değişti" sayar (güvenli taraf). Önce ref'in commit olduğu doğrulanır ki
+ * kötü ref "dosya yoktu" diye okunmasın.
+ */
+export async function fileExistsAtRef(projectRoot: string, ref: string, rel: string): Promise<boolean | null> {
+  if (!/^[0-9a-f]{4,40}$/i.test(ref) || !rel || isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) return null;
+  try {
+    const commit = await runGit(projectRoot, ["cat-file", "-e", `${ref}^{commit}`]);
+    if (commit.code !== 0) return null;
+    // `./` → yol çalışma klasörüne (projectRoot) göre çözülür; `getChangedFiles` de `--relative` ile ona göre verir.
+    // Yalın `ref:yol` depo kökünden çözülürdü: alt klasördeki projede var olan dosya "yoktu" okunurdu (inceleme bulgusu).
+    const file = await runGit(projectRoot, ["cat-file", "-e", `${ref}:./${rel}`]);
+    if (file.code === 0) return true;
+    // Yalnız "bu commit'te yok" kesinse false; başka her hata belirsiz (null → çağıran değişmiş sayar).
+    return /does not exist in|exists on disk, but not in/i.test(file.stderr ?? "") ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Şimdiki HEAD commit'i (yoksa null). Kılavuz bayatlık damgası bunu ucuz karşılaştırma için kullanır. */
 export async function getHeadSha(projectRoot: string): Promise<string | null> {
   try {
@@ -551,7 +572,8 @@ export async function getChangedFiles(
 
   let anyFailed = false;
   // Tracked değişiklikler: working tree (staged + unstaged) vs base.
-  const diff = await runGit(projectRoot, ["diff", "--name-only", "--relative", base, "--"]);
+  // `core.quotepath=off`: ASCII dışı yollar tırnaksız ve kaçışsız gelsin (prompt 60 inceleme bulgusu; previewRestoreCheckpoint ile aynı).
+  const diff = await runGit(projectRoot, ["-c", "core.quotepath=off", "diff", "--name-only", "--relative", base, "--"]);
   if (diff.code === 0) {
     for (const line of diff.stdout.split("\n")) {
       const f = line.trim();
@@ -559,7 +581,7 @@ export async function getChangedFiles(
     }
   } else anyFailed = true;
   // Untracked (fix'in yeni oluşturduğu dosyalar).
-  const untracked = await runGit(projectRoot, ["ls-files", "--others", "--exclude-standard"]);
+  const untracked = await runGit(projectRoot, ["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard"]);
   if (untracked.code === 0) {
     for (const line of untracked.stdout.split("\n")) {
       const f = line.trim();

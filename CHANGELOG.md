@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 8 "önce kırmızı"): düzeltmeden önce kırık test, düzeltme sonrası MyCL'in kendi koşusunda yeşile döndüyse bu da
+  kanıt sayılsın.** Koşu 55: düşman testi AC5 ihlalini kırık testlerle gösterdi, Faz 9 riski Faz 8'e verdi; temel "2 test
+  düzeltmeden ÖNCE de KIRIK" dedi, ajan yalnız üretim kodunu düzeltti, MyCL'in tam takım koşusu geçti. Kapı yine
+  `repro_ok:false` dedi (prompt 56'nın gözlemi temelde kırık olanları bilerek saymıyor); kullanıcıya "Risk düzeltilemedi"
+  bildirildi.
+  - **Çapa (`phase-8.ts runIntegrityAnchor`, saf `baselineFixedTests`):** düzeltme kipinde temelde kırık olup bu koşuda
+    artık kırık olmayan testler: koşu geçtiyse temeldekilerin hepsi; kırmızı ve ayrıştırılabilir çıktıda `temel ∖ şimdi`;
+    ayrıştırılamayan kırmızıda boş.
+  - **Karar (`evaluateReproFirst`, saf `baselineFixedProof`):** gözlenen kırmızı→yeşil yoksa, şu durumda da `reproOk`:
+    düzeltme kipi; değişen dosya listesi güvenilir; yeşile dönen en az bir test; değişen her dosya ya çalışan üretim
+    dosyası (test benzeri değil), ya kozmetik, ya bu geçişten önce olmadığı kanıtlanmış yeni test dosyası. Var olan test
+    dosyası değişti/silindi, test ayarı (`vitest.config.*`), manifest ya da tanınmayan uzantılı test (`*.test.mjs`,
+    `looksLikeTestFile`) değişti → kanıt yok. "Yeni" kanıtı: git yedeğinde dosya yedek commit'inde yok (`git.ts
+    fileExistsAtRef`, `ref:./yol`, yalnız "bu commit'te yok" kesinse), kopya yedekte yedek klasöründe yok (klasör var olmalı);
+    belirsiz → değişmiş sayılır. `hasReproRedThenGreen` ve prompt 56 yolu dokunulmadı.
+  - **Görünürlük:** `gate repro` izi `repro_source` (`not-required` | `observed-red` | `baseline-fixed` | `none`) ve
+    `baseline_fixed_count`; `phase-8-complete` ayrıntısı `repro_source`; kapı geçince "önce kırmızı kanıtı: düzeltmeden önce
+    kırık N test … yeşile döndü" satırı; düşüş notu kanıt bulunamadığını sayıyla söyler. "Risk düzeltildi" akışı aynı.
+  - **İnceleme bulguları (düzeltildi):** `ref:yol` depo kökünden çözülüyordu (alt klasördeki projede var olan test "yeni"
+    sanılırdı) → `ref:./yol`; test ayarı/manifest/tanınmayan test değişikliğiyle kanıt üretilebilirdi → değişen her dosya
+    üretim ya da kanıtlı yeni test olmalı; ASCII dışı yollar git çıktısında tırnaklıydı → `getChangedFiles` artık
+    `core.quotepath=off` ile.
+  - **Bilinen sınır:** temeldeki ilgisiz, kararsız (flaky) bir test şans eseri geçerse kanıt sayılır (tam takım koşusu MyCL'in;
+    kırmızı koşuda yalnız ayrıştırılabilir çıktı kullanılır).
+  - **Değişmeyenler:** gözlem yolu ve geçiş sınırı (`reproEventsForPass`), muafiyet kategorileri, geri alma kararı
+    (`decideRevertOrKeep`), ana geçişin kapısı. README: Faz 8 satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(Faz 10 lint ayarı): tek kaynaktan gelsin — Faz 5 şablonu iskeletteki ayarı versin, kod haritası lint ayarını
   taşımasın.** Faz 10 lint kapısı Faz 10'a varan son altı koşunun altısında (48, 49, 50, 53, 54, 55) ilk geçişte düştü; her
   seferinde mahkeme ve fazın içi düzeltme gerekti. Kaynaklar: şablon örneği (`js.configs.recommended` + ignores) JSX'i
