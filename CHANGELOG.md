@@ -1,5 +1,30 @@
 ## 2026-11-28
 
+- **feat(Faz 12): ölçümlerden önce proje profilin derleme komutuyla derlensin; derleme düşerse faz düşsün, paket boyutu
+  ölçümü bu çıktıyı ölçsün.** Faz 12'nin paket boyutu ölçümü koşu 49, 50, 53, 54 ve 55'in beşinde de "build çıktısı bulunamadı"
+  diye atlandı: boru hattında hiçbir faz projeyi derlemiyordu (koşu 53-55'in denetim kaydında tek bir derleme olayı yok).
+  Paket boyutu kapısı ölüydü ve üretim derlemesi kırık bir proje de PASS alabiliyordu.
+  - **Adım (`types.ts MechanicalConfig.build_before_scans`, `base/mechanical-runner.ts runBuildStep`):** var olan çalıştırıcıda,
+    ana taramadan ve ek taramalardan ÖNCE profilin `build` anahtarı koşar (ek taramalar paralel olduğu için onların arasına
+    konmadı; yeni kapı türü yok). Faz 12 bayrağı açar. Süre sınırı 300 sn. Derleme düşerse faz düşer, ölçüm koşmaz; neden
+    (saf `buildFailureReason`) komut, çıkış kodu ve çıktının sonu (olağan faz içi düzeltme, mahkeme ve hata analizi yolu aynen).
+    Profilde `build` yoksa "derleme komutu tanımsız, paket boyutu ölçülemedi"; projede betik yoksa "projede derleme betiği yok";
+    derleme aracı makinede yoksa görünür atlama — üçünde de `bundle-budget` bugünkü gibi kendisi atlanır. Denetim:
+    `build-pass` / `build-fail` / `build-skipped`.
+  - **İnceleme bulguları (düzeltildi):** betik yok atlamasının ayrıntısı (`missing_command`) her doğrulama özetine sahte bir
+    "derleme aracını kur" işi açıyordu → ayrıntı `no_build_script` / `build_tool_unavailable` / `profile_build_undefined`;
+    süre aşımı ya da süreç başlatma hatası "derleme bozuk" sayılıyor ve uzun çıktıda `[ENV]` işareti kırpılıyordu → işaret başa
+    taşınır, ortam durdurması görür; eksik betik yalnız npm/pnpm'de tanınıyordu → yarn (`Command "build" not found`), bun
+    (`Script not found`), deno (`Task not found`) de (saf `buildScriptMissing`); betik var ama içindeki araç yoksa (127,
+    `sh: vite: command not found`) atlanıyordu → artık düşer (saf `buildToolMissing` yalnız komutun KENDİ aracını ayırır);
+    Maven derlemesi bütün testleri yeniden koşuyordu → profil `mvn -q package -DskipTests` (gradle `-x test` ile aynı).
+  - **Bilinen sınır:** `dart` profilinin derlemesi giriş dosyasını `bin/main.dart` varsayar, `flutter` profilininki
+    `flutter build apk` (Android SDK ister, ilk derleme 300 sn'yi aşabilir); bu stack'lerde Faz 12 yanlış düşebilir. Profil
+    komutları bu işte değiştirilmedi (Maven dışında).
+  - **Değişmeyenler:** `bundle-budget-check.mjs`'in çıkış kodları ve bütçe kuralı, `db-schema-perf` ve `perf-web`, `perf` profil
+    anahtarının ana komut olarak kullanımı, öteki fazlar (bayrak yalnız Faz 12'de). README: Faz 12 satırı.
+  - **Kural 15:** yeni modül yok; yeni kapı türü yok.
+
 - **fix(kod haritası yerleştirmesi): kodu sessizce bozmasın — yer tutucusu sözcüğe yapışık ya da değeri harfsiz olan
   bağlama kaynak değerini korusun; seçilen değerler iz kaydına düşsün.** `deriveTemplate` bağlama değerini düz alt dize
   olarak yer tutucuya çeviriyor (sözcük sınırı yok); 558 dosya kaydının 53'ünde yer tutucu bir tanımlayıcıya yapışık:

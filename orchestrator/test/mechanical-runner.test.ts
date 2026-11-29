@@ -18,7 +18,13 @@ import {
   clearAnnouncedSkip,
   isTestScanSpec,
   envSignatureExcerpt,
+  buildFailureReason,
+  buildScriptMissing,
+  buildToolMissing,
+  collectToolGaps as collectToolGapsP62,
 } from "../src/base/mechanical-runner.js";
+import { getSpec } from "../src/phase-registry.js";
+import { writeFile } from "node:fs/promises";
 import { _clearProfileCache } from "../src/profile-loader.js";
 import type { State } from "../src/types.js";
 
@@ -863,5 +869,113 @@ describe("MechanicalRunnerBase · eksik güvenlik aracını kur, taramayı yenid
     const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
     expect(audit).toContain("semgrep-skipped");
     expect(audit).not.toContain("install_failed");
+  });
+});
+
+// Prompt 62: koşu 49-55'in beşinde de Faz 12 paket boyutu ölçümü "build çıktısı bulunamadı" diye atlandı; boru hattında
+// hiçbir faz projeyi derlemiyordu. Faz 12 ölçümlerden önce profilin `build` komutunu koşar.
+describe("MechanicalRunnerBase — ölçümlerden önce derleme (build_before_scans)", () => {
+  const npmState = (): State => ({ ...fakeState(), current_phase: 12, stack: "node-npm" }) as State;
+  const pkg = (build: string) =>
+    writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "p", version: "1.0.0", scripts: { build } }));
+
+  it("Faz 12 tanımı ölçümlerden önce derlemeyi içeriyor", () => {
+    expect(getSpec(12)?.mechanical_config?.build_before_scans).toBe(true);
+  });
+
+  it("derleme geçer → ölçümler koşar; denetimde build-pass ölçümden önce", async () => {
+    await pkg("echo built");
+    const runner = new MechanicalRunnerBase({
+      tag: "phase-12",
+      phaseId: 12,
+      state: npmState(),
+      mechanical: { scan_cmd: "true", max_rescans: 0, skip_unless: "always", build_before_scans: true },
+      pass_event: "perf-pass",
+    });
+    const out = await runner.run();
+    expect(out.kind).toBe("pass");
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit.indexOf("build-pass")).toBeGreaterThanOrEqual(0);
+    expect(audit.indexOf("build-pass")).toBeLessThan(audit.indexOf("perf-pass"));
+  });
+
+  it("derleme düşer → faz düşer, neden derleme çıktısını taşır, ölçüm koşmaz", async () => {
+    await pkg("echo boom-build-error && exit 3");
+    const runner = new MechanicalRunnerBase({
+      tag: "phase-12",
+      phaseId: 12,
+      state: npmState(),
+      mechanical: { scan_cmd: "true", max_rescans: 0, skip_unless: "always", build_before_scans: true },
+      pass_event: "perf-pass",
+    });
+    const out = await runner.run();
+    expect(out.kind).toBe("fail");
+    expect(out.kind === "fail" && out.stderr).toContain("build failed (`npm run build`");
+    expect(out.kind === "fail" && out.stderr).toContain("boom-build-error");
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).toContain("build-fail");
+    expect(audit).not.toContain("perf-pass");
+  });
+
+  it("profilde build yok (stack bilinmiyor) → görünür atlama, ölçümler yine koşar", async () => {
+    const runner = new MechanicalRunnerBase({
+      tag: "phase-12",
+      phaseId: 12,
+      state: fakeState(),
+      mechanical: { scan_cmd: "true", max_rescans: 0, skip_unless: "always", build_before_scans: true },
+      pass_event: "perf-pass",
+    });
+    const out = await runner.run();
+    expect(out.kind).toBe("pass");
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).toContain("build-skipped");
+    expect(audit).toContain("profile_build_undefined");
+  });
+
+  it("bayrak yoksa derleme koşmaz (öteki fazlar aynen)", async () => {
+    await pkg("echo boom && exit 3");
+    const runner = new MechanicalRunnerBase({
+      tag: "phase-10",
+      phaseId: 10,
+      state: npmState(),
+      mechanical: { scan_cmd: "true", max_rescans: 0, skip_unless: "always" },
+      pass_event: "lint-pass",
+    });
+    expect((await runner.run()).kind).toBe("pass");
+    const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
+    expect(audit).not.toContain("build-");
+  });
+
+  it("buildFailureReason: komut, çıkış kodu ve çıktının sonu (uzun çıktı kırpılır)", () => {
+    const r = buildFailureReason("npm run build", 1, "x".repeat(5000), "ERROR: cannot resolve './App'");
+    expect(r.startsWith("build failed (`npm run build`, exit 1) — the production build is broken")).toBe(true);
+    expect(r).toContain("ERROR: cannot resolve './App'");
+    expect(r.length).toBeLessThan(1500);
+  });
+});
+
+describe("derleme adımı — betik yok / araç yok / ortam (prompt 62 inceleme bulguları)", () => {
+  const r = (code: number, stderr: string, stdout = "") => ({ code, stderr, stdout });
+  it("betik yok: npm, yarn, bun, deno iletileri → atlama; betik içindeki araç yok (127) → atlama DEĞİL", () => {
+    expect(buildScriptMissing(r(1, 'npm error Missing script: "build"'))).toBe(true);
+    expect(buildScriptMissing(r(1, 'error Command "build" not found.'))).toBe(true);
+    expect(buildScriptMissing(r(1, 'error: Script not found "build"'))).toBe(true);
+    expect(buildScriptMissing(r(1, "error: Task not found: build"))).toBe(true);
+    expect(buildScriptMissing(r(127, "sh: vite: command not found"))).toBe(false);
+    expect(buildScriptMissing(r(1, "src/App.jsx: Unexpected token"))).toBe(false);
+  });
+  it("derleme komutunun kendi aracı yok → buildToolMissing; betikteki başka araç değil", () => {
+    expect(buildToolMissing("dart compile exe bin/main.dart", r(127, "sh: dart: command not found"))).toBe(true);
+    expect(buildToolMissing("npm run build", r(127, "sh: vite: command not found"))).toBe(false);
+  });
+  it("süre aşımı işareti kırpılmadan başa taşınır (ortam durdurması görsün)", () => {
+    const stderr = `[ENV] command timed out / process killed after 300000ms — ${"x".repeat(5000)}`;
+    const reason = buildFailureReason("npm run build", 1, "", stderr);
+    expect(reason).toContain("environment fault, not a code defect");
+    expect(reason).toContain("[ENV] command timed out");
+  });
+  it("betiği olmayan projenin atlaması sahte 'aracı kur' işi açmaz", () => {
+    const gaps = collectToolGapsP62([{ event: "build-skipped", detail: 'no_build_script cmd="npm run build"', phase: 12 }] as never);
+    expect(gaps.size).toBe(0);
   });
 });

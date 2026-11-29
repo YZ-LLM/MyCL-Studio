@@ -251,6 +251,14 @@ export interface MechanicalConfig {
    */
   run_extras_when_main_skipped?: boolean;
   /**
+   * 2026-11-29 (prompt 62): ana taramadan ve ek taramalardan ÖNCE profilin `build` komutu koşsun. Koşu 49-55'in beşinde de
+   * Faz 12 paket boyutu ölçümü "build çıktısı bulunamadı" diye atlandı: boru hattında hiçbir faz projeyi derlemiyordu
+   * (üretim derlemesi kırık bir proje PASS alabiliyordu). Derleme düşerse faz düşer (neden: derleme çıktısının sonu);
+   * profilde `build` yoksa ya da proje betiği yoksa görünür atlama. Denetim: `build-pass` / `build-fail` / `build-skipped`.
+   * Verilmezse eski davranış birebir.
+   */
+  build_before_scans?: boolean;
+  /**
    * Opsiyonel ek scan komutları — Faz 13'te npm audit'in yanında semgrep
    * (SAST) gibi araçları paralel çalıştırmak için. Her entry için ayrı
    * audit event'i (`{name}-pass` / `{name}-fail` / `{name}-skipped`),

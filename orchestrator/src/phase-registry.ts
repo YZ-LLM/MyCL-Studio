@@ -363,6 +363,9 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
       skip_unless: "always",
       // 2026-08-03: ana komut yoksa da GERÇEK ölçüm koşsun (stack bağımsız iki ölçüm aşağıda).
       run_extras_when_main_skipped: true,
+      // 2026-11-29 (prompt 62): ölçümlerden önce profilin `build` komutu — paket boyutu ölçümü bu çıktıyı ölçer; derleme
+      // düşerse faz düşer (üretim derlemesi kırık proje PASS almasın).
+      build_before_scans: true,
       extra_scans: [
         {
           // Paket boyutu bütçesi: build çıktısını ölçer, temele göre geniş büyümede düşer.

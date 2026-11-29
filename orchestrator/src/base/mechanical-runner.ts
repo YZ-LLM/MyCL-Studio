@@ -25,6 +25,7 @@ import {
   type ProfileCommandKey,
 } from "../profile-loader.js";
 import { safeEnv } from "../safe-env.js";
+import { stripAnsi } from "../strip-ansi.js";
 import { testFailureDigest } from "../regression-diff.js";
 import { isEnvironmentError } from "../claude-api.js";
 import type {
@@ -182,6 +183,46 @@ export function clearAnnouncedSkip(key: string): void {
 }
 
 const DEFAULT_TIMEOUT = 120_000;
+/** Prompt 62: derleme adımının süre sınırı (üretim derlemesi testten uzun sürebilir). */
+const BUILD_TIMEOUT_MS = 300_000;
+
+/**
+ * SAF (prompt 62): derleme düşüşünün nedeni — komut, çıkış kodu ve derleme çıktısının SONU (derleyiciler hatayı sona yazar).
+ * Hata analizi 1500'den keser; çıktı sonu 1300 karaktere sığdırılır.
+ */
+export function buildFailureReason(cmd: string, code: number, stdout: string, stderr: string): string {
+  const out = stripAnsi(`${stdout}\n${stderr}`).trim();
+  // Ortam işareti (`execCmd`'in süre aşımı / süreç başlatma öneki, `[ENV] …`) stderr'in BAŞINDA durur; sondan kırpmada
+  // kaybolursa failPhase ortam durdurması yerine kod düzeltmesine giderdi (inceleme bulgusu) → işaret satırı ayrıca başa.
+  const envLine = stripAnsi(stderr).trimStart().startsWith("[ENV]") ? `${stripAnsi(stderr).trimStart().split("\n")[0]!.slice(0, 240)}\n` : "";
+  const tail = out.length > 1100 ? `…${out.slice(-1100)}` : out;
+  const head = envLine
+    ? `build could not complete (\`${cmd.slice(0, 80)}\`, exit ${code}) — environment fault, not a code defect\n${envLine}`
+    : `build failed (\`${cmd.slice(0, 80)}\`, exit ${code}) — the production build is broken\n`;
+  return `${head}\n${tail}`;
+}
+
+/**
+ * SAF (prompt 62 inceleme bulgusu): derleme BETİĞİ projede tanımlı değil mi — paket yöneticisinin "betik yok" iletisi
+ * (npm/pnpm: `isMissingCommand`'in satırları; yarn: `Command "build" not found`; bun: `Script not found`; deno:
+ * `Task not found`). Çıkış 127 tek başına sayılmaz: betik var ama içindeki araç yoksa (`sh: vite: command not found`)
+ * derleme gerçekten kırıktır.
+ */
+export function buildScriptMissing(result: { code: number; stdout: string; stderr: string }): boolean {
+  if (result.code === 0) return false;
+  const s = `${result.stderr}\n${result.stdout}`;
+  if (result.code !== 127 && isMissingCommand(result)) return true;
+  // npm/pnpm yalnız `isMissingCommand` ile (sütun 0 + araç çıktısı yok korumaları; gevşek "Missing script:" kırık bir
+  // workspace derlemesini "betik yok" diye gizlerdi — inceleme bulgusu). Öteki yöneticilerin iletileri:
+  return /Command "[\w:.-]+" not found|error: Script not found|Task not found/i.test(s);
+}
+
+/** SAF (prompt 62): derleme komutunun KENDİ aracı kurulu değil mi (`<araç>: command not found`, ilk sözcük). */
+export function buildToolMissing(cmd: string, result: { code: number; stderr: string }): boolean {
+  if (result.code !== 127) return false;
+  const tool = cmd.trim().split(/\s+/)[0] ?? "";
+  return Boolean(tool) && new RegExp(`(^|\\s|:)${tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: (command )?not found`).test(result.stderr);
+}
 
 /**
  * MechanicalCommandSpec'i resolve eder → çalıştırılabilir komut string'i
@@ -614,6 +655,12 @@ export class MechanicalRunnerBase {
       if (si === "written") log.info(opts.tag, "wrote .semgrepignore (vendor/minified false-positive önleme)");
     }
 
+    // Prompt 62: ölçümlerden önce derleme (yalnız bayrağı açan fazlar; Faz 12). Düşerse faz düşer, ölçüm koşmaz.
+    if (opts.mechanical.build_before_scans && !this.aborted) {
+      const built = await this.runBuildStep();
+      if (built) return built;
+    }
+
     // Ana scan loop'u (mevcut behavior) — sonuç pass/fail/skipped.
     const mainOutcome = await this.runMainScan(timeout);
 
@@ -673,6 +720,60 @@ export class MechanicalRunnerBase {
     // TÜM alt-taramalar da geçti → şimdi dürüstçe "geçti" denebilir.
     if (mainOutcome.kind === "pass") emitChatMessage("system", `✅ ${this.label} — geçti (tüm alt taramalar dahil).`);
     return mainOutcome;
+  }
+
+  /**
+   * Prompt 62: profilin `build` komutunu koş. Döner: düşüşte fazın sonucu (`fail`), geçti ya da atlandıysa null (faz sürer).
+   * Profilde komut yok ya da proje betiği yok → görünür atlama (paket boyutu ölçümü bugünkü gibi kendisi atlanır).
+   */
+  private async runBuildStep(): Promise<MechanicalOutcome | null> {
+    const { opts } = this;
+    const audit = (event: string, detail: string): Promise<void> =>
+      appendAudit(opts.state.project_root, {
+        ts: Date.now(),
+        phase: opts.phaseId,
+        event,
+        caller: "mycl-orchestrator",
+        detail: detail.slice(0, 300),
+      }).catch(() => {});
+    const skipKey = `${opts.state.project_root}|${opts.phaseId}|build`;
+    let cmd: string | null = null;
+    try {
+      cmd = await resolveMechanicalCmd({ type: "profile_key", key: "build" }, opts.state);
+    } catch (e) {
+      log.warn(opts.tag, "build komutu çözümlenemedi", { error: String(e) });
+    }
+    if (!cmd) {
+      await audit("build-skipped", `profile_build_undefined stack="${opts.state.stack ?? "?"}"`);
+      if (shouldAnnounceSkip(skipKey, "profile_build_undefined"))
+        emitChatMessage("system", `⏭ ${this.label}: derleme komutu tanımsız, paket boyutu ölçülemedi.`);
+      return null;
+    }
+    emitChatMessage("system", `🔨 ${this.label}: ölçümlerden önce proje derleniyor — \`${cmd.slice(0, 80)}\``);
+    const result = await this.execCmd(cmd, BUILD_TIMEOUT_MS);
+    log.info(opts.tag, "build step", { cmd, code: result.code });
+    // Ayrıntının ilk sözcüğü bilerek `missing_command` DEĞİL: `collectToolGaps` onu "kurulacak tarama aracı" sayıp her
+    // doğrulama özetine sahte bir "aracı kur" işi açıyordu (inceleme bulgusu).
+    if (buildScriptMissing(result)) {
+      await audit("build-skipped", `no_build_script cmd="${cmd}"`);
+      if (shouldAnnounceSkip(skipKey, "no_build_script"))
+        emitChatMessage("system", `⏭ ${this.label}: projede derleme betiği yok (\`${cmd.slice(0, 60)}\`), paket boyutu ölçülemedi.`);
+      return null;
+    }
+    if (buildToolMissing(cmd, result)) {
+      await audit("build-skipped", `build_tool_unavailable cmd="${cmd}"`);
+      if (shouldAnnounceSkip(skipKey, "build_tool_unavailable"))
+        emitChatMessage("system", `⏭ ${this.label}: derleme aracı bu makinede yok (\`${cmd.split(/\s+/)[0]}\`), derleme ve paket boyutu ölçülemedi.`);
+      return null;
+    }
+    if (result.code === 0) {
+      await audit("build-pass", `cmd="${cmd}"`);
+      return null;
+    }
+    const reason = buildFailureReason(cmd, result.code, result.stdout, result.stderr);
+    await audit("build-fail", `exit=${result.code} cmd="${cmd}"`);
+    emitChatMessage("system", `❌ ${this.label}: derleme düştü (\`${cmd.slice(0, 60)}\`, çıkış ${result.code}) — ölçümler koşmadı.`);
+    return { kind: "fail", rescans: 0, stderr: reason };
   }
 
   /**

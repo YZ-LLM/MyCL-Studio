@@ -127,6 +127,7 @@ describe("intent-router/command · eski switch değerleri uygunluk tablosu (anti
     "ruby:run": "bundle exec ruby main.rb", // aynı — run anahtarı profile taşındı
     "php:lint": "vendor/bin/phpstan analyse",
     "maven:install": "mvn install -DskipTests",
+    "maven:build": "mvn -q package -DskipTests", // prompt 62: Faz 12 derlemesi testleri yeniden koşmasın (gradle `-x test` ile aynı)
     "gradle:build": "./gradlew build -x test",
     "gradle:install": "./gradlew dependencies",
     "elixir:lint": "mix credo --strict",
