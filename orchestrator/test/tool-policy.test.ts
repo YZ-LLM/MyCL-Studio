@@ -76,10 +76,11 @@ describe("ajanlar MyCL'in yönettiği süreçlere dokunmaz", () => {
     for (const p of PROCESS_KILL_DENY) {
       expect(READ_ONLY_DISALLOWED_TOOLS).toContain(p);
       expect(codegenDisallowedTools("gate-autofix")).toContain(p);
+      expect(codegenDisallowedTools("verify-feature")).toContain(p); // prompt 72 (koşu 59)
     }
   });
   it("yazan öteki roller: liste bugünkü gibi", () => {
-    for (const tag of ["phase-5", "phase-8", "verify-feature"]) {
+    for (const tag of ["phase-5", "phase-8"]) {
       expect(codegenDisallowedTools(tag)).toEqual(withDangerousBashDeny(undefined));
     }
   });

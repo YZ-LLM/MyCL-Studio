@@ -99,12 +99,16 @@ import { extractTokenUsage } from "../cli-json.js";
 // (per-call liste yok → yalnız baseline döner); sarmalayıcıya bağlanmak gelecek sertleştirmeyi otomatik kapsar.
 const DISALLOWED_TOOLS = withDangerousBashDeny(undefined);
 
+/** MyCL'in yönettiği uygulamanın yanında koşan, süreç öldürmesi yasak yazan roller. */
+const PROCESS_KILL_DENY_TAGS: ReadonlySet<string> = new Set(["gate-autofix", "verify-feature"]);
+
 /**
- * SAF (prompt 52): etikete göre ret listesi. Odaklı düzeltme (`gate-autofix`) MyCL'in yönettiği süreçlere dokunmasın diye
- * süreç öldürme komutlarını da yasaklar (koşu 51: `pkill -f "vite"`). Yazan öteki etiketlerde liste aynen.
+ * SAF (prompt 52 + 72): etikete göre ret listesi. Odaklı düzeltme (`gate-autofix`, koşu 51: `pkill -f "vite"`) ve gerçek
+ * uygulama doğrulaması (`verify-feature`, koşu 59: kendi geliştirme sunucusunu açtı) MyCL'in yönettiği süreçlere dokunmasın
+ * diye süreç öldürme komutlarını da yasaklar. Yazan öteki etiketlerde liste aynen.
  */
 export function codegenDisallowedTools(tag: string): string[] {
-  return tag === "gate-autofix" ? [...DISALLOWED_TOOLS, ...PROCESS_KILL_DENY] : DISALLOWED_TOOLS;
+  return PROCESS_KILL_DENY_TAGS.has(tag) ? [...DISALLOWED_TOOLS, ...PROCESS_KILL_DENY] : DISALLOWED_TOOLS;
 }
 
 /** Codegen'in ihtiyaç duyduğu araçlar (auto-approve allowlist). */

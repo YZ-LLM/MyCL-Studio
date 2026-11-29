@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  verifyAgentSystemPrompt,
   buildBugGateSystemPrompt,
   buildFailureBugReport,
   containsMocking,
@@ -190,5 +191,23 @@ describe("verify-feature · buildFailureBugReport", () => {
   it("hata özeti boşsa placeholder kullanır", () => {
     const r = buildFailureBugReport("x", "tests/x.spec.ts", "");
     expect(r).toContain("(çıktı yok)");
+  });
+});
+
+// Prompt 72 (koşu 59): gerçek uygulama doğrulamasının ajanı arka uç ölüyken kendi geliştirme sunucusunu açtı.
+describe("verify-feature yönergesi yönetilen uygulamayı söyler", () => {
+  it("taban yönerge korunur, yönetilen uygulama metni ve 'yanıt yoksa bulgu' cümlesi eklenir", () => {
+    const t = verifyAgentSystemPrompt("BASE PROMPT", "http://localhost:5173");
+    expect(t.startsWith("BASE PROMPT\n\n")).toBe(true);
+    expect(t).toContain("## THE APP IS MANAGED BY MYCL");
+    expect(t).toContain("running at http://localhost:5173");
+    expect(t).toContain("Do NOT start, stop or restart any server, and do NOT kill processes");
+    expect(t).toContain("You MAY send HTTP requests to the running app.");
+    expect(t).toContain("If the app does not respond, report that as a finding in your result text; do NOT start a server yourself.");
+  });
+  it("adres bilinmiyorsa da kural yazılır", () => {
+    const t = verifyAgentSystemPrompt("B", null);
+    expect(t).toContain("MyCL manages the app");
+    expect(t).not.toContain("running at");
   });
 });

@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **fix(gerçek uygulama doğrulaması): doğrulama ajanı uygulamayı kendisi başlatmasın.** Koşu 59'da arka uç ölüyken
+  `verify-feature` ajanı kendi geliştirme sunucusunu açtı (`nohup npm run dev &`); bu MyCL'in yönettiği uygulamayla çakışır
+  (port, ikinci arka uç, yetim süreç). Odaklı düzeltmedeki iki koruma bu role de girdi: sistem yönergesine yönetilen uygulama
+  yönergesi (saf `verifyAgentSystemPrompt` → var olan `managedAppInstruction(managedAppUrl())`; çalışan uygulamaya istek
+  atabilir, sunucu başlatma, durdurma ve süreç öldürme yok) ve "uygulama yanıt vermiyorsa bunu sonuçta bulgu olarak söyle,
+  sunucuyu kendin başlatma" cümlesi; `codegenDisallowedTools("verify-feature")` süreç öldürme desenlerini de yasaklar. Testteki
+  "verify-feature listesi bugünkü gibi" beklentisi buna göre güncellendi. Değişmeyen: test yazma akışı, mock yasağı, yeniden
+  deneme sayısı, `ensureDevServerAlive` (yalnız süreç kimliğine bakması bilinen sınır olarak kalır). Yeni modül yok.
+
 - **fix(Faz 8 şablonu): girdi doğrulaması somut kurallarla tarif edilsin.** Koşu 56-60'ın her birinde Faz 9 aynı doğrulama
   eksiklerinden düzeltme bulgusu çıkardı: metin alanında uzunluk sınırı yok, bozuk ya da aşırı büyük gövde 400 yerine 500,
   tür zorlaması (`Boolean(x)`, `Number(null)` → 0). "Validate input at the boundary" maddesine zorunlu kurallar eklendi (stack

@@ -22,7 +22,7 @@ import type { CodegenOutcome } from "./base/codegen-controller.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
 import { tryDevServerChain } from "./dev-server-launcher.js";
-import { isProcessAliveSync, noteManagedApp } from "./process-utils.js";
+import { isProcessAliveSync, managedAppUrl, noteManagedApp } from "./process-utils.js";
 import { clearHistory } from "./history.js";
 import { save as saveState } from "./state.js";
 import {
@@ -47,6 +47,7 @@ import {
 } from "./playwright-setup.js";
 import { loadProfile } from "./profile-loader.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
+import { managedAppInstruction } from "./tool-policy.js";
 import { translate } from "./translator.js";
 import type { State } from "./types.js";
 
@@ -788,6 +789,19 @@ interface CodegenDeps {
   toolCtx: ToolContext;
 }
 
+/**
+ * SAF (prompt 72; koşu 59): doğrulama ajanının sistem yönergesi + yönetilen uygulama yönergesi (gate-autofix ile aynı metin:
+ * çalışan uygulamaya istek atabilir; sunucu başlatma, durdurma, süreç öldürme yok). Koşu 59'da arka uç ölüyken ajan kendi
+ * geliştirme sunucusunu açtı (`nohup npm run dev &`): port çakışması, ikinci arka uç, yetim süreç. Yanıt vermeyen uygulama
+ * bulgudur, ajanın onaracağı şey değil.
+ */
+export function verifyAgentSystemPrompt(systemPrompt: string, appUrl: string | null): string {
+  return (
+    `${systemPrompt}\n\n${managedAppInstruction(appUrl)}\n` +
+    "- If the app does not respond, report that as a finding in your result text; do NOT start a server yourself."
+  );
+}
+
 async function runCodegen(
   systemPrompt: string,
   initialUserMessage: string,
@@ -798,7 +812,7 @@ async function runCodegen(
     phaseId: VERIFY_PHASE_ID,
     state: deps.state,
     config: deps.config,
-    systemPrompt,
+    systemPrompt: verifyAgentSystemPrompt(systemPrompt, managedAppUrl()),
     modelId: deps.modelId,
     apiKey: deps.apiKey,
     initialUserMessage,
