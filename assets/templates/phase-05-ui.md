@@ -164,9 +164,9 @@ task as an **extension** of that work, not a green-field rewrite.
      okuma/tarama — HİÇBİRİ senin işin DEĞİL; kurulumu hiç çalıştırmıyorsun.
 
    **DevDependencies — package.json `devDependencies`'e EKLE** (kurma, yalnız yaz):
-   - `eslint`, `@eslint/js` ve `globals`; ayrıca JavaScript React projesinde `eslint-plugin-react`,
-     TypeScript projesinde `typescript-eslint`, başka çatıda o çatının resmî ESLint eklentisi
-     — Phase 10 (ayar aşağıda)
+   - `eslint`, `@eslint/js` ve `globals`; ayrıca JavaScript React projesinde `eslint-plugin-react` ve
+     `eslint-plugin-react-hooks`, TypeScript projesinde `typescript-eslint` (React kodu varsa ayrıca
+     `eslint-plugin-react-hooks`), başka çatıda o çatının resmî ESLint eklentisi — Phase 10 (ayar aşağıda)
    - `vitest` — Phase 14/15 (zaten varsa dokunma)
    - `@playwright/test` — Phase 16 (sadece **`PLAYWRIGHT_ENABLED=true`** ise — aşağı bak)
    - `@types/node` — Vite + TS projeleri için
@@ -184,20 +184,24 @@ task as an **extension** of that work, not a green-field rewrite.
    MyCL'in tam yeşil geçmiş iskeletlerinden gelir. Bu ayarı olduğu gibi kullan; önerilen
    React kural setini (`react.configs.recommended`) ya da elle seçilmiş küresel listesi ekleme.
    (`react/jsx-uses-vars` JSX içinde kullanılan import'ları "kullanılmıyor" saymaz; küreseller
-   `globals` paketinden gelir — `console`, `URL`, `window`, `process` elle sayılmaz.)
+   `globals` paketinden gelir — `console`, `URL`, `window`, `process` elle sayılmaz. `react-hooks`
+   eklentisi yalnız KAYITLIDIR, kuralı açılmaz: React kodunda `// eslint-disable-next-line
+   react-hooks/exhaustive-deps` gibi bir kapatma yorumu bulunabilir ve kural tanımı kayıtlı değilse
+   ESLint "Definition for rule … was not found" diye düşer.)
 
    JavaScript (`eslint.config.js`):
    ```js
    import js from "@eslint/js";
    import globals from "globals";
    import react from "eslint-plugin-react";
+   import reactHooks from "eslint-plugin-react-hooks";
 
    export default [
      { ignores: ["dist/", "node_modules/", "coverage/", ".mycl/"] },
      js.configs.recommended,
      {
        files: ["**/*.{js,jsx,mjs}"],
-       plugins: { react },
+       plugins: { react, "react-hooks": reactHooks },
        settings: { react: { version: "detect" } },
        languageOptions: {
          ecmaVersion: 2023,
@@ -222,12 +226,14 @@ task as an **extension** of that work, not a green-field rewrite.
    import js from "@eslint/js";
    import tseslint from "typescript-eslint";
    import globals from "globals";
+   import reactHooks from "eslint-plugin-react-hooks"; // React kodu yoksa bu satırı ve aşağıdaki `plugins`'i çıkar
 
    export default tseslint.config(
      { ignores: ["dist/", "node_modules/", "coverage/", ".mycl/"] },
      js.configs.recommended,
      ...tseslint.configs.recommended,
      {
+       plugins: { "react-hooks": reactHooks },
        languageOptions: {
          globals: { ...globals.builtin, ...globals.browser, ...globals.node },
        },

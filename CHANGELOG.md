@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Faz 5 şablonu, ESLint): `eslint-plugin-react-hooks` de kayıtlı olsun; React kodundaki `react-hooks` kapatma yorumları lint'i
+  düşürmesin.** Koşu 58: Faz 10 lint ilk geçişte düştü — `HelpButton.jsx 29:5 Definition for rule 'react-hooks/exhaustive-deps'
+  was not found` (kodda `// eslint-disable-next-line react-hooks/exhaustive-deps`). Prompt 59'un şablon ayarı (Next.js iskeletinden)
+  yalnız `react` eklentisini kaydediyordu. Mahkeme ve faz içi düzeltme eklentiyi kural açmadan kaydetti, lint geçti.
+  - **Şablon (`assets/templates/phase-05-ui.md`):** JS ayarı `import reactHooks from "eslint-plugin-react-hooks";` ve
+    `plugins: { react, "react-hooks": reactHooks }` (kural seti açılmaz — `--max-warnings 0` ile yeni uyarı çıkmasın; düzeltmenin
+    geçen biçimi); TS ayarı React kodu varsa aynı kaydı yapar; geliştirme bağımlılıklarına `eslint-plugin-react-hooks`; neden
+    cümlesi.
+  - **Test:** `test/phase-05-template-eslint.test.ts` şablonun ESLint bölümünü kilitler (prompt 59'dan kilit yoktu).
+  - **İnceleme notu (doğrulanmamış hipotez, değişiklik yapılmadı):** kuralı kapalı bir eklentinin kapatma yorumu "kullanılmayan
+    kapatma yorumu" uyarısına dönüşüp `--max-warnings 0` ile yine düşürebilir; koşu 58'de aynı biçim lint'ten geçtiği için şablon
+    bu biçimde bırakıldı. Bir koşuda görülürse `linterOptions.reportUnusedDisableDirectives` ele alınır.
+  - **Değişmeyenler:** öteki ayar satırları, kod haritasının lint süzgeci.
+
 - **fix(güvenlik düzeltmesi): açıklı DOĞRUDAN bağımlılık `overrides` ile değil, kendi sürüm aralığı yükseltilerek düzeltilsin.**
   Koşu 57: Faz 13 osv-scanner 4 bulguyla düştü (`vitest@2.1.9`, `tinypool`, `vite`); faz içi düzeltme `package.json`'a
   `"overrides": {"vitest": …, "tinypool": …, "vite": …}` ekledi ama `devDependencies`'teki `vite`/`vitest` aralıklarına dokunmadı.
