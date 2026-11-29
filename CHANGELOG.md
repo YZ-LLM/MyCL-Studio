@@ -1,5 +1,21 @@
 ## 2026-11-28
 
+- **fix(Faz 8 düşman testi): ajan projeye karalama dosyası bırakmasın; bırakırsa MyCL kaldırsın.** Koşu 61'de ajan `/tmp`'deki
+  deney betiğini proje köküne kopyaladı (`mock-http-test.mjs`), iki kez `rm -f` ile silmeye çalıştı ama `rm` ret listesinde;
+  Faz 10'da lint ve kod kalitesi o dosyada düştü, sonraki düzeltme geçişleri onu üretim dosyası saydı (koşu 61'deki ~50 dk
+  kaybın ikinci halkası). `ADVERSARIAL_SYSTEM`'e kural: karalama yalnız `$TMPDIR`'de, projeye yalnız test dosyası, geçici dosya
+  kopyalama yok. `runIndependentAdversarialTest` ajandan önce ve sonra proje dosya listesini alır (`listProjectFilesStrict`,
+  var olan `DENY_SEGMENTS` dışlamasıyla; bir klasör okunamazsa liste yok sayılır) ve prompt 68'in takım koşusundan ÖNCE,
+  ajandan önce OLMAYAN ve ajanın KENDİSİNİN silmeye çalıştığı dosyaları kaldırır (saf `attemptedRemovals`: gözlemcinin
+  yakaladığı Bash komutlarından `rm` hedefleri; saf `selectAdversarialScratch` / `adversarialScratchStep`). Her kaldırma
+  `adversarial-scratch-removed` olarak kaydedilir ve sohbete yazılır; güvenli bulunmayan durumda (liste yok, ajandan önceki
+  bir dosya kaybolmuş, 20'den çok aday) kaldırma yapılmaz, `adversarial-scratch-skipped` ve görünür uyarı. Danışman kararından
+  bilerek sapma: karar "yeni test dışı dosyaları" (`isTestPath`/`looksLikeTestFile`) kaldırmaktı; inceleme bu desenin Swift
+  (`Tests/`), .NET (`X.Tests/`), Deno (`_test.ts`), Flutter ve `conftest.py` düzeninde ajanın GERÇEK testlerini sileceğini
+  gösterdi (kural 1). Ölçüt ajanın kendi silme denemesine çevrildi; ajan silmeye çalışmadan bıraktığı dosya kalır (yönerge
+  bunu baştan önler). Değişen var olan dosyalara dokunulmaz. Değişmeyen: düşman testinin yalnız ana geçişte koşması, araç
+  listesi (`rm` yasağı dahil), prompt 68'in karar işlevi. Yeni modül yok.
+
 - **fix(kod haritası): harita ESLint ayarını yerleştirmeyince Faz 5 ajanı onu şablondan yazsın.** Koşu 61'de harita Faz 5'te 17
   dosya yerleştirdi, prompt 59'un süzgeci `eslint.config.js`'i bilerek atladı; ajan hazır dosyalarla gelen projede ayarın
   eksik olduğunu fark etmedi, Faz 10 "couldn't find an eslint.config" ile düştü ve ağır yol yaklaşık 50 dk sürdü. Atlama yalnız

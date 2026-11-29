@@ -39,7 +39,9 @@ import { substitute } from "../src/template-engine.js";
 import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
+  adversarialScratchStep,
   adversarialSuiteVerdict,
+  selectAdversarialScratch,
   baselineFixedProof,
   baselineFixedTests,
   hasReproRedThenGreen,
@@ -637,5 +639,43 @@ describe("adversarialSuiteVerdict — beyan × MyCL'in takım koşusu", () => {
   it("ihlal var × kırmızı (ayrıştırılabilir ya da değil) → ajan zaten bildirdi, tekrar yok", () => {
     expect(adversarialSuiteVerdict({ claimedBroke: true, suiteCode: 1, failures: fails }).kind).toBe("already-reported");
     expect(adversarialSuiteVerdict({ claimedBroke: true, suiteCode: 1, failures: [] }).kind).toBe("already-reported");
+  });
+});
+
+// Prompt 74 (koşu 61): düşman testi ajanı proje köküne `mock-http-test.mjs` bıraktı, `rm` yasak olduğu için silemedi.
+describe("selectAdversarialScratch — yalnız ajandan önce olmayan ve ajanın silmeye çalıştığı dosya", () => {
+  const before = ["package.json", "src/app.ts", "tests/app.test.ts"];
+  it("kökte yeni ve silinmeye çalışılmış .mjs kaldırılır; yeni düşman testi kalır", () => {
+    const after = [...before, "mock-http-test.mjs", "tests/x.adversarial.test.ts"];
+    expect(selectAdversarialScratch(before, after, ["mock-http-test.mjs"])).toEqual(["mock-http-test.mjs"]);
+  });
+  it("var olan (değişmiş olsa da) dosya silinmeye çalışılsa da kalır", () => {
+    expect(selectAdversarialScratch(before, before, ["src/app.ts"])).toEqual([]);
+  });
+  it("silinmeye çalışılmayan yeni dosya kalır (stack'e göre test düzeni: Tests/, X.Tests/, _test.ts, conftest.py)", () => {
+    const after = [...before, "Tests/AppTests/EdgeTests.swift", "App.Tests/EdgeTests.cs", "main_test.ts", "conftest.py"];
+    expect(selectAdversarialScratch(before, after, [])).toEqual([]);
+  });
+  it("dışlama kümesindekiler sayılmaz", () => {
+    expect(selectAdversarialScratch(before, [...before, "node_modules/x.js"], ["node_modules/x.js"])).toEqual([]);
+  });
+});
+
+describe("adversarialScratchStep — güvenli değilse kaldırma yok", () => {
+  const before = ["src/app.ts"];
+  it("yeni ve silinmeye çalışılmış karalama → kaldır; deneme yoksa bir şey yok", () => {
+    expect(adversarialScratchStep(before, [...before, "scratch.mjs"], ["scratch.mjs"])).toEqual({ kind: "remove", files: ["scratch.mjs"] });
+    expect(adversarialScratchStep(before, [...before, "scratch.mjs"], [])).toEqual({ kind: "none" });
+  });
+  it("liste alınamadıysa atlanır", () => {
+    expect(adversarialScratchStep(null, before, ["scratch.mjs"]).kind).toBe("skip");
+    expect(adversarialScratchStep(before, null, ["scratch.mjs"]).kind).toBe("skip");
+  });
+  it("önceden var olan dosya kaybolduysa (taşınmış olabilir) kaldırma yok", () => {
+    expect(adversarialScratchStep(before, ["src/moved.ts"], ["src/moved.ts"]).kind).toBe("skip");
+  });
+  it("olağandışı çok aday → kaldırma yok", () => {
+    const many = Array.from({ length: 21 }, (_, i) => `s${i}.mjs`);
+    expect(adversarialScratchStep(before, [...before, ...many], many).kind).toBe("skip");
   });
 });

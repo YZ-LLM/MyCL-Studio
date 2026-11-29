@@ -5,6 +5,7 @@
 // Yazdığı testler projede KALIR (kalıcı düşman-kapsam). Sandbox'lı (cli-run --settings); proje-dışına çıkamaz.
 
 import { readFile } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 import { runClaudeCli } from "./cli-run.js";
 import { currentSpecPath } from "./devs-paths.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
@@ -21,6 +22,44 @@ export interface AdversarialResult {
   broke?: boolean; // gerçek bir AC ihlali bulundu mu
   failures?: string[];
   note: string;
+  /** Prompt 74: ajanın koşturduğu (ya da denediği) Bash komutları, sırayla — karalama temizliği `rm` denemelerini buradan okur. */
+  bashCommands?: string[];
+}
+
+/**
+ * SAF (prompt 74; koşu 61): ajanın Bash komutlarından SİLMEYE ÇALIŞTIĞI proje dosyaları (proje köküne göreli). `rm` ret
+ * listesinde olduğu için deneme reddedilir ama gözlemciye düşer; koşu 61'de ajan proje köküne kopyaladığı deney betiğini
+ * iki kez `rm -f` ile silmeye çalıştı. Bu, dosyanın karalama olduğuna dair ajanın KENDİ beyanıdır (test klasörü düzeni
+ * stack'e göre değiştiği için ad deseninden tahmin edilmez). Komut zinciri (`;`, `&&`, `||`, `|`) parçalanır; `cd` ile
+ * değişen klasör izlenir (komutlar arasında da); bayraklar, joker ve değişken içeren argümanlar ve proje dışı yollar atlanır.
+ */
+export function attemptedRemovals(commands: readonly string[], projectRoot: string): string[] {
+  const root = resolve(projectRoot);
+  const out = new Set<string>();
+  let cwd = root;
+  for (const cmd of commands) {
+    for (const seg of cmd.split(/&&|\|\||;|\||\n/)) {
+      // Alt kabuk parantezleri ve tırnaklar sıyrılır: `(cd x && rm y)`.
+      const toks = seg.trim().split(/\s+/).map((t) => t.replace(/^[('"]+|[)'"]+$/g, "")).filter(Boolean);
+      if (toks.length === 0) continue;
+      let i = 0;
+      while (i < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] as string)) i++; // VAR=değer önekleri
+      const head = toks[i]?.split("/").pop(); // `/bin/rm` da `rm`
+      if (head === "cd") {
+        const dir = toks[i + 1];
+        if (dir && !/[$*?~`]/.test(dir)) cwd = isAbsolute(dir) ? resolve(dir) : resolve(cwd, dir);
+        continue;
+      }
+      if (head !== "rm") continue;
+      for (const arg of toks.slice(i + 1)) {
+        if (arg.startsWith("-") || /[$*?~`{}]/.test(arg)) continue;
+        const rel = relative(root, isAbsolute(arg) ? resolve(arg) : resolve(cwd, arg));
+        if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
+        out.add(rel.split("\\").join("/"));
+      }
+    }
+  }
+  return [...out];
 }
 
 export const ADVERSARIAL_SYSTEM = [
@@ -42,6 +81,12 @@ export const ADVERSARIAL_SYSTEM = [
   "  cargo add, go get, bundle add, composer require, …) and do NOT edit the manifest or the lock file.",
   "- If the helper you want is not declared, write the test with what IS declared (e.g. the project's existing HTTP",
   "  test helper or the test framework's own utilities).",
+  "",
+  // Prompt 74 (koşu 61): ajan deney betiğini proje köküne kopyaladı, `rm` yasak olduğu için silemedi; Faz 10 o dosyada düştü.
+  "## FILES — scratch stays out of the project",
+  "- Keep scratch and experiment files ONLY under $TMPDIR. Write into the project ONLY test files in the project's test",
+  "  folder. You cannot delete project files, so do NOT copy temporary files into the project. If you still leave one,",
+  "  MyCL removes the new files you tried to delete (`rm`) after you finish.",
   "",
   // 2026-11-29 (prompt 68, koşu 58): ajan "ihlal yok" dedi ama yazdığı dört test kırmızı kaldı; MyCL artık takımı kendisi koşar.
   "## BEFORE YOU FINISH — the suite must match your verdict",
@@ -124,6 +169,7 @@ export async function runAdversarialTester(state: State, config: MyclConfig): Pr
     return { ran: false, note: "düşman testi yalnız CLI/abonelik yolunda (Write/Bash gerekir)" };
   }
   emitChatMessage("system", "🧪 Bağımsız düşman testi yazarı — kodu yazan DEĞİL ayrı bir ajan, kodu KIRMAYA çalışan testler yazıp koşuyor…");
+  const bashCommands: string[] = []; // prompt 74: karalama temizliği için (her dönüşte taşınır)
   let r: Awaited<ReturnType<typeof runClaudeCli>>;
   try {
     r = await runClaudeCli({
@@ -142,18 +188,24 @@ export async function runAdversarialTester(state: State, config: MyclConfig): Pr
       gateOverlayPhase: 8,
       // Görünürlük (prompt 57; müfettişle aynı): araç çağrıları akışa + iz kaydına düşer (koşu 54'te paketin nasıl
       // getirildiği kayıtta yoktu).
-      observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
+      observer: (tu) => {
+        if (tu.name === "Bash") {
+          const c = (tu.input as { command?: unknown } | undefined)?.command;
+          if (typeof c === "string") bashCommands.push(c);
+        }
+        emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input });
+      },
     });
   } catch (e) {
     log.warn("adversarial-test", "çağrı başarısız", e);
-    return { ran: false, note: "düşman testi ajanı çalışamadı" };
+    return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands };
   }
-  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}` };
+  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands };
   const v = parseAdversarialVerdict(r.text);
-  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi" };
+  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi", bashCommands };
   if (!v.broke) {
     emitChatMessage("system", "✅ Bağımsız düşman testi: kod saldırı testlerine dayandı — AC ihlali bulunamadı.");
-    return { ran: true, broke: false, note: "dayandı" };
+    return { ran: true, broke: false, note: "dayandı", bashCommands };
   }
   await appendAudit(state.project_root, {
     ts: Date.now(),
@@ -168,5 +220,5 @@ export async function runAdversarialTester(state: State, config: MyclConfig): Pr
       v.failures.map((f) => `• ${f}`).join("\n") +
       "\nFaz 9 risk incelemesi + sen bunu ele alın — testler 'geçti' dese de bu durum kapsanmıyor.",
   );
-  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu" };
+  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands };
 }

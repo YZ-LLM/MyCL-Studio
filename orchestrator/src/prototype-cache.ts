@@ -359,6 +359,38 @@ async function collectAllFiles(root: string, rel = ""): Promise<string[]> {
   return out;
 }
 
+/** `listProjectFilesStrict` üst sınırı: bundan çok dosyalı projede liste "alınamadı" sayılır (fail-closed). */
+export const PROJECT_FILE_LIST_MAX = 20_000;
+
+/**
+ * Prompt 74: proje dosyalarının göreli yolları (DENY dizinlerine girmeden; yalnız normal dosyalar, bağlantılar yok). KATI:
+ * herhangi bir klasör okunamazsa ya da sınır aşılırsa `null` — `collectAllFiles` gibi sessizce atlamaz, çünkü çağıran
+ * (düşman testi karalama temizliği) "önce yoktu" kararını bu listeden verir; eksik liste var olan dosyayı "yeni" gösterirdi.
+ */
+export async function listProjectFilesStrict(root: string): Promise<string[] | null> {
+  const out: string[] = [];
+  const stack: string[] = [""];
+  while (stack.length > 0) {
+    const rel = stack.pop() as string;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fs.readdir(join(root, rel), { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const e of entries) {
+      if (DENY_SEGMENTS.has(e.name)) continue;
+      const childRel = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) stack.push(childRel);
+      else if (e.isFile()) {
+        out.push(childRel);
+        if (out.length > PROJECT_FILE_LIST_MAX) return null;
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * SAF: dosya adı sır taşıyan türden mi. `.env` ailesi (örnek dosyalar hariç), özel anahtarlar, kimlik dosyaları.
  * Ölçüt scripts/check.sh sızıntı taramasıyla aynı aileden. REGEX YOK.

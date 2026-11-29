@@ -18,7 +18,7 @@ import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./au
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import { probeTestValidity } from "./test-validity.js";
-import { runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
+import { attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import { backendForRole, type MyclConfig, cliMissingRemedy } from "./config.js";
@@ -29,6 +29,7 @@ import {
   isFeatureFile,
   isRuntimeProdFile,
 } from "./file-classify.js";
+import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
 import { fileExistsAtRef, getChangedFiles, getDiffSinceRef } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
@@ -517,6 +518,51 @@ export function baselineFixedProof(p: {
 export function looksLikeTestFile(f: string): boolean {
   const n = f.split("\\").join("/");
   return isTestPath(n) || /(^|\/)(__tests__|tests?|spec)\//.test(n) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(n);
+}
+
+/** Karalama temizliğinin tek geçişte kaldıracağı en çok dosya; fazlası olağandışıdır → kaldırılmaz, görünür yazılır. */
+export const ADVERSARIAL_SCRATCH_MAX = 20;
+
+/**
+ * SAF (prompt 74; koşu 61): düşman testi ajanından önce ve sonra alınan proje dosya listeleri ve ajanın silmeye çalıştığı
+ * yollar (`attemptedRemovals`) → MyCL'in kaldıracağı karalama dosyaları. Koşu 61'de ajan `/tmp`'deki deney betiğini proje
+ * köküne kopyaladı (`mock-http-test.mjs`), `rm` yasak olduğu için silemedi; Faz 10 lint ve kod kalitesi o dosyada düştü.
+ * Kaldırılan: ajandan önce OLMAYAN ve ajanın KENDİSİNİN silmeye çalıştığı dosya. Ad deseniyle "test değil" tahmini
+ * yapılmaz: test klasörü düzeni stack'e göre değişir (`Tests/`, `X.Tests/`, `_test.ts`, `conftest.py`) ve desen ajanın
+ * gerçek testlerini silerdi (inceleme bulgusu). Var olan ve değişen dosyalar, dışlama kümesi hiç sayılmaz.
+ */
+export function selectAdversarialScratch(
+  before: readonly string[],
+  after: readonly string[],
+  attempted: readonly string[],
+): string[] {
+  const had = new Set(before);
+  const wanted = new Set(attempted);
+  return after.filter((f) => !had.has(f) && wanted.has(f) && !f.split("/").some((s) => DENY_SEGMENTS.has(s)));
+}
+
+/**
+ * SAF: karalama temizliği güvenli mi. Liste alınamadıysa, ajandan önceki bir dosya sonra yoksa (ajan `mv` ile taşımış
+ * olabilir; "yeni" görünen dosya taşınmış gerçek dosya olurdu) ya da aday sayısı olağandışıysa kaldırma yapılmaz.
+ */
+export function adversarialScratchStep(
+  before: readonly string[] | null,
+  after: readonly string[] | null,
+  attempted: readonly string[],
+): { kind: "remove"; files: string[] } | { kind: "none" } | { kind: "skip"; reason: string } {
+  if (attempted.length === 0) return { kind: "none" };
+  if (before === null || after === null) return { kind: "skip", reason: "proje dosya listesi alınamadı" };
+  const files = selectAdversarialScratch(before, after, attempted);
+  if (files.length === 0) return { kind: "none" };
+  const now = new Set(after);
+  const gone = before.filter((f) => !now.has(f));
+  if (gone.length > 0) {
+    return { kind: "skip", reason: `ajandan önce var olan ${gone.length} dosya sonra yok (taşınmış olabilir): ${gone.slice(0, 3).join(", ")}` };
+  }
+  if (files.length > ADVERSARIAL_SCRATCH_MAX) {
+    return { kind: "skip", reason: `${files.length} aday dosya (olağandışı, sınır ${ADVERSARIAL_SCRATCH_MAX})` };
+  }
+  return { kind: "remove", files };
 }
 
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
@@ -2273,10 +2319,15 @@ export class Phase8Controller {
       // Sonuç TÜKETİLİR (sessiz-fallback denetimi): eskiden dönüş atılıyor, yalnız fırlatılan hata log'a düşüyordu →
       // ajan koşup verdict üretemezse (ran:false) "başlıyor" mesajından sonra SESSİZLİK → güven katmanı sessizce çöker,
       // "yeşil" hüküm ayakta kalır. ran:false → GÖRÜNÜR + audit (KATI#4). ran:true kendi görünür çıktısını verir.
+      // Prompt 74: ajandan ÖNCE proje dosya listesi (karalama temizliği "önce yoktu" kararını buna göre verir).
+      const filesBefore = await listProjectFilesStrict(this.state.project_root);
       const adv = await runAdversarialTester(this.state, this.config).catch((e: unknown): AdversarialResult => {
         log.warn("phase-8", "adversarial tester failed", e);
         return { ran: false, note: `hata: ${String(e).slice(0, 120)}` };
       });
+      // Takım koşusundan (prompt 68) ÖNCE: ajanın bıraktığı test dışı karalama dosyaları kaldırılır, takım temiz projeyi ölçer.
+      // Ajan koşup yarıda kalsa da (ran:false) bıraktığı dosyalar temizlenir.
+      await this.removeAdversarialScratch(filesBefore, attemptedRemovals(adv.bashCommands ?? [], this.state.project_root));
       await this.recordProbeTrace(
         adv.ran ? "adversarial-test-ran" : "adversarial-test-not-run",
         adv.ran ? "bagimsiz dusman testi kostu" : adv.note,
@@ -2293,6 +2344,57 @@ export class Phase8Controller {
     } else {
       await this.recordProbeTrace("adversarial-test-not-run", "kullanici bayragi kapali (hizli mod)");
       emitChatMessage("system", "⏭️ Düşman testi kapalı (hızlı mod) — atlandı (anchor + mutasyon-probu yine koşuyor).");
+    }
+  }
+
+  /**
+   * Prompt 74: düşman testi ajanının projeye bıraktığı ve kendisinin silmeye çalıştığı YENİ dosyaları kaldır (karar saf
+   * `adversarialScratchStep`'te). Yalnız normal dosya ve proje içi gerçek yol; her kaldırma denetim kaydına ve sohbete düşer.
+   * Kaldırılamayan ya da güvenli bulunmayan durum görünür yazılır (sessiz atlama yok); Faz 8 kapısını düşürmez.
+   */
+  private async removeAdversarialScratch(filesBefore: string[] | null, attempted: string[]): Promise<void> {
+    const root = this.state.project_root;
+    if (attempted.length === 0) return; // ajan proje dosyası silmeye çalışmadı → temizlenecek karalama beyanı yok
+    const step = adversarialScratchStep(filesBefore, await listProjectFilesStrict(root), attempted);
+    if (step.kind === "none") return;
+    const audit = (event: string, detail: string) =>
+      appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail: detail.slice(0, 300) }).catch(
+        (e: unknown) => log.warn("phase-8", "karalama temizliği izi yazılamadı", e),
+      );
+    if (step.kind === "skip") {
+      await audit("adversarial-scratch-skipped", step.reason);
+      emitChatMessage("system", `⚠️ Düşman testi karalama temizliği yapılmadı (${step.reason}) — ajanın silmeye çalıştığı dosyalar projede kalmış olabilir.`);
+      return;
+    }
+    const { lstat, realpath, rm } = await import("node:fs/promises");
+    const realRoot = await realpath(root).catch(() => null);
+    const removed: string[] = [];
+    const failed: string[] = [];
+    for (const rel of step.files) {
+      const abs = join(root, rel);
+      try {
+        const st = await lstat(abs);
+        const real = await realpath(abs);
+        if (!st.isFile() || realRoot === null || !real.startsWith(realRoot + "/")) {
+          failed.push(`${rel} (normal proje dosyası değil)`);
+          continue;
+        }
+        await rm(abs);
+        removed.push(rel);
+        await audit("adversarial-scratch-removed", rel);
+      } catch (e) {
+        failed.push(`${rel} (${(e as { code?: string }).code ?? "hata"})`);
+      }
+    }
+    if (removed.length > 0) {
+      emitChatMessage(
+        "system",
+        `🧹 Düşman testi ajanı projeye ${removed.length} karalama dosyası bırakmıştı (kendisi silmeye çalıştı, rm yasak); ajandan önce yoktular, kaldırdım: ${removed.join(", ")}.`,
+      );
+    }
+    if (failed.length > 0) {
+      await audit("adversarial-scratch-skipped", `not removed: ${failed.join("; ")}`);
+      emitChatMessage("system", `⚠️ Düşman testinin bıraktığı şu dosyalar kaldırılamadı: ${failed.join("; ")}.`);
     }
   }
 
