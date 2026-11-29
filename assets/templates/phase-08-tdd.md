@@ -431,6 +431,21 @@ load), apply these and TDD the observable ones:
 4. **Validate input at the boundary** so bad input returns 400, not a 500 from a
    deeper crash. One validation layer (shared with the security "validate inputs"
    rule), not two.
+   **Concrete validation rules — MANDATORY (any stack; Express examples in parentheses).**
+   They apply to every backend that accepts input — also when this section is
+   "resilience N/A"; then still write these rules and their three TDD items below.
+   (a) **Max length on every text field.** Every text field the API accepts has a
+   server-side maximum length; longer → 400. The UI's `maxLength` (or the stack's
+   equivalent input limit) uses the SAME value — one shared constant, or the value
+   written in the spec's data model. Never two different limits. Exception:
+   `POST /api/log-error` truncates instead of rejecting (Error catalog section).
+   (b) **Body-parse errors are client errors.** The central error handler tells
+   body-parse failures apart: malformed JSON → 400, oversized body → 413
+   (`err.type === "entity.parse.failed"` / `err.type === "entity.too.large"`).
+   These never become a 500.
+   (c) **Explicit type checks — no coercion.** Check each field's type explicitly
+   (string, number, boolean); wrong type → 400. No truthiness coercion
+   (`Boolean(x)` accepts `"yes"`) and no silent conversion (`Number(null)` is `0`).
 
 Bind to the Observability handler/logger — retry/degradation logs through the same
 `logger`; the final unrecoverable error flows through the same one error handler.
@@ -443,7 +458,11 @@ NOT hit a real network):**
   through the central handler), never an unhandled rejection.
 - The retry helper stops at the cap and does NOT retry a 4xx (assert attempt count
   with a stub call counter).
-- Malformed/oversized input → 400 from validation, not a 500 from a deeper crash.
+- Invalid field values (missing required field, out-of-range value) → 400 from
+  validation, not a 500 from a deeper crash.
+- A text field one character over its max length → 400.
+- Malformed JSON body → 400; oversized body → 413 (neither is a 500).
+- A field of the wrong type (e.g. `done: "yes"`, `currentPage: null`) → 400.
 
 ## API contract testing — make the "API contract" valuable-test concrete
 

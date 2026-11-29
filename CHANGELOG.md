@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(Faz 8 şablonu): girdi doğrulaması somut kurallarla tarif edilsin.** Koşu 56-60'ın her birinde Faz 9 aynı doğrulama
+  eksiklerinden düzeltme bulgusu çıkardı: metin alanında uzunluk sınırı yok, bozuk ya da aşırı büyük gövde 400 yerine 500,
+  tür zorlaması (`Boolean(x)`, `Number(null)` → 0). "Validate input at the boundary" maddesine zorunlu kurallar eklendi (stack
+  bağımsız, Express örnekleri parantez içinde): her metin alanının sunucuda en çok uzunluğu olsun ve arayüzdeki `maxLength`
+  aynı değeri kullansın (fazlası 400); merkezi hata işleyici bozuk JSON'u 400, büyük gövdeyi 413 versin (500 değil); her alanın
+  türü açıkça denetlensin (yanlış tür 400, zorlama ve sessiz dönüşüm yok). Bölümün TDD listesine üç madde eklendi. Büyük gövdeyi
+  400 sayan eski TDD satırı 413 ile çelişiyordu; "geçersiz alan değeri → 400" olarak yeniden yazıldı. İnceleme düzeltmeleri:
+  kurallar dayanıklılık bölümünün "resilience N/A" atlamasından muaf tutuldu (ajan gömülü SQLite'ı "dış bağımlılık yok" sayıp
+  bölümü atlayabilirdi); `POST /api/log-error` uzunluk kuralına istisna (hata kaydı bölümü alanları kırpar, reddetmez). Hata
+  kaydı bölümü, öteki bölümler ve şema aynen. Kilit testi `test/phase-08-template-input-validation.test.ts`.
+
 - **fix(iş kuyruğu): önceki projenin yarım işi yeni projenin niyetini silmesin; CI'daki kararsız uçtan uca test.**
   `pipeline-e2e` "codegen-dahil" senaryosu zaman zaman Faz 4'te "intent_summary missing" ile düşüyordu (CI 46264544866,
   46277862531). Kök (CI günlüğünden): ilk senaryonun akış sonu "nuclei kur" işini kuyruğa açıp arka planda sürmeye başlıyordu
