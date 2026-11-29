@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(düşman testi): yalnız projede bildirilmiş paketlerle test yazsın, paket kurmasın; araç çağrıları iz kaydına düşsün.**
+  Koşu 54: düşman testi ajanı `package.json`'da olmayan `light-my-request` ile test yazdı; test üç tam takım koşusunda geçti.
+  Faz 10 lint düzeltmesi `package.json`'a paket ekleyince MyCL kurulum koştu, bildirilmemiş paket budandı, regresyon koruması
+  lint düzeltmesini "yeni kırdı" diye düşürdü; mahkeme yanlış gerekçeyle kabul etti, test Faz 14'te yine düştü. Ajanın paketi
+  nasıl getirdiği bilinmiyordu: çağrıya gözlemci verilmiyordu, araç çağrıları iz kaydında yoktu.
+  - **Yönerge (`adversarial-test.ts ADVERSARIAL_SYSTEM`, artık dışa açık):** yalnız bağımlılık bildiriminde (geliştirme
+    bağımlılıkları dahil) bulunan paketler; kurma, ekleme, güncelleme, kaldırma yok (birkaç paket yöneticisinin komutu örnek);
+    bildirim ve kilit dosyasına dokunma yok; istenen yardımcı bildirilmemişse bildirilmiş olanlarla yaz (ör. projenin var olan
+    HTTP test yardımcısı).
+  - **Görünürlük:** `runClaudeCli` çağrısına müfettişteki gözlemci eklendi (`emitClaudeStream` `tool_use`).
+  - **Değişmeyenler:** araç listeleri, süreler, `gateOverlayPhase: 8`, hüküm ayrıştırma, yalnız ana Faz 8 geçişinde koşması.
+  - **Test:** kuralın yönergede bulunduğunu kilitleyen test (`test/adversarial-test.test.ts`); README Düşman testi satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(Faz 8 "önce kırmızı"): kanıt ajanın bildiriminden değil, MyCL'in test çıktısını kendisinin görmesinden gelsin.**
   Faz 9 risk düzeltmelerinde (Faz 8 düzeltme kipi) kapı koşu 48-54'te 14 kez düştü; 14'ünde de ajan testleri 2-5 kez koştu
   ama yalnız `MYCL_TEST_RESULT: green` yazdı. Kapı kırmızıyı yalnız bu işaretten okuyordu; düzeltme tutulduğu hâlde kullanıcıya

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAdversarialVerdict } from "../src/adversarial-test.js";
+import { ADVERSARIAL_SYSTEM, parseAdversarialVerdict } from "../src/adversarial-test.js";
 describe("adversarial-test verdict (SON JSON bloğu)", () => {
   it("broke=true + failures", () => {
     const t = 'I wrote tests...\n{"broke":true,"failures":["AC5: 403 beklenirken 200 döndü"]}';
@@ -22,5 +22,14 @@ describe("adversarial-test verdict (SON JSON bloğu)", () => {
   it("ayraçsız düz hüküm ayrışmaya devam eder; sonrasındaki kapanmamış ayraç bozmaz", () => {
     const t = 'const f = () => { return 1; }\n{"broke":false,"failures":[]}\ntrailing {';
     expect(parseAdversarialVerdict(t)).toEqual({ broke: false, failures: [] });
+  });
+});
+
+// Prompt 57 (koşu 54): düşman testi bildirilmemiş bir paketle test yazdı; sonraki kurulum paketi budayınca test düştü.
+describe("ADVERSARIAL_SYSTEM — yalnız bildirilmiş paketler", () => {
+  it("bağımlılık kuralı yönergede", () => {
+    expect(ADVERSARIAL_SYSTEM).toContain("Use ONLY packages already listed in the project's dependency manifest (dev dependencies included).");
+    expect(ADVERSARIAL_SYSTEM).toContain("Do NOT install, add, update or remove any package");
+    expect(ADVERSARIAL_SYSTEM).toContain("do NOT edit the manifest or the lock file");
   });
 });

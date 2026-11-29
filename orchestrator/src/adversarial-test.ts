@@ -11,7 +11,7 @@ import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
 import { backendForRole } from "./config.js";
 import { VERIFY_BEFORE_CLAIM } from "./agent-language.js";
 import { appendAudit } from "./audit.js";
-import { emitChatMessage } from "./ipc.js";
+import { emitChatMessage, emitClaudeStream } from "./ipc.js";
 import { log } from "./logger.js";
 import type { MyclConfig } from "./config.js";
 import type { State } from "./types.js";
@@ -23,7 +23,7 @@ export interface AdversarialResult {
   note: string;
 }
 
-const ADVERSARIAL_SYSTEM = [
+export const ADVERSARIAL_SYSTEM = [
   "You are an INDEPENDENT adversarial test engineer — you did NOT write the code under test, and your ONLY goal is",
   "to BREAK it against the acceptance criteria (AC) in the spec. The original tests may be biased (written by the",
   "same agent that wrote the code), so write DIFFERENT tests: edge cases, boundary values, empty/null/huge/unicode",
@@ -33,6 +33,15 @@ const ADVERSARIAL_SYSTEM = [
   "tests (in the project's existing test framework/dir) targeting the riskiest ACs; (3) RUN them with the project's",
   "test command via Bash; (4) report ONLY genuine AC violations (a test that fails because the CODE is wrong, NOT",
   "because your test is wrong or tests out-of-spec behavior).",
+  "",
+  // 2026-11-29 (prompt 57, koşu 54): ajan `package.json`'da olmayan bir paketle test yazdı; sonraki bir kurulum paketi
+  // budayınca test düştü ve regresyon koruması ilgisiz bir lint düzeltmesini suçladı.
+  "## DEPENDENCIES — use ONLY what the project already declares",
+  "- Use ONLY packages already listed in the project's dependency manifest (dev dependencies included).",
+  "- Do NOT install, add, update or remove any package (no npm/pnpm/yarn/bun install or add, pip install, poetry add,",
+  "  cargo add, go get, bundle add, composer require, …) and do NOT edit the manifest or the lock file.",
+  "- If the helper you want is not declared, write the test with what IS declared (e.g. the project's existing HTTP",
+  "  test helper or the test framework's own utilities).",
   "",
   'After running, emit EXACTLY ONE JSON object as the LAST thing: {"broke":true|false,"failures":["<AC ref + what concretely broke>"]}.',
   "If everything holds under adversarial testing, broke=false, failures=[]. Keep tests valid and runnable.",
@@ -125,6 +134,9 @@ export async function runAdversarialTester(state: State, config: MyclConfig): Pr
       // İTERASYON GATE'LERİ (Faz C): düşman-test ajanı projeye test DOSYASI yazar ve iterasyon
       // içinde koşar → dondurulmuş dosya / yeni dosya / bağımlılık yasakları burada da geçerli.
       gateOverlayPhase: 8,
+      // Görünürlük (prompt 57; müfettişle aynı): araç çağrıları akışa + iz kaydına düşer (koşu 54'te paketin nasıl
+      // getirildiği kayıtta yoktu).
+      observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
     });
   } catch (e) {
     log.warn("adversarial-test", "çağrı başarısız", e);
