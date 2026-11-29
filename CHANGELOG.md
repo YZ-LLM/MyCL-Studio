@@ -1,5 +1,15 @@
 ## 2026-11-28
 
+- **fix(Faz 10 hata yutma kuralı, prompt 55 eki): blok yorumu kendi kapanışını geçmesin.** `937cd8e`'deki dışlama
+  kalıbının blok yorumu parçası (`/\*[\s\S]*?\*/`) eşleşme tutmayınca ilerideki bir `*/ }` çiftine kadar uzanabiliyordu:
+  yorumla başlayan ama boş olmayan bir `catch` (`catch (e) { /* note */ g(e); }`) eşleşmeyi başlatıp aradaki gerçekten
+  boş `catch` bloklarını bulgu olmaktan çıkarıyordu (danışmanın ölçümü, semgrep 1.187.0). Parça `/\*([^*]|\*(?!/))*\*/`
+  oldu; danışmanın 27 biçiminin hepsi beklenen sonucu verdi.
+  - **Örnek dosya (`scripts/semgrep-fixtures/swallowed-error.js`, 20-25):** yorumla başlayan boş olmayan `catch`, ardından
+    yalın boş `catch` (raporlanmalı), ardından gerekçe yorumlu `catch`; içinde yıldız geçen blok yorumu ve çok satırlı
+    `/** … */` yorumu (serbest); dosya yalın boş bir `catch` ile biter (raporlanmalı) ki ilerideki bir taşma görünsün.
+  - Kural dosyasındaki açıklamaya neden eklendi. Başka bir şey değişmedi.
+
 - **fix(Faz 10 hata yutma kuralı): gövdesinde gerekçe yorumu olan `catch` bloğu bulgu sayılmasın.** MyCL kendisiyle
   çelişiyordu: şablonlar (`phase-05-ui.md`, `phase-08-tdd.md`) ajana `catch { /* best-effort: … */ }` biçimini öğretiyor,
   Faz 10 kuralı (`mycl-swallowed-error-js`) aynı kodu düşürüyordu (yorumlar sözdizim ağacında olmadığı için `catch {}`

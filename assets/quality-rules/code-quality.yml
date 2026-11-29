@@ -47,7 +47,9 @@ rules:
       # Yorumlar sözdizim ağacında olmadığı için `catch {}` kalıbı yorumlu bloğu da eşliyordu. Yalnız `catch (…) {`
       # ile başlayıp gövdesi yalnız yorumdan oluşan blok dışlanır; `.catch(...)` biçimleri dışlanmaz (`(?<!\.)`: önünde
       # nokta olan `catch` promise yöntemidir — yoksa `.catch(function (e) { /* … */ })` da parantez grubuyla dışlanırdı).
-      - pattern-not-regex: '(?<!\.)catch\s*(\([^)]*\))?\s*\{\s*((//[^\n]*|/\*[\s\S]*?\*/)\s*)+\}'
+      # Blok yorumu kendi `*/` kapanışını geçmemeli (`([^*]|\*(?!/))*`): geçebilseydi eşleşme ilerideki bir `*/ }` çiftine
+      # kadar uzanıp aradaki gerçekten boş `catch` bloklarını da bulgu olmaktan çıkarırdı (prompt 55 eki).
+      - pattern-not-regex: '(?<!\.)catch\s*(\([^)]*\))?\s*\{\s*((//[^\n]*|/\*([^*]|\*(?!/))*\*/)\s*)+\}'
 
   # ── Hata yutma: Python (swallowed error) ──────────────────────────────────
   - id: mycl-swallowed-error-python

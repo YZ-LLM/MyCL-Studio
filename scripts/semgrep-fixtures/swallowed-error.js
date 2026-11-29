@@ -95,3 +95,33 @@ try { f(); } catch {} // nosemgrep: mycl-swallowed-error-js - best-effort: optio
 
 // 19. directive on the promise handler line
 f().catch(() => {}); // nosemgrep: mycl-swallowed-error-js - best-effort: fire and forget
+
+// ── block comments must not run past their own close (prompt 55 addendum) ────
+// A non-empty catch that starts with a comment, then a truly empty catch, then a reason-commented catch: with a lazy
+// `[\s\S]*?` block-comment part the exclusion stretched from the first block to a later `*/ }` and hid the empty one.
+
+// 20. comment first, but the block is not empty (handled)
+try { f(); } catch (e) { /* note */ console.error(e); }
+
+// 21. truly empty catch between them
+// EXPECT_FINDING_NEXT_LINE
+try { f(); } catch {}
+
+// 22. reason comment inside
+try { f(); } catch { /* best-effort: optional prefetch */ }
+
+// 23. block comment containing stars
+try { f(); } catch { /* best-effort: a * b ** c */ }
+
+// 24. multi-line doc-style block comment inside
+try {
+  f();
+} catch {
+  /**
+   * best-effort: the warm-up request is optional
+   */
+}
+
+// 25. last line stays a bare empty catch so any future over-reaching exclusion shows up
+// EXPECT_FINDING_NEXT_LINE
+try { f(); } catch {}
