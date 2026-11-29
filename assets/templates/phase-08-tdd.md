@@ -224,7 +224,27 @@ patterns.md gives the backend + frontend pattern. You MUST implement:
 4. `.gitignore` must include `error_folder/`.
 5. Write TDD tests for: (a) `recordError` writes a row; (b) error middleware
    catches a thrown error from a dummy route; (c) `/api/errors` returns
-   the inserted rows; (d) frontend fetch wrapper POSTs on 4xx (mock backend).
+   the inserted rows; (d) frontend fetch wrapper POSTs on 4xx (mock backend);
+   and for the safe defaults below: (e) an over-long field is truncated; (f) past
+   the row cap the oldest rows are deleted; (g) the `/api/errors` response has
+   NO `stack` field; (h) when `recordError` throws, the error middleware still
+   sends the original error response.
+
+**Safe defaults — MANDATORY (any stack; Express examples in parentheses).** Without them
+the risk review flags these same endpoints in every run (no size limit, unbounded growth,
+public stack traces, a logger that swallows the real error) and each finding costs an extra
+fix pass. Build them in from the start:
+- `POST /api/log-error`: accept ONLY the schema fields; cap the request body size (e.g.
+  `express.json({ limit: "16kb" })`) and truncate every text field to a sane length (e.g.
+  `error_code` 64, `location` 200, `description_tr` 2000, `stack` 8000 characters).
+- Growth cap: the table keeps at most N rows (e.g. 1000); inserting a new row deletes the
+  oldest ones beyond the cap.
+- `GET /api/errors`: return the newest N rows (e.g. 200, newest first) WITHOUT `stack` —
+  time, code, location, description, status and solution are enough; the stack trace stays
+  in the database (MyCL's own scanner reads the database file directly).
+- `recordError` must never break the request path: wrap the call in the error middleware in
+  try/catch; if recording fails, write only to the server log and still send the original
+  error response unchanged.
 
 Schema (must match exactly so Phase 0 Debug Triage and MyCL's "Hata Ara"
 scanner can read it):

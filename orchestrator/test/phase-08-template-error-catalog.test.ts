@@ -1,0 +1,32 @@
+// Faz 8 şablonunun "Error catalog" bölümü (prompt 67). Koşu 54-58'in beşinde de Faz 9, MyCL'in zorunlu tuttuğu hata kaydı
+// uçlarından düzeltme bulgusu çıkardı (boyut sınırı yok, büyüme tavanı yok, yanıtta yığın izi, asıl hatayı yutan kayıt).
+// Şablon güvenli biçimi baştan tarif eder; şema ve uç yolları aynen kalır (MyCL'in taraması şemaya bağlı).
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { templatePath } from "../src/phase-registry.js";
+
+const tmpl = readFileSync(templatePath("phase-08-tdd.md"), "utf-8");
+
+describe("Faz 8 şablonu — hata kaydı uçlarının güvenli varsayılanları", () => {
+  it("boyut sınırı, alan kesme, büyüme tavanı, yığın izsiz liste, yanıtı düşürmeyen kayıt", () => {
+    expect(tmpl).toContain("**Safe defaults — MANDATORY (any stack; Express examples in parentheses).**");
+    expect(tmpl).toContain('express.json({ limit: "16kb" })');
+    expect(tmpl).toContain("`error_code` 64, `location` 200, `description_tr` 2000, `stack` 8000 characters");
+    expect(tmpl).toContain("the table keeps at most N rows (e.g. 1000)");
+    expect(tmpl).toContain("return the newest N rows (e.g. 200, newest first) WITHOUT `stack`");
+    expect(tmpl).toContain("`recordError` must never break the request path");
+  });
+  it("TDD listesi dört güvenli varsayılanı da sınar", () => {
+    expect(tmpl).toContain("(e) an over-long field is truncated");
+    expect(tmpl).toContain("(f) past\n   the row cap the oldest rows are deleted");
+    expect(tmpl).toContain("(g) the `/api/errors` response has\n   NO `stack` field");
+    expect(tmpl).toContain("(h) when `recordError` throws, the error middleware still\n   sends the original error response.");
+  });
+  it("şema ve uç yolları aynen (MyCL'in taraması bağlı)", () => {
+    expect(tmpl).toContain("CREATE TABLE IF NOT EXISTS errors (");
+    expect(tmpl).toContain("  stack TEXT,");
+    expect(tmpl).toContain("`POST /api/log-error`");
+    expect(tmpl).toContain("`GET /api/errors`");
+  });
+});

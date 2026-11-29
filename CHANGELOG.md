@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **fix(Faz 8 şablonu): zorunlu hata kaydı uçlarının güvenli biçimi baştan tarif edilsin.** Koşu 54-58'in beşinde de (daha önce 47,
+  48, 49, 53) Faz 9 MyCL'in zorunlu tuttuğu hata kaydı uçlarından düzeltme bulgusu çıkardı: yollar yazılmamış, log-error yükünde
+  uzunluk sınırı yok, büyüme tavanı yok, `GET /api/errors` yığın izlerini veriyor, `recordError()` atarsa asıl hatayı yutuyor. Her
+  bulgu ayrı bir Faz 8 düzeltme geçişi (~1-2 dk).
+  - **Şablon (`assets/templates/phase-08-tdd.md` "Error catalog"):** zorunlu güvenli varsayılanlar (stack bağımsız, Express örneği
+    parantez içinde): `POST /api/log-error` yalnız şema alanlarını kabul eder, gövde boyutu sınırlı (`express.json({ limit: "16kb" })`),
+    her metin alanı kesilir (`error_code` 64, `location` 200, `description_tr` 2000, `stack` 8000); tablo en çok N satır (ör. 1000),
+    yeni kayıtta en eskiler silinir; `GET /api/errors` en yeni N satırı `stack` OLMADAN döner (yığın izi veritabanında kalır, MyCL'in
+    taraması dosyayı doğrudan okur); `recordError` istek yolunu asla düşürmez (try/catch, başarısızsa yalnız sunucu günlüğü, asıl
+    hata yanıtı aynen). TDD listesine (e)-(h) maddeleri.
+  - **Test:** `test/phase-08-template-error-catalog.test.ts` maddeleri ve şemanın aynen kaldığını kilitler.
+  - **Değişmeyenler:** şema, uç yolları, Faz 5'in Hata Kodları sayfası.
+
 - **fix(Faz 5 şablonu, ESLint): `eslint-plugin-react-hooks` de kayıtlı olsun; React kodundaki `react-hooks` kapatma yorumları lint'i
   düşürmesin.** Koşu 58: Faz 10 lint ilk geçişte düştü — `HelpButton.jsx 29:5 Definition for rule 'react-hooks/exhaustive-deps'
   was not found` (kodda `// eslint-disable-next-line react-hooks/exhaustive-deps`). Prompt 59'un şablon ayarı (Next.js iskeletinden)
