@@ -2,7 +2,7 @@
 // kurulum koşmazsa osv-scan kilit dosyasını okuduğu için aynı bulguyu verir, yeni paket kurulmadığı için testler düşer.
 
 import { describe, expect, it } from "vitest";
-import { courtEscalatedGuidanceLines, fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
+import { courtEscalatedGuidanceLines, DEPENDENCY_UPGRADE_RULES, fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
 
 const ROOT = "/p/proje";
 
@@ -56,5 +56,20 @@ describe("courtEscalatedGuidanceLines — mahkeme kuşkulu bulunca düzeltme yö
   it("ayarı doğru ölçecek biçimde düzeltmek serbest, ölçmeyecek biçimde yasak", () => {
     expect(text).toContain("Making it measure correctly is");
     expect(text).toContain("allowed; making it stop measuring is forbidden");
+  });
+});
+
+// Prompt 65 (koşu 57): düzeltme açıklı doğrudan bağımlılıkları `overrides`'a koydu, npm EOVERRIDE ile reddetti.
+describe("DEPENDENCY_UPGRADE_RULES — doğrudan bağımlılık kendi aralığıyla yükseltilir", () => {
+  const text = DEPENDENCY_UPGRADE_RULES.join("\n");
+  it("doğrudan bağımlılık: kendi sürüm aralığını yükselt; geçersiz kılma alanına koyma", () => {
+    expect(text).toContain("If the vulnerable package is a DIRECT dependency");
+    expect(text).toContain("raise ITS OWN version range");
+    expect(text).toContain("Do NOT put a direct dependency into a version-override field");
+    expect(text).toContain("EOVERRIDE");
+  });
+  it("geçersiz kılma alanı yalnız dolaylı paket için", () => {
+    expect(text).toContain("For a vulnerable TRANSITIVE dependency");
+    expect(text).toContain("The override field is ONLY for transitive packages.");
   });
 });

@@ -31,6 +31,22 @@ export interface GateAutofixResult {
 }
 
 /**
+ * Bağımlılık açığı düzeltme kuralları (yönergenin parçası; 2026-11-29 prompt 65). Koşu 57: düzeltme açıklı DOĞRUDAN
+ * bağımlılıkları (`vite`, `vitest`) `overrides`'a koydu ama `devDependencies`'teki kendi aralıklarına dokunmadı; npm kurulumu
+ * `EOVERRIDE — Override for vite@^5.4.0 conflicts with direct dependency` ile düştü, Faz 13 ~7,5 dk sürdü (koşu 55-56'da aynı
+ * bulgular faz içinde 30-60 sn'de çözülmüştü). Stack bağımsız; npm örnekleri parantez içinde.
+ */
+export const DEPENDENCY_UPGRADE_RULES: readonly string[] = [
+  "- If the vulnerable package is a DIRECT dependency (listed in the dependency manifest itself — e.g. `dependencies`,",
+  "  `devDependencies` or the stack's equivalent sections), raise ITS OWN version range to the \"düzeltildiği sürüm\"",
+  "  (fixed version) the finding line names. Do NOT put a direct dependency into a version-override field (e.g.",
+  "  `overrides` / `resolutions` in npm/yarn) — npm rejects that with EOVERRIDE and the install fails.",
+  "- For a vulnerable TRANSITIVE dependency you may upgrade the parent package or use the package manager's",
+  "  version-override field (e.g. `overrides` in npm); target the \"düzeltildiği sürüm\" (fixed version) the",
+  "  finding line names. The override field is ONLY for transitive packages.",
+];
+
+/**
  * Mahkeme "escalate" (kuşkulu) dediğinde düzeltme ajanına giden bölüm (prompt 49). Mahkeme bazı bulguları
  * yanlış alarm, bazılarını gerçek sayıp kök nedeni yazmış olabilir; ajan kök nedeni düzeltir, yanlış alarmı
  * "düzeltmez" (ör. kullanılan import'u silmez). Kapı ayarı ÖLÇMEYİ DOĞRULTACAK biçimde düzeltilebilir
@@ -170,9 +186,7 @@ export async function runGateAutofix(
     "- If a finding names NO file:line (e.g. a vulnerable dependency, a missing security header, a weak policy),",
     "  edit only the files that finding requires — INCLUDING the dependency manifest (add a package or upgrade a",
     "  version to the fixed one). MyCL runs the stack's install command after you stop; do not run it yourself.",
-    "- For a vulnerable TRANSITIVE dependency you may upgrade the parent package or use the package manager's",
-    "  version-override field (e.g. `overrides` in npm); target the \"düzeltildiği sürüm\" (fixed version) the",
-    "  finding line names.",
+    ...DEPENDENCY_UPGRADE_RULES,
     "- Do NOT refactor, rename, reformat, change behavior, or edit unrelated files.",
     "- Unused variable/import → remove it; BUT if it's a test that clearly intended to use it, add the missing",
     "  usage (e.g. an assertion) instead of deleting. Pick the change that keeps the test meaningful.",

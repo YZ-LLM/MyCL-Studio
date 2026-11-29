@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(güvenlik düzeltmesi): açıklı DOĞRUDAN bağımlılık `overrides` ile değil, kendi sürüm aralığı yükseltilerek düzeltilsin.**
+  Koşu 57: Faz 13 osv-scanner 4 bulguyla düştü (`vitest@2.1.9`, `tinypool`, `vite`); faz içi düzeltme `package.json`'a
+  `"overrides": {"vitest": …, "tinypool": …, "vite": …}` ekledi ama `devDependencies`'teki `vite`/`vitest` aralıklarına dokunmadı.
+  Kurulum `EOVERRIDE — Override for vite@^5.4.0 conflicts with direct dependency` ile düştü, düzeltme tutmamış sayıldı; ardından
+  hata analizi, Faz 0, Faz 8 düzeltmesi, Faz 10'dan yeniden kapılar — Faz 13 ~7,5 dk (koşu 55-56'da aynı bulgular 30-60 sn).
+  - **Yönerge (`gate-autofix.ts DEPENDENCY_UPGRADE_RULES`):** açıklı paket bildirimde doğrudan bağımlılıksa (`dependencies`,
+    `devDependencies` ya da stack'in karşılığı) kendi aralığı bulgunun "düzeltildiği sürüm"üne yükseltilir; doğrudan bağımlılık
+    sürüm geçersiz kılma alanına (`overrides` / `resolutions`) konmaz (npm `EOVERRIDE` ile reddeder). Geçersiz kılma alanı yalnız
+    dolaylı paket için. Stack bağımsız; npm örnekleri parantez içinde. Önceki dolaylı bağımlılık kuralı bu sabite taşındı.
+  - **Değişmeyenler:** kurulum adımı ve "kurulum düşerse düzeltme tutmadı" kuralı; öteki kurallar. **Test:** kuralın yönergede
+    durduğunu kilitler.
+  - **Not (bu işte dokunulmadı):** aynı eski sürümler koşu 48'in haritadaki `package.json` kaydından ve ajanların varsayılanlarından
+    geliyor; Faz 13 bu yüzden her koşuda aynı açıkları düzeltiyor (ayrı konu).
+
 - **fix(kesinti): Claude'a ağ üzerinden ulaşılamayınca MyCL var olan "erişim bekleniyor" beklemesine girsin; işi deneme sayıp
   durumu sıfırlamasın.** Koşu 54: 07:35'ten sonra ağ gitti, çağrılar "API Error: Can't reach the API server — check your
   internet or DNS (ENOTFOUND)" ile düştü (32 kez). Faz 14 hata analizi düştü → otomatik "kaydet + devam" → iş "deneme 1/3"
