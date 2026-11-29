@@ -1097,6 +1097,21 @@ async function chooseBindingValues(config: MyclConfig, intent: string, bindings:
 }
 
 /**
+ * SAF (prompt 73; koşu 61): yerleştirmede ESLint ayarı süzgeçle atlandıysa Faz 5 ajanına giden bölüm bunu söyler — harita
+ * hazır dosyalarla gelince ajan ayarın eksik olduğunu fark etmedi, Faz 10 "couldn't find an eslint.config" ile düştü (~50 dk).
+ * Yalnız Faz 5: ayar Faz 5 şablonundan gelir; Faz 8'de proje ayarı zaten Faz 5'ten taşır. Atlanan yoksa "".
+ */
+export function skippedLintConfigLine(phase: number, skipped: ReadonlyArray<{ path: string; reason: string }>): string {
+  if (phase !== 5) return "";
+  const paths = skipped.filter((s) => s.reason === LINT_CONFIG_SKIP_REASON).map((s) => s.path);
+  if (paths.length === 0) return "";
+  return (
+    `NOT placed: ${paths.join(", ")} (MyCL's lint config comes from the template, not the map). If this project has no ESLint ` +
+    "config, WRITE the one from the template's ESLint section (\"ESLint ayarı\")."
+  );
+}
+
+/**
  * Kod yazmadan ÖNCE (Faz 5 rötuş dışı, Faz 8 düzeltme dışı): senaryo kayıtlarını spec'e karşı var olan ilgililik
  * puanlayıcısıyla tara. İsabet yoksa bugünkü akış (promptAddition ""). İsabet varsa bağlama değerlerini tek araçsız
  * çağrıyla seç, dosyaları yerleştir, ajana toplu inceleme talimatı ver. ASLA throw etmez.
@@ -1194,6 +1209,7 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       locked.length > 0
         ? `These bindings KEPT their source value (they occur inside identifiers or paths, or contain no letters, so replacing them would corrupt the files): ${locked.map((l) => `${l.name} = ${JSON.stringify(placeValues[l.name])}`).join(", ")}. Adapt those names yourself where the spec needs different ones.`
         : "",
+      skippedLintConfigLine(phase, res.skipped),
     ]
       .filter(Boolean)
       .join("\n");

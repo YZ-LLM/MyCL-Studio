@@ -32,6 +32,7 @@ import {
   countCodeMapUse,
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
+  skippedLintConfigLine,
   lockedBindings,
   pinLockedValues,
   parseCodeMapReport,
@@ -693,5 +694,23 @@ describe("unused_placed — haritanın yerleştirdiği kullanılmayan dosyalar",
     expect(res).toEqual({ removed: [], ignored: [] });
     expect(existsSync(join(proj, "server", "app.ts"))).toBe(true);
     expect(chatMock).not.toHaveBeenCalled();
+  });
+});
+
+// Prompt 73 (koşu 61): harita ESLint ayarını atladı, Faz 5 ajanı eksiği fark etmedi, Faz 10 "couldn't find an eslint.config".
+describe("skippedLintConfigLine — atlanan lint ayarı ajana söylenir", () => {
+  const lint = { path: "eslint.config.js", reason: LINT_CONFIG_SKIP_REASON };
+  it("Faz 5'te atlanan lint ayarı varken ajana yazma talimatı gider", () => {
+    const t = skippedLintConfigLine(5, [{ path: "src/a.ts", reason: "dosya zaten var (üzerine yazılmadı)" }, lint]);
+    expect(t).toContain("NOT placed: eslint.config.js");
+    expect(t).toContain("WRITE the one from the template's ESLint section");
+    expect(t).not.toContain("src/a.ts");
+  });
+  it("atlanan lint ayarı yoksa satır yok", () => {
+    expect(skippedLintConfigLine(5, [])).toBe("");
+    expect(skippedLintConfigLine(5, [{ path: "src/a.ts", reason: "proje dışı" }])).toBe("");
+  });
+  it("Faz 8'de satır yok (ayar Faz 5 şablonundan gelir)", () => {
+    expect(skippedLintConfigLine(8, [lint])).toBe("");
   });
 });

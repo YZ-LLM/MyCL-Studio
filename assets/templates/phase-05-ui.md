@@ -188,6 +188,8 @@ task as an **extension** of that work, not a green-field rewrite.
    eklentisi yalnız KAYITLIDIR, kuralı açılmaz: React kodunda `// eslint-disable-next-line
    react-hooks/exhaustive-deps` gibi bir kapatma yorumu bulunabilir ve kural tanımı kayıtlı değilse
    ESLint "Definition for rule … was not found" diye düşer.)
+   Kod haritası ESLint ayarını hiç yerleştirmez: harita başka dosyalar yerleştirmiş olsa bile
+   projede ayar yoksa bu ayarı yaz.
 
    JavaScript (`eslint.config.js`):
    ```js

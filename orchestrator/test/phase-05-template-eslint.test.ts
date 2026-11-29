@@ -21,6 +21,9 @@ describe("Faz 5 şablonu — ESLint ayarı", () => {
     expect(tmpl).toContain("`eslint-plugin-react-hooks`");
     expect(tmpl).toContain("Definition for rule … was not found");
   });
+  it("kod haritası ayarı yerleştirmez; harita dosya yerleştirse de ayar yoksa yazılır (prompt 73)", () => {
+    expect(tmpl).toContain("Kod haritası ESLint ayarını hiç yerleştirmez: harita başka dosyalar yerleştirmiş olsa bile\n   projede ayar yoksa bu ayarı yaz.");
+  });
   it("önerilen React kural seti yasağı yerinde (prompt 59)", () => {
     expect(tmpl).toContain("önerilen\n   React kural setini (`react.configs.recommended`) ya da elle seçilmiş küresel listesi ekleme.");
   });

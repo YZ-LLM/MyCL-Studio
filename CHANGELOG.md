@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **fix(kod haritası): harita ESLint ayarını yerleştirmeyince Faz 5 ajanı onu şablondan yazsın.** Koşu 61'de harita Faz 5'te 17
+  dosya yerleştirdi, prompt 59'un süzgeci `eslint.config.js`'i bilerek atladı; ajan hazır dosyalarla gelen projede ayarın
+  eksik olduğunu fark etmedi, Faz 10 "couldn't find an eslint.config" ile düştü ve ağır yol yaklaşık 50 dk sürdü. Atlama yalnız
+  MyCL'in kendi iletisine yazılıyordu. Artık saf `skippedLintConfigLine` Faz 5'te süzgecin atladığı lint ayarını ajana giden kod
+  haritası bölümünde adıyla söyler ve projede ayar yoksa şablonun ESLint bölümündeki ayarı yazmasını ister (Faz 8'de satır yok:
+  ayar Faz 5'ten gelir). Faz 5 şablonunun ESLint bölümüne "kod haritası ayarı hiç yerleştirmez; harita başka dosyalar
+  yerleştirmiş olsa bile ayar yoksa yaz" cümlesi eklendi; README güncellendi. Değişmeyen: `isLintConfigPath`, şablondaki ayar
+  metni, kilit ve kaldırma kuralları (prompt 61, 63). Yeni modül yok.
+
 - **fix(gerçek uygulama doğrulaması): doğrulama ajanı uygulamayı kendisi başlatmasın.** Koşu 59'da arka uç ölüyken
   `verify-feature` ajanı kendi geliştirme sunucusunu açtı (`nohup npm run dev &`); bu MyCL'in yönettiği uygulamayla çakışır
   (port, ikinci arka uç, yetim süreç). Odaklı düzeltmedeki iki koruma bu role de girdi: sistem yönergesine yönetilen uygulama
