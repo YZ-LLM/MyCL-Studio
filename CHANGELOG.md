@@ -1,5 +1,17 @@
 ## 2026-11-28
 
+- **fix(Faz 8 düşman testi): ajandan sonra MyCL test takımını kendisi koşsun; "ihlal yok" deyip kırmızı test bırakmak bulgu sayılsın.**
+  Ajan `broke=false` dese de yazdığı testler kırmızı kalabiliyordu ve bu hiçbir yere geçmiyordu. Artık `runIntegrityAnchor` içinde
+  düşman testi koştuysa MyCL aynı takım komutunu çalıştırır; saf `adversarialSuiteVerdict` kararı verir: takım yeşil → bir şey yok;
+  ajan zaten ihlal bildirdiyse → zaten raporlandı; ajan "ihlal yok" dedi ve takım kırmızı → faz 8 `adversarial-test-fail` olayı
+  (ayrıştırılan kırık test adlarıyla ya da "ayrıştırılamadı" notuyla) ve sohbet uyarısı. Komut yoksa ya da ortam başlatılamadıysa
+  görünür bir notla geçilir (sessiz atlama yok). Ajan talimatına "bitirmeden önce tüm takımı koş; her test ya geçsin ya listelenen
+  bir ihlali göstersin, kırmızı bırakma" bölümü eklendi. İnceleme düzeltmeleri: Faz 9 bu turun düşman testi bulgularını hiç
+  okumuyordu (önceden var olan eksik) — `adversarialFindingsSection` bu turdaki son 5 bulguyu Faz 9 bağlamına ekler; akış sonu
+  özeti MyCL'in gözlediği durumu "ajan ihlal bildirdi" diye anlatıyordu, ayrı cümleye ayrıldı. Değişmeyen: Faz 8 kapısı yalnız
+  `tdd-green`/`tdd-red`/`tdd-unverified` olaylarıyla karar verir, bu bulgu kapıyı düşürmez (Faz 9'a devredilir, eskisi gibi).
+  Yeni modül yok; kod `phase-8.ts`, `phase-9.ts`, `pipeline-end-summary.ts`, `adversarial-test.ts` içinde.
+
 - **fix(Faz 8 şablonu): zorunlu hata kaydı uçlarının güvenli biçimi baştan tarif edilsin.** Koşu 54-58'in beşinde de (daha önce 47,
   48, 49, 53) Faz 9 MyCL'in zorunlu tuttuğu hata kaydı uçlarından düzeltme bulgusu çıkardı: yollar yazılmamış, log-error yükünde
   uzunluk sınırı yok, büyüme tavanı yok, `GET /api/errors` yığın izlerini veriyor, `recordError()` atarsa asıl hatayı yutuyor. Her

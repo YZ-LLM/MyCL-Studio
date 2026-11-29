@@ -154,7 +154,15 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
     const fazlar = duzelen.map((g) => `Faz ${g.phase}`).join(", ");
     lines.push(`• ℹ️ Düştü, düzeltildi: ${fazlar} — bu fazlar bir kez düştü, sonra kapıdan temiz geçti.`);
   }
-  if (devredilen.length > 0) {
+  // Prompt 68: MyCL'in gözlemi (ajan "ihlal yok" dedi, takım kırmızıydı) ayrı anlatılır — ajan ihlal bildirmedi.
+  const gozlenen = devredilen.filter((g) => String(g.detail ?? "").includes("agent claimed broke=false"));
+  if (gozlenen.length > 0) {
+    lines.push(
+      "• ℹ️ Bağımsız düşman testi ihlal bildirmedi ama MyCL, yazdığı testlerin kırmızı kaldığını gördü; bulgu Faz 9 risk " +
+        "incelemesine devredildi, Faz 8 kapısı yeşil geçti (bulgu orada ayrıca düzeltilmedi).",
+    );
+  }
+  if (devredilen.length > gozlenen.length) {
     lines.push(
       "• ℹ️ Bağımsız düşman testi bir kabul ölçütü ihlali bildirdi; bulgu Faz 9 risk incelemesine devredildi, " +
         "Faz 8 kapısı yeşil geçti (bulgu orada ayrıca düzeltilmedi).",

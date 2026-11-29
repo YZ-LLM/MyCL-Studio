@@ -5,7 +5,7 @@
 
 import { escalatedModelEffort } from "./escalation.js";
 import { readFile } from "node:fs/promises";
-import { appendAudit } from "./audit.js";
+import { appendAudit, readAuditLog } from "./audit.js";
 import { checkConsentStaleArtifacts } from "./behavior-consent-gate.js";
 import { currentSpecPath } from "./devs-paths.js";
 import {
@@ -130,6 +130,26 @@ export function riskFixScopeBoundary(outOfScope: string): string {
   );
 }
 
+/**
+ * SAF (prompt 68): bu yinelemede Faz 8'in düşman testinin bulguları (`adversarial-test-fail`; ajanın bildirdiği ya da MyCL'in
+ * gözlediği kırmızı testler) Faz 9 bağlamına giden bölüm. Yoksa boş.
+ */
+export function adversarialFindingsSection(
+  events: ReadonlyArray<{ phase?: number; event?: string; ts?: number; detail?: unknown }>,
+  sinceTs: number,
+): string {
+  const found = events.filter(
+    (e) => e.phase === 8 && e.event === "adversarial-test-fail" && (e.ts ?? 0) >= sinceTs,
+  );
+  if (found.length === 0) return "";
+  const lines = found.slice(-5).map((e) => `- ${String(e.detail ?? "").slice(0, 300)}`);
+  return (
+    "\n\n## Phase 8 independent adversarial tester findings (THIS iteration)\n" +
+    "These are AC-violation findings (or red adversarial tests MyCL observed) — NOT pre-existing breakage; judge them as real risks:\n" +
+    lines.join("\n")
+  );
+}
+
 export class Phase9Controller {
   private base: QaAskqBackend | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
@@ -180,7 +200,7 @@ export class Phase9Controller {
     //     mevcut intent'e en alakalı olanlar (eskiden last-30 capping idi).
     // 2026-11-29 (prompt 53): kapsam ve kapsam dışı bölümleri de — bulucu kullanıcının açıkça istemediği şeyi (giriş)
     // "risk" diye koda ekletmesin (koşu 48). Bölüm yoksa tek satırlık not ("(no 'Out of Scope' section in spec)").
-    const [specRisks, specScope, specOutOfScope, phase9Audit, techDebt] = await Promise.all([
+    const [specRisks, specScope, specOutOfScope, phase9AuditRelevant, techDebt] = await Promise.all([
       getSpecSectionMarkdown(this.state.project_root, "Risks", currentSpecPath(this.state)),
       getSpecSectionMarkdown(this.state.project_root, "Scope", currentSpecPath(this.state), { full: true }),
       getSpecSectionMarkdown(this.state.project_root, "Out of Scope", currentSpecPath(this.state), { full: true }),
@@ -193,6 +213,15 @@ export class Phase9Controller {
       // borç taraması (Faz 8 per-dosya gate'ini tamamlar; SADECE bu iterasyonun işi).
       collectIterationTechDebt(this.state),
     ]);
+    // Prompt 68 inceleme bulgusu: Faz 8'in düşman testi bulguları (ajanın bildirdiği ya da MyCL'in ondan sonraki takım
+    // koşusunda gördüğü kırmızı) Faz 9'a hiç ulaşmıyordu — ilgililik süzgeci yalnız Faz 9 olaylarını alıyor. İleti "Faz 9 ele
+    // alacak" diyordu; bu yinelemenin bulguları bağlama açıkça eklenir.
+    const phase9Audit =
+      phase9AuditRelevant +
+      adversarialFindingsSection(
+        await readAuditLog(this.state.project_root).catch(() => []),
+        this.state.iteration_started_at ?? 0,
+      );
 
     await appendAudit(this.state.project_root, {
       ts: Date.now(),

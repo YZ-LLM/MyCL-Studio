@@ -690,6 +690,34 @@ async function provenNewTestFiles(i: ReproFirstInput, changedTests: readonly str
 }
 
 /**
+ * SAF (2026-11-29, prompt 68): düşman testi ajanının beyanı ile MyCL'in ondan sonraki tam takım koşusu. Koşu 58: ajan
+ * "AC ihlali bulunamadı" dedi (`broke:false`) ama yazdığı testlerin dördü kırmızıydı; Faz 9 onları "önceden kırık" saydı,
+ * ikisi Faz 14'te düştü ve gerçek bir AC ihlali çıktı. Takım yeşilse bugünkü gibi; ajan ihlali zaten bildirdiyse (kendi
+ * `adversarial-test-fail` olayı yazıldı) tekrar yok; beyan "ihlal yok" ve takım kırmızıysa çelişki (bulgu).
+ */
+export function adversarialSuiteVerdict(p: {
+  claimedBroke: boolean;
+  suiteCode: number;
+  failures: readonly string[];
+}): { kind: "green" | "already-reported" } | { kind: "contradiction"; parsed: boolean; detail: string; message: string } {
+  if (p.suiteCode === 0) return { kind: "green" };
+  if (p.claimedBroke) return { kind: "already-reported" };
+  const parsed = p.failures.length > 0;
+  const shown = p.failures.slice(0, 5).map((f) => (f.length > 120 ? `${f.slice(0, 120)}…` : f));
+  const more = p.failures.length > shown.length ? ` (+${p.failures.length - shown.length} daha)` : "";
+  return {
+    kind: "contradiction",
+    parsed,
+    detail: parsed
+      ? `MyCL observed after adversarial tester: suite red, ${p.failures.length} failing (${shown.join(" | ")}${more}); agent claimed broke=false`
+      : `MyCL observed after adversarial tester: suite red (exit ${p.suiteCode}), failing tests could not be parsed; agent claimed broke=false`,
+    message: parsed
+      ? `⚠️ Düşman testi "ihlal yok" dedi ama yazdığı testlerden ${p.failures.length} tanesi kırmızı: ${shown.join("; ")}${more}. Faz 9 ele alacak.`
+      : `⚠️ Düşman testi "ihlal yok" dedi ama test takımı kırmızı (çıkış ${p.suiteCode}; kırık testler ayrıştırılamadı). Faz 9 ele alacak.`,
+  };
+}
+
+/**
  * SAF (prompt 56): "önce kırmızı" kararına giden olaylar. Düzeltme kipinde yalnız bu düzeltme geçişinin (ajanın başladığı
  * andan sonraki) olayları; ana geçişte olduğu gibi bütün yineleme olayları.
  */
@@ -2120,7 +2148,7 @@ export class Phase8Controller {
     // Artık ayrı çağrılıyorlar: birinin koşamaması ötekini susturmuyor.
     if (res.code === 0) {
       await this.runMutationProbe(cmd);
-      await this.runIndependentAdversarialTest();
+      await this.runIndependentAdversarialTest(cmd);
     }
   }
 
@@ -2232,7 +2260,7 @@ export class Phase8Controller {
     }).catch((e: unknown) => log.warn("phase-8", "guven katmani izi yazilamadi", e));
   }
 
-  private async runIndependentAdversarialTest(): Promise<void> {
+  private async runIndependentAdversarialTest(suiteCmd: string): Promise<void> {
     // 2026-11-28 (danışman kararı, koşu 37): YALNIZ ana geçişte. Risk ve hata düzeltme geçişleri de Faz 8 yeşili
     // üretir; orada koşan yazar projeye kırmızı test bırakıyordu, sonraki geçişler onu "önceden kırık" sayıyor,
     // Faz 14 mutlak koşunca düşüyordu. Ana geçişte bulunan ihlal Faz 9 risk incelemesinden ÖNCE görünür.
@@ -2253,6 +2281,7 @@ export class Phase8Controller {
         adv.ran ? "adversarial-test-ran" : "adversarial-test-not-run",
         adv.ran ? "bagimsiz dusman testi kostu" : adv.note,
       );
+      if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);
       if (!adv.ran) {
         // audit event YAZILMAZ (yukarıdaki !checked ile aynı gerekçe: tdd-green sonrası phase-8 tanı-event'i gate'i kırar).
         // Görünürlük chat mesajıyla (KATI#4). API-modda adversarial CLI gerektirir → ran:false yaygın; sessiz kalmasın.
@@ -2265,6 +2294,35 @@ export class Phase8Controller {
       await this.recordProbeTrace("adversarial-test-not-run", "kullanici bayragi kapali (hizli mod)");
       emitChatMessage("system", "⏭️ Düşman testi kapalı (hızlı mod) — atlandı (anchor + mutasyon-probu yine koşuyor).");
     }
+  }
+
+  /**
+   * Prompt 68 (koşu 58): düşman testi ajanından sonra MyCL tam takımı (çapayla aynı komut) KENDİSİ koşar. Ajan "ihlal yok"
+   * dese bile yazdığı testler kırmızıysa bu bir bulgudur: `adversarial-test-fail` (MyCL gözlemi) + görünür ileti; Faz 9 ele
+   * alır. Faz 8 kapısının son test sonucuna (`tdd-*`) DOKUNMAZ (çapa yeşildi; bulgunun yeri Faz 9).
+   */
+  private async checkSuiteAfterAdversarial(suiteCmd: string, adv: AdversarialResult): Promise<void> {
+    const res = await this.runCmdResult(suiteCmd);
+    if (isMissingCommand(res) || isSpawnEnvFailure(res)) {
+      log.warn("phase-8", "düşman testi sonrası takım koşulamadı", { cmd: suiteCmd.slice(0, 60), code: res.code });
+      emitChatMessage("system", `ℹ️ Düşman testinden sonra test takımı koşulamadı (\`${suiteCmd.slice(0, 60)}\`) — ajanın beyanı ölçülemedi.`);
+      return;
+    }
+    const v = adversarialSuiteVerdict({
+      claimedBroke: adv.broke === true,
+      suiteCode: res.code,
+      failures: [...parseFailures(`${res.stdout}\n${res.stderr}`)],
+    });
+    log.info("phase-8", "düşman testi sonrası takım", { kind: v.kind, code: res.code });
+    if (v.kind !== "contradiction") return;
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: "adversarial-test-fail",
+      caller: "mycl-orchestrator",
+      detail: v.detail.slice(0, 300),
+    }).catch((e: unknown) => log.warn("phase-8", "adversarial-test-fail yazılamadı", e));
+    emitChatMessage("system", v.message);
   }
 
   /**

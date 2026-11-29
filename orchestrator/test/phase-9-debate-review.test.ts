@@ -12,7 +12,7 @@ import {
   WAVE2_AXES,
   type DebateFinding,
 } from "../src/phase-9-debate-review.js";
-import { riskFixScopeBoundary, scopeBlockedSummaryLine } from "../src/phase-9.js";
+import { adversarialFindingsSection, riskFixScopeBoundary, scopeBlockedSummaryLine } from "../src/phase-9.js";
 import { templatePath } from "../src/phase-registry.js";
 import { substitute } from "../src/template-engine.js";
 
@@ -124,5 +124,27 @@ describe("Faz 9 — şartnamenin kapsamı", () => {
     expect(out).toContain("## Spec OUT OF SCOPE (from spec.md) — things the user deliberately left out\n\n---\n- Login");
     expect(out).toContain('its detail MUST start with\n"Out of scope:"');
     expect(out).not.toMatch(/\{\{\s*\w+/);
+  });
+});
+
+describe("adversarialFindingsSection — bu turun Faz 8 düşman testi bulguları Faz 9'a gider (prompt 68)", () => {
+  it("yalnız bu turdan, faz 8, adversarial-test-fail", () => {
+    const out = adversarialFindingsSection(
+      [
+        { phase: 8, event: "adversarial-test-fail", ts: 50, detail: "eski tur" },
+        { phase: 8, event: "adversarial-test-fail", ts: 150, detail: "yeni bulgu" },
+        { phase: 9, event: "adversarial-test-fail", ts: 160, detail: "yanlış faz" },
+        { phase: 8, event: "tdd-green", ts: 170, detail: "başka olay" },
+      ],
+      100,
+    );
+    expect(out).toContain("## Phase 8 independent adversarial tester findings (THIS iteration)");
+    expect(out).toContain("- yeni bulgu");
+    expect(out).not.toContain("eski tur");
+    expect(out).not.toContain("yanlış faz");
+    expect(out).not.toContain("başka olay");
+  });
+  it("bulgu yoksa boş", () => {
+    expect(adversarialFindingsSection([], 0)).toBe("");
   });
 });

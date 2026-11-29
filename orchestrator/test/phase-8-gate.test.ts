@@ -39,6 +39,7 @@ import { substitute } from "../src/template-engine.js";
 import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
 import {
   acCoverage,
+  adversarialSuiteVerdict,
   baselineFixedProof,
   baselineFixedTests,
   hasReproRedThenGreen,
@@ -605,5 +606,36 @@ describe("evaluateReproFirst — temelde kırık testin yeşile dönmesi kanıt�
     changedVsSnapshotMock.mockResolvedValue(["src/lib/weeklyTotal.js"]);
     const r = await evaluateReproFirst({ ...girdi(), events: [{ event: "tdd-red" }, { event: "tdd-green" }] });
     expect(r.reproSource).toBe("observed-red");
+  });
+});
+
+// Prompt 68 (koşu 58): düşman testi "ihlal yok" dedi ama yazdığı dört test kırmızıydı; MyCL takımı ondan sonra koşmuyordu.
+describe("adversarialSuiteVerdict — beyan × MyCL'in takım koşusu", () => {
+  const fails = ["tests/adv.test.js > AC1 adversarial: preserves leading whitespace", "tests/adv.test.js > AC2 b"];
+  it("ihlal yok × yeşil → bugünkü gibi; ihlal var × yeşil → bugünkü gibi", () => {
+    expect(adversarialSuiteVerdict({ claimedBroke: false, suiteCode: 0, failures: [] }).kind).toBe("green");
+    expect(adversarialSuiteVerdict({ claimedBroke: true, suiteCode: 0, failures: [] }).kind).toBe("green");
+  });
+  it("ihlal yok × kırmızı (ayrıştırılabilir) → çelişki; ileti ve ayrıntı kırık testleri ve beyanı taşır", () => {
+    const v = adversarialSuiteVerdict({ claimedBroke: false, suiteCode: 1, failures: fails });
+    expect(v.kind).toBe("contradiction");
+    if (v.kind !== "contradiction") return;
+    expect(v.parsed).toBe(true);
+    expect(v.detail).toContain("MyCL observed after adversarial tester: suite red, 2 failing");
+    expect(v.detail).toContain("agent claimed broke=false");
+    expect(v.message).toContain('Düşman testi "ihlal yok" dedi ama yazdığı testlerden 2 tanesi kırmızı');
+    expect(v.message).toContain("Faz 9 ele alacak.");
+  });
+  it("ihlal yok × kırmızı (ayrıştırılamaz) → yine çelişki, 'ayrıştırılamadı'", () => {
+    const v = adversarialSuiteVerdict({ claimedBroke: false, suiteCode: 1, failures: [] });
+    expect(v.kind).toBe("contradiction");
+    if (v.kind !== "contradiction") return;
+    expect(v.parsed).toBe(false);
+    expect(v.detail).toContain("could not be parsed");
+    expect(v.message).toContain("kırık testler ayrıştırılamadı");
+  });
+  it("ihlal var × kırmızı (ayrıştırılabilir ya da değil) → ajan zaten bildirdi, tekrar yok", () => {
+    expect(adversarialSuiteVerdict({ claimedBroke: true, suiteCode: 1, failures: fails }).kind).toBe("already-reported");
+    expect(adversarialSuiteVerdict({ claimedBroke: true, suiteCode: 1, failures: [] }).kind).toBe("already-reported");
   });
 });

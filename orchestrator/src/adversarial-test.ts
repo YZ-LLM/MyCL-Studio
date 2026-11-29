@@ -43,6 +43,12 @@ export const ADVERSARIAL_SYSTEM = [
   "- If the helper you want is not declared, write the test with what IS declared (e.g. the project's existing HTTP",
   "  test helper or the test framework's own utilities).",
   "",
+  // 2026-11-29 (prompt 68, koşu 58): ajan "ihlal yok" dedi ama yazdığı dört test kırmızı kaldı; MyCL artık takımı kendisi koşar.
+  "## BEFORE YOU FINISH — the suite must match your verdict",
+  "- Run the FULL test suite. Every test you wrote must either PASS or demonstrate a real AC violation that you list in",
+  "  `failures`. If you judge one of your own tests invalid, fix that test case or remove it (Edit) — never leave it red.",
+  "  MyCL re-runs the suite after you; a red test with broke=false is reported as a finding.",
+  "",
   'After running, emit EXACTLY ONE JSON object as the LAST thing: {"broke":true|false,"failures":["<AC ref + what concretely broke>"]}.',
   "If everything holds under adversarial testing, broke=false, failures=[]. Keep tests valid and runnable.",
   "",

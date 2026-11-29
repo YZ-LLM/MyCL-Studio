@@ -319,6 +319,17 @@ describe("düştü, düzeltildi (2026-11-28, prompt 28)", () => {
     expect(out).not.toContain("Düştü, düzeltildi");
     expect(out).toContain("Faz 9 risk incelemesine devredildi");
   });
+  it("MyCL'in gözlediği kırmızı takım (ajan ihlal yok dedi) ayrı cümleyle anlatılır (prompt 68)", () => {
+    const out = lines({
+      verdict: verdict({
+        resolvedFailures: [
+          { phase: 8, event: "adversarial-test-fail", detail: "MyCL observed ...; agent claimed broke=false" },
+        ],
+      }),
+    });
+    expect(out).toContain("Bağımsız düşman testi ihlal bildirmedi ama MyCL");
+    expect(out).not.toContain("bir kabul ölçütü ihlali bildirdi");
+  });
 });
 
 describe("uygulama açılamadı uyarısı (2026-11-28, prompt 30)", () => {

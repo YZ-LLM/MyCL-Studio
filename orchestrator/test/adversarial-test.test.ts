@@ -33,3 +33,12 @@ describe("ADVERSARIAL_SYSTEM — yalnız bildirilmiş paketler", () => {
     expect(ADVERSARIAL_SYSTEM).toContain("do NOT edit the manifest or the lock file");
   });
 });
+
+// Prompt 68 (koşu 58): ajan "ihlal yok" deyip kırmızı test bıraktı.
+describe("ADVERSARIAL_SYSTEM — bitirmeden önce takım beyanla tutarlı", () => {
+  it("tam takımı koş; her test ya geçer ya bildirilen ihlali gösterir; geçersiz testi kırmızı bırakma", () => {
+    expect(ADVERSARIAL_SYSTEM).toContain("Run the FULL test suite.");
+    expect(ADVERSARIAL_SYSTEM).toContain("demonstrate a real AC violation that you list in");
+    expect(ADVERSARIAL_SYSTEM).toContain("fix that test case or remove it (Edit) — never leave it red.");
+  });
+});
