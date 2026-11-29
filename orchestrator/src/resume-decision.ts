@@ -305,3 +305,14 @@ export function isForeignFlowEntry(p: {
   return !(p.store !== undefined && p.store === p.active);
 }
 
+
+/**
+ * SAF (prompt 70; CI'daki kararsız uçtan uca test): uzlaştırmanın gördüğü yarım iş ŞU AN açık olan projeye mi ait?
+ * İş kimliği ve kuyruk sürücüsü süreç genelindedir; proje değişince (proje açma, test başlatıcısı) eski projenin
+ * yarım işi kimliğiyle kalıyordu. Uzlaştırma onu "terminal hata" sayıp YENİ projenin niyetini ve spec onayını
+ * siliyordu (ikinci senaryo Faz 4'te "intent_summary missing" ile düştü). Kök bilinmiyorsa (eski kayıt) bugünkü
+ * davranış: işi açık projeye ait say.
+ */
+export function taskBelongsToOtherProject(p: { taskRoot: string | null; activeRoot: string }): boolean {
+  return p.taskRoot !== null && p.taskRoot !== p.activeRoot;
+}

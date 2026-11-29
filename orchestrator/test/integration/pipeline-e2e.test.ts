@@ -119,13 +119,16 @@ import {
   __initRuntimeForTest,
   __setPendingErrorAnalysisForTest,
   __getPendingErrorAnalysisForTest,
+  __setCurrentTaskForTest,
+  __reconcileForTest,
+  __settleBackgroundForTest,
 } from "../../src/index.js";
 import { loadOrInit, save as saveState } from "../../src/state.js";
 import { appendAudit, readAuditLog, readDecisions, readCosts } from "../../src/audit.js";
 import { recordTokenUsage } from "../../src/ipc.js";
 import { computeVerdict } from "../../src/harness-verdict.js";
 import { OPT_ACCEPT_CONTINUE, OPT_QUEUE, OPT_REANALYZE } from "../../src/error-analysis.js";
-import { readTasks } from "../../src/task-queue/store.js";
+import { appendTask, readTasks } from "../../src/task-queue/store.js";
 import type { MyclConfig } from "../../src/config.js";
 import type { AuditEvent } from "../../src/types.js";
 
@@ -241,6 +244,10 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     if (advancePromise) {
       await Promise.race([advancePromise, new Promise((r) => setTimeout(r, 15_000))]);
     }
+    // Prompt 70 (kök): akış sonu ayrıca kuyruğa iş açıp arka planda sürmeye başlayabilir (ör. "nuclei kur"); bu iş
+    // advancePromise'e bağlı değil. Bitmeden sonraki senaryo başlarsa süreç genelindeki iş kimliğini devralıp yeni
+    // projenin niyetini sildiriyordu. Koşul beklenir (sabit süre değil); bitmezse görünür hata.
+    await __settleBackgroundForTest();
     // Fire-and-forget kalan yazımlar için AGRESİF retry: node ENOTEMPTY/EBUSY'de
     // retryDelay backoff'uyla 10 kez dener. Yine de tüm-gate yükünde nadir ENOTEMPTY
     // olabilir — teardown cleanup'ı best-effort: assertion'lar zaten geçti, /tmp
@@ -254,7 +261,8 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     if (origMyclHome === undefined) delete process.env.MYCL_HOME;
     else process.env.MYCL_HOME = origMyclHome;
     await rm(myclHome, { recursive: true, force: true }).catch(() => {});
-  });
+    // Kanca bütçesi içindeki beklemelerle tutarlı (varsayılan 10 sn, yukarıdaki üst sınırlardan kısaydı).
+  }, 40_000);
 
   // Faz 1'i (intent) tamamlanmış varsayıp Faz 2'den gerçek motoru sürer; askq'ları
   // (scope-confirm + onaylar) options[0] ile oto-cevaplar. phase-17-complete'e kadar pompala.
@@ -321,6 +329,40 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
   const hasIn = (events: AuditEvent[], ev: string) => events.some((e) => e.event === ev);
   const hasComplete = (events: AuditEvent[], n: number) =>
     hasIn(events, `phase-${n}-complete`) || hasIn(events, `phase-0${n}-complete`);
+
+  // Prompt 70 (CI'da kararsız "codegen-dahil" senaryosunun kökü): ilk senaryonun akış sonu "nuclei kur" işini kuyruğa
+  // açıp sürmeye başlıyordu; iş kimliği süreç genelinde kaldığı için ikinci senaryo (yeni proje) başlayınca uzlaştırma
+  // onu terminal hata sayıp YENİ projenin niyetini sildi → Faz 4 "intent_summary missing". Burada aynı durum kararlı
+  // kurulur. İlk sırada: önceki senaryonun arka plan akışı uzlaştırmayı meşgul gösteremesin.
+  it("prompt 70: önceki projenin yarım işi açık projenin niyetini silmez, kendi kuyruğuna geri konur", async () => {
+    const oldRoot = await mkdtemp(join(tmpdir(), "mycl-e2e-old-"));
+    try {
+      await appendTask(oldRoot, { id: "old-task", ts: Date.now(), text: "eski projenin işi", status: "running" });
+      const state = await loadOrInit(projectRoot);
+      state.current_phase = 3;
+      state.intent_summary = "Build a small backend utility function.";
+      await saveState(state);
+      __initRuntimeForTest(state, {
+        selected_models: { translator: "m", main: "m", orchestrator: "m", relevance: "m" },
+        api_keys: { translator: "k", main: "k", orchestrator: "k", relevance: "k" },
+        claude_code_flags: { betas: [], effort: "high" },
+        agent_backends: { orchestrator: "api", translator: "api", main: "api" },
+        features: { claude_code_cli_enabled: false },
+      } as unknown as MyclConfig);
+      __setCurrentTaskForTest("old-task", oldRoot);
+      await __reconcileForTest();
+      const after = await loadOrInit(projectRoot);
+      expect(after.intent_summary).toBe("Build a small backend utility function.");
+      expect(after.current_phase).toBe(3);
+      expect((await readAuditLog(projectRoot)).some((e) => e.event === "iteration-state-reset")).toBe(false);
+      const old = (await readTasks(oldRoot)).find((t) => t.id === "old-task");
+      expect(old?.status).toBe("pending");
+      expect(old?.attempts ?? 0).toBe(0); // proje değişimi işin suçu değil → deneme sayılmaz
+    } finally {
+      __setCurrentTaskForTest(null, null);
+      await rm(oldRoot, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 
   it("spine: 2→17 tam geçiş, 5/6/7 scope-skip (Faz 8 ZORUNLU), decisions + cost yazıldı", async () => {
     neededForTest = []; // opsiyonel fazlar (5/6/7) atlanır; Faz 8 zorunlu → koşar

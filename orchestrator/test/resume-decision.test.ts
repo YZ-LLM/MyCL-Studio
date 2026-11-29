@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  taskBelongsToOtherProject,
   decideUserAbortOnFail,
   userAbortOutlivedPhase,
   shouldPreserveIterationState,
@@ -281,5 +282,17 @@ describe("fixReturnStep — işaret yalnız kendi iterasyonunda ve tüketilene d
   it("bayat işaret (başka iterasyon) faz atlatmaz, temizlenir", () => {
     expect(fixReturnStep(flag, 9, 3)).toBe("consume");
     expect(fixReturnStep({ skip_phases: [], iteration: 2 }, 9, 2)).toBe("consume");
+  });
+});
+
+describe("taskBelongsToOtherProject — yarım iş açık projeye mi ait (prompt 70)", () => {
+  it("başka kök → başka projenin işi", () => {
+    expect(taskBelongsToOtherProject({ taskRoot: "/a", activeRoot: "/b" })).toBe(true);
+  });
+  it("aynı kök → açık projenin işi (bugünkü uzlaştırma)", () => {
+    expect(taskBelongsToOtherProject({ taskRoot: "/a", activeRoot: "/a" })).toBe(false);
+  });
+  it("kök bilinmiyor → bugünkü davranış (açık projenin işi)", () => {
+    expect(taskBelongsToOtherProject({ taskRoot: null, activeRoot: "/a" })).toBe(false);
   });
 });

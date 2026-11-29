@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(iş kuyruğu): önceki projenin yarım işi yeni projenin niyetini silmesin; CI'daki kararsız uçtan uca test.**
+  `pipeline-e2e` "codegen-dahil" senaryosu zaman zaman Faz 4'te "intent_summary missing" ile düşüyordu (CI 46264544866,
+  46277862531). Kök (CI günlüğünden): ilk senaryonun akış sonu "nuclei kur" işini kuyruğa açıp arka planda sürmeye başlıyordu
+  (`advancePromise`'e bağlı değil); ikinci senaryo yeni projeyi kurduğunda iş kimliği süreç genelinde kaldı ve uzlaştırma bu
+  yetim işi terminal hata sayıp YENİ projenin niyetini ve spec onayını sildi ("Yarıda kalan iterasyonun durumu temizlendi").
+  Arayüzde bir pencerenin projesi değiştirilemediği için gerçek kullanımda bu yalnız aynı süreçte başka klasör açan yollarda
+  olur (entegrasyonda okunamayan projenin kopyasını açma, "sıfırdan yeni kopya"); hipotez — canlı koşuda gözlenmedi.
+  Düzeltme (kaynakta): iş başlarken ait olduğu proje kökü kaydedilir (`currentTaskRoot`); uzlaştırma ve proje açılışı başka
+  projenin işini saf `taskBelongsToOtherProject` kararıyla KENDİ kuyruğuna geri koyar (deneme sayılmaz, açık projenin durumuna
+  dokunulmaz; görünür not); proje gerçekten değişince kuyruk oturumu kapanır (yeni proje kendi açılışında kuyruğunu ayrıca
+  ateşler; aynı projeyi yeniden açmak bugünkü gibi); kuyruk sürücüsü bir adım koşarken proje açma, faz çalışırken açmayı
+  reddeden kuralın eşi olarak, entegrasyon sorusundan ve sıfırlamalardan önce görünür hatayla reddedilir. Test yalıtımı:
+  `afterEach` arka plan işinin bitmesini koşula bağlı bekler (`__settleBackgroundForTest`; sabit süre değil, sınırda görünür
+  hata) ve test başlatıcısı yeni süreç gibi taze kuyruk durumu kurar. Kökü kilitleyen kararlı test: başka projenin yarım işiyle
+  uzlaştırma açık projenin niyetini korur, işi kendi kuyruğunda bekleyen ve deneme sayılmamış bırakır. İnceleme düzeltmeleri:
+  ilk sürümdeki tek noktalı "derleme sırasında proje değişti mi" denetimi öteki bekleme anlarını kapatmıyordu (kaldırıldı, yerine
+  açılış reddi); ret ilk sürümde kullanıcı mesajı kilidine bağlıydı ve sohbetten cevaplanan entegrasyon sorusunun açılışını
+  engelliyordu (yalnız kuyruk sürücüsüne daraltıldı). Bilinen sınır: paralel küme parkta beklerken proje değişirse kümenin işleri
+  eski projede "çalışıyor" kalır (önceden var olan; açılıştaki uzlaştırma ele alır). Yeni modül yok.
+
 - **fix(uygulama yaşam döngüsü): Faz 9 sonrasındaki faz içi düzeltme dosya değiştirdiyse MyCL yönettiği uygulamayı yeniden
   başlatsın.** Koşu 59: Faz 13 düzeltmesi `server/app.ts`'e henüz kurulmamış bir paketi ekledi; izleme kipindeki arka uç hemen
   yeniden başlayıp çöktü, kurulumdan sonra bir daha kalkmadı ve Faz 14–17 ölü arka uca karşı geçti, gerçek uygulama doğrulaması

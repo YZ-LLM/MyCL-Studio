@@ -119,6 +119,7 @@ import {
   decisionFlowKind,
   flowAlreadyRunningMessage,
   isForeignFlowEntry,
+  taskBelongsToOtherProject,
 } from "./resume-decision.js";
 import { decideTaskCompletion } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
@@ -376,6 +377,7 @@ import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { loadI18n, t } from "./i18n.js";
 import { log } from "./logger.js";
 import { readFile as fsReadFile, stat as fsStat, readdir as fsReaddir } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join as pathJoin } from "node:path";
 import type { CostRecord, PhaseId, PhaseSpec, PhaseStatus, State } from "./types.js";
 import type { MyclConfig } from "./config.js";
@@ -464,6 +466,8 @@ interface OrchestratorRuntime {
   // pipeline-end bunu "done"+tarih ile damgalar + sıradaki bekleyen işi başlatır.
   // null → kuyruk-dışı iterasyon (örn. resume) ya da çalışan iş yok.
   currentTaskId: string | null;
+  /** Prompt 70: `currentTaskId`'nin ait olduğu projenin kökü (iş başlarken yazılır; id null iken anlamsız). */
+  currentTaskRoot: string | null;
   // YZLLM 2026-06-26: ŞU AN işlenen Faz 1 niyet metni. iter=1'de audit'te `iteration-N-start` YOK
   // (detectInterruptedPhase1 null döner) → Faz 1'i PÜRÜZSÜZ tekrar koşabilmek için canlı niyeti
   // burada tut (taze proje senaryosu = bildirilen bug). null → Faz 1 aktif değil.
@@ -508,6 +512,7 @@ const runtime: OrchestratorRuntime = {
   pendingPlanEdit: null,
   currentBatch: null,
   currentTaskId: null,
+  currentTaskRoot: null,
   lastPhase1Intent: null,
   pendingAnswerReuse: null,
 };
@@ -583,9 +588,42 @@ export function __initRuntimeForTest(state: State, config: MyclConfig): void {
   runtime.pendingPlanEdit = null;
   runtime.currentBatch = null;
   runtime.pendingAnswerReuse = null;
+  // Prompt 70: yeni süreç gibi taze kuyruk durumu (önceki senaryonun iş kimliği ve kuyruk oturumu taşınmaz).
+  runtime.currentTaskId = null;
+  runtime.currentTaskRoot = null;
+  _drainActive = false;
   setHistoryRoot(state.project_root);
   setAgentTraceRoot(state.project_root);
   setRecordContext({ phase: state.current_phase ?? 0 });
+}
+
+/**
+ * TEST-ONLY seam (prompt 70): kuyruk sürücüsünün gördüğü yarım işi kur ve uzlaştırmayı doğrudan koş — proje değişince
+ * önceki projenin yarım işi açık projenin durumunu silmesin (kararlı yeniden üretim; CI'daki kararsız e2e'nin kökü).
+ */
+export function __setCurrentTaskForTest(taskId: string | null, taskRoot: string | null): void {
+  runtime.currentTaskId = taskId;
+  runtime.currentTaskRoot = taskRoot;
+}
+export async function __reconcileForTest(): Promise<void> {
+  await reconcileAndDrainTasks();
+}
+/**
+ * TEST-ONLY seam (prompt 70): senaryo bitince arka planda süren iş (akış sonunun açtığı kuyruk işi, uzlaştırma) BİTSİN —
+ * sonraki senaryo süreç genelindeki durumu onunla paylaşmasın. Sabit süre değil koşul beklenir; sınırda görünür hata.
+ * Kalan erişim beklemesi zamanlayıcısı da kapatılır (proje değişiminde olduğu gibi).
+ */
+export async function __settleBackgroundForTest(limitMs = 20_000): Promise<void> {
+  const until = Date.now() + limitMs;
+  for (;;) {
+    await new Promise((r) => setImmediate(r)); // kuyruğa konmuş sürücü tetikleri (setImmediate) başlasın
+    if (!_draining && _pipelineDepth === 0 && !_handlingUserMessage) break;
+    if (Date.now() > until) {
+      throw new Error(`[test] arka plan işi ${limitMs} ms içinde bitmedi (draining=${_draining}, depth=${_pipelineDepth})`);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  cancelLlmOutageWait();
 }
 
 /**
@@ -2601,6 +2639,15 @@ async function maybeAskIntegrationRestart(path: string, integrate: boolean): Pro
 }
 
 async function handleOpenProject(path: string, integrate = false): Promise<void> {
+  // Prompt 70: kuyruk sürücüsü bir adım koşarken (iş başlatma, kapı listesi derleme, paralel küme) proje değiştirilmez —
+  // o akış süreç genelindeki durumu (`runtime.state`, iş kimliği) okuyup yazmaya devam eder ve YENİ projenin niyetini
+  // silerdi (CI'daki kararsız e2e'nin kökü). Faz çalışırken açmayı reddeden kuralın eşi; entegrasyon sorusundan ve
+  // herhangi bir sıfırlamadan ÖNCE durur (karar tüketilmez, eski projenin beklemesi/sorusu temizlenmez). Sürücü iş parka
+  // girince ya da bitince bırakır.
+  if (_draining) {
+    emitError("Bir iş başlatılıyor — birazdan yeniden dene", { phase: runtime.state?.current_phase });
+    return;
+  }
   if (await maybeAskIntegrationRestart(path, integrate)) return; // cevap bekleniyor — açılış askıda
   await handleOpenProjectInner(path, integrate);
   // "HER ZAMAN durum özeti" (YZLLM 2026-07-19): tüm açılış/resume/kuyruk dallarından SONRA, kullanıcı
@@ -2709,6 +2756,7 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
     _openStatusHandledInline = true; // emitError durum+action'ı söyledi → jenerik özet basma
     return;
   }
+  const prevRoot = runtime.state?.project_root;
   try {
     if (!runtime.config) {
       const ok = await emitConfigStatus();
@@ -2731,6 +2779,14 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
     // classifyOpenedFolder fail-safe (erişim hatası → "empty", throw etmez) → her açılışı bozma riski yok.
     const folderClass = await classifyOpenedFolder(path);
     runtime.state = await loadOrInit(path);
+    // Prompt 70: proje GERÇEKTEN değiştiyse kuyruk oturumu eski projede kalır — eski sürücü yeni projede iş başlatmasın
+    // (yeni proje kendi açılışında kuyruğunu ayrıca ateşler). Parkta bekleyen eski işi kendi kuyruğuna geri koy: yeni
+    // projenin açılışta sürdürdüğü iş kimlik yuvasını ezer, eski iş "çalışıyor" damgasıyla kalırdı. Aynı projeyi yeniden
+    // açmak (arayüz yenilemesi) bugünkü gibi dokunmaz.
+    if (prevRoot !== undefined && prevRoot !== runtime.state.project_root) {
+      _drainActive = false;
+      await releaseTaskOfOtherProject(runtime.state.project_root);
+    }
     // Süreç yeniden başladı / proje yeniden açıldı → düzeltme dönüşü işareti bayattır, faz atlatmaz (prompt 46).
     await clearFixReturn();
     await log.rotateForProject(path);
@@ -3438,6 +3494,7 @@ async function resumeInterruptedPhase(
   if (!(await ensureOverlayForBootResume())) return; // doğrulanamayan kayıt: görünür mesaj basıldı, devam yok
   if (opts?.taskId) {
     runtime.currentTaskId = opts.taskId;
+    runtime.currentTaskRoot = runtime.state.project_root;
     _drainTaskId = opts.taskId; // yeşil-son 'done' kurtarması
     _drainActive = true; // kalan pending'ler resume sonrası drain edilsin
   }
@@ -6307,6 +6364,7 @@ async function startNextPendingTask(): Promise<boolean> {
   // sayaç görevler-arası birikip sağlıklı sağlayıcıda 4. işi yanlış-halt ederdi; "occasional tolere" sözleşmesi ihlali).
   _inspectorUnavailableChain = 0;
   runtime.currentTaskId = next.id;
+  runtime.currentTaskRoot = root;
   _drainTaskId = next.id; // yeşil-son 'done' kurtarması için (mid-flow drop'a rağmen); yeni iş → üzerine yaz
   await emitQueueChangedFor(root);
   // YZLLM 2026-06-15: üst bar + "İş" kutusu o anki işi göstersin (iş başında set et;
@@ -6841,6 +6899,33 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
 }
 
 /**
+ * Prompt 70: iş kimlik yuvasındaki yarım iş `activeRoot` dışındaki bir projeye aitse (proje değişti) onu KENDİ kuyruğuna
+ * geri koy (deneme sayılmaz — proje değişimi işin suçu değil) ve yuvayı boşalt; açık projenin durumuna dokunmaz. Karar saf
+ * `taskBelongsToOtherProject`'te. Bir şey yaptıysa true.
+ */
+async function releaseTaskOfOtherProject(activeRoot: string): Promise<boolean> {
+  const id = runtime.currentTaskId;
+  if (!id || !taskBelongsToOtherProject({ taskRoot: runtime.currentTaskRoot, activeRoot })) return false;
+  const oldRoot = runtime.currentTaskRoot as string;
+  runtime.currentTaskId = null;
+  if (_drainTaskId === id) _drainTaskId = null;
+  _pendingStopReason = null;
+  // Eski proje klasörü silinmişse yeniden yaratma (kuyruk yazımı klasörü kurar).
+  if (existsSync(pathJoin(oldRoot, ".mycl"))) {
+    await patchTask(oldRoot, id, {
+      status: "pending",
+      last_fail: "proje değişti — iş yarıda bırakıldı (deneme sayılmadı)",
+    }).catch((e: unknown) => log.warn("orchestrator", "önceki projenin işi geri konamadı", e));
+  }
+  log.info("orchestrator", "önceki projenin yarım işi kendi kuyruğuna geri kondu", { id, oldRoot, activeRoot });
+  emitChatMessage(
+    "system",
+    "ℹ️ Önceki projenin yarım kalan işi o projenin kuyruğuna geri kondu (deneme sayılmadı); bu projenin durumuna dokunulmadı.",
+  );
+  return true;
+}
+
+/**
  * Pipeline TAM çözüldüğünde (advanceToNextPhase finally, derinlik 0) çağrılır.
  * (1) Orphan uzlaştırma: currentTaskId set ama park YOK → iş bitmeden durdu →
  *     "dropped" (sonsuza "running" + kuyruk-kilidi önlenir). (2) Drain oturumu
@@ -6862,6 +6947,13 @@ async function reconcileAndDrainTasks(): Promise<void> {
     // orphan-drop yakalar (#2: drain-loop terminal-fail kuyruğu kilitlemez).
     while (_pendingRedirect === null && runtime.state) {
       const root = runtime.state.project_root;
+      // Prompt 70: yarım iş BAŞKA projeye aitse (proje bu arada değişti) onu kendi kuyruğuna geri koy ve açık projenin
+      // durumuna DOKUNMA — aşağıdaki terminal hata sıfırlaması yeni projenin niyetini silerdi.
+      if (await releaseTaskOfOtherProject(root)) {
+        // Açık projede akış sürüyorsa bu (eski) sürücü orada iş başlatmasın; kendi uzlaştırması akış bitince koşar.
+        if (runtime.controller !== null || _pipelineDepth > 0 || isPipelineParked()) break;
+        continue;
+      }
       if (runtime.currentTaskId) {
         if (isPipelineParked()) break; // kullanıcı cevabı bekleniyor → dur
         // Kullanıcı başka bir faza yönlendirdi ve o faz henüz başlamadı → bu terminal hata DEĞİL.
