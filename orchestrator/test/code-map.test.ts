@@ -33,6 +33,8 @@ import {
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
   skippedLintConfigLine,
+  mandatoryTemplateSections,
+  templateReviewLine,
   lockedBindings,
   pinLockedValues,
   parseCodeMapReport,
@@ -51,6 +53,7 @@ import {
   type ScenarioRecord,
 } from "../src/code-map.js";
 import type { MyclConfig } from "../src/config.js";
+import { templatePath } from "../src/phase-registry.js";
 import type { State } from "../src/types.js";
 
 const config = {
@@ -318,6 +321,10 @@ describe("kod yazmadan önce — başka projede arama ve yerleştirme", () => {
     expect(res.promptAddition).toMatch(/review ALL of them together/);
     expect(res.promptAddition).toContain('KEPT their source value');
     expect(res.promptAddition).toContain('entity = "todo", Entity = "Todo"');
+    // Prompt 78: harita kaydı şablon kurallarından eski olabilir → fazın zorunlu bölümlerine göre de gözden geçir.
+    expect(res.promptAddition).toContain("These files may be OLDER than MyCL's current template rules");
+    expect(res.promptAddition).toContain("Hata Kodları Sayfası");
+    expect(res.promptAddition).toContain("Adding a missing mandatory rule is NOT rewriting from scratch.");
     expect(chatMock.mock.calls.some((c) => String(c[1]).includes("2 dosya yerleştirildi"))).toBe(true);
     expect(
       chatMock.mock.calls.some((c) =>
@@ -714,3 +721,28 @@ describe("skippedLintConfigLine — atlanan lint ayarı ajana söylenir", () => 
     expect(skippedLintConfigLine(8, [lint])).toBe("");
   });
 });
+
+// Prompt 78 (koşu 62, 63): şablondan eski harita kaydı Faz 8'de hata kaydı ucunu güvenli varsayılanlar olmadan getirdi.
+describe("şablonun zorunlu bölümleri — yerleşen dosyalar bunlara göre de gözden geçirilir", () => {
+  const read = (n: string) => readFile(templatePath(n), "utf8");
+  it("Faz 8 şablonu: hata kaydı, güvenli varsayılanlar, gözlemlenebilirlik, güvenlik başlıkları, girdi doğrulama", async () => {
+    const s = mandatoryTemplateSections(await read("phase-08-tdd.md"));
+    for (const n of ["Error catalog", "Safe defaults", "Observability", "Security headers", "Concrete validation rules"]) {
+      expect(s).toContain(n);
+    }
+  });
+  it("Faz 5 şablonu: kendi zorunlu bölümleri (sabit liste yok; şablondan okunur)", async () => {
+    const s = mandatoryTemplateSections(await read("phase-05-ui.md"));
+    expect(s).toContain("Hata Kodları Sayfası");
+    expect(s).toContain("pipeline-aware scripts");
+    expect(s).not.toContain("Error catalog");
+  });
+  it("satır bölüm adlarını anar; ad yoksa da kural yazılır", () => {
+    expect(templateReviewLine(["Error catalog", "Safe defaults"])).toContain("THIS phase's instructions (your system prompt) — Error catalog; Safe defaults — and add what is missing.");
+    expect(templateReviewLine([])).toContain("THIS phase's instructions (your system prompt) — and add what is missing.");
+  });
+  it("başlık ya da kalın etiket dışındaki MANDATORY geçen satır sayılmaz", () => {
+    expect(mandatoryTemplateSections("## A — MANDATORY\nplain MANDATORY text\n**B — MANDATORY (x).** rest")).toEqual(["A", "B"]);
+  });
+});
+

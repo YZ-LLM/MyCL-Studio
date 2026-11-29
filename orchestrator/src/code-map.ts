@@ -36,6 +36,7 @@ import type { Chunk } from "./relevance/types.js";
 import { isSubscriptionMode } from "./subscription-mode.js";
 import { ZERO_TOOLS_DISALLOWED } from "./tool-policy.js";
 import type { PhaseId, State } from "./types.js";
+import { getSpec } from "./phase-registry.js";
 
 // ───────── Tipler ─────────
 
@@ -1096,6 +1097,55 @@ async function chooseBindingValues(config: MyclConfig, intent: string, bindings:
   return out;
 }
 
+/** Fazın şablonundaki zorunlu bölüm adları (şablon okunamazsa boş liste; satır yine yazılır, yalnız adlar olmadan). */
+async function phaseMandatorySections(phase: number): Promise<string[]> {
+  const path = getSpec(phase as PhaseId)?.prompt_template_path;
+  if (!path) return [];
+  const text = await fs.readFile(path, "utf-8").catch(() => "");
+  return mandatoryTemplateSections(text);
+}
+
+/**
+ * SAF (prompt 78): fazın şablonundaki ZORUNLU bölümlerin kısa adları — başlık (`##`/`###`) ya da kalın etiket (`**…**`)
+ * içinde `MANDATORY` geçen satırlardan. Sabit liste yok: şablona yeni zorunlu bölüm eklenince ajana giden metin de onu anar.
+ */
+export function mandatoryTemplateSections(templateText: string): string[] {
+  const out: string[] = [];
+  for (const raw of templateText.split("\n")) {
+    const line = raw.trim();
+    let label: string | null = null;
+    const h = /^#{2,3}\s+(.*)$/.exec(line);
+    if (h && /MANDATORY/.test(h[1] as string)) label = h[1] as string;
+    else {
+      const b = /\*\*([^*]*MANDATORY[^*]*)\*\*/.exec(line);
+      if (b) label = b[1] as string;
+    }
+    if (label === null) continue;
+    const name = label
+      .split(" — ")[0]!
+      .replace(/\([^)]*\)/g, "")
+      .replace(/\bMANDATORY\b/g, "")
+      .replace(/[.:\s]+$/, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out.slice(0, 12);
+}
+
+/**
+ * SAF (prompt 78; koşu 62, 63): harita kayıtları MyCL'in şu anki şablon kurallarından ESKİ olabilir (koşu 63'ün senaryosu
+ * prompt 67 ve 71'den önce kaydedilmişti; yerleşen hata kaydı ucu güvenli varsayılanları eksik getirdi, Faz 9 iki düzeltme
+ * bulgusu çıkardı). Ajana giden bölüm, dosyaların fazın şablonundaki zorunlu bölümlere göre de gözden geçirilmesini ister.
+ */
+export function templateReviewLine(sections: readonly string[]): string {
+  return (
+    "These files may be OLDER than MyCL's current template rules: review them ALSO against the MANDATORY sections of THIS " +
+    `phase's instructions (your system prompt)${sections.length > 0 ? ` — ${sections.join("; ")}` : ""} — and add what is ` +
+    "missing. Adding a missing mandatory rule is NOT rewriting from scratch."
+  );
+}
+
 /**
  * SAF (prompt 73; koşu 61): yerleştirmede ESLint ayarı süzgeçle atlandıysa Faz 5 ajanına giden bölüm bunu söyler — harita
  * hazır dosyalarla gelince ajan ayarın eksik olduğunu fark etmedi, Faz 10 "couldn't find an eslint.config" ile düştü (~50 dk).
@@ -1204,6 +1254,7 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       res.present.length > 0 ? `These files from the map were already present with the same content: ${res.present.join(", ")}.` : "",
       "FIRST review ALL of them together against the spec (bird's-eye: names, labels, keys, routes, behaviour), fix what differs,",
       "then write ONLY what is still missing. Do not rewrite these files from scratch.",
+      templateReviewLine(await phaseMandatorySections(phase)),
       "If you will NOT use a placed file, do NOT turn it into a redirect, stub or placeholder: list it under \"unused_placed\" in",
       "your final code_map report and MyCL removes it before the gate.",
       locked.length > 0

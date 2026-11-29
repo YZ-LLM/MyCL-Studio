@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(kod haritası): yerleşen dosyalar fazın şablonundaki zorunlu bölümlere göre de gözden geçirilsin.** Şablonla sıfırdan
+  yazılan koşularda (59, 60, 61) hata kaydından düzeltme bulgusu çıkmadı; koşu 62'de bir, koşu 63'te iki çıktı ve ikisinde de
+  sunucu dosyaları Faz 8'de kod haritasından yerleştirildi (koşu 63'ün senaryosu prompt 67 ve 71'den önce kaydedilmişti). Ajana
+  giden yerleştirme bölümü yalnız spec'e göre inceleme istiyordu; ajan eski ucu koruyordu. Artık bölüm, dosyaların MyCL'in şu
+  anki şablon kurallarından eski olabileceğini söyler ve onları BU fazın yönergesindeki zorunlu bölümlere göre de gözden
+  geçirip eksikleri tamamlamasını ister ("eksik zorunlu kuralı eklemek baştan yazmak değildir"; "baştan yazma" kuralı aynen).
+  Bölüm adları sabit listeyle değil, fazın kendi şablonundan okunur (saf `mandatoryTemplateSections`: `MANDATORY` geçen başlık
+  ve kalın etiketler; Faz 8'de ör. Error catalog, Safe defaults, Observability, Security headers, Concrete validation rules);
+  saf `templateReviewLine` metni kurar. Yerleştirme yoksa bölüm boş kalır. Değişmeyen: kilit, kaldırma ve lint süzgeci kuralları
+  (59, 61, 63, 73), puanlama, kayıt. Yeni modül yok.
+
 - **fix(Faz 10 hata yutma kuralı): gövdesinde gerekçe yorumu olan söz zinciri `.catch(...)` işleyicisi de bulgu sayılmasın.**
   Koşu 63'te (PARTIAL, `gateFailures: [10]`) Faz 5 ajanı şablonun istediği sessiz yutmayı yazdı
   (`fetch("/api/log-error", …).catch(() => { // best-effort: … })`); `mycl-swallowed-error-js` bunu bulgu saydı, çünkü prompt
