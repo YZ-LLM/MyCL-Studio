@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(Faz 5 şablonu): ESLint ayarı projedeki TypeScript dosyalarını da lint etsin.** Bu projelerde arayüz JSX, sunucu
+  TypeScript (koşu 60: `server/db.ts`, `server/logger.ts`, `server/app.ts`, `server/index.ts`; koşu 62: `server/db.ts`,
+  `server/app.ts`). Şablonun JS ayarı `files: ["**/*.{js,jsx,mjs}"]` ile kuruluyordu; ESLint 9 düz ayarında hiçbir `files`
+  desenine uymayan `.ts` dosyası lint edilmez, yani "Faz 10: Lint geçti" arka ucu hiç kapsamıyordu (sessiz kapsam boşluğu;
+  koşu 61'de Faz 9 bunu bulgu olarak çıkardı). ESLint bölümüne kural: lint ayarı projenin bütün kaynak dosyalarını kapsamalı,
+  bir dil ya da klasör sessizce dışarıda kalmamalı (`ignores` yalnız üretilen ve dış klasörler içindir), örnek projedeki
+  kaynak dosyalarına göre seçilir. Yeni "karışık" örnek: JS bloğu JavaScript örneğiyle birebir aynı; `typescript-eslint`'in
+  önerilen kuralları `extends` ile yalnız `**/*.{ts,tsx,mts,cts}` dosyalarına, aynı `globals` bloğuyla; TS'de `no-undef`
+  kapalı (iskeletteki gibi). DevDependencies maddesi: TS kaynağı varsa `typescript-eslint` de eklenir. Değişmeyen: JS bloğunun
+  kuralları, `ignores` listesi, lint komutu, kod haritası lint süzgeci. Kilit testi `test/phase-05-template-eslint.test.ts`.
+
 - **fix(Faz 8 düzeltme kipi): kesin kapı düşüşünden gelen düzeltmede "önce kırmızı" istenmesin; kanıt kapının yeniden koşusu.**
   Koşu 61'de Faz 10 lint düşüşü (ESLint ayarı yok, başıboş `mock-http-test.mjs`) hata analizinden Faz 8 düzeltme kipine
   gitti; değişen dosyalar çalışan üretim dosyası olduğu için "önce kırmızı" zorunlu sayıldı, ajanlar `tests/lint-globals.test.js`

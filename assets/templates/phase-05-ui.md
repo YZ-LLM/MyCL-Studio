@@ -166,7 +166,8 @@ task as an **extension** of that work, not a green-field rewrite.
    **DevDependencies — package.json `devDependencies`'e EKLE** (kurma, yalnız yaz):
    - `eslint`, `@eslint/js` ve `globals`; ayrıca JavaScript React projesinde `eslint-plugin-react` ve
      `eslint-plugin-react-hooks`, TypeScript projesinde `typescript-eslint` (React kodu varsa ayrıca
-     `eslint-plugin-react-hooks`), başka çatıda o çatının resmî ESLint eklentisi — Phase 10 (ayar aşağıda)
+     `eslint-plugin-react-hooks`), başka çatıda o çatının resmî ESLint eklentisi — Phase 10 (ayar aşağıda).
+     Projede TypeScript kaynak dosyası varsa (ör. JSX arayüz ve TS sunucu) `typescript-eslint` de eklenir.
    - `vitest` — Phase 14/15 (zaten varsa dokunma)
    - `@playwright/test` — Phase 16 (sadece **`PLAYWRIGHT_ENABLED=true`** ise — aşağı bak)
    - `@types/node` — Vite + TS projeleri için
@@ -190,6 +191,12 @@ task as an **extension** of that work, not a green-field rewrite.
    ESLint "Definition for rule … was not found" diye düşer.)
    Kod haritası ESLint ayarını hiç yerleştirmez: harita başka dosyalar yerleştirmiş olsa bile
    projede ayar yoksa bu ayarı yaz.
+   Lint ayarı projenin bütün kaynak dosyalarını kapsamalı; bir dil ya da klasör sessizce dışarıda
+   kalmamalı (`ignores` yalnız üretilen ve dış klasörler içindir). ESLint 9 düz ayarında hiçbir
+   `files` desenine uymayan dosya (ör. JS ayarında `.ts`) lint EDİLMEZ — "lint geçti" o dosyaları
+   kapsamaz. Hangi örneği seçeceğin projedeki kaynak dosyalarına bağlı: yalnız JavaScript/JSX →
+   JavaScript örneği; yalnız TypeScript → TypeScript örneği; ikisi birlikte (ör. JSX arayüz ve TS
+   sunucu) → karışık örnek.
 
    JavaScript (`eslint.config.js`):
    ```js
@@ -235,6 +242,56 @@ task as an **extension** of that work, not a green-field rewrite.
      js.configs.recommended,
      ...tseslint.configs.recommended,
      {
+       plugins: { "react-hooks": reactHooks },
+       languageOptions: {
+         globals: { ...globals.builtin, ...globals.browser, ...globals.node },
+       },
+       rules: {
+         "no-undef": "off",
+         "@typescript-eslint/no-unused-vars": [
+           "error",
+           { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+         ],
+       },
+     },
+   );
+   ```
+
+   Karışık — JavaScript/JSX ve TypeScript birlikte (`eslint.config.js`): JS bloğu JavaScript örneğiyle
+   aynıdır; TypeScript'in önerilen kuralları yalnız TS dosyalarına uygulanır (`extends` ile, `files`
+   desenine bağlı — JS dosyalarının ayrıştırıcısı ve kuralları değişmez).
+   ```js
+   import js from "@eslint/js";
+   import tseslint from "typescript-eslint";
+   import globals from "globals";
+   import react from "eslint-plugin-react";
+   import reactHooks from "eslint-plugin-react-hooks";
+
+   export default tseslint.config(
+     { ignores: ["dist/", "node_modules/", "coverage/", ".mycl/"] },
+     js.configs.recommended,
+     {
+       files: ["**/*.{js,jsx,mjs}"],
+       plugins: { react, "react-hooks": reactHooks },
+       settings: { react: { version: "detect" } },
+       languageOptions: {
+         ecmaVersion: 2023,
+         sourceType: "module",
+         parserOptions: { ecmaFeatures: { jsx: true } },
+         globals: { ...globals.builtin, ...globals.browser, ...globals.node },
+       },
+       rules: {
+         "react/jsx-uses-vars": "error",
+         "react/jsx-uses-react": "off",
+         "no-unused-vars": [
+           "error",
+           { argsIgnorePattern: "^_", varsIgnorePattern: "^_", ignoreRestSiblings: true },
+         ],
+       },
+     },
+     {
+       files: ["**/*.{ts,tsx,mts,cts}"],
+       extends: [...tseslint.configs.recommended],
        plugins: { "react-hooks": reactHooks },
        languageOptions: {
          globals: { ...globals.builtin, ...globals.browser, ...globals.node },
