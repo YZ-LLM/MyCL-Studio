@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(uygulama yaşam döngüsü): Faz 9 sonrasındaki faz içi düzeltme dosya değiştirdiyse MyCL yönettiği uygulamayı yeniden
+  başlatsın.** Koşu 59: Faz 13 düzeltmesi `server/app.ts`'e henüz kurulmamış bir paketi ekledi; izleme kipindeki arka uç hemen
+  yeniden başlayıp çöktü, kurulumdan sonra bir daha kalkmadı ve Faz 14–17 ölü arka uca karşı geçti, gerçek uygulama doğrulaması
+  düştü. Faz 8 kendi ölçümüyle yeniden başlatıyordu; Faz 10–17 düzeltme akışında bu yoktu. Artık Faz 13 düzeltmesi (tüm
+  denemelerin değiştirdiği dosyalar) ve öteki kapıların düzeltmesi (mahkeme yönlendirmeli dahil) kapı ve gerileme koruması
+  geçince, sonraki faza geçmeden, saf `restartAfterFixStep` kararıyla (Faz ≥ 10, dosya değişti, kurulum düşmedi, MyCL'in başlattığı
+  uygulama çalışıyor) uygulamayı tarayıcı açmadan yeniden başlatır (`restartManagedAppAfterFix` → var olan `restartDevServerSimple`;
+  eski süreç grubu var olan `killProcessGroupCounted` ile kapatılıp sayılır). İleti: "Düzeltme dosyaları değiştirdi — uygulamayı
+  güncel hâliyle yeniden başlatıyorum"; denetim kaydı `app-restart-after-fix`. Yeni kapı değil: başlatma düşerse görünür uyarı,
+  akış sürer, hükmü sonraki gerçek uygulama doğrulaması verir. İnceleme düzeltmesi: ilk sürüm yalnız grup liderinin ölmesini
+  bekliyor ve SIGKILL göndermiyordu; kapanmayan süreç izsiz kalabilirdi. Değişmeyen: Faz 8 ölçümü, kapılar, kurulum adımı. Yeni
+  modül yok (`smoke-test.ts` ve `index.ts` içinde). Bilinen sınır: fazların başındaki `already_alive` denetimi arka ucu yoklamıyor;
+  gerçek uygulama doğrulamasını onaran ajan kendi geliştirme sunucusunu açabiliyor (ayrı konu).
+
 - **fix(Faz 8 düşman testi): ajandan sonra MyCL test takımını kendisi koşsun; "ihlal yok" deyip kırmızı test bırakmak bulgu sayılsın.**
   Ajan `broke=false` dese de yazdığı testler kırmızı kalabiliyordu ve bu hiçbir yere geçmiyordu. Artık `runIntegrityAnchor` içinde
   düşman testi koştuysa MyCL aynı takım komutunu çalıştırır; saf `adversarialSuiteVerdict` kararı verir: takım yeşil → bir şey yok;

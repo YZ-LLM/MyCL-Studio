@@ -12,6 +12,7 @@ import {
   buildDevServerFailMessage,
   extractErrorLines,
   openBrowser,
+  killProcessGroupCounted,
   stopActiveDevServer,
 } from "./dev-server-launcher.js";
 import {
@@ -122,6 +123,55 @@ async function deriveDevPort(state: State): Promise<number | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** Faz içi düzeltmeden sonra uygulamanın yeniden başlatılma kararı (prompt 69). */
+export type AfterFixRestartStep = "restart" | "before-phase-10" | "no-edits" | "install-failed" | "not-managed";
+
+/**
+ * SAF (prompt 69; koşu 59): Faz 9 sonrasındaki faz içi düzeltme (kapı düzeltmesi, mahkeme yönlendirmeli düzeltme, Faz 13
+ * düzeltmesi) dosya değiştirdiyse ve MyCL'in başlattığı uygulama çalışıyorsa, kapı geçince uygulama yeniden başlatılır —
+ * yoksa sonraki fazlar ve son doğrulama ölü (izleme kipinde çökmüş) ya da eski koddaki arka uca karşı koşar. Kurulum
+ * düştüyse düzeltme tutmamış sayılır (başlatma yok). Süreç MyCL'in değilse ya da çalışmıyorsa dokunulmaz (sonraki
+ * başlatma güncel dosyayla koşar). Faz 8 kendi ölçümüyle yeniden başlatır; bu karar onu değiştirmez.
+ */
+export function restartAfterFixStep(p: {
+  phase: number;
+  editedFiles: readonly string[];
+  installFailed: boolean;
+  managedAppAlive: boolean;
+}): AfterFixRestartStep {
+  if (p.phase < 10) return "before-phase-10";
+  if (p.editedFiles.length === 0) return "no-edits";
+  if (p.installFailed) return "install-failed";
+  if (!p.managedAppAlive) return "not-managed";
+  return "restart";
+}
+
+/**
+ * MyCL'in başlattığı uygulamayı durdur ve var olan başlatıcıyla tarayıcı açmadan yeniden başlat; başlatıcı hazır olmasını
+ * (port yanıtı) bekler. Eski süreç GRUBU (izleyicinin alt süreçleri dahil) var olan `killProcessGroupCounted` ile kapatılıp
+ * sayılır (SIGTERM, bekleme, gerekirse SIGKILL) → port boşalır, kullanıcının açık sekmesi aynı adreste kalır. Kapanmayan
+ * süreç kalırsa görünür yazılır (`remainingOld`), başlatma yine denenir (yeni bir kapı değil).
+ */
+export async function restartManagedAppAfterFix(
+  state: State,
+  config: MyclConfig,
+  phaseLabel: string,
+): Promise<RestartResult & { remainingOld: number | null }> {
+  const oldPid = state.dev_server_pid;
+  const killed = oldPid !== undefined ? await killProcessGroupCounted(oldPid) : { before: null, remaining: 0 };
+  stopActiveDevServer(state); // izleyiciyi ayır, yönetilen uygulama kaydını temizle (süreç zaten kapandı)
+  if (killed.remaining !== 0) {
+    emitChatMessage(
+      "system",
+      killed.remaining === null
+        ? "ℹ️ Eski uygulama süreçlerinin kapandığı sayılamadı (SIGTERM + SIGKILL gönderildi) — yeniden başlatma deneniyor."
+        : `⚠️ Eski uygulamanın ${killed.remaining} süreci kapanmadı — yeniden başlatma yine deneniyor (port dolu kalabilir).`,
+    );
+  }
+  const r = await restartDevServerSimple(state, config, { openBrowser: false, phaseLabel });
+  return { ...r, remainingOld: killed.remaining };
 }
 
 /**

@@ -236,7 +236,12 @@ import { Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
 import { blankScreenGate, Phase6Controller, runtimeErrorGate } from "./phase-6.js";
 import { stampPhaseCompletion } from "./phase-complete.js";
 import { lensTaskText } from "./pre-commit-lens.js";
-import { ensureDevServerForReview, uiBuiltByPipeline } from "./smoke-test.js";
+import {
+  ensureDevServerForReview,
+  restartAfterFixStep,
+  restartManagedAppAfterFix,
+  uiBuiltByPipeline,
+} from "./smoke-test.js";
 import { runFullTest, formatFullTestReport, fixTasksFromReport, type FullTestDeps } from "./full-test.js";
 import { runMaintenance, formatMaintenanceReport } from "./maintenance.js";
 import {
@@ -366,7 +371,7 @@ import {
 import { runBlindspotLens, formatLensFindings, type LensResult } from "./pre-commit-lens.js";
 import { setPaused } from "./pause.js";
 import { loadProfile } from "./profile-loader.js";
-import { isProcessAlive } from "./process-utils.js";
+import { isProcessAlive, isProcessAliveSync } from "./process-utils.js";
 import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { loadI18n, t } from "./i18n.js";
 import { log } from "./logger.js";
@@ -8392,10 +8397,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           // 2026-11-28 (koşu 32): düzeltmeden ÖNCE test temeli → regresyon guard yalnız YENİ kırılmada düşer. Temel İLK
           // denemeden önce BİR kez alınır: her denemede yeniden alınsaydı önceki denemenin kırdığı test temele girip gizlenirdi.
           const rgBase13 = await captureRegressionBaseline(state, 13);
+          // Prompt 69: tüm denemelerin değiştirdiği dosyalar (kapı geçince uygulama güncel hâliyle yeniden başlatılır).
+          const sec13Edited = new Set<string>();
           // İlk düşüşte her zaman bir deneme (bugünkü davranış); sonrakiler securityAutofixNext'e bağlı.
           for (;;) {
             const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
             sec13Attempts++;
+            for (const f of fix13.editedFiles) sec13Edited.add(f);
             // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
             const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fix13.editedFiles) : null;
             if (inst13?.kind === "failed") {
@@ -8460,6 +8468,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               };
               // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
             } else {
+              await restartAppAfterInPhaseFix(state, 13, [...sec13Edited], false);
               cur = 13;
               continue;
             }
@@ -8706,6 +8715,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         });
         let fixRan = false;
         let courtFix: GateAutofixResult | null = null;
+        let gateFixInstallFailed = false; // prompt 69: yeniden başlatma kararına girer
         let courtFixInstalled = false; // deneme sonrası kurulum koştu mu (geri almada bağımlılıklar yeniden eşlensin)
         const outcomeBeforeCourtFix = outcome; // geri alınınca failPhase diskteki koda uyan ÖZGÜN hatayı görsün
         let rgBase: RegressionBaseline | null = null;
@@ -8748,6 +8758,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           }
           fixRan = fixHeld(fix, inst);
           courtFix = fix;
+          gateFixInstallFailed = inst?.kind === "failed";
           courtFixInstalled = inst?.kind === "installed" || inst?.kind === "failed";
         }
         // Mahkeme yönlendirmeli denemenin sonucu (prompt 49): görünür satır + audit. Tutmazsa değişiklikler geri alınır
@@ -8840,11 +8851,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
                 await reportCourtFix(false, "gerileme koruması testleri kırmızı buldu");
               } else {
                 await reportCourtFix(true, "gate-pass");
+                await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);
                 cur = next;
                 continue;
               }
             } else {
               await reportCourtFix(true, "gate-pass");
+              await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);
               cur = next;
               continue;
             }
@@ -9059,6 +9072,50 @@ async function enqueueSystemFixTask(
   return decision;
 }
 
+
+/**
+ * Prompt 69 (koşu 59): Faz 9 sonrasındaki faz içi düzeltme dosya değiştirip kapı geçtiyse, sonraki faza geçmeden MyCL'in
+ * başlattığı uygulamayı güncel hâliyle yeniden başlat (karar saf `restartAfterFixStep`'te). Yeni bir kapı DEĞİL: başlatma
+ * düşerse görünür yazılır, akış sürer (sonraki gerçek uygulama doğrulaması hükmü verir). Sonuç denetim kaydına bir satır
+ * (`app-restart-after-fix`; `-fail` soneki bilerek yok — faz kapısının sonucu değil).
+ */
+async function restartAppAfterInPhaseFix(
+  state: State,
+  phase: PhaseId,
+  editedFiles: readonly string[],
+  installFailed: boolean,
+): Promise<void> {
+  const step = restartAfterFixStep({
+    phase,
+    editedFiles,
+    installFailed,
+    managedAppAlive: state.dev_server_pid !== undefined && isProcessAliveSync(state.dev_server_pid),
+  });
+  if (step !== "restart" || !runtime.config) return;
+  emitChatMessage("system", "🔄 Düzeltme dosyaları değiştirdi — uygulamayı güncel hâliyle yeniden başlatıyorum.");
+  const r = await restartManagedAppAfterFix(state, runtime.config, `Faz ${phase}`);
+  // Süreç kimliği kalıcı duruma yazılsın: yeni iterasyon / kapanış onu durdurabilsin (yetim süreç yok).
+  if (runtime.state) {
+    if (runtime.state !== state) runtime.state = { ...runtime.state, dev_server_pid: state.dev_server_pid };
+    await saveState(runtime.state).catch((e: unknown) => log.warn("orchestrator", "dev server pid yazılamadı", e));
+  }
+  const reason = r.ok ? "" : (r.firstError ?? r.failReason ?? r.reason ?? "uygulama başlatılamadı").replace(/\s+/g, " ").slice(0, 200);
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase,
+    event: "app-restart-after-fix",
+    caller: "mycl-orchestrator",
+    detail:
+      (r.ok ? `restarted port=${r.port ?? "?"} files=${editedFiles.length}` : `not restarted: ${reason}`) +
+      ` old_remaining=${r.remainingOld ?? "unknown"}`,
+  }).catch(() => {});
+  if (!r.ok) {
+    emitChatMessage(
+      "system",
+      `⚠️ Faz ${phase}: düzeltmeden sonra uygulama yeniden başlatılamadı (${reason}) — akış sürüyor; sonraki gerçek uygulama doğrulaması hükmü verecek.`,
+    );
+  }
+}
 
 /**
  * Çalışan uygulama gereken adım (Faz 12 sayfa ölçümü, Faz 17 sızma testi) için uygulamayı aç (prompt 30).
