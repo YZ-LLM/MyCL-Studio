@@ -32,6 +32,8 @@ import {
   countCodeMapUse,
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
+  lockedBindings,
+  pinLockedValues,
   latestScenarios,
   listRecords,
   needsRefresh,
@@ -346,6 +348,25 @@ describe("kod yazmadan önce — başka projede arama ve yerleştirme", () => {
     expect(existsSync(join(proj, "eslint.config.js"))).toBe(false);
   });
 
+  // Prompt 61: yer tutucusu sözcüğe yapışık bağlama farklı değerle yerleştirilseydi dosya sessizce bozulurdu.
+  it("kilitli bağlama kaynak değeri korur: yerleştirilen dosya kaynak metnin aynısı", async () => {
+    const bindings = [{ name: "lang_storage_key", description: "storage key", source_value: "lang" }];
+    const file = {
+      id: "file-eslint-like",
+      level: "file",
+      path_template: "src/settings.js",
+      template: 'export default { {{mycl:lang_storage_key}}uageOptions: {}, key: "{{mycl:lang_storage_key}}" };\n',
+    } as unknown as FileRecord;
+    const locked = lockedBindings([file], bindings);
+    expect(locked).toEqual([{ name: "lang_storage_key", reason: "glued" }]);
+    const values = pinLockedValues({ lang_storage_key: "app-lang" }, bindings, locked);
+    const res = await placeScenarioFiles(proj, [file], values);
+    expect(res.placed.map((p) => p.path)).toEqual(["src/settings.js"]);
+    expect(await readFile(join(proj, "src", "settings.js"), "utf8")).toBe(
+      'export default { languageOptions: {}, key: "lang" };\n',
+    );
+  });
+
   it("harita boşken akış bugünküyle aynı: puanlama yok, dosya yok, ek talimat yok", async () => {
     const res = await prepareFromCodeMap(state(), config, 5, "task list");
     expect(res).toEqual({ promptAddition: "", placed: [] });
@@ -552,5 +573,35 @@ describe("isLintConfigPath — lint ayarı haritaya girmez (prompt 59)", () => {
     for (const p of ["src/eslint-helpers.js", "eslint.config.backup.txt", "config/eslint.js", "src/App.jsx"]) {
       expect(isLintConfigPath(p)).toBe(false);
     }
+  });
+});
+
+describe("lockedBindings — değeri kaynakta kalması gereken bağlamalar (prompt 61)", () => {
+  const b = (name: string, source_value = "word") => ({ name, description: "", source_value });
+  const f = (template: string, path_template = "src/x.js") => ({ template, path_template });
+  it("önüne yapışık, arkasına yapışık, yol şablonunda yapışık → kilitli", () => {
+    expect(lockedBindings([f("x{{mycl:a}} = 1")], [b("a")])).toEqual([{ name: "a", reason: "glued" }]);
+    expect(lockedBindings([f("{{mycl:a}}y = 1")], [b("a")])).toEqual([{ name: "a", reason: "glued" }]);
+    expect(lockedBindings([f("ok", "src{{mycl:r}}App.jsx")], [b("r")])).toEqual([{ name: "r", reason: "glued" }]);
+  });
+  it("başka yer tutucuya bitişik ya da ASCII dışı harfe yapışık → kilitli", () => {
+    expect(lockedBindings([f("const {{mycl:a}}{{mycl:c}} = 1")], [b("a"), b("c")])).toEqual([
+      { name: "a", reason: "glued" },
+      { name: "c", reason: "glued" },
+    ]);
+    expect(lockedBindings([f("{{mycl:a}}çık")], [b("a", "Kitap")])).toEqual([{ name: "a", reason: "glued" }]);
+  });
+  it("harfsiz değer → kilitli", () => {
+    expect(lockedBindings([f('"{{mycl:route_home}}"')], [b("route_home", "/")])).toEqual([
+      { name: "route_home", reason: "no-alnum" },
+    ]);
+  });
+  it("tırnak, nokta, eğik çizgi ya da tireyle ayrılmış kullanım → kilitli değil", () => {
+    const files = [f('const k = "{{mycl:a}}"; item.{{mycl:a}}; fetch("/api/{{mycl:a}}"); <div data-{{mycl:a}}>')];
+    expect(lockedBindings(files, [b("a")])).toEqual([]);
+  });
+  it("pinLockedValues yalnız kilitlileri kaynak değere çeker", () => {
+    const binds = [b("a", "lang"), b("c", "tasks")];
+    expect(pinLockedValues({ a: "app-lang", c: "notes" }, binds, [{ name: "a" }])).toEqual({ a: "lang", c: "notes" });
   });
 });

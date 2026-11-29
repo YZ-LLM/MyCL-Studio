@@ -224,6 +224,61 @@ function token(name: string): string {
   return `${TOKEN_PREFIX}${name}${TOKEN_SUFFIX}`;
 }
 
+/**
+ * SAF (2026-11-29, prompt 61): yerleştirmede değeri KAYNAK değerde kalması gereken ("kilitli") bağlamalar. `deriveTemplate`
+ * değeri düz alt dize olarak yer tutucuya çevirir (sözcük sınırı yok): 558 dosya kaydının 53'ünde yer tutucu bir
+ * tanımlayıcıya yapışık (`{{mycl:lang_storage_key}}uageOptions`, `setStatus("{{mycl:field_read}}y")`) ya da değer harfsiz
+ * (`route_home` = `"/"` → bütün eğik çizgiler yer tutucu). Farklı bir değerle yerleştirme dosyayı sessizce bozar.
+ * Kilitli: yer tutucusunun herhangi bir dosya metninde ya da yol şablonunda hemen önünde ya da arkasında tanımlayıcı
+ * karakteri (Unicode harf/rakam, `_`, `$`) ya da başka bir yer tutucu olan bağlama; ya da kaynak değeri hiç harf veya rakam
+ * içermeyen bağlama.
+ */
+export function lockedBindings(
+  files: ReadonlyArray<{ template: string; path_template: string }>,
+  bindings: readonly CodeMapBinding[],
+): Array<{ name: string; reason: "glued" | "no-alnum" }> {
+  // Tanımlayıcı karakteri: Unicode harf/rakam + `_` `$` (Türkçe `Kitapçık` gibi sözcükler de; inceleme bulgusu).
+  const ident = /[\p{L}\p{N}_$]/u;
+  const out: Array<{ name: string; reason: "glued" | "no-alnum" }> = [];
+  for (const b of bindings) {
+    if (!/[\p{L}\p{N}]/u.test(b.source_value)) {
+      out.push({ name: b.name, reason: "no-alnum" });
+      continue;
+    }
+    const tok = token(b.name);
+    const glued = files.some((f) =>
+      [f.template, f.path_template].some((text) => {
+        for (let i = text.indexOf(tok); i >= 0; i = text.indexOf(tok, i + tok.length)) {
+          const before = i > 0 ? text[i - 1]! : "";
+          const after = text[i + tok.length] ?? "";
+          if (ident.test(before) || ident.test(after)) return true;
+          // Başka bir yer tutucuya bitişik (`{{mycl:a}}{{mycl:b}}`): kaynakta iki değer tek sözcük oluşturmuş olabilir →
+          // ikisi de kilitli (inceleme bulgusu; komşunun kaynak değerine bakmak yerine güvenli taraf).
+          if (text.slice(0, i).endsWith(TOKEN_SUFFIX) && /\{\{mycl:[a-zA-Z][a-zA-Z0-9_]*\}\}$/.test(text.slice(0, i))) return true;
+          if (text.startsWith(TOKEN_PREFIX, i + tok.length)) return true;
+        }
+        return false;
+      }),
+    );
+    if (glued) out.push({ name: b.name, reason: "glued" });
+  }
+  return out;
+}
+
+/** SAF (prompt 61): seçilen değerlerde kilitli bağlamaları kaynak değere çek (kaynak değerle doldurulan şablon kaynak dosyanın aynısıdır). */
+export function pinLockedValues(
+  values: Record<string, string>,
+  bindings: readonly CodeMapBinding[],
+  locked: ReadonlyArray<{ name: string }>,
+): Record<string, string> {
+  const out = { ...values };
+  for (const l of locked) {
+    const b = bindings.find((x) => x.name === l.name);
+    if (b) out[l.name] = b.source_value;
+  }
+  return out;
+}
+
 /** SAF: şablondaki yer tutucuları değerlerle doldur. Eksik değer → null. */
 export function renderTemplate(template: string, values: Record<string, string>): string | null {
   let out = template;
@@ -1013,14 +1068,26 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       await visible(state, phase, "code-map-search", `🗺️ Kod haritası: '${scenario.name}' bulundu ama bağlama değerleri seçilemedi — haritasız devam.`);
       return none;
     }
-    const res = await placeScenarioFiles(state.project_root, files, values);
+    // Prompt 61: sözcüğe yapışık ya da harfsiz değerli bağlama kaynak değerini korur (yoksa dosya sessizce bozulurdu).
+    const locked = lockedBindings(files, scenario.bindings);
+    const placeValues = pinLockedValues(values, scenario.bindings, locked);
+    log.info("code-map", "bağlama değerleri", {
+      scenario: scenario.id,
+      chosen: values,
+      kept_source: locked.map((l) => `${l.name} (${l.reason})`),
+      placed_with: placeValues,
+    });
+    const lockedNote = locked.length
+      ? ` Değeri korundu: ${locked.map((l) => l.name).join(", ")} (sözcük içinde geçiyor ya da harf içermiyor).`
+      : "";
+    const res = await placeScenarioFiles(state.project_root, files, placeValues);
     const skippedAll = [...res.skipped, ...missing.map((id) => ({ path: id, reason: "dosya kaydı bulunamadı" }))];
     const skipped = skippedAll.length ? ` Yerleştirilmeyen ${skippedAll.length}: ${skippedAll.slice(0, 5).map((s) => `${s.path} (${s.reason})`).join("; ")}.` : "";
     await visible(
       state,
       phase,
       "code-map-placed",
-      `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo arandı, '${scenario.name}' bulundu (stack ${scenario.stack}, puan ${best.score}, kayıt tarihi ${new Date(scenario.provenance.created_at).toISOString().slice(0, 10)}, kapı ${scenario.provenance.gate_passed === false ? "geçmemişti" : "geçmişti"}, ${best.uses} kez kullanıldı). ${res.placed.length} dosya yerleştirildi${res.placed.length ? `: ${res.placed.map((p) => p.path).join(", ")}` : ""}${res.present.length ? `; ${res.present.length} dosya aynı içerikle zaten vardı` : ""}.${skipped}`,
+      `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo arandı, '${scenario.name}' bulundu (stack ${scenario.stack}, puan ${best.score}, kayıt tarihi ${new Date(scenario.provenance.created_at).toISOString().slice(0, 10)}, kapı ${scenario.provenance.gate_passed === false ? "geçmemişti" : "geçmişti"}, ${best.uses} kez kullanıldı). ${res.placed.length} dosya yerleştirildi${res.placed.length ? `: ${res.placed.map((p) => p.path).join(", ")}` : ""}${res.present.length ? `; ${res.present.length} dosya aynı içerikle zaten vardı` : ""}.${lockedNote}${skipped}`,
     );
     if (res.placed.length === 0 && res.present.length === 0) return none;
     const promptAddition = [
@@ -1032,6 +1099,9 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       res.present.length > 0 ? `These files from the map were already present with the same content: ${res.present.join(", ")}.` : "",
       "FIRST review ALL of them together against the spec (bird's-eye: names, labels, keys, routes, behaviour), fix what differs,",
       "then write ONLY what is still missing. Do not rewrite these files from scratch.",
+      locked.length > 0
+        ? `These bindings KEPT their source value (they occur inside identifiers or paths, or contain no letters, so replacing them would corrupt the files): ${locked.map((l) => `${l.name} = ${JSON.stringify(placeValues[l.name])}`).join(", ")}. Adapt those names yourself where the spec needs different ones.`
+        : "",
     ]
       .filter(Boolean)
       .join("\n");

@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(kod haritası yerleştirmesi): kodu sessizce bozmasın — yer tutucusu sözcüğe yapışık ya da değeri harfsiz olan
+  bağlama kaynak değerini korusun; seçilen değerler iz kaydına düşsün.** `deriveTemplate` bağlama değerini düz alt dize
+  olarak yer tutucuya çeviriyor (sözcük sınırı yok); 558 dosya kaydının 53'ünde yer tutucu bir tanımlayıcıya yapışık:
+  `{{mycl:lang_storage_key}}uageOptions` (değer `"lang"`, ESLint'in `languageOptions`'ı), `setStatus("{{mycl:field_read}}y")`,
+  `route_home` = `"/"` ile dosya yollarındaki ve import'lardaki bütün eğik çizgiler. Kaynaktan farklı bir değerle yerleştirme
+  dosyaları sessizce bozardı; seçilen değerler hiçbir yere yazılmadığı için zarar olup olmadığı bilinmiyordu.
+  - **Kilit (`code-map.ts`, saf `lockedBindings` + `pinLockedValues`):** yer tutucusunun herhangi bir dosya metninde ya da yol
+    şablonunda hemen önünde ya da arkasında tanımlayıcı karakteri (Unicode harf/rakam, `_`, `$`) ya da başka bir yer tutucu
+    olan bağlama, ve kaynak değeri hiç harf veya rakam içermeyen bağlama kilitlidir; `prepareFromCodeMap` değerler seçildikten
+    sonra bunları kaynak değere çeker (kaynak değerle doldurulan şablon kaynak dosyanın aynısıdır; kayıttaki kesin denetim
+    bunu doğrular), sonra yerleştirir.
+  - **Görünürlük:** yerleştirme iletisi "Değeri korundu: … (sözcük içinde geçiyor ya da harf içermiyor)" der; ajana giden
+    bölüm korunan bağlamaları değeriyle sayar ("gerekirse adları kendin uyarla"); seçilen, korunan ve yerleştirmede kullanılan
+    değerler `log.info` ile iz kaydına yazılır.
+  - **İnceleme bulguları (düzeltildi):** birbirine bitişik iki yer tutucu (`{{mycl:a}}{{mycl:b}}`, kaynakta tek sözcük) kilitlenmiyordu
+    → ikisi de kilitli; yapışıklık denetimi yalnız ASCII harf tanıyordu (`Kitapçık`) → Unicode.
+  - **Bilinen sınır (danışman kararı):** yapışık olmayan DOM ya da HTML ad çakışması (`dataset.theme`, `<html lang>`) bu
+    kuralla yakalanmaz.
+  - **Değişmeyenler:** değer seçen çağrı ve yönergesi, puanlama, kayıt (`deriveTemplate`) ve tazeleme, prompt 59'un lint
+    süzgeci. README: kod haritası satırı.
+  - **Kural 15:** yeni modül yok.
+
 - **fix(Faz 8 "önce kırmızı"): düzeltmeden önce kırık test, düzeltme sonrası MyCL'in kendi koşusunda yeşile döndüyse bu da
   kanıt sayılsın.** Koşu 55: düşman testi AC5 ihlalini kırık testlerle gösterdi, Faz 9 riski Faz 8'e verdi; temel "2 test
   düzeltmeden ÖNCE de KIRIK" dedi, ajan yalnız üretim kodunu düzeltti, MyCL'in tam takım koşusu geçti. Kapı yine
