@@ -18,6 +18,13 @@
     → ikisi de kilitli; yapışıklık denetimi yalnız ASCII harf tanıyordu (`Kitapçık`) → Unicode.
   - **Bilinen sınır (danışman kararı):** yapışık olmayan DOM ya da HTML ad çakışması (`dataset.theme`, `<html lang>`) bu
     kuralla yakalanmaz.
+  - **Ek (CI kırmızısı, `b3e7f11`):** sözcüğe yapışık geçen bağlama, bileşik adlar dahil (`src/{{mycl:entity}}Store.js`,
+    `load{{mycl:Entity}}s`), kaynak değerini korur; otomatik bileşik ad yeniden adlandırması (`todoStore` → `taskStore`)
+    bilerek kalktı, bileşik adları ajan uyarlar (ajana giden bölüm söyler). Danışman ölçümü: "büyük harf ya da alt çizgi
+    sınırında değiştir" gibi ara kural da güvenli değil (`on{{mycl:i18n_value_en}}=` → React `onClose`,
+    `{{mycl:RATE_LIMIT_MAX_REQUESTS}}_000`, `".{{mycl:route}}OptionsLis…"`). Eski davranışı bekleyen iki test yeni davranışa
+    göre güncellendi; ayrık kullanımlı fikstürle (`src/{{mycl:entity}}/store.js`, `"{{mycl:entity}}"`) yeniden adlandırmanın
+    çalıştığı ayrıca sınanıyor.
   - **Değişmeyenler:** değer seçen çağrı ve yönergesi, puanlama, kayıt (`deriveTemplate`) ve tazeleme, prompt 59'un lint
     süzgeci. README: kod haritası satırı.
   - **Kural 15:** yeni modül yok.

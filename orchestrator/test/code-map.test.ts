@@ -301,19 +301,58 @@ describe("kullanım sayısı ve seçim sırası", () => {
 });
 
 describe("kod yazmadan önce — başka projede arama ve yerleştirme", () => {
-  it("başka bir boş projede aranıp yerleştiriliyor; ajana toplu inceleme talimatı veriliyor", async () => {
+  // Prompt 61 eki: fikstürde `entity` ve `Entity` sözcüğe yapışık geçiyor (`src/{{mycl:entity}}Store.js`, `load{{mycl:Entity}}s`)
+  // → kaynak değerini korur (bileşik adları ajan uyarlar); `storageKey` tırnak içinde ayrık → yeni değerle yerleşir.
+  it("başka bir boş projede aranıp yerleştiriliyor; yapışık bağlamalar kaynak değerini korur; ajana toplu inceleme talimatı", async () => {
     await seedMapFromProjectA();
     scoreCliMock.mockImplementation(hit);
     runCliMock.mockResolvedValue(bindingReply);
     const res = await prepareFromCodeMap(state(), config, 5, "A task list stored in the browser");
-    expect(res.placed.map((p) => p.path)).toEqual(["src/taskStore.js", "src/taskView.js"]);
-    const store = await readFile(join(proj, "src", "taskStore.js"), "utf8");
-    expect(store).toBe(TODO_STORE.split("todo").join("task").split("Todo").join("Task"));
-    expect(await readFile(join(proj, "src", "taskView.js"), "utf8")).toBe(
-      "import { loadTasks } from './taskStore.js';\nexport const title = 'My Tasks';\n",
-    );
+    expect(res.placed.map((p) => p.path)).toEqual(["src/todoStore.js", "src/todoView.js"]);
+    expect(await readFile(join(proj, "src", "todoStore.js"), "utf8")).toBe(TODO_STORE.replace("'todos'", "'tasks'"));
+    expect(await readFile(join(proj, "src", "todoView.js"), "utf8")).toBe(TODO_VIEW);
     expect(res.promptAddition).toMatch(/review ALL of them together/);
+    expect(res.promptAddition).toContain('KEPT their source value');
+    expect(res.promptAddition).toContain('entity = "todo", Entity = "Todo"');
     expect(chatMock.mock.calls.some((c) => String(c[1]).includes("2 dosya yerleştirildi"))).toBe(true);
+    expect(
+      chatMock.mock.calls.some((c) =>
+        String(c[1]).includes("Değeri korundu: entity, Entity (sözcük içinde geçiyor ya da harf içermiyor)."),
+      ),
+    ).toBe(true);
+  });
+
+  it("ayrık kullanımlı bağlama yeni değerle yerleşir (yeniden adlandırma çalışıyor)", async () => {
+    const a = await mkdtemp(join(tmpdir(), "mycl-codemap-A-"));
+    try {
+      await mkdir(join(a, "src", "todo"), { recursive: true });
+      await writeFile(join(a, "src", "todo", "store.js"), 'export const name = "todo";\n');
+      await recordCodeMapAfterGate({
+        state: state(a),
+        phase: 5,
+        gatePassed: true,
+        gatesPassed: ["g"],
+        agentText: agentText({
+          scenarios: [
+            {
+              name: "Named store",
+              description: "store module named after the item",
+              acceptance_criteria: ["AC1"],
+              files: ["src/todo/store.js"],
+              bindings: [{ name: "entity", description: "item noun", value: "todo" }],
+            },
+          ],
+        }),
+      });
+    } finally {
+      await rm(a, { recursive: true, force: true });
+    }
+    scoreCliMock.mockImplementation(hit);
+    runCliMock.mockResolvedValue({ ok: true, text: JSON.stringify({ kind: "binding_values", values: { entity: "task" } }), toolUses: [], turns: 1 });
+    const res = await prepareFromCodeMap(state(), config, 5, "task store");
+    expect(res.placed.map((p) => p.path)).toEqual(["src/task/store.js"]);
+    expect(await readFile(join(proj, "src", "task", "store.js"), "utf8")).toBe('export const name = "task";\n');
+    expect(res.promptAddition).not.toContain("KEPT their source value");
   });
 
   it("var olan dosyanın üzerine yazmıyor", async () => {
@@ -321,10 +360,11 @@ describe("kod yazmadan önce — başka projede arama ve yerleştirme", () => {
     scoreCliMock.mockImplementation(hit);
     runCliMock.mockResolvedValue(bindingReply);
     await mkdir(join(proj, "src"), { recursive: true });
-    await writeFile(join(proj, "src", "taskStore.js"), "// mine\n");
+    // Yapışık `entity` kaynak değerini korur (prompt 61) → dosyalar kaynak yollarıyla yerleşir.
+    await writeFile(join(proj, "src", "todoStore.js"), "// mine\n");
     const res = await prepareFromCodeMap(state(), config, 5, "task list");
-    expect(res.placed.map((p) => p.path)).toEqual(["src/taskView.js"]);
-    expect(await readFile(join(proj, "src", "taskStore.js"), "utf8")).toBe("// mine\n");
+    expect(res.placed.map((p) => p.path)).toEqual(["src/todoView.js"]);
+    expect(await readFile(join(proj, "src", "todoStore.js"), "utf8")).toBe("// mine\n");
   });
 
   it("proje dışına ve gizli/talimat yoluna yazmıyor", async () => {
