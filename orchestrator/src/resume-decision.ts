@@ -316,3 +316,22 @@ export function isForeignFlowEntry(p: {
 export function taskBelongsToOtherProject(p: { taskRoot: string | null; activeRoot: string }): boolean {
   return p.taskRoot !== null && p.taskRoot !== p.activeRoot;
 }
+
+/**
+ * SAF (prompt 75; koşu 61): Faz 8 düzeltme kipindeki "önce kırmızı" zorunluluğu kapı düzeltmesi muafiyetine girer mi?
+ * Düzeltme, hata analizinin seçtiği çözüm olarak Faz 10+ kesin kapısının düşüşünden geldiyse hata kapının KENDİ bulgusudur:
+ * kırmızıyı MyCL kapıda ölçtü, yeşili düzeltmeden sonra aynı kapıyı yeniden koşarak ölçer (kapı yeniden koşmadan hüküm
+ * yeşil olmaz — düşüş olayı sonraki temiz tamamlanmaya kadar açık kalır). Koşu 61'de lint düzeltmesi için "önce kırmızı"
+ * istendi, ajanlar anlamsız testler yazdı, yineleme sıfırlandı. Faz 9 risk düzeltmesi, kullanıcı hata bildirimi, başka
+ * iterasyondan kalan ya da başka düzeltmeye ait köken → muaf değil (bugünkü gibi). Döner: muafsa düşen faz, değilse null.
+ */
+export function gateFixReproExemptPhase(p: {
+  origin: { failed_phase: number; iteration: number; for_fix: string } | undefined;
+  pendingFix: string | undefined;
+  iteration: number;
+}): number | null {
+  const o = p.origin;
+  if (!o || !p.pendingFix) return null;
+  if (o.iteration !== p.iteration || o.for_fix !== p.pendingFix) return null;
+  return o.failed_phase >= 10 ? o.failed_phase : null;
+}

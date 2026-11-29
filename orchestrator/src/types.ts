@@ -545,6 +545,13 @@ export interface State {
    */
   fix_return?: { skip_phases: number[]; iteration: number; failed_phase: number };
   /**
+   * Prompt 75: hata analizinin seçtiği arka uç düzeltmesinin KÖKENİ — Faz 10+ kesin kapısının düşüşünden geldiyse düşen faz.
+   * `fix_return` atlanacak faz yoksa kurulmadığı için ayrı tutulur. Yalnız `iteration` iterasyonunda ve `for_fix` metni o anki
+   * `pending_backend_fix` ile AYNIYSA geçerlidir (başka düzeltmeye, ör. Faz 9 risk düzeltmesine, devredilmez). Faz 8 bunu
+   * "önce kırmızı" muafiyetine çevirir: kanıt, düzeltmeden sonra o kapının MyCL tarafından yeniden koşup geçmesidir.
+   */
+  fix_origin?: { failed_phase: number; iteration: number; for_fix: string };
+  /**
    * YZLLM 2026-06-13: Faz 9 risk-fix dispatch'i DB-alanı bir riski Faz 7'ye yönlendirince set eder.
    * Phase 7 başlangıcında okunur → tüm şemayı yeniden tasarlamak yerine YALNIZ bu hedefli düzeltmeyi
    * uygular; statePatch ile temizlenir (tek-seferlik). Faz 5'in pending_ui_tweak + Faz 8'in

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  gateFixReproExemptPhase,
   taskBelongsToOtherProject,
   decideUserAbortOnFail,
   userAbortOutlivedPhase,
@@ -294,5 +295,25 @@ describe("taskBelongsToOtherProject — yarım iş açık projeye mi ait (prompt
   });
   it("kök bilinmiyor → bugünkü davranış (açık projenin işi)", () => {
     expect(taskBelongsToOtherProject({ taskRoot: null, activeRoot: "/a" })).toBe(false);
+  });
+});
+
+describe("gateFixReproExemptPhase — kapı düzeltmesinde önce kırmızı zorunlu mu (prompt 75)", () => {
+  const fix = "Fix request: add eslint config";
+  const origin = (failed_phase: number, iteration = 3, for_fix = fix) => ({ failed_phase, iteration, for_fix });
+  it("Faz 10/13/14 kapısı + hata analizi → muaf (düşen faz döner)", () => {
+    for (const ph of [10, 13, 14]) {
+      expect(gateFixReproExemptPhase({ origin: origin(ph), pendingFix: fix, iteration: 3 })).toBe(ph);
+    }
+  });
+  it("Faz 9 risk düzeltmesi ya da kullanıcı hata bildirimi (köken yok / Faz < 10) → muaf değil", () => {
+    expect(gateFixReproExemptPhase({ origin: undefined, pendingFix: fix, iteration: 3 })).toBeNull();
+    expect(gateFixReproExemptPhase({ origin: origin(9), pendingFix: fix, iteration: 3 })).toBeNull();
+    expect(gateFixReproExemptPhase({ origin: origin(8), pendingFix: fix, iteration: 3 })).toBeNull();
+  });
+  it("başka iterasyondan kalmış ya da başka düzeltmeye ait köken → muaf değil", () => {
+    expect(gateFixReproExemptPhase({ origin: origin(10, 2), pendingFix: fix, iteration: 3 })).toBeNull();
+    expect(gateFixReproExemptPhase({ origin: origin(10), pendingFix: "Risk fix: something else", iteration: 3 })).toBeNull();
+    expect(gateFixReproExemptPhase({ origin: origin(10), pendingFix: undefined, iteration: 3 })).toBeNull();
   });
 });

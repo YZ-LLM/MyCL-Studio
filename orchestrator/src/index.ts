@@ -10701,6 +10701,12 @@ export async function handleAskqAnswer(
       runtime.state = {
         ...runtime.state,
         pending_backend_fix: fixPayload,
+        // Prompt 75: kesin kapı (Faz 10+) düşüşünden gelen düzeltmenin kökeni — Faz 8 "önce kırmızı" yerine kapının yeniden
+        // koşmasını kanıt sayar. Bu düzeltme metnine bağlı (başka düzeltmeye devredilmez).
+        fix_origin:
+          pending.from_error_analysis && typeof pending.from_failed_phase === "number" && pending.from_failed_phase >= 10
+            ? { failed_phase: pending.from_failed_phase, iteration: runtime.state.iteration_count ?? 1, for_fix: fixPayload }
+            : undefined,
         fix_checkpoint_ref: fixCheckpointRef,
         // GERÇEK-APP DOĞRULAMA MARKER'ı (YZLLM 2026-07-21): canlı vaka backend .ts fix'iydi ama UI'dan gözlendi
         // (buildCustomerSearchQuery → /profile boş) → backend-only fix de doğrulanmalı. SAF buildRealAppVerifyMarker

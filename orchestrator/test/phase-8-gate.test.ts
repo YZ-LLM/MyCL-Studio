@@ -245,6 +245,27 @@ describe("evaluateReproFirst — düzeltme kipi, kopya yedek yolu", () => {
     expect(reproIzi().list_state).toBe("kipte-değil");
   });
 
+  // Prompt 75 (koşu 61): lint düşüşünün düzeltmesinde "önce kırmızı" istendi, ajanlar anlamsız testler yazdı.
+  it("kapı düzeltmesi (Faz 10 düşüşü): üretim dosyası değişse ya da liste okunamasa da muaf; denetimde kategori ve düşen faz", async () => {
+    changedVsSnapshotMock.mockResolvedValue(null);
+    const r = await evaluateReproFirst({ ...girdi, gateFixFailedPhase: 10 });
+    expect(r.reproRequired).toBe(false);
+    expect(r.reproOk).toBe(true);
+    expect(r.exemptCategory).toBe("kapı-düzeltmesi");
+    expect(appendAuditMock).toHaveBeenCalledWith(
+      "/tmp/mycl-repro-testi",
+      expect.objectContaining({ event: "repro-exempt", detail: expect.stringContaining("kategori=kapı-düzeltmesi düşen_faz=10") }),
+    );
+    expect(reproIzi().repro_source).toBe("not-required");
+  });
+
+  it("REGRESYON: kapı düzeltmesi değilse (null) üretim dosyası değişince kırmızı önce zorunlu kalır", async () => {
+    changedVsSnapshotMock.mockResolvedValue(["src/server.js"]);
+    const r = await evaluateReproFirst({ ...girdi, gateFixFailedPhase: null });
+    expect(r.reproRequired).toBe(true);
+    expect(r.reproOk).toBe(false);
+  });
+
   it("izde değişen dosya listesi 20 yolla sınırlı, fazlası sayıyla", async () => {
     changedVsSnapshotMock.mockResolvedValue(Array.from({ length: 23 }, (_, k) => `tests/t${k}.test.js`));
     await evaluateReproFirst(girdi);

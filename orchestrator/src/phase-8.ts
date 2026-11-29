@@ -19,6 +19,7 @@ import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import { probeTestValidity } from "./test-validity.js";
 import { attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
+import { gateFixReproExemptPhase } from "./resume-decision.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import { backendForRole, type MyclConfig, cliMissingRemedy } from "./config.js";
@@ -448,6 +449,11 @@ export interface ReproFirstInput {
    * testler (`baselineFixedTests`; çağıran çapadan verir). Boş/verilmezse bu kanıt yok.
    */
   baselineFixed?: readonly string[];
+  /**
+   * Prompt 75: düzeltme Faz 10+ kesin kapısının düşüşünden geldiyse düşen faz (`gateFixReproExemptPhase`); "önce kırmızı"
+   * zorunlu değildir, kanıt o kapının yeniden koşup geçmesidir. Verilmezse/null → bugünkü kural.
+   */
+  gateFixFailedPhase?: number | null;
 }
 
 /** Değişen dosya listesinin durumu (`gate repro` izinde ayrı ayrı). */
@@ -643,7 +649,12 @@ export async function evaluateReproFirst(i: ReproFirstInput): Promise<ReproFirst
   // changedForRepro null (tespit güvenilmez) → HİÇ muafiyet yok (fail-safe). Suite-green (tddOk) +
   // tech-debt + AC-coverage kontrolleri AYNEN kalır → gate ZAYIFLAMAZ.
   let exemptCategory: string | null = null;
-  if (reproRequired && changedForRepro && changedForRepro.length > 0) {
+  let exemptNote = "";
+  if (reproRequired && i.isFixMode && typeof i.gateFixFailedPhase === "number") {
+    // Prompt 75: kapı düzeltmesi — değişen dosya listesinden bağımsız (kanıt kapının yeniden koşusudur, test değil).
+    exemptCategory = "kapı-düzeltmesi";
+    exemptNote = ` düşen_faz=${i.gateFixFailedPhase} — kanıt: düzeltmeden sonra Faz ${i.gateFixFailedPhase} kapısının MyCL tarafından yeniden koşup geçmesi`;
+  } else if (reproRequired && changedForRepro && changedForRepro.length > 0) {
     if (nonRuntimeProdExempt(changedForRepro)) {
       exemptCategory = "runtime-prod-değişikliği-yok";
     } else if (i.checkpointRef) {
@@ -664,16 +675,18 @@ export async function evaluateReproFirst(i: ReproFirstInput): Promise<ReproFirst
         /* belirsizse reproRequired aynı kalır (güvenli taraf) */
       }
     }
-    if (exemptCategory) {
-      reproRequired = false;
-      await appendAudit(i.projectRoot, {
-        ts: Date.now(),
-        phase: 8,
-        event: "repro-exempt",
-        caller: "mycl-orchestrator",
-        detail: `kategori=${exemptCategory} dosya=${changedForRepro.length} — runtime kırmızı→yeşil imkansız/anlamsız; suite-green+AC-coverage+tech-debt guard'ları AYNEN kalır`,
-      }).catch((e) => log.error("phase-8", "repro-exempt audit yazılamadı (denetim izi eksik)", { error: String(e) }));
-    }
+  }
+  if (exemptCategory) {
+    reproRequired = false;
+    await appendAudit(i.projectRoot, {
+      ts: Date.now(),
+      phase: 8,
+      event: "repro-exempt",
+      caller: "mycl-orchestrator",
+      detail: exemptNote
+        ? `kategori=${exemptCategory}${exemptNote}; suite-green+AC-coverage+tech-debt guard'ları AYNEN kalır`
+        : `kategori=${exemptCategory} dosya=${changedForRepro?.length ?? 0} — runtime kırmızı→yeşil imkansız/anlamsız; suite-green+AC-coverage+tech-debt guard'ları AYNEN kalır`,
+    }).catch((e) => log.error("phase-8", "repro-exempt audit yazılamadı (denetim izi eksik)", { error: String(e) }));
   }
   const observedOk = hasReproRedThenGreen(i.events);
   const baselineFixed = i.baselineFixed ?? [];
@@ -992,6 +1005,8 @@ export class Phase8Controller {
   private pendingFixNote = "";
   /** Fix modu (pending_backend_fix) — repro-first gate + checkpoint/rollback. */
   private isFixMode = false;
+  /** Prompt 75: düzeltme Faz 10+ kesin kapısının düşüşünden geldiyse düşen faz ("önce kırmızı" yerine kapının yeniden koşusu). */
+  private gateFixFailedPhase: number | null = null;
   /** Fix öncesi git checkpoint ref'i (rollback hedefi). null → rollback yok. */
   private checkpointRef: string | null = null;
   // YZLLM 2026-06-12 ("kullanıcı hiç bir şeyi elle yapmayacak"): rollback artık git-only DEĞİL. FixSnapshot
@@ -1314,8 +1329,20 @@ export class Phase8Controller {
     let fixModeNote = "";
     if (isBackendFix) {
       this.isFixMode = true;
-      fixModeNote =
-        `\n\n**BUG FIX MODE — Phase 0 D2 yönlendirmesi**:\n${this.state.pending_backend_fix}\n\n` +
+      this.gateFixFailedPhase = gateFixReproExemptPhase({
+        origin: this.state.fix_origin,
+        pendingFix: this.state.pending_backend_fix,
+        iteration: this.state.iteration_count ?? 1,
+      });
+      const gf = this.gateFixFailedPhase;
+      fixModeNote = gf !== null
+        ? // Prompt 75 (koşu 61): kapı bulgusunun düzeltmesinde "önce kırmızı" istemek ajana anlamsız test yazdırıyordu.
+          `\n\n**GATE FIX MODE — Phase 0 D2 yönlendirmesi (Faz ${gf} kapısının düşüşü)**:\n${this.state.pending_backend_fix}\n\n` +
+          `Bu, Faz ${gf} kesin kapısının bulgusunu gideren targeted bir düzeltme. Kırmızıyı MyCL kapıda zaten ölçtü; ` +
+          `düzeltmeden sonra Faz ${gf} kapısını MyCL kendisi yeniden koşar ve kanıt odur.\n` +
+          `- Bulguyu yeniden üretmek için test YAZMA (ör. lint/güvenlik/sadeleştirme bulgusu için anlamsız test).\n` +
+          `- Minimal düzeltmeyi uygula (plan'daki dosyalara DAR scope); FULL suite yeşil kalmalı, eski testleri kırma.`
+        : `\n\n**BUG FIX MODE — Phase 0 D2 yönlendirmesi**:\n${this.state.pending_backend_fix}\n\n` +
         `Bu bir geniş yeni-özellik talebi DEĞİL; mevcut backend'de targeted fix.\n` +
         `ZORUNLU repro-first sıra:\n` +
         `1. ÖNCE bug'ı yeniden üreten bir test yaz ve koş → testin KIRMIZI (fail) olduğunu ` +
@@ -1786,6 +1813,7 @@ export class Phase8Controller {
       fixSnapshot: this.fixSnapshot,
       events: reproEventsForPass(p9, this.isFixMode, this.fixPassStartTs),
       baselineFixed: this.baselineFixedTests,
+      gateFixFailedPhase: this.gateFixFailedPhase,
     });
     const reproOk = repro.reproOk;
     // Son karar SAF işlevde (decideTddGate): düzeltme kipi dışında ölçüt adı taşıyan akışta yeşil ölçüsü ölçüt

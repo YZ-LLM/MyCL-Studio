@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(Faz 8 düzeltme kipi): kesin kapı düşüşünden gelen düzeltmede "önce kırmızı" istenmesin; kanıt kapının yeniden koşusu.**
+  Koşu 61'de Faz 10 lint düşüşü (ESLint ayarı yok, başıboş `mock-http-test.mjs`) hata analizinden Faz 8 düzeltme kipine
+  gitti; değişen dosyalar çalışan üretim dosyası olduğu için "önce kırmızı" zorunlu sayıldı, ajanlar `tests/lint-globals.test.js`
+  gibi anlamsız testler yazdı, iki geçiş `repro_source:"none"` ile düştü, yineleme sıfırlandı (~50 dk kaybın üçüncü halkası).
+  `evaluateReproFirst`'e `kapı-düzeltmesi` muafiyeti: düzeltme hata analizinin seçtiği çözüm olarak Faz 10+ kesin kapısının
+  düşüşünden geldiyse kırmızı test zorunlu değildir (değişen dosya listesinden bağımsız); `repro-exempt` satırı kategoriyi ve
+  düşen fazı yazar, `gate repro` izinde `repro_source:"not-required"`. Köken için `fix_return` yetmiyordu (atlanacak faz yoksa
+  kurulmuyor): hata ayıklama cevabının arka uç dalında küçük `fix_origin` alanı kurulur ve saf `gateFixReproExemptPhase` onu
+  yalnız aynı iterasyonda ve aynı düzeltme metninde geçerli sayar (Faz 9 risk düzeltmesi, kullanıcı hata bildirimi, bayat ya
+  da başka düzeltmeye ait köken muaf değil). Muafken ajan yönergesi de "bulguyu yeniden üretmek için test yazma; kapıyı MyCL
+  yeniden koşar" der. Kapının yeniden koştuğu kodda doğrulandı: `lastOutcomeByPhase` düşüşü ancak sonradan gelen temiz
+  tamamlanmayla kapatır; atlama, kabul ya da soft tamamlanma kapatmaz, yani muafiyet kapı yeniden geçmeden yeşil hüküm
+  üretemez. Değişmeyen: gözlenen kırmızı (56) ve temelden yeşile dönme (60) kanıtları, öteki muafiyetler, takım yeşili,
+  teknik borç ve kabul ölçütü korumaları, geri alma kararı, Faz 9 risk düzeltmelerinde "önce kırmızı". Yeni modül yok.
+
 - **fix(Faz 8 düşman testi): ajan projeye karalama dosyası bırakmasın; bırakırsa MyCL kaldırsın.** Koşu 61'de ajan `/tmp`'deki
   deney betiğini proje köküne kopyaladı (`mock-http-test.mjs`), iki kez `rm -f` ile silmeye çalıştı ama `rm` ret listesinde;
   Faz 10'da lint ve kod kalitesi o dosyada düştü, sonraki düzeltme geçişleri onu üretim dosyası saydı (koşu 61'deki ~50 dk
