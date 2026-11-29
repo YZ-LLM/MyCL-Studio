@@ -1,5 +1,17 @@
 ## 2026-11-28
 
+- **fix(Faz 5 şablonu): Faz 13'ün her koşuda yeniden düzelttiği iki bulgu baştan önlensin.** Koşu 55-64'te Faz 13 aynı iki
+  bulguyu faz içinde düzeltiyordu; her düzeltme ardından kurulum ve uygulamanın yeniden başlatılmasını getiriyordu.
+  (1) osv-scanner `vitest@2.1.9: GHSA-5xrq-8626-4rw` (ve `vite`, dolaylı `tinypool`), on koşunun onunda; şablon `vitest`'i
+  sürümsüz anıyordu. DevDependencies maddesine asgari sürümler: `vite` `^6.4.4`, `vitest` `^3.2.6` ya da yenisi; dolaylı
+  `tinypool` için paket yöneticisinin sürüm zorlama alanına `^2.1.2` (npm ve bun `overrides`, yarn `resolutions`, pnpm
+  `pnpm.overrides`; inceleme bulgusu: ilk metin yalnız npm alanını anıyordu, kural 1) ve neden cümlesi (asgari değerler Faz 13
+  kapısının son kabul ettiği sürümler, kapı yine denetler); "zaten varsa dokunma" yalnız asgarinin altındaysa yükselt olarak
+  daraltıldı. (2) semgrep `detect-non-literal-regexp` dil bağlamı dosyasında, on koşunun dokuzunda; "Dil Sistemi" bölümüne
+  çerez okuma kuralı: `document.cookie.split("; ")` ile oku, değişkenden düzenli ifade kurma. İki madde de kod haritası
+  gözden geçirme kuralının (prompt 78) okuduğu zorunlu bölümlerde (pipeline-aware scripts, Dil Sistemi). Değişmeyen: Faz 13
+  kapıları, osv ve semgrep kuralları, öteki şablon bölümleri. Kilit testi `test/phase-05-template-ui-security.test.ts`.
+
 - **fix(kod haritası): yerleşen dosyalar fazın şablonundaki zorunlu bölümlere göre de gözden geçirilsin.** Şablonla sıfırdan
   yazılan koşularda (59, 60, 61) hata kaydından düzeltme bulgusu çıkmadı; koşu 62'de bir, koşu 63'te iki çıktı ve ikisinde de
   sunucu dosyaları Faz 8'de kod haritasından yerleştirildi (koşu 63'ün senaryosu prompt 67 ve 71'den önce kaydedilmişti). Ajana

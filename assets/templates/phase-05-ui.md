@@ -168,7 +168,12 @@ task as an **extension** of that work, not a green-field rewrite.
      `eslint-plugin-react-hooks`, TypeScript projesinde `typescript-eslint` (React kodu varsa ayrıca
      `eslint-plugin-react-hooks`), başka çatıda o çatının resmî ESLint eklentisi — Phase 10 (ayar aşağıda).
      Projede TypeScript kaynak dosyası varsa (ör. JSX arayüz ve TS sunucu) `typescript-eslint` de eklenir.
-   - `vitest` — Phase 14/15 (zaten varsa dokunma)
+   - `vitest` — Phase 14/15 (zaten varsa dokunma; yalnız sürümü aşağıdaki asgarinin altındaysa yükselt)
+   - **Asgari sürümler (Vite/Vitest kullanan projede):** `vite` `^6.4.4` ya da yenisi, `vitest` `^3.2.6` ya da
+     yenisi; dolaylı `tinypool` için paket yöneticisinin sürüm zorlama alanına `"tinypool": "^2.1.2"` (npm ve bun:
+     `"overrides": { "tinypool": "^2.1.2" }`; yarn: `"resolutions"`; pnpm: `"pnpm": { "overrides": … }`). Neden: bu sürümlerin
+     altı Faz 13'te yüksek önemli açık olarak düşüyor (GHSA-5xrq-8626-4rw); asgari değerler MyCL'in Faz 13 kapısının
+     son kabul ettiği sürümler, kapı yine denetler. Kod haritasından gelen eski `package.json` da bu asgariye çekilir.
    - `@playwright/test` — Phase 16 (sadece **`PLAYWRIGHT_ENABLED=true`** ise — aşağı bak)
    - `@types/node` — Vite + TS projeleri için
 
@@ -388,6 +393,10 @@ identifiers, routes and logs stay English.
   profile column if the user is logged in). Other obvious account settings may live here too.
 - **Persistence + SSR:** read the `lang` cookie on the server for the initial render
   (no flash of the wrong language); keep cookie + localStorage + (optional) profile in sync.
+- **Reading the cookie in the browser:** split it, e.g.
+  `document.cookie.split("; ").find((c) => c.startsWith("lang="))?.slice(5)`. Do NOT build a
+  regular expression from a variable (`new RegExp(name)`) — Phase 13 fails it as
+  `detect-non-literal-regexp`.
 - TR kod-yorumları: yeni i18n / dil-seçici / ayarlar bileşenlerinin yorumları Türkçe.
 
 ## Kılavuz Sistemi (MANDATORY for any project with a UI)
