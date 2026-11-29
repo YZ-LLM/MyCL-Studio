@@ -98,3 +98,52 @@ describe("isSpawnEnvFailure (testler KOŞMADI = tdd-unverified; fix-döngüsü t
     expect(isSpawnEnvFailure(r("AssertionError: expected 3 to equal 5"))).toBe(false);
   });
 });
+
+import { isProviderUnreachable, overlayCompileFailureStep } from "../src/claude-api.js";
+import { analysisFailureKind, isAnalysisProviderUnreachable } from "../src/error-analysis.js";
+import { isCliUsageLimitError } from "../src/cli-rate-limit.js";
+import { shouldPreserveIterationState } from "../src/resume-decision.js";
+
+// Prompt 64 (koşu 54): ağ gidince çağrılar "Can't reach the API server … (ENOTFOUND)" ile düştü; iş deneme sayıldı, iterasyon
+// durumu sıfırlandı, ~40 dk boşa döndü. Ağdan ulaşılamama da var olan erişim beklemesine girer.
+describe("isProviderUnreachable — sağlayıcıya ağdan ulaşılamıyor (yalnız sağlayıcı çağrısının hata metni)", () => {
+  it("sağlayıcı imzaları → true", () => {
+    expect(isProviderUnreachable("claude exit=1 :: API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")).toBe(true);
+    expect(isProviderUnreachable("API Error: Connection error.")).toBe(true);
+    expect(isProviderUnreachable("Error: Connection error. APIConnectionError")).toBe(true);
+    expect(isProviderUnreachable("APIConnectionTimeoutError: Request timed out.")).toBe(true);
+    expect(isProviderUnreachable("getaddrinfo ENOTFOUND api.anthropic.com")).toBe(true);
+    expect(isProviderUnreachable("getaddrinfo EAI_AGAIN api.anthropic.com")).toBe(true);
+    expect(isProviderUnreachable("TypeError: fetch failed")).toBe(true);
+  });
+  it("proje çıktısına benzeyen satırlar → false", () => {
+    expect(isProviderUnreachable("Error: connect ECONNREFUSED 127.0.0.1:3001")).toBe(false);
+    expect(isProviderUnreachable("getaddrinfo ENOTFOUND db.local")).toBe(false);
+    expect(isProviderUnreachable("Your credit balance is too low")).toBe(false);
+  });
+});
+
+describe("overlayCompileFailureStep — kaplama derlenemedi", () => {
+  it("ağ hatası → bekleme (\"iki denemede de derlenemedi\" yolu değil); kredi/limit → bugünkü bekleme; öteki → dur", () => {
+    expect(overlayCompileFailureStep("claude exit=1 :: API Error: Can't reach the API server (ENOTFOUND)", isCliUsageLimitError)).toBe(
+      "wait-network",
+    );
+    expect(overlayCompileFailureStep("Your credit balance is too low", isCliUsageLimitError)).toBe("wait-account");
+    expect(overlayCompileFailureStep("gate önerisi okunamadı: no json block", isCliUsageLimitError)).toBe("stop");
+  });
+});
+
+describe("analysisFailureKind — hata analizi çağrısı düştü", () => {
+  it("ağ hatası → unreachable (kaydet + devam değil); kredi → permanent; öteki → fail", () => {
+    expect(analysisFailureKind("API Error: Can't reach the API server")).toBe("unreachable");
+    expect(analysisFailureKind("credit balance is too low")).toBe("permanent");
+    expect(analysisFailureKind("no valid block")).toBe("fail");
+    expect(isAnalysisProviderUnreachable({ providerUnreachable: true, detail: "x" })).toBe(true);
+    expect(isAnalysisProviderUnreachable(null)).toBe(false);
+    expect(isAnalysisProviderUnreachable({ id: "a" })).toBe(false);
+  });
+  it("beklerken iterasyon durumu korunur (var olan kural; iş deneme sayılmaz, durum sıfırlanmaz)", () => {
+    const r = shouldPreserveIterationState({ outageWaiting: true, currentPhase: 14, hasIntent: true, iterationStartedAt: 1000 });
+    expect(r).toMatchObject({ preserve: true, resumePhase: 14 });
+  });
+});

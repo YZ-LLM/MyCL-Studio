@@ -77,6 +77,29 @@ export function isApiAccountError(text: string): boolean {
 }
 
 /**
+ * SAF (2026-11-29, prompt 64): Claude/Anthropic çağrısının KENDİ hata metni sağlayıcıya AĞ üzerinden ulaşılamadığını mı
+ * söylüyor? Koşu 54: ağ gidince çağrılar "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
+ * ile düştü; iş "deneme 1/3" sayılıp iterasyon durumu sıfırlandı, 40 dk boşa döndü. YALNIZ sağlayıcı çağrısının hata
+ * metnine uygulanır — proje çıktısına DEĞİL (proje testleri de `ECONNREFUSED 127.0.0.1:3001` basabilir; o yüzden çıplak
+ * errno yok, yalnız sağlayıcıya çapalı imzalar). Kredi/limit dalları ayrı (`isApiAccountError`, `isCliUsageLimitError`).
+ */
+export function isProviderUnreachable(text: string): boolean {
+  return /Can[’']t reach the API server|API Error: Connection error|\bAPIConnection(Timeout)?Error\b|(getaddrinfo\s+)?(ENOTFOUND|EAI_AGAIN)\s+api\.anthropic\.com|\bfetch failed\b/i.test(
+    text,
+  );
+}
+
+/** SAF (prompt 64): iterasyon kaplaması derlenemedi — erişim beklemesine mi girilir, yoksa görünür durulur mu. */
+export function overlayCompileFailureStep(
+  lastError: string,
+  isUsageLimit: (t: string) => boolean,
+): "wait-account" | "wait-network" | "stop" {
+  if (isApiAccountError(lastError) || isUsageLimit(lastError)) return "wait-account";
+  if (isProviderUnreachable(lastError)) return "wait-network";
+  return "stop";
+}
+
+/**
  * ORTAM hatası mı? (YZLLM 2026-06-11: "sadece PROJE hatalarında tırman".) Hesap/kredi (isApiAccountError) + dev-ortam
  * (E2BIG/env çok büyük, port dolu, komut yok, spawn) — bunlar model zayıflığı DEĞİL → escalation merdiveni tırmanmamalı
  * (daha güçlü/pahalı model bu hatayı çözmez). Yalnız genuine proje/kod hatasında tırman. SAF.

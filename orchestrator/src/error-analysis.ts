@@ -22,7 +22,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { runClaudeCli } from "./cli-run.js";
 import { translate } from "./translator.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
-import { resolveLlmClient, isApiAccountError } from "./claude-api.js";
+import { resolveLlmClient, isApiAccountError, isProviderUnreachable } from "./claude-api.js";
 import { backendForRole, orchestratorModelId, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { type AskqOption, emitAskq, emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle, withClaudeStreamBanner } from "./ipc.js";
@@ -599,6 +599,27 @@ export function buildErrorAnalysisPrompt(
 }
 
 /**
+ * Prompt 64: analiz çağrısı sağlayıcıya AĞ üzerinden ulaşılamadığı için düştü. `fail` (→ "kaydet + devam", iş deneme sayılır,
+ * iterasyon durumu sıfırlanır) DEĞİL; çağıran var olan erişim beklemesini (`armLlmOutageWait`) kurar, ilerleme korunur.
+ */
+export interface ErrorAnalysisProviderUnreachable {
+  providerUnreachable: true;
+  detail: string;
+}
+
+/** SAF (prompt 64): analiz çağrısının hata metni → kalıcı (kredi/yetki), ağdan ulaşılamıyor ya da olağan başarısızlık. */
+export function analysisFailureKind(errText: string): "permanent" | "unreachable" | "fail" {
+  if (isApiAccountError(errText)) return "permanent";
+  if (isProviderUnreachable(errText)) return "unreachable";
+  return "fail";
+}
+
+/** Tip koruyucu: hata analizi sonucu "sağlayıcıya ulaşılamıyor" mu. */
+export function isAnalysisProviderUnreachable(x: unknown): x is ErrorAnalysisProviderUnreachable {
+  return !!x && typeof x === "object" && (x as { providerUnreachable?: unknown }).providerUnreachable === true;
+}
+
+/**
  * IMPURE: hatayı orkestratör rolüyle analiz et, UI'a özet + askq bas, runtime
  * pending eşlemesi için kaydı döndür. NON-BLOCKING — askq açar, ana akışı
  * kilitlemez. Fail-closed: claude hatası / blok üretilememesi → görünür hata
@@ -607,8 +628,8 @@ export function buildErrorAnalysisPrompt(
  * Backend-aware (2026-06-10): orkestratör cli → runClaudeCli (araştırmalı); api → Anthropic SDK
  * tek-atış triage (tool yok; derin araştırmayı seçilen fix downstream yapar). İkisi de aynı JSON'u üretir.
  *
- * @returns PendingErrorAnalysis (caller runtime.pendingErrorAnalysis'e yazar) ya
- *   da analiz başarısızsa null.
+ * @returns PendingErrorAnalysis (caller runtime.pendingErrorAnalysis'e yazar), sağlayıcıya ağdan ulaşılamadıysa
+ *   `ErrorAnalysisProviderUnreachable` (çağıran erişim beklemesi kurar; prompt 64) ya da analiz başarısızsa null.
  */
 export async function analyzeAndAskError(
   state: State,
@@ -622,7 +643,17 @@ export async function analyzeAndAskError(
      */
     autoResolve?: boolean;
   },
-): Promise<PendingErrorAnalysis | null> {
+): Promise<PendingErrorAnalysis | ErrorAnalysisProviderUnreachable | null> {
+  const unreachable = async (detail: string): Promise<ErrorAnalysisProviderUnreachable> => {
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: errCtx.phase,
+      event: "error-analysis-provider-unreachable",
+      caller: "mycl-orchestrator",
+      detail: detail.slice(0, 200),
+    }).catch(() => {});
+    return { providerUnreachable: true, detail };
+  };
   const fail = async (msg: string, detail: string): Promise<null> => {
     // Görünür hata (sadece log.warn değil) — fail-closed.
     emitChatMessage("error", `⚠️ ${msg}`);
@@ -726,8 +757,11 @@ export async function analyzeAndAskError(
       if (res.usage) emitClaudeStream({ sub: "token_usage", usage: res.usage });
       if (!res.ok) {
         const et = String(res.error ?? "");
-        // Kredi/yetki (kalıcı) → döngü-kıran dürüst failPermanent. Aksi → normal fail (reanalyze yardımcı olabilir).
-        if (isApiAccountError(et)) return await failPermanent(et);
+        // Kredi/yetki (kalıcı) → döngü-kıran dürüst failPermanent. Ağdan ulaşılamıyor → çağıran erişim beklemesi kurar
+        // (prompt 64). Aksi → normal fail (reanalyze yardımcı olabilir).
+        const kind = analysisFailureKind(et);
+        if (kind === "permanent") return await failPermanent(et);
+        if (kind === "unreachable") return await unreachable(et);
         return await fail("Hata analizi yapılamadı (claude hatası).", et);
       }
       analysisText = res.text;
@@ -758,8 +792,10 @@ export async function analyzeAndAskError(
           .map((c) => c.text)
           .join("\n");
       } catch (e) {
-        const et = String(e);
-        if (isApiAccountError(et)) return await failPermanent(et);
+        const et = `${String(e)} ${(e as { constructor?: { name?: string } })?.constructor?.name ?? ""}`;
+        const kind = analysisFailureKind(et);
+        if (kind === "permanent") return await failPermanent(et);
+        if (kind === "unreachable") return await unreachable(et);
         return await fail("Hata analizi yapılamadı (API hatası).", et);
       }
     }

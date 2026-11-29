@@ -152,6 +152,7 @@ import {
 } from "./history-loader.js";
 import {
   analyzeAndAskError,
+  isAnalysisProviderUnreachable,
   type ErrorContext,
   OPT_ACCEPT_CONTINUE,
   OPT_ACCEPT_PERMANENT,
@@ -199,7 +200,7 @@ import {
 import { runQualityAudit, DEFAULT_QUALITY_QUESTIONS } from "./quality-audit.js";
 import { captureRegressionBaseline, runRegressionGuard } from "./regression-guard.js";
 import { withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
-import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, isTimeoutHangOnly } from "./claude-api.js";
+import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
 import { decideTimeoutDivert, runTimeoutMultiAngle, TIMEOUT_DIVERT_MAX } from "./timeout-diagnosis.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import {
@@ -1675,6 +1676,21 @@ async function ensureAutonomousContinuation(reason: string): Promise<void> {
 let _pendingStopReason: string | null = null;
 
 /**
+ * Prompt 64 (koşu 54): hata analizi Claude'a AĞ üzerinden ulaşamadı → var olan erişim beklemesi (kredi, limit, 529 ve müfettiş
+ * dallarıyla aynı kalıp): sıradaki işler denemelerini yakmasın (`_drainActive = false`), beklerken iş deneme sayılmaz ve
+ * iterasyon durumu korunur, erişim dönünce kaldığı fazdan sürer.
+ */
+function waitForProviderNetwork(n: PhaseId): void {
+  emitChatMessage(
+    "system",
+    "⛔ **Claude'a ağ üzerinden ulaşılamıyor** (internet ya da DNS) — hata analizi yapılamadı. Bu bir ortam sorunu, proje " +
+      "hatası DEĞİL; işi deneme saymıyor, ilerlemeyi koruyorum. Bağlantı dönünce kaldığım fazdan otomatik devam edeceğim.",
+  );
+  _drainActive = false;
+  armLlmOutageWait("Claude'a ağ üzerinden ulaşılamıyor", makePhaseOutageResume(n));
+}
+
+/**
  * LLM kesintisi devam kapanışı (YZLLM 2026-07-17 "5 dk'da bir denesin / reset saatinde devam etsin"):
  * kesilen fazı, erişim dönünce OTOMATİK yeniden koşar. Emniyetler: pipeline zaten koşuyorsa (kullanıcı
  * 'Çalıştır'a bastı) ya da faz manuel ilerletildiyse ÇİFT koşum yok — görünür not + atla.
@@ -1746,6 +1762,10 @@ async function failPhase(
   ctrl?: FailReasonHolder,
   opts?: { forceFresh?: boolean },
 ): Promise<void> {
+  // Prompt 64 (inceleme bulgusu): sağlayıcıya ağdan ulaşılamayan tur döngü sayaçlarına yazılmamalı — erişim beklemesi fazı
+  // her 5 dk yeniden koşar; sayılsaydı döngü kırıcı (eşik 3) ya da zaman aşımı sınırı ağ yokken tetiklenirdi. Girişteki
+  // değerler saklanır, ulaşılamama dalında geri konur.
+  const loopCountersAtEntry = { streak: gateFailStreak.get(n), timeout: timeoutRetried.get(n) };
   // Kullanıcı çalışan fazı yönlendirmeyle durdurduysa bu bir HATA değil — analiz/oto-çözüm BAŞLATMA.
   // (YZLLM: "beni dinlemedi" — durdurma sonrası MyCL kendi analizine dalmasın, kullanıcının isteğine geçsin.)
   const abortVerdict = decideUserAbortOnFail({ flag: isUserInitiatedAbort(), abortedPhase: _userAbortPhase, failedPhase: n });
@@ -2344,9 +2364,25 @@ async function failPhase(
       { modelRole: "inspector" },
     );
   }
-  runtime.pendingErrorAnalysis = await analyzeAndAskError(runtime.state, runtime.config, errCtx, {
+  const analysis = await analyzeAndAskError(runtime.state, runtime.config, errCtx, {
     autoResolve,
   }).catch(() => null);
+  // Prompt 64: analiz Claude'a ağdan ulaşamadığı için düştüyse "kaydet + devam" (iş deneme sayılır, durum sıfırlanır)
+  // DEĞİL — kredi/limit/müfettiş dallarıyla aynı erişim beklemesi; ilerleme korunur, kaldığı fazdan sürer.
+  if (isAnalysisProviderUnreachable(analysis)) {
+    runtime.pendingErrorAnalysis = null;
+    // İnceleme bulgusu: bu tur "aynı hata" sayacına yazılmaz — bekleme her 5 dk fazı yeniden koşar; sayılsaydı birkaç
+    // turda tükenme dalı (önceki düzeltmeleri geri alma) ağ yokken tetiklenirdi. Sayaç bu girişten önceki hâline döner.
+    if (prev) autoSolveSig.set(n, prev);
+    else autoSolveSig.delete(n);
+    if (loopCountersAtEntry.streak === undefined) gateFailStreak.delete(n);
+    else gateFailStreak.set(n, loopCountersAtEntry.streak);
+    if (loopCountersAtEntry.timeout === undefined) timeoutRetried.delete(n);
+    else timeoutRetried.set(n, loopCountersAtEntry.timeout);
+    waitForProviderNetwork(n);
+    return;
+  }
+  runtime.pendingErrorAnalysis = analysis;
   // FIX B: bu askq'nın hata-imzasını park kaydına taşı → kullanıcı cevap verince (handleAskqAnswer) seçimi bu sig'e kaydedilir.
   if (runtime.pendingErrorAnalysis) runtime.pendingErrorAnalysis.sig = sig;
   const pendingAuto = runtime.pendingErrorAnalysis;
@@ -5505,12 +5541,23 @@ async function compileIterationOverlay(taskTexts: string[], reason: string): Pro
   }
   if (compiled === null) {
     _drainActive = false;
-    if (isApiAccountError(lastError) || isCliUsageLimitError(lastError)) {
+    const overlayStep = overlayCompileFailureStep(lastError, isCliUsageLimitError);
+    if (overlayStep === "wait-account") {
       emitChatMessage(
         "system",
         "⛔ Claude erişimi kapalı olduğu için iterasyon gate'leri derlenemedi — iterasyon başlatılmadı. Erişim açılınca kaldığım yerden otomatik devam edeceğim.",
       );
       armLlmOutageWait("gate overlay derlemesi — Claude erişimi kapalı", makeOverlayOutageResume());
+      return false;
+    }
+    // Prompt 64 (koşu 54): ağdan ulaşılamama da aynı bekleme — eskiden "iki denemede de derlenemedi" deyip işi deneme
+    // sayıyordu; sonraki her denemede aynı hata, ~40 dk boşa.
+    if (overlayStep === "wait-network") {
+      emitChatMessage(
+        "system",
+        "⛔ Claude'a ağ üzerinden ulaşılamıyor (internet ya da DNS) — iterasyon gate'leri derlenemedi, iterasyon başlatılmadı. Bağlantı dönünce kaldığım yerden otomatik devam edeceğim.",
+      );
+      armLlmOutageWait("Claude'a ağ üzerinden ulaşılamıyor", makeOverlayOutageResume());
       return false;
     }
     emitError("Gate overlay derlenemedi", lastError);
@@ -8428,6 +8475,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // uygula — AMA yalnız YAKINSARKEN (converging = bulgular azalıyor → döngü koruması) + EMİN'ken (analyzeAndAskError
         // best-çözüm seçebiliyorsa). Değilse KULLANICIYA sor (riski otomatik KABUL ETME — accept-continue foreign'de yok).
         const autoFixSec = isAutoAnswerEnabled();
+        // Prompt 64 inceleme bulgusu: sağlayıcıya ulaşılamayan tur yakınsama adımı SAYILMAZ (aşağıda geri alınır) — yoksa
+        // iki bekleme turunda "bulgu azalmıyor" deyip bulguları otomatik kabul ederdi.
+        const secBefore = { prevFindings: _securityFindingsPrev, noProgress: _securityNoProgress };
         const secStep = stepSecurityConvergence(
           { prevFindings: _securityFindingsPrev, noProgress: _securityNoProgress },
           sumSecurityFindings(outcome.stderr),
@@ -8442,7 +8492,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           secMaxedOut = true;
         }
         if (runtime.state && runtime.config && !secMaxedOut) {
-          pending = await analyzeAndAskError(
+          const analysis13 = await analyzeAndAskError(
             runtime.state,
             runtime.config,
             {
@@ -8456,6 +8506,14 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             // auto=true → emin-fix oto-seçilir (göster+uygula: aşağıda if(auto) dalı foreign'de emitSecurityFixImpact gösterir).
             { autoResolve: autoFixSec && (auto || secStep.converging) },
           ).catch(() => null);
+          // Prompt 64: ağdan ulaşılamıyor → erişim beklemesi (kabul + devam ya da iş listesine yazma YOK).
+          if (isAnalysisProviderUnreachable(analysis13)) {
+            _securityFindingsPrev = secBefore.prevFindings;
+            _securityNoProgress = secBefore.noProgress;
+            waitForProviderNetwork(13 as PhaseId);
+            return;
+          }
+          pending = analysis13;
         }
         // (z.ai sağlayıcı-geçiş dalı 2026-07-16'da kaldırıldı — Claude tükendiyse dürüst failPermanent.)
         // YZLLM 2026-07-03 (teker teker sor): triage >1 DISTINCT güvenlik sorunu bulduysa bulgu-kuyruğu kur.
@@ -9878,11 +9936,13 @@ export async function handleAskqAnswer(
         message: `Faz ${cached.phase} hatası için yeniden analiz istendi.`,
         detail: cached.solutions_tr.join("\n"),
       };
-      runtime.pendingErrorAnalysis = await analyzeAndAskError(
-        runtime.state,
-        runtime.config,
-        errCtx,
-      ).catch(() => null);
+      const reanalysis = await analyzeAndAskError(runtime.state, runtime.config, errCtx).catch(() => null);
+      if (isAnalysisProviderUnreachable(reanalysis)) {
+        runtime.pendingErrorAnalysis = null;
+        waitForProviderNetwork(cached.phase as PhaseId);
+        return;
+      }
+      runtime.pendingErrorAnalysis = reanalysis;
       // FIX B (mahkeme): yeniden-analiz pending'ine de aynı sig'i taşı → seçilecek çözüm bu hata-imzasına kaydedilir.
       if (runtime.pendingErrorAnalysis) runtime.pendingErrorAnalysis.sig = cached.sig;
       // FIX #2 (frozen-goal): yeniden-analiz de HİÇ üretemedi (null) → eski davranış sessiz drop'tu → fallback

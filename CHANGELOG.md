@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **fix(kesinti): Claude'a ağ üzerinden ulaşılamayınca MyCL var olan "erişim bekleniyor" beklemesine girsin; işi deneme sayıp
+  durumu sıfırlamasın.** Koşu 54: 07:35'ten sonra ağ gitti, çağrılar "API Error: Can't reach the API server — check your
+  internet or DNS (ENOTFOUND)" ile düştü (32 kez). Faz 14 hata analizi düştü → otomatik "kaydet + devam" → iş "deneme 1/3"
+  sayıldı, iterasyon durumu (niyet + spec onayı) sıfırlandı; sonraki her denemede iterasyon kapılarının derlenmesi aynı hatayla
+  "iki denemede de derlenemedi" dedi. ~40 dk boşa; ağ dönse bile iş Faz 1'den başlayacaktı.
+  - **Tanı (`claude-api.ts`, saf `isProviderUnreachable`):** sağlayıcı çağrısının KENDİ hata metninde "Can't reach the API
+    server", "API Error: Connection error", `APIConnectionError` / `APIConnectionTimeoutError`, `ENOTFOUND`/`EAI_AGAIN`
+    `api.anthropic.com`, `fetch failed`. Proje çıktısına uygulanmaz (`connect ECONNREFUSED 127.0.0.1:3001` tanınmaz);
+    `failPhase`'in proje çıktısını da taşıyan ortam taramasına eklenmedi.
+  - **Kapı derlemesi (`index.ts`, saf `overlayCompileFailureStep`):** ağ hatası → bugünkü erişim beklemesi
+    (`makeOverlayOutageResume`), ileti ağ nedenini söyler. API yolunda hata metnine SDK'nın sınıf adı da eklenir
+    (`gate-overlay/llm.ts`; `APIConnectionError` yalnız "Connection error." yazıyordu).
+  - **Hata analizi (`error-analysis.ts`, saf `analysisFailureKind`, `isAnalysisProviderUnreachable`):** CLI ve API yolunda
+    analiz ağdan ulaşılamadığı için düştüyse `fail` (→ kaydet + devam) yerine ayırt edilebilir `{ providerUnreachable }`
+    döner (`error-analysis-provider-unreachable` denetim satırı). Üç çağıran (`failPhase`, Faz 13 kapı bloğu, "yeniden analiz"
+    cevabı) `waitForProviderNetwork(n)` ile kredi/limit/529/müfettiş dallarıyla aynı kalıbı kurar: `_drainActive = false`,
+    `armLlmOutageWait("Claude'a ağ üzerinden ulaşılamıyor", makePhaseOutageResume(n))`; beklerken iş deneme sayılmaz, durum
+    korunur (var olan `returnTaskToPending` / `shouldPreserveIterationState` kuralları).
+  - **İnceleme bulguları (düzeltildi):** bekleme fazı her 5 dk yeniden koştuğu için ulaşılamayan turlar döngü sayaçlarına
+    yazılıyordu — "aynı hata" sayacı (birkaç turda tükenme dalı önceki düzeltmeleri geri alırdı), faz döngü kırıcısı
+    (`gateFailStreak`, eşik 3: iki turda kabul ya da park) ve zaman aşımı sınırı; Faz 13'te yakınsama adımı ("bulgu azalmıyor",
+    iki turda bulgular otomatik kabul edilirdi). Ulaşılamama dalında hepsi girişteki değerine döner. Belge yorumları yerine kondu.
+  - **Değişmeyenler:** `llm-outage.ts`'in zamanlaması ve iletisi; kredi, limit, 529 ve müfettiş dalları; `isEnvironmentError`'ın
+    öteki kullanımları; gerçek proje hatalarında akış. README: kesinti anlatımı.
+  - **Kural 15:** yeni modül yok.
+
 - **feat(kod haritası): haritanın bu geçişte yerleştirdiği ama ajanın kullanmadığı dosyaları MyCL kaldırsın.** Koşu 56: Faz 9'un
   beş risk düzeltmesinden ikisi dosya silmeyi gerektirdiği için geri alındı ("Dead/duplicate server module files",
   "Superseded duplicate test file"); dört dosyanın dördünü de harita Faz 8'de yerleştirmişti. Ajan sunucuyu JavaScript'le yazdı,

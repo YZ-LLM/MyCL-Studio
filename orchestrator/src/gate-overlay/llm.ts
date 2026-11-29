@@ -92,6 +92,9 @@ export async function runOverlaySelection(
       .join("\n");
     return { ok: true, text };
   } catch (err) {
-    return { ok: false, error: String(err) };
+    // Sınıf adı da metne girer (prompt 64 inceleme bulgusu): SDK'nın `APIConnectionError`'ı yalnız "Error: Connection
+    // error." yazar; erişim beklemesi (`isProviderUnreachable`) sınıf adından tanır.
+    const name = (err as { constructor?: { name?: string } } | null)?.constructor?.name;
+    return { ok: false, error: `${String(err)}${name && name !== "Error" ? ` ${name}` : ""}` };
   }
 }
