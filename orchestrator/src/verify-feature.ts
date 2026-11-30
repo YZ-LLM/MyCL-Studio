@@ -159,6 +159,9 @@ async function safeRead(path: string): Promise<string> {
 export const SELECTOR_RULES = [
   "- **Playwright locators are STRICT:** a locator that matches more than one element FAILS (\"strict mode violation\"). Scope every locator to the feature's region — e.g. `page.getByRole(\"form\", { name: … }).getByLabel(…)`, `page.locator(\"form\").filter({ hasText: … })`, or inside a row/card `row.getByRole(…)`. Prefer role + accessible name. If the same label/text appears more than once on the page, you MUST scope it.",
   "- Search the project's SOURCE folders for pages and components. Do NOT read build output (`dist/`, `build/`) — it is minified and not what you edit.",
+  // Prompt 87 (koşu 70): ajan `?lang=en` ile dili sabitledi, sayfa `t("reservations.startLabel")` kullanıyordu; çeviri
+  // dosyasını okumadan "Start time" tahmin etti (gerçeği "Start"), test 30 sn bekleyip düştü.
+  "- UI text that comes from translation keys (e.g. `t(\"reservations.startLabel\")`, `$t(…)`, `{% trans %}`) is NOT the key name: open the app's translation catalog and use the exact string of the language your test runs in. If you force a language (query parameter, cookie, header), take EVERY label, button and heading from that language's catalog. Never guess visible text from a key name.",
 ].join("\n");
 
 /**
@@ -864,15 +867,45 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-/** Playwright çıktısından kullanıcıya gösterilecek kısa hata özeti. */
-function extractFailSnippet(output: string): string {
+/** Hata özetinin üst sınırları (prompt 87: 6 satır / 500 karakterden yükseltildi). */
+const FAIL_SNIPPET_MAX_LINES = 8;
+const FAIL_SNIPPET_MAX_CHARS = 800;
+/** En çok bu kadar seçici satırı (çağrı günlüğü + kod çerçevesi) tutulur; gerisi hata satırlarına kalır. */
+const FAIL_SNIPPET_MAX_SELECTOR_LINES = 4;
+
+/**
+ * Prompt 87 (koşu 70): Playwright'ın düşen seçiciyi söyleyen satırları — çağrı günlüğünün `- waiting for …` satırı ve kod
+ * çerçevesinin `> 19 |   await …` kaynak satırı. Eski süzgeç yalnız hata sözcüklerini aldığı için bunlar atılıyordu;
+ * zaman aşımında düşen alan ne denetimde ne sohbette ne de onarma girdisinde görünüyordu.
+ */
+const isSelectorLine = (l: string): boolean => /^-\s*waiting for\b/.test(l) || /^>\s*\d+\s*\|/.test(l);
+
+/**
+ * SAF: Playwright çıktısından kısa hata özeti (denetim, sohbetteki hata özeti, işin `last_fail`'i ve onarma girdisi).
+ * Hata satırları (error/expect/✘/×/fail/timeout/not found) ve seçici satırları; çıktı sırası korunur, ilk hata satırı
+ * (ör. sıkı kip ihlali) başta kalır. Sınır aşılırsa önce sondaki hata satırları atılır — seçici satırları sınır yüzünden düşmez.
+ */
+export function extractFailSnippet(output: string): string {
   const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
-  // "Error:", "expect(", "✘", "failed" geçen ilk birkaç satır.
-  const interesting = lines.filter((l) =>
-    /error|expect|✘|×|fail|timeout|not found/i.test(l),
-  );
-  return (interesting.length > 0 ? interesting : lines.slice(-6))
-    .slice(0, 6)
-    .join("\n")
-    .slice(0, 500);
+  const indexed = lines.map((l, i) => ({ l, i }));
+  const sel = indexed.filter((x) => isSelectorLine(x.l)).slice(0, FAIL_SNIPPET_MAX_SELECTOR_LINES);
+  const err = indexed.filter((x) => !isSelectorLine(x.l) && /error|expect|✘|×|fail|timeout|not found/i.test(x.l));
+  if (sel.length === 0 && err.length === 0) return lines.slice(-6).join("\n").slice(0, FAIL_SNIPPET_MAX_CHARS);
+  const pick = [...err.slice(0, Math.max(1, FAIL_SNIPPET_MAX_LINES - sel.length)), ...sel].sort((a, b) => a.i - b.i);
+  const text = (): string => pick.map((x) => x.l).join("\n");
+  // Karakter sınırı: ilk hata satırı ve seçici satırları korunur, sondaki öteki hata satırları atılır.
+  const firstErr = err[0];
+  while (text().length > FAIL_SNIPPET_MAX_CHARS) {
+    let drop = -1;
+    for (let k = pick.length - 1; k >= 0; k--) {
+      const x = pick[k]!;
+      if (!isSelectorLine(x.l) && x !== firstErr) {
+        drop = k;
+        break;
+      }
+    }
+    if (drop < 0) break;
+    pick.splice(drop, 1);
+  }
+  return text().slice(0, FAIL_SNIPPET_MAX_CHARS);
 }

@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   verifyAgentSystemPrompt,
+  extractFailSnippet,
   buildRepairContext,
   buildSystemPrompt,
   SELECTOR_RULES,
@@ -233,5 +234,47 @@ describe("verify-feature — sıkı kip seçici kuralı ve onarma girdisi", () =
     expect(ctx.indexOf(head)).toBeLessThan(ctx.indexOf("OUTPUT TAIL:"));
     expect(ctx).toContain(output.slice(-1500));
     expect(output.slice(-1500)).not.toContain("strict mode violation"); // eski girdi adı göstermezdi
+  });
+});
+
+// Prompt 87 (koşu 70): zaman aşımında düşen seçici özete girmiyordu; ajan etiket metnini çeviri anahtarından tahmin etti.
+describe("verify-feature — hata özeti düşen seçiciyi ve kaynak satırını gösterir", () => {
+  const timeoutOutput = [
+    "Running 1 test using 1 worker",
+    "  ✘  1 [chromium] › mycl-e2e/reserve.e2e.ts:12:5 › adds a reservation (30.0s)",
+    "  1) [chromium] › mycl-e2e/reserve.e2e.ts:12:5 › adds a reservation",
+    "    Test timeout of 30000ms exceeded.",
+    "    Error: locator.fill: Test timeout of 30000ms exceeded.",
+    "    Call log:",
+    "      - waiting for locator('form').filter({ hasText: 'New reservation' }).getByLabel('Start time')",
+    "      17 |     const form = page.locator(\"form\").filter({ hasText: \"New reservation\" });",
+    "      18 |     await form.getByLabel(\"Title\").fill(title);",
+    "    > 19 |     await form.getByLabel(\"Start time\").fill(\"10:00\");",
+    "         |                                          ^",
+    "    Error Context: test-results/reserve-adds-a-reservation/error-context.md",
+    "  1 failed",
+  ].join("\n");
+  it("çağrı günlüğünün waiting for satırı ve > 19 | kaynak satırı özette; sıra korunur", () => {
+    const s = extractFailSnippet(timeoutOutput);
+    expect(s).toContain("- waiting for locator('form').filter({ hasText: 'New reservation' }).getByLabel('Start time')");
+    expect(s).toContain('> 19 |     await form.getByLabel("Start time").fill("10:00");');
+    expect(s.indexOf("waiting for")).toBeLessThan(s.indexOf("> 19 |"));
+    expect(s.split("\n").length).toBeLessThanOrEqual(8);
+    expect(s.length).toBeLessThanOrEqual(800);
+  });
+  it("çok sayıda hata satırı olsa da seçici satırları sınır yüzünden düşmez", () => {
+    const noisy = `${Array.from({ length: 30 }, (_, k) => `Error: noise line ${k} ${"x".repeat(60)}`).join("\n")}\n${timeoutOutput}`;
+    const s = extractFailSnippet(noisy);
+    expect(s).toContain("getByLabel('Start time')");
+    expect(s).toContain("> 19 |");
+    expect(s.length).toBeLessThanOrEqual(800);
+  });
+  it("onarma girdisinin FIRST FAILURE bloğu düşen seçiciyi taşır", () => {
+    const ctx = buildRepairContext(timeoutOutput);
+    expect(ctx.slice(0, ctx.indexOf("OUTPUT TAIL:"))).toContain("getByLabel('Start time')");
+  });
+  it("SELECTOR_RULES çeviri anahtarı kuralını içerir (iki doğrulama istemi de kullanır)", () => {
+    expect(SELECTOR_RULES).toContain("is NOT the key name: open the app's translation catalog");
+    expect(SELECTOR_RULES).toContain("Never guess visible text from a key name.");
   });
 });

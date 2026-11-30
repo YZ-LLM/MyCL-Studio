@@ -1,5 +1,17 @@
 ## 2026-11-28
 
+- **fix(gerçek uygulama doğrulaması): hata özeti düşen seçiciyi göstersin; ajan etiket metnini çeviri anahtarından tahmin
+  etmesin.** Koşu 70'te Faz 10-17'nin hepsi geçti, yalnız doğrulama düştü: `locator.fill: Test timeout of 30000ms exceeded`.
+  Ajan dili `?lang=en` ile sabitledi, sayfa `t("reservations.startLabel")` kullanıyordu; çeviri dosyasını okumadan "Start time"
+  tahmin etti (gerçeği "Start"). Düşen seçici hiçbir kayıtta görünmüyordu: `extractFailSnippet` yalnız hata sözcüklü satırları
+  alıyordu, Playwright'ın `Call log: - waiting for …getByLabel('Start time')` ve kod çerçevesinin `> 19 |` satırı atılıyordu;
+  aynı özet denetime, sohbetteki hata özetine, işin `last_fail`'ine ve onarma girdisine gidiyor. Artık özet bu seçici satırlarını
+  da alır (en çok 4), sınır 8 satır / 800 karakter, çıktı sırası korunur, ilk hata satırı (ör. sıkı kip ihlali) başta kalır;
+  sınır aşılırsa önce sondaki öteki hata satırları atılır, seçici satırları düşmez. `SELECTOR_RULES`'a (iki doğrulama istemi)
+  kural: çeviri anahtarından gelen metin anahtar adı değildir; uygulamanın çeviri kataloğunu aç, testin koştuğu dilin tam
+  metnini kullan; dili sabitlediysen bütün etiket, düğme ve başlıkları o dilin kataloğundan al. README'de bu özeti anlatan
+  cümle yok, değişmedi.
+
 - **fix(python-pip profili): projenin `.venv`'inde koşsun; MyCL kapı araçlarını oraya kendisi kursun.** Koşu 69'da stack
   `python-pip` olduktan sonra Faz 10 (`ruff`), 13 (`pip-audit`, PARTIAL), 14 (`pytest`) ve 15 hepsi `missing_command` ile
   atlandı: bu Mac'te `python`/`pip` yok, yalnız `python3` 3.15 (PEP 668: sistem Python'una pip kurulumu yasak); ajan kendi
