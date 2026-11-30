@@ -330,9 +330,13 @@ export function parseCodeMapReport(text: string): CodeMapReport | null {
   const block = extractKindBlock(text, ["code_map"]);
   if (!block) return null;
   const scenarios: ReportScenario[] = [];
+  // Prompt 83 (koşu 69): ajan `unused_placed`'ı senaryonun İÇİNE yazdı, yalnız üst düzey okunduğu için hiçbir dosya
+  // kaldırılmadı. Alan adı tek anlamlı → üst düzey ve her senaryodaki liste birleşik ve tekrarsız okunur.
+  const unused = new Set(strArr(block.unused_placed));
   for (const raw of Array.isArray(block.scenarios) ? block.scenarios : []) {
     if (!raw || typeof raw !== "object") continue;
     const o = raw as Record<string, unknown>;
+    for (const p of strArr(o.unused_placed)) unused.add(p);
     const bindings: ReportScenario["bindings"] = [];
     for (const b of Array.isArray(o.bindings) ? o.bindings : []) {
       if (!b || typeof b !== "object") continue;
@@ -347,7 +351,7 @@ export function parseCodeMapReport(text: string): CodeMapReport | null {
       bindings,
     });
   }
-  return { frameworks: strArr(block.frameworks), scenarios, unused_placed: strArr(block.unused_placed) };
+  return { frameworks: strArr(block.frameworks), scenarios, unused_placed: [...unused] };
 }
 
 /** Ajan talimatı (İngilizce — ana ajan dili). Faz 5 (rötuş dışı) ve Faz 8 sistem istemine eklenir. */
@@ -359,13 +363,14 @@ export const CODE_MAP_REPORT_INSTRUCTION = [
   "After your last file change, end your final message with EXACTLY ONE JSON block (nothing after it):",
   '{"kind":"code_map","frameworks":["<main framework names>"],"scenarios":[{"name":"<use case, English>","description":"<what it does>",',
   ' "acceptance_criteria":["AC1"],"files":["<project-relative path>", "..."],',
-  ' "bindings":[{"name":"entity","description":"<what it is>","value":"<exact project-specific text as it appears>"}]}]}',
+  ' "bindings":[{"name":"entity","description":"<what it is>","value":"<exact project-specific text as it appears>"}]}],',
+  ' "unused_placed":[]}',
   "Rules:",
   "- files: the whole files of the use case, in the order they run (entry first). Only files you wrote or changed in this phase.",
   "- bindings: every PROJECT-SPECIFIC piece in those files or their paths (feature/entity names, labels, storage keys, routes,",
   "  paths). value must be the exact text as it appears. Generic code is NOT a binding. One list per use case.",
   '- Never list secrets or .env files. If nothing is reusable, emit {"kind":"code_map","scenarios":[]}.',
-  '- Optional "unused_placed":["<project-relative path>", …]: files the CODE MAP placed for you in this phase that you did NOT',
+  '- "unused_placed":["<project-relative path>", …] (TOP LEVEL, next to "scenarios" — not inside a scenario; [] if none): files the CODE MAP placed for you in this phase that you did NOT',
   "  use. MyCL removes them before the gate (you cannot delete files). Never list a file MyCL did not place.",
 ].join("\n");
 

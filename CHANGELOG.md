@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **fix(kod haritası): `unused_placed` senaryonun içine yazılsa da okunsun; talimat alanın yerini göstersin.** Koşu 69'da
+  harita node-npm "Expense tracker REST API" senaryosunun 6 Express dosyasını boş Python projesine yerleştirdi; ajan 21 saniyede
+  fark edip bildirdi ama `unused_placed`'ı senaryo nesnesinin içine yazdı. `parseCodeMapReport` yalnız üst düzeye baktığı için
+  liste boş okundu, hiçbir dosya kaldırılmadı ve teslim edilen Python projesinde ilgisiz bir Express sunucusu kaldı. Önden
+  çözüm: `CODE_MAP_REPORT_INSTRUCTION` örneği alanı üst düzeyde (`"unused_placed":[]`) gösterir, kural "üst düzeyde,
+  senaryonun içinde değil" der. Emniyet: ayrıştırıcı üst düzeydeki listeyi ve her senaryodaki listeyi birleşik ve tekrarsız
+  okur (alan adı tek anlamlı). `selectUnplaceable` ve `removeUnusedPlaced` aynen: yalnız bu geçişte yerleştirilen yol
+  silinir. README güncellendi. Kapsam dışı: boş projede başka dildeki senaryonun seçilmesi.
+
 - **fix(Faz 13 gitleaks): tarama projenin tamamına baksın, araç hatası sızıntıdan ayrılsın.** Koşu 69'da (ilk Python
   denemesi) Faz 13 yalnız gitleaks yüzünden düştü: `FTL stat src/: no such file or directory` (projede `src/` yok). Komut
   sabit `--source src/` ile kuruluydu ve gitleaks'in ölümcül hatası da sızıntı kodu da 1'di; MyCL araç hatasını bulgu sandı,

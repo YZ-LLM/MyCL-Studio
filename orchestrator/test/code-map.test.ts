@@ -32,6 +32,7 @@ import {
   countCodeMapUse,
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
+  CODE_MAP_REPORT_INSTRUCTION,
   skippedLintConfigLine,
   mandatoryTemplateSections,
   templateReviewLine,
@@ -666,6 +667,25 @@ describe("unused_placed — haritanın yerleştirdiği kullanılmayan dosyalar",
       "./tests/x.test.ts",
     ]);
     expect(parseCodeMapReport(agentText({ scenarios: [] }))?.unused_placed).toEqual([]);
+  });
+
+  // Prompt 83 (koşu 69): ajan alanı senaryonun içine yazdı; yalnız üst düzey okunduğu için hiçbir dosya kaldırılmadı.
+  it("senaryonun içindeki unused_placed da okunur", () => {
+    const sc = { name: "Expense tracker CLI", files: [], bindings: [], unused_placed: ["server/app.ts", "server/db.ts"] };
+    expect(parseCodeMapReport(agentText({ scenarios: [sc] }))?.unused_placed).toEqual(["server/app.ts", "server/db.ts"]);
+  });
+
+  it("üst düzey ve senaryodaki listeler birleşir, tekrar etmez", () => {
+    const sc = { name: "x", files: [], bindings: [], unused_placed: ["server/db.ts", "server/app.ts"] };
+    expect(parseCodeMapReport(agentText({ scenarios: [sc], unused_placed: ["server/app.ts"] }))?.unused_placed).toEqual([
+      "server/app.ts",
+      "server/db.ts",
+    ]);
+  });
+
+  it("talimat alanı üst düzeyde gösterir", () => {
+    expect(CODE_MAP_REPORT_INSTRUCTION).toContain(' "unused_placed":[]}');
+    expect(CODE_MAP_REPORT_INSTRUCTION).toContain("(TOP LEVEL, next to \"scenarios\" — not inside a scenario; [] if none)");
   });
 
   it("selectUnplaceable: yalnız bu geçişte yerleştirilenler; './' normalleşir", () => {
