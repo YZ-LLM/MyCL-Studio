@@ -203,6 +203,15 @@ export function setCacheTtl(ttl: "5m" | "1h" | undefined): void {
   _cacheTtl = ttl === "1h" ? "1h" : "5m";
 }
 
+/**
+ * SAF (prompt 103): pip'in `--use-deprecated` listesine `legacy-certs` ekle; var olan değeri ezme (pip virgüllü liste
+ * kabul eder), zaten varsa aynen bırak.
+ */
+export function withPipLegacyCerts(existing: string | undefined): string {
+  const items = (existing ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return items.includes("legacy-certs") ? items.join(",") : [...items, "legacy-certs"].join(",");
+}
+
 export function claudeSpawnEnv(): NodeJS.ProcessEnv {
   const base = safeEnv();
   const home = homedir();
@@ -235,6 +244,13 @@ export function claudeSpawnEnv(): NodeJS.ProcessEnv {
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
     // F2: 1 saatlik prompt cache (yalnız "1h"de; aksi env'e KOYMA = 5dk varsayılan).
     ...(_cacheTtl === "1h" ? { ENABLE_PROMPT_CACHING_1H: "1" } : {}),
+    // Prompt 103 (koşu 74, 76, 77): ajanın korumalı ortamında pip 24.2+ varsayılanı `truststore` macOS güven servisine
+    // (Security.framework) erişemiyor → her bağımlılıkta sertifika hatası (OSStatus -26276); ajan doğrulamayı kapatmaya,
+    // anahtar zincirinden sertifika toplamaya, diski taramaya girişti. Ölçüm (danışman, korumalı ortam, pip 26.2.2): curl ve
+    // Python urllib 200; pip varsayılan, `PIP_CERT=/etc/ssl/cert.pem` ve `SSL_CERT_FILE=…` hatalı; `legacy-certs` çalışıyor.
+    // `legacy-certs` TLS doğrulamasını KAPATMAZ: pip kendi sertifika dosyasıyla (certifi) doğrular, yalnız işletim sisteminin
+    // güven servisini atlar. Linux'ta zararsız → koşulsuz. Kullanıcının değeri (safeEnv geçirmiyor) korunup eklenir.
+    PIP_USE_DEPRECATED: withPipLegacyCerts(process.env.PIP_USE_DEPRECATED),
   };
 }
 

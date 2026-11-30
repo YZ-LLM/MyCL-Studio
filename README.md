@@ -224,7 +224,7 @@ Kaydın değiştirilmediği iki ayrı yolla denetlenir:
 
 Kod yazan ajan iki yoldan biriyle koşar. **CLI yolunda** MyCL `claude` komutunu (Claude Code aboneliği) başlatır. **API yolunda** model Anthropic API üzerinden konuşur ve araçlarını MyCL kendisi çalıştırır. Koruma iki yolda farklıdır.
 
-**CLI yolu.** MyCL her `claude` başlatışına `--settings` ile bir ayar bloğu verir ([agent-sandbox.ts](orchestrator/src/agent-sandbox.ts)). Bu blok Claude Code'un yerli kum havuzunu açar. Kum havuzu, işletim sisteminin ajanın kabuk komutlarını belirli dizinlere hapsetmesidir: macOS'ta Seatbelt kullanılır, Linux'ta `bwrap` ve `socat` kurulu olmalıdır. Kum havuzu dışında komut çalıştırma seçeneği kapalıdır. Ajan `--permission-mode bypassPermissions` ile koşar; engel olarak ret listesi ve aşağıdaki kurallar kalır.
+**CLI yolu.** MyCL her `claude` başlatışına `--settings` ile bir ayar bloğu verir ([agent-sandbox.ts](orchestrator/src/agent-sandbox.ts)). Bu blok Claude Code'un yerli kum havuzunu açar. Kum havuzu, işletim sisteminin ajanın kabuk komutlarını belirli dizinlere hapsetmesidir: macOS'ta Seatbelt kullanılır, Linux'ta `bwrap` ve `socat` kurulu olmalıdır. Kum havuzu dışında komut çalıştırma seçeneği kapalıdır. Ajan `--permission-mode bypassPermissions` ile koşar; engel olarak ret listesi ve aşağıdaki kurallar kalır. Ajan ortamına `PIP_USE_DEPRECATED=legacy-certs` eklenir (kullanıcının değeri varsa korunur, sonuna eklenir): macOS'ta kum havuzu pip'in sistem güven servisine erişimini kestiği için pip her bağımlılıkta sertifika hatası veriyordu; bu ayarla pip kendi sertifika dosyasıyla doğrular, doğrulama kapanmaz.
 
 | Katman | Ne yapar |
 |---|---|

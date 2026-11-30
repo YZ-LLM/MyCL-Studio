@@ -3,7 +3,7 @@
 
 import { describe, expect, it, afterEach } from "vitest";
 import { buildCacheControl } from "../src/claude-api.js";
-import { setCacheTtl, claudeSpawnEnv } from "../src/codegen/cli-backend.js";
+import { setCacheTtl, claudeSpawnEnv, withPipLegacyCerts } from "../src/codegen/cli-backend.js";
 
 describe("F2 buildCacheControl (saf, API yolu)", () => {
   it("cache_ttl='1h' → { type:'ephemeral', ttl:'1h' }", () => {
@@ -29,5 +29,26 @@ describe("F2 setCacheTtl → claudeSpawnEnv (CLI/abonelik yolu)", () => {
     expect(claudeSpawnEnv().ENABLE_PROMPT_CACHING_1H).toBeUndefined();
     setCacheTtl(undefined);
     expect(claudeSpawnEnv().ENABLE_PROMPT_CACHING_1H).toBeUndefined();
+  });
+});
+
+// Prompt 103: korumalı ortamda pip'in truststore katmanı macOS güven servisine erişemiyor → legacy-certs (doğrulama açık).
+describe("claudeSpawnEnv — PIP_USE_DEPRECATED=legacy-certs", () => {
+  const orig = process.env.PIP_USE_DEPRECATED;
+  afterEach(() => {
+    if (orig === undefined) delete process.env.PIP_USE_DEPRECATED;
+    else process.env.PIP_USE_DEPRECATED = orig;
+  });
+
+  it("kullanıcı değeri yoksa legacy-certs", () => {
+    delete process.env.PIP_USE_DEPRECATED;
+    expect(claudeSpawnEnv().PIP_USE_DEPRECATED).toBe("legacy-certs");
+  });
+  it("kullanıcı değeri korunur ve eklenir; zaten varsa tekrarlanmaz", () => {
+    process.env.PIP_USE_DEPRECATED = "out-of-tree-build";
+    expect(claudeSpawnEnv().PIP_USE_DEPRECATED).toBe("out-of-tree-build,legacy-certs");
+    expect(withPipLegacyCerts("legacy-certs")).toBe("legacy-certs");
+    expect(withPipLegacyCerts("a, legacy-certs")).toBe("a,legacy-certs");
+    expect(withPipLegacyCerts("")).toBe("legacy-certs");
   });
 });

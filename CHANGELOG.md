@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **fix(ajan ortamı): pip korumalı ortamda sertifika hatası vermesin — `PIP_USE_DEPRECATED=legacy-certs` (prompt 103).**
+  Koşu 74, 76 ve 77'de Faz 8 ajanı Flask'ı kuramadı. Doğrulamayı kapatmayı denedi, anahtar zincirinden sertifika topladı,
+  bütün diski taradı. Danışmanın korumalı ortam ölçümü: pip 24.2 ve sonrasının varsayılanı `truststore`, macOS güven servisine
+  erişemiyor (OSStatus -26276). curl ve Python urllib çalışıyor; `PIP_CERT` ve `SSL_CERT_FILE` işe yaramıyor; `legacy-certs`
+  çalışıyor.
+
+  Artık `claudeSpawnEnv` (bütün ajan `claude` süreçlerinin tek ortam kaynağı) `PIP_USE_DEPRECATED`'a `legacy-certs` ekliyor
+  (`withPipLegacyCerts`). Kullanıcının değeri varsa korunur ve sonuna eklenir; zaten varsa tekrarlanmaz. TLS doğrulaması
+  kapanmaz: pip kendi sertifika dosyasıyla (certifi) doğrular. Linux'ta etkisizdir. Yorum ölçümü kanıt olarak taşıyor.
+
+  Kapsam dışı (bilgi): API yolunun Bash aracı ve MyCL'in kendi mekanik komutları Claude Code'un kum havuzunda koşmadığı için
+  değişmedi. Yeni modül yok.
+
 - **fix(yer tutucu dedektörü): sözcükler ayrı sözcük olarak aransın; Türkçe "yok" içindeki "ok" Python entegrasyon komutunu
   yer tutucu saymasın (prompt 102).** Koşu 77'de `phase-15-skipped: stub_script` görüldü. Sorun: python-pip'in `integration`
   komutundaki "tests/integration yok" iletisi `isStubGateCommand`'ın sınırsız `ok` eşleşmesine takılıyordu. Bu yüzden
