@@ -151,7 +151,29 @@ async function safeRead(path: string): Promise<string> {
   }
 }
 
-function buildSystemPrompt(
+/**
+ * Prompt 81 (koşu 67): iki doğrulama yönergesinin seçici kuralı. Koşu 67'de test `getByLabel('Student', { exact: true })`
+ * ile "strict mode violation … resolved to 2 elements" düştü (aynı etiket sayfada iki kez); onarma da kaynağı derlenmiş
+ * pakette aradı. Playwright seçicileri sıkıdır; seçici özelliğin bölgesine kapsanır, kaynak yalnız kaynak klasörlerinde aranır.
+ */
+export const SELECTOR_RULES = [
+  "- **Playwright locators are STRICT:** a locator that matches more than one element FAILS (\"strict mode violation\"). Scope every locator to the feature's region — e.g. `page.getByRole(\"form\", { name: … }).getByLabel(…)`, `page.locator(\"form\").filter({ hasText: … })`, or inside a row/card `row.getByRole(…)`. Prefer role + accessible name. If the same label/text appears more than once on the page, you MUST scope it.",
+  "- Search the project's SOURCE folders for pages and components. Do NOT read build output (`dist/`, `build/`) — it is minified and not what you edit.",
+].join("\n");
+
+/**
+ * SAF (prompt 81): onarma denemesinin girdisi — önce ilk hata satırları (`extractFailSnippet`: düşen seçici ya da beklenti;
+ * Playwright bunları çıktının BAŞINDA verir, koşu 67'de son 1500 karakter adı vermiyordu), ardından bugünkü çıktı kuyruğu.
+ */
+export function buildRepairContext(output: string): string {
+  return (
+    "FIRST FAILURE — fix the selector or expectation named here FIRST; on a strict mode violation, scope THAT selector:\n" +
+    `<<<\n${extractFailSnippet(output)}\n>>>\n` +
+    `OUTPUT TAIL:\n<<<\n${output.slice(-1500)}\n>>>`
+  );
+}
+
+export function buildSystemPrompt(
   featureEn: string,
   slug: string,
   snapshot: string,
@@ -168,6 +190,7 @@ HARD RULES:
 - Write the test to EXACTLY this path: ${specRel}
 - The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component for this feature in this project. Do NOT guess selectors blindly — ground every selector in what you actually find in the code.
+${SELECTOR_RULES}
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** Do NOT intercept, stub, fake, or mock the application's own API. That means: NO \`page.route(...)\`, NO \`route.fulfill(...)\`, NO \`route.abort(...)\`, NO \`routeFromHAR\`, NO MSW / \`setupServer\` / \`mockResponse\`, NO \`vi.mock\` / \`jest.mock\`. The test MUST hit the REAL running backend. A test that fakes a 201 success and asserts the resulting toast is a LIE — it proves nothing about whether the feature works.
 - **SUCCESS = PERSISTED END STATE, observed independently.** The test MUST do: (1) navigate to the feature's page, (2) perform the REAL user action (fill the form, click submit/create) — with a UNIQUE value (e.g. include Date.now() in the text), (3) then NAVIGATE to where the created item should appear (e.g. the list page) and ASSERT that the new item is actually there (e.g. the unique text appears in a list card/row). A success message / toast ALONE is NOT acceptable — the frontend can show it even when nothing was really saved.
 - A trivial page-load or title-only test is FORBIDDEN.
@@ -450,7 +473,7 @@ export async function verifyFeatureHandler(
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
       buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
-        `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} produced this output:\n<<<\n${run.output.slice(-1500)}\n>>>\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
+        `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} failed:\n${buildRepairContext(run.output)}\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
       `Fix the failing test at ${specRel} for: ${featureEn}.`,
       { state, config, modelId, apiKey, toolCtx },
     );
@@ -553,6 +576,7 @@ HARD RULES:
 - Write the test to EXACTLY this path: ${specRel}
 - The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component involved in this bug. Ground every selector/URL in code you actually read — do NOT guess.
+${SELECTOR_RULES}
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** No \`page.route\`, \`route.fulfill\`, \`route.abort\`, \`routeFromHAR\`, MSW/\`setupServer\`, \`vi.mock\`/\`jest.mock\`. Hit the REAL running backend. Mocking proves nothing about whether the bug is fixed.
 - **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, submit that exact filter combination against real data, and ASSERT the result set is NOT empty (the matching rows appear). Observe the real DOM/result, not a toast.
 - **If the bug is STILL present, leave the test RED — do NOT weaken assertions to make it pass. A green test that doesn't actually reproduce the reported scenario is a LIE.**
@@ -753,7 +777,7 @@ export async function verifyIntentAgainstApp(
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
       sysPrompt +
-        `\n\nPREVIOUS RUN OUTPUT:\n<<<\n${run.output.slice(-1500)}\n>>>\nFix ONLY selectors/assertions/navigation that are wrong about the app — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
+        `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(run.output)}\nFix ONLY selectors/assertions/navigation that are wrong about the app — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
       `Fix the test at ${specRel} (selectors only, keep the correctness assertion intact) for: ${intentEn}.`,
       { state, config, modelId, apiKey, toolCtx },
     );

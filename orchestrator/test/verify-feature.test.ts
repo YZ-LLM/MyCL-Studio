@@ -4,6 +4,9 @@
 import { describe, expect, it } from "vitest";
 import {
   verifyAgentSystemPrompt,
+  buildRepairContext,
+  buildSystemPrompt,
+  SELECTOR_RULES,
   buildBugGateSystemPrompt,
   buildFailureBugReport,
   containsMocking,
@@ -209,5 +212,26 @@ describe("verify-feature yönergesi yönetilen uygulamayı söyler", () => {
     const t = verifyAgentSystemPrompt("B", null);
     expect(t).toContain("MyCL manages the app");
     expect(t).not.toContain("running at");
+  });
+});
+
+// Prompt 81 (koşu 67): kapsamsız seçici sıkı kipte iki öğeye eşleşti; onarma son 1500 karakteri gördü, adı veren satırı değil.
+describe("verify-feature — sıkı kip seçici kuralı ve onarma girdisi", () => {
+  it("iki doğrulama yönergesinde sıkı kip ve kaynak klasörü kuralı", () => {
+    expect(SELECTOR_RULES).toContain("Playwright locators are STRICT");
+    expect(SELECTOR_RULES).toContain("you MUST scope it");
+    expect(SELECTOR_RULES).toContain("Do NOT read build output (`dist/`, `build/`)");
+    expect(buildSystemPrompt("add a loan", "add-loan", "(snapshot)", false)).toContain(SELECTOR_RULES);
+    expect(buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {})).toContain(SELECTOR_RULES);
+  });
+  it("onarma girdisi ilk hata satırıyla başlar (düşen seçici adıyla), ardından kuyruk", () => {
+    const head = "locator.selectOption: Error: strict mode violation: getByLabel('Student', { exact: true }) resolved to 2 elements";
+    const output = `Running 1 test\n${head}\n${"  at noise line\n".repeat(300)}1 failed`;
+    const ctx = buildRepairContext(output);
+    expect(ctx.startsWith("FIRST FAILURE")).toBe(true);
+    expect(ctx).toContain(head);
+    expect(ctx.indexOf(head)).toBeLessThan(ctx.indexOf("OUTPUT TAIL:"));
+    expect(ctx).toContain(output.slice(-1500));
+    expect(output.slice(-1500)).not.toContain("strict mode violation"); // eski girdi adı göstermezdi
   });
 });

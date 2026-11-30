@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(gerçek uygulama doğrulaması): test Playwright'ın sıkı kipine uygun, kapsamlı seçicilerle yazılsın; onarma düşen
+  seçiciyi görsün.** Koşu 67 (PARTIAL, `gateFailures: [16]`): doğrulama testi `getByLabel('Student', { exact: true })` ile
+  "strict mode violation … resolved to 2 elements" düştü (aynı etiket sayfada iki kez). Onarma denemesi kaynağı derlenmiş
+  pakette aradı, başka bir seçiciyi değiştirdi ve aynı hatayla düştü; ona giden çıktı yalnız son 1500 karakterdi, düşen seçiciyi
+  adıyla veren satır çıktının BAŞINDAYDI. İki doğrulama yönergesine (özellik ve hata düzeltme) ortak `SELECTOR_RULES`: Playwright
+  seçicileri sıkıdır, seçici özelliğin bölgesine kapsanır (form, satır, kart; rol ve ad tercih edilir; tekrarlanan etiket
+  mutlaka kapsanır); kaynak, projenin kaynak klasörlerinde aranır, `dist/` ve `build/` okunmaz. Onarma girdisi saf
+  `buildRepairContext` ile kurulur: önce var olan `extractFailSnippet`'in ilk hata satırları ("bunu önce düzelt; sıkı kip
+  ihlalinde o seçiciyi kapsa"), ardından bugünkü kuyruk; iki çağrı yerinde de aynı. Değişmeyen: sahte veri yasağı, kalıcı
+  sonuç gözlemi, tek onarma denemesi, `containsMocking` ve `hasSubstantiveTest` bekçileri. Yeni modül yok.
+
 - **fix(Faz 5 + Faz 8 şablonları): `/api/log-error` için tek gövde sözleşmesi.** Koşu 62, 63 ve 66'da Faz 9 hata kaydı ucundan
   yine düzeltme bulgusu çıkardı (66: "log-error 'context' field has no length cap", "leaks internal error details"). Neden iki
   şablon arasında tanımsız kalan gövdeydi: Faz 5 istemcisi `{ scope, message, context }` gönderiyor, Faz 8 şeması ve güvenli
