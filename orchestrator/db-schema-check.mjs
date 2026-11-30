@@ -15,46 +15,12 @@ import { pathToFileURL } from "node:url";
 const projectRoot = process.argv[2] ?? process.cwd();
 const dimension = process.argv[3] === "performance" ? "performance" : "security";
 
-const SCHEMA_DIRS = [".mycl/migrations", "migrations", "db/migrate", "prisma", "supabase/migrations", "sql"];
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "vendor", ".venv", "venv", "__pycache__"]); // prompt 86: Python ortamı
-const MAX_FILES = 200;
-const MAX_BYTES = 512 * 1024;
-
-async function collect(dir, depth = 0, acc = []) {
-  if (depth > 4 || acc.length >= MAX_FILES) return acc;
-  let entries;
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
-    return acc;
-  }
-  for (const e of entries) {
-    if (acc.length >= MAX_FILES) break;
-    if (e.isDirectory()) {
-      if (SKIP_DIRS.has(e.name)) continue;
-      await collect(join(dir, e.name), depth + 1, acc);
-    } else if (/\.(sql|prisma)$/i.test(e.name)) {
-      const full = join(dir, e.name);
-      try {
-        const st = await fs.stat(full);
-        if (st.size > MAX_BYTES) continue;
-        acc.push({ path: full.slice(projectRoot.length + 1), content: await fs.readFile(full, "utf-8") });
-      } catch {
-        /* okunamayan dosya — atla */
-      }
-    }
-  }
-  return acc;
-}
-
-const files = [];
-for (const d of SCHEMA_DIRS) {
-  await collect(join(projectRoot, d), 0, files);
-}
-if (files.length === 0) {
-  // Proje kökünde de ara (küçük projeler migration klasörü kullanmayabilir).
-  await collect(projectRoot, 3, files);
-}
+// Prompt 94: şema kaynağı listesi ve yürüyüş TEK KAYNAKTA (`src/db-schema-rules.ts` `collectSchemaFiles`) — Faz 7 kapsam
+// kararı da aynı yerlere bakar.
+const { analyzeDbSchemas, collectSchemaFiles } = await import(
+  pathToFileURL(join(import.meta.dirname, "dist", "db-schema-rules.js")).href
+);
+const files = await collectSchemaFiles(projectRoot);
 
 if (files.length === 0) {
   process.stdout.write(
@@ -63,9 +29,6 @@ if (files.length === 0) {
   process.exit(3);
 }
 
-const { analyzeDbSchemas } = await import(
-  pathToFileURL(join(import.meta.dirname, "dist", "db-schema-rules.js")).href
-);
 const result = analyzeDbSchemas(files);
 const findings = result[dimension] ?? [];
 

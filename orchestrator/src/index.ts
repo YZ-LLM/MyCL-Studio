@@ -120,7 +120,10 @@ import {
   flowAlreadyRunningMessage,
   isForeignFlowEntry,
   taskBelongsToOtherProject,
+  phaseOutOfScope,
+  phaseScopeDecision,
 } from "./resume-decision.js";
+import { collectSchemaFiles } from "./db-schema-rules.js";
 import { decideTaskCompletion } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
@@ -7180,9 +7183,8 @@ function isPhaseSkippedByScope(state: State, phaseId: number): boolean {
   // direksiyonu nereye kıracağımı seçmem gerekebilir; hiç atlanmamalı". Backend/mantık işinde bile Faz 6
   // koşar → kullanıcıya mevcut UI'yi gösterip incelemeyi devreder. Yalnız 5 (UI üretimi) ve 7 (DB) gerçekten
   // opsiyonel (UI değişikliği/DB yoksa boş üretim/şema yapma). Faz 6/8/9 + zorunlu mekanik gate'ler her zaman çalışır.
-  if (phaseId !== 5 && phaseId !== 7) return false;
-  if (!state.needed_phases || state.needed_phases.length === 0) return false;
-  return !state.needed_phases.includes(phaseId);
+  // Prompt 94: kural saf `phaseOutOfScope`'ta (resume-decision.ts; davranış birebir).
+  return phaseOutOfScope(phaseId, state.needed_phases);
 }
 
 export async function advanceToNextPhase(from: PhaseId): Promise<void> {
@@ -7730,7 +7732,30 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // v15.6 (2026-05-24): Faz kapsamı (needed_phases) — Faz 3 LLM önerisini
     // kullanıcı onayladıysa state.needed_phases set; opsiyonel fazlar
     // (5/6/7/8) kapsam dışında ise sessizce atlanır + audit event.
-    if (isPhaseSkippedByScope(state, next)) {
+    // Prompt 94: Faz 2 "veritabanı var" dediyse ve şema henüz yoksa Faz 7 kapsam listesinden bağımsız koşar
+    // (saf `phaseScopeDecision`; şema kaynağı `db-schema-check` ile aynı yerlerden — `collectSchemaFiles`).
+    const scopeDecision = isPhaseSkippedByScope(state, next)
+      ? phaseScopeDecision({
+          phaseId: next,
+          neededPhases: state.needed_phases,
+          hasDatabase: state.has_database,
+          schemaPresent:
+            next === 7 && state.has_database === true
+              ? (await collectSchemaFiles(state.project_root).catch(() => [{ path: "?", content: "" }])).length > 0
+              : null,
+        })
+      : "run";
+    if (scopeDecision === "forced") {
+      emitChatMessage("system", "🗄️ Faz 7 kapsamda yoktu ama veritabanı var ve şema henüz yazılmadı — Faz 7 çalışıyor.");
+      await appendAuditModule(state.project_root, {
+        ts: Date.now(),
+        phase: next,
+        event: "phase-7-scope-forced",
+        caller: "mycl-orchestrator",
+        detail: `has_database=true schema=absent needed_phases=${state.needed_phases?.join(",") ?? ""}`,
+      }).catch(() => {});
+    }
+    if (scopeDecision === "skip") {
       await appendAuditModule(state.project_root, {
         ts: Date.now(),
         phase: next,

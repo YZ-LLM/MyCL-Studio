@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Faz 7 kapsamı): veritabanı varsa ve şema henüz yoksa Faz 7 kapsam listesinden bağımsız koşsun.** Koşu 69, 71, 72, 73,
+  74'ün beşinde de Faz 2 "Veritabanı var — Faz 7 çalışacak" dedi; ama Faz 3 kapsamı 69 ve 74'te 7'yi önermedi,
+  `phase-7-skipped-by-scope` yazıldı, şema (`.mycl/migrations/*.sql`) oluşmadı, Faz 13'ün `db-schema-check` denetimi çıkış 3
+  ("şema bulunamadı") verdi ve hüküm PARTIAL oldu. Kapsam kararı `state.has_database`'i hiç okumuyordu. Artık saf
+  `phaseScopeDecision` (resume-decision.ts; eski kural `phaseOutOfScope` olarak aynen): Faz 7 kapsam dışındaysa ve
+  `has_database === true` ve projede şema kaynağı yoksa Faz 7 koşar; sohbet "🗄️ Faz 7 kapsamda yoktu ama veritabanı var ve
+  şema henüz yazılmadı — Faz 7 çalışıyor." ve denetim `phase-7-scope-forced` (`has_database=true schema=absent`). Şema kaynağı
+  tek kaynakta: `SCHEMA_DIRS` ve yürüyüş `db-schema-check.mjs`'ten `src/db-schema-rules.ts` `collectSchemaFiles`'a taşındı,
+  betik onu kullanır (iki liste yok). Faz 7 göçleri `.mycl/migrations/NNN-*.sql`'e yazdığı için (doğrulandı) sonraki
+  yinelemelerde şema "var" görünür ve gereksiz Faz 7 açılmaz. Değişmeyen: `has_database` false ya da tanımsızsa, şema
+  varsa, kapsam tanımsızsa ("tüm fazlar") ve Faz 5 ile öteki fazlar bugünkü gibi. Bilinen değişiklik: betik artık `dist`'i
+  şema toplamadan önce içe aktarır; `dist` yoksa "şema yok" yerine araç hatası verir (paketli uygulamada `dist` hep var).
+  README Faz 7 satırı güncellendi. Yeni modül yok.
+
 - **fix(başlatma sözleşmesi): Node dışı projelerde sunucu komutu kökteki `Procfile`'ın `web:` satırından gelsin; MyCL onu
   bağımlılık klasörünün `bin`'i PATH'teyken koşsun.** Koşu 73'te (arayüzsüz Python API) ajan sunucuyu standart kütüphaneyle
   yazdı (`python -m server.main`); MyCL'in deneyeceği komutlar yalnız profilin tahminiydi (`.venv/bin/python -m uvicorn

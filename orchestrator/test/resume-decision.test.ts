@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 import {
   gateFixReproExemptPhase,
+  phaseOutOfScope,
+  phaseScopeDecision,
   taskBelongsToOtherProject,
   decideUserAbortOnFail,
   userAbortOutlivedPhase,
@@ -315,5 +317,31 @@ describe("gateFixReproExemptPhase — kapı düzeltmesinde önce kırmızı zoru
     expect(gateFixReproExemptPhase({ origin: origin(10, 2), pendingFix: fix, iteration: 3 })).toBeNull();
     expect(gateFixReproExemptPhase({ origin: origin(10), pendingFix: "Risk fix: something else", iteration: 3 })).toBeNull();
     expect(gateFixReproExemptPhase({ origin: origin(10), pendingFix: undefined, iteration: 3 })).toBeNull();
+  });
+});
+
+// Prompt 94 (koşu 69, 74): Faz 2 "veritabanı var — Faz 7 çalışacak" dedi, Faz 3 kapsamı 7'yi unuttu, şema oluşmadı,
+// Faz 13'ün şema denetimi atlandı ve hüküm PARTIAL oldu.
+describe("phaseScopeDecision — veritabanı varsa ve şema yoksa Faz 7 kapsamdan bağımsız koşar", () => {
+  const scope = [4, 8, 9, 10];
+  it("has_database + şema yok + kapsamda 7 yok → forced (atlanmaz)", () => {
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: scope, hasDatabase: true, schemaPresent: false })).toBe("forced");
+  });
+  it("has_database + şema var + kapsamda 7 yok → skip (bugünkü gibi)", () => {
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: scope, hasDatabase: true, schemaPresent: true })).toBe("skip");
+  });
+  it("has_database false ya da tanımsız + kapsamda 7 yok → skip", () => {
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: scope, hasDatabase: false, schemaPresent: null })).toBe("skip");
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: scope, hasDatabase: undefined, schemaPresent: null })).toBe("skip");
+  });
+  it("kapsam tanımsız (tüm fazlar) ya da 7 kapsamdaysa → run", () => {
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: undefined, hasDatabase: true, schemaPresent: false })).toBe("run");
+    expect(phaseScopeDecision({ phaseId: 7, neededPhases: [7, 8], hasDatabase: false, schemaPresent: null })).toBe("run");
+  });
+  it("Faz 5 ve öteki fazlar değişmez", () => {
+    expect(phaseScopeDecision({ phaseId: 5, neededPhases: scope, hasDatabase: true, schemaPresent: false })).toBe("skip");
+    expect(phaseOutOfScope(8, scope)).toBe(false);
+    expect(phaseOutOfScope(6, [4])).toBe(false);
+    expect(phaseOutOfScope(5, [])).toBe(false);
   });
 });

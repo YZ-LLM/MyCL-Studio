@@ -335,3 +335,30 @@ export function gateFixReproExemptPhase(p: {
   if (o.iteration !== p.iteration || o.for_fix !== p.pendingFix) return null;
   return o.failed_phase >= 10 ? o.failed_phase : null;
 }
+
+/**
+ * SAF: isteğe bağlı faz (5 UI üretimi, 7 veritabanı) Faz 3 kapsamı dışında mı. Öteki fazlar zorunlu (false). Kapsam
+ * tanımsız ya da boşsa ("tüm fazlar") false.
+ */
+export function phaseOutOfScope(phaseId: number, neededPhases: readonly number[] | undefined): boolean {
+  if (phaseId !== 5 && phaseId !== 7) return false;
+  if (!neededPhases || neededPhases.length === 0) return false;
+  return !neededPhases.includes(phaseId);
+}
+
+/**
+ * SAF (prompt 94; koşu 69, 74): kapsam kararı. Faz 2 "veritabanı var — Faz 7 çalışacak" dediyse (`has_database: true`)
+ * ve projede henüz şema kaynağı yoksa, Faz 3'ün kapsam listesi 7'yi unutsa bile Faz 7 koşar ("forced"): yoksa şema
+ * oluşmuyor, Faz 13'ün şema denetimi "ölçülemedi" ile atlanıyor, hüküm PARTIAL oluyordu. Şema zaten varsa bugünkü kural
+ * (sonraki yinelemede şema değişikliği gerekmiyorsa kapsam 7'yi atlayabilir). `schemaPresent` null = bakılmadı.
+ */
+export function phaseScopeDecision(p: {
+  phaseId: number;
+  neededPhases: readonly number[] | undefined;
+  hasDatabase: boolean | undefined;
+  schemaPresent: boolean | null;
+}): "run" | "skip" | "forced" {
+  if (!phaseOutOfScope(p.phaseId, p.neededPhases)) return "run";
+  if (p.phaseId === 7 && p.hasDatabase === true && p.schemaPresent === false) return "forced";
+  return "skip";
+}

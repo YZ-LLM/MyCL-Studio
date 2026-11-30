@@ -11,6 +11,9 @@
 //
 // Veritabanı bağımsız: şema METNİ üzerinden çalışır (Postgres/MySQL/SQLite/Prisma), canlı bağlantı istemez.
 
+import { promises as fsp } from "node:fs";
+import { join as joinPath } from "node:path";
+
 export type DbFindingKind =
   | "plaintext_password" // parola/gizli alan düz metin saklanıyor görünüyor
   | "table_without_pk" // birincil anahtarsız tablo
@@ -205,4 +208,54 @@ export function analyzeDbSchemas(files: readonly DbSchemaFile[]): {
     security: uniq.filter((f) => f.dimension === "security"),
     performance: uniq.filter((f) => f.dimension === "performance"),
   };
+}
+
+// ───────── Şema kaynağı toplama (prompt 94; TEK KAYNAK) ─────────
+// `db-schema-check.mjs` (Faz 12/13 alt taraması) ve Faz 7 kapsam kararı (index.ts) AYNI yerlere bakar: liste ve yürüyüş
+// burada; betik bunu `dist/db-schema-rules.js`'ten kullanır. Bu bölüm dosya sistemi okur (yukarıdaki kurallar saf kalır).
+
+
+/** Şema/migration klasörleri (önce bunlara bakılır). */
+export const SCHEMA_DIRS: readonly string[] = [".mycl/migrations", "migrations", "db/migrate", "prisma", "supabase/migrations", "sql"];
+/** Yürüyüşte girilmeyen klasörler (prompt 86: Python ortamı dahil). */
+export const SCHEMA_SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "build", "out", "vendor", ".venv", "venv", "__pycache__"]);
+const SCHEMA_MAX_FILES = 200;
+const SCHEMA_MAX_BYTES = 512 * 1024;
+
+async function collectFrom(projectRoot: string, dir: string, depth: number, acc: DbSchemaFile[]): Promise<DbSchemaFile[]> {
+  if (depth > 4 || acc.length >= SCHEMA_MAX_FILES) return acc;
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const e of entries) {
+    if (acc.length >= SCHEMA_MAX_FILES) break;
+    if (e.isDirectory()) {
+      if (SCHEMA_SKIP_DIRS.has(e.name)) continue;
+      await collectFrom(projectRoot, joinPath(dir, e.name), depth + 1, acc);
+    } else if (/\.(sql|prisma)$/i.test(e.name)) {
+      const full = joinPath(dir, e.name);
+      try {
+        const st = await fsp.stat(full);
+        if (st.size > SCHEMA_MAX_BYTES) continue;
+        acc.push({ path: full.slice(projectRoot.length + 1), content: await fsp.readFile(full, "utf-8") });
+      } catch {
+        /* okunamayan dosya — atla */
+      }
+    }
+  }
+  return acc;
+}
+
+/**
+ * Projedeki şema/migration dosyaları: önce `SCHEMA_DIRS`, hiçbiri yoksa proje kökünde sığ yürüyüş (küçük projeler migration
+ * klasörü kullanmayabilir). Boş dizi = şema kaynağı yok (`db-schema-check` çıkış 3: "ölçülemedi").
+ */
+export async function collectSchemaFiles(projectRoot: string): Promise<DbSchemaFile[]> {
+  const files: DbSchemaFile[] = [];
+  for (const d of SCHEMA_DIRS) await collectFrom(projectRoot, joinPath(projectRoot, d), 0, files);
+  if (files.length === 0) await collectFrom(projectRoot, projectRoot, 3, files);
+  return files;
 }
