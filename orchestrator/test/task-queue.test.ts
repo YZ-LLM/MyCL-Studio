@@ -14,7 +14,7 @@ import {
   nextPendingTask,
   taskStatus,
 } from "../src/task-queue/store.js";
-import { intakeAndEnqueue, parseSplitBlock } from "../src/task-queue/intake.js";
+import { intakeAndEnqueue, parseSplitBlock, SPLIT_PROMPT } from "../src/task-queue/intake.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "../src/task-queue/types.js";
 
 describe("task-queue store", () => {
@@ -191,5 +191,12 @@ describe("donuk iş canlandırma (MAHKEME 2026-07-18: yeni talimat dedup'ta yutu
     expect(stuck.attempts).toBe(0); // canlandı → yeniden otomatik seçilebilir
     expect(stuck.last_fail).toContain("yeni talimat");
     expect(nextPendingTask(items)?.id).toBe("stuck");
+  });
+});
+
+// Prompt 97 (koşu 75): kısaltma "Python"u düşürdü.
+describe("SPLIT_PROMPT — açık kısıtlar korunur", () => {
+  it("kural 3 dil, çerçeve, veritabanı, platform ve sınırların aynen korunmasını ister", () => {
+    expect(SPLIT_PROMPT).toContain("Kullanıcının açıkça belirttiği kısıtları AYNEN koru: programlama dili, çerçeve, veritabanı, platform ve 'arayüz yok', 'giriş yok' gibi sınırlar; kısaltma bunları düşürmesin.");
   });
 });

@@ -89,6 +89,12 @@ describe("candidatesToModules", () => {
     expect(mods[0].brief).toBe("Blog modülünü ekle");
     expect(mods[0].scope_paths).toEqual(["src/blog/"]);
   });
+  it("prompt 97: işte source_text varsa brief kullanıcının kendi metnidir", () => {
+    const [m] = candidatesToModules([
+      { task: { ...TASKS[0], source_text: "Python ile blog modülü ekle" }, scope_paths: ["src/blog/"] },
+    ]);
+    expect(m.brief).toBe("Python ile blog modülü ekle");
+  });
 });
 
 describe("MAX_BATCH", () => {

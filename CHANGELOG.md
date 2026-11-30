@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **fix(iş kuyruğu): kullanıcının açık kısıtları (dil, çerçeve…) kuyruğa girerken kaybolmasın; Faz 1 tek işlik
+  mesajda kullanıcının kendi metnini görsün (prompt 97).** Koşu 75'te "Python ile …" diye istenen iş kuyruğa kısaltılarak
+  girdi, "Python" düştü, Faz 1 yalnız kısa metni gördü ve proje Node ile teslim edildi. Artık: tek işlik mesajda kuyruk
+  kaydı kullanıcının metnini aynen `source_text` alanında tutar; `taskIntentText` yineleme başlarken Faz 1'e, gate
+  overlay'ine ve (açıksa) paralel küme işçilerinin brief'ine bu metni verir; görünen kısa metin değişmedi. SPLIT_PROMPT
+  kural 3'e "açık kısıtları aynen koru" eklendi. `readTasks` yeni alanı tanır (tanımasaydı diskten okunurken düşerdi).
+  Faz 6 bileşik mesajda (onay + yeni iş) `source_text` yazılmaz, çünkü mesaj eski işin onayını da taşır. Değişmeyen
+  davranış (kural 14): çok işlik mesajlar, yinelenen iş denetimi, sistem işleri ve eski kayıtlar kısa metinle çalışır;
+  bölme başarısızsa iki alan da ham metindir. Kural 15: yeni modül yok, var olan `task-queue` modüllerine eklendi.
+  Kapsam dışı: kod haritasının yanlış dile göre yerleşimi.
+
 - **fix(python-pip entegrasyon komutu): pytest "hiç test toplanmadı" (çıkış 5) klasörün yokluğuyla aynı görünür atlama
   sayılsın.** Koşu 74'te `tests/integration/` vardı ama boştu; pytest çıkış 5 verdi, Faz 15 `integration-fail … collected 0
   items` yazdı. Mahkeme "kod hatası değil" dedi ama kanıt taşıyan faz olduğu için kabul reddedildi, ardından ~10 dk hata

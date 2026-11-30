@@ -157,6 +157,7 @@ export async function readTasks(
       if (typeof obj.seen_count === "number") item.seen_count = obj.seen_count;
       if (typeof obj.resume_phase === "number") item.resume_phase = obj.resume_phase;
       if (typeof obj.resume_iter_ts === "number") item.resume_iter_ts = obj.resume_iter_ts;
+      if (typeof obj.source_text === "string") item.source_text = obj.source_text; // prompt 97: kullanıcının kendi metni
       items.push(item);
     }
   }
@@ -191,4 +192,12 @@ export function nextPendingTask(items: TaskQueueItem[]): TaskQueueItem | null {
     return a.ts - b.ts;
   });
   return pending[0] ?? null;
+}
+
+/**
+ * SAF (prompt 97): yeni yineleme bir kuyruk işiyle başlarken Faz 1'e giden metin — kullanıcının kendi mesajı varsa
+ * (`source_text`, tek işlik mesaj) o, yoksa görünen `text`.
+ */
+export function taskIntentText(task: Pick<TaskQueueItem, "text" | "source_text">): string {
+  return task.source_text?.trim() ? task.source_text : task.text;
 }

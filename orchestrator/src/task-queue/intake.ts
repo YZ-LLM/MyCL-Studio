@@ -33,11 +33,11 @@ export interface SplitTask {
   already_queued?: boolean;
 }
 
-const SPLIT_PROMPT = `Sen MyCL'in iş-ayrıştırma yardımcısısın. Kullanıcı tek mesajda BİR ya da BİRDEN FAZLA sorun/talep yazmış olabilir. Görevin:
+export const SPLIT_PROMPT = `Sen MyCL'in iş-ayrıştırma yardımcısısın. Kullanıcı tek mesajda BİR ya da BİRDEN FAZLA sorun/talep yazmış olabilir. Görevin:
 
 1. Mesajı AYRI AYRI ele alınabilecek, BAĞIMSIZ işlere böl. İki şey ancak gerçekten bağımsız ele alınabiliyorsa ayrı iştir; aynı sorunun parçaları (örn. "kayıt olunca hem e-posta gitmiyor hem de yönlendirme yanlış" gibi tek kök-nedene bağlı olabilenler) TEK iştir. TEK bir şey İNŞA ETME talebi de TEK iştir — bir uygulamanın/projenin MODÜLLERİ, KATMANLARI, SAYFALARI ayrı iş DEĞİL: "admin panel: yönetici girişi (auth) + ürün CRUD" → TEK iş; "login + dashboard + ayarlar" → TEK iş; "frontend + backend" → TEK iş (birlikte tek ürün; biri diğerini kapsar/korur). Bölme YALNIZCA gerçekten ayrı, bağımsız talepler için (örn. "şu bug'ı düzelt VE ayrıca yeni bir X özelliği ekle"). CANLI BUG 2026-06-17: "auth + ürün CRUD tek MVP" 2 işe bölündü → ürün modülü düştü, sadece auth kaldı.
 2. Her işe ÖNEM sırasına göre öncelik ata: 1 = en yüksek (bloklayıcı/kritik/veri-kaybı), sonra 2, 3, … Eşit önemde olanları mesajdaki sıraya göre numaralandır.
-3. Her işi KISA ve ÖZ yaz — YZLLM kuralı: EN FAZLA 2 KISA cümle. Uzun paragraf, gereksiz tekrar, "beklenen vs gözlenen" açıklaması YASAK. Yalnız hangi iş + nerede; tek başına anlaşılır olsun yeter.
+3. Her işi KISA ve ÖZ yaz — YZLLM kuralı: EN FAZLA 2 KISA cümle. Uzun paragraf, gereksiz tekrar, "beklenen vs gözlenen" açıklaması YASAK. Yalnız hangi iş + nerede; tek başına anlaşılır olsun yeter. Kullanıcının açıkça belirttiği kısıtları AYNEN koru: programlama dili, çerçeve, veritabanı, platform ve 'arayüz yok', 'giriş yok' gibi sınırlar; kısaltma bunları düşürmesin.
 4. Tek bir iş varsa TEK elemanlı dizi döndür (bölme uğruna bölme yok).
 5. MÜKERRER ÖNLEME (YZLLM): "Kuyrukta zaten bekleyen işler" sana aşağıda verilecek. Çıkardığın bir iş, bekleyen işlerden biriyle ANLAMCA AYNIYSA (FARKLI kelimelerle yazılmış olsa bile — örn. "kullanıcılar sayfasında sadece kendi hesabım görünüyor" ≈ "kullanıcı listesinde diğer kullanıcılar görünmüyor") o işe \`"already_queued":true\` koy. Gerçekten YENİ/farklı işlere \`"already_queued":false\`. (Sil-me, sadece işaretle.) Bekleyen iş yoksa hepsi false.
 6. Mesaj salt onay/teşekkür/gözlem ise (örn. "tamam", "çözülmüş görünüyor", "teşekkürler") ve içinde yeni bir iş YOKSA → boş tasks dizisi döndür (\`"tasks":[]\`). Onay metnini iş YAPMA.
@@ -148,7 +148,10 @@ export async function intakeAndEnqueue(
   config: MyclConfig,
   projectRoot: string,
   rawText: string,
+  // prompt 97: Faz 6 bileşik mesajda (onay + yeni iş) mesajın kendisi yalnız yeni işi anlatmaz → source_text yazılmaz.
+  opts: { keepSourceText?: boolean } = {},
 ): Promise<TaskQueueItem[]> {
+  const keepSourceText = opts.keepSourceText ?? true;
   const clean = rawText.trim();
   if (!clean) return []; // boş/yalnız-boşluk talep → iş yok (boş-text task üretme)
   // Bekleyen işleri ÖNCE oku — hem LLM'e semantik-dedup için ver (parafrazı yakalar) hem aşağıdaki
@@ -196,6 +199,8 @@ export async function intakeAndEnqueue(
     return null;
   });
   const droppedTexts: string[] = [];
+  // Prompt 97: mesajdan TEK iş çıktıysa (ayrıştırma başarısız da olsa) kullanıcının metni o işe aynen yazılır.
+  const singleTaskMessage = keepSourceText && (split === null || split.length === 1);
   let tasks: SplitTask[];
   if (split === null) {
     // Bölme BAŞARISIZ (LLM/API hatası ya da parse). feedback_no_silent_fallback:
@@ -230,6 +235,7 @@ export async function intakeAndEnqueue(
       priority: t.priority,
       status: "pending",
       source: "auto",
+      ...(singleTaskMessage ? { source_text: clean } : {}),
     };
     await appendTask(projectRoot, item);
     items.push(item);

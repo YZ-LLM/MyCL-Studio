@@ -93,6 +93,7 @@ import {
   removeTask,
   patchTask,
   nextPendingTask,
+  taskIntentText,
   taskStatus,
 } from "./task-queue/store.js";
 import { intakeAndEnqueue } from "./task-queue/intake.js";
@@ -4884,7 +4885,7 @@ async function executeAgentDecision(
         // Yeni iş(ler)i KUYRUĞA ekle (BAŞLATMA — mevcut UI işi park'ta; kuyruk-drain onu bekler).
         // Mesaj salt onaysa intake boş döner (yeni iş yok) — sorun değil.
         try {
-          await intakeAndEnqueue(runtime.config, runtime.state.project_root, text);
+          await intakeAndEnqueue(runtime.config, runtime.state.project_root, text, { keepSourceText: false });
         } catch (err) {
           log.warn("orchestrator", "faz6 bileşik intake hatası (non-fatal)", err);
         }
@@ -6252,7 +6253,7 @@ async function tryStartTaskBatch(): Promise<boolean> {
   // birleşir: birleştirilmiş sonuç tek bir kalite akışından (Faz 9-17) geçtiği için kısıt da tektir.
   // Derlenemezse hiçbir işe dokunulmamış olur; compileIterationOverlay drain'i kapattığı için
   // çağıran sıralı yola da düşmez (aynı hata iki kez anlatılmaz).
-  if (!(await compileIterationOverlay(candidates.map((c) => c.task.text), "parallel-batch"))) {
+  if (!(await compileIterationOverlay(candidates.map((c) => taskIntentText(c.task)), "parallel-batch"))) {
     return false;
   }
   const now = Date.now();
@@ -6402,7 +6403,8 @@ async function startNextPendingTask(): Promise<boolean> {
     attempts > 0 || next.last_fail
       ? `\n\n[YENİDEN ELE ALMA${attempts > 0 ? ` — DENEME ${attempts + 1}/${MAX_TASK_AUTO_RETRIES}` : ""}] Bu iş daha önce tamamlanamadı/bekletildi. Son not: ${next.last_fail ?? "kaydedilmedi"}. AYNI yaklaşımı tekrarlama — sorunu FARKLI bir bakış açısıyla ele al (farklı kök neden hipotezi, farklı yöntem); kuralları çiğnemeden, sahte yeşile kaçmadan çöz.`
       : "";
-  const taskPrompt = `${next.text}${retryContext}`;
+  // Prompt 97 (koşu 75): tek işlik mesajda Faz 1 kullanıcının kendi metnini görür (açık kısıtlar kısaltmada düşmesin).
+  const taskPrompt = `${taskIntentText(next)}${retryContext}`;
   const start = decideIterationStart({
     task: next,
     stateIterationStartedAt: runtime.state?.iteration_started_at,

@@ -31,8 +31,17 @@ export interface TaskQueueItem {
   id: string;
   /** Eklenme zamanı (ms epoch). */
   ts: number;
-  /** Kullanıcının composer'a yazdığı ham metin. */
+  /**
+   * Görünen kısa iş metni. Çok-problem ayrıştırmasından geliyorsa modelin kısaltmasıdır (ham metin DEĞİL); ayrıştırma
+   * başarısızsa ham metin. Mükerrer denetimi bunun üzerinde çalışır.
+   */
   text: string;
+  /**
+   * Prompt 97 (koşu 75): kullanıcının mesajı, AYNEN (baştaki/sondaki boşluklar dışında) — yalnız mesajdan TEK iş çıktıysa.
+   * Faz 1 bunu görür: kısaltma "Python ile …" gibi açık kısıtları düşürebiliyordu (koşu 75'te ürün Node ile teslim edildi).
+   * Çok işli mesajda yok (ham mesaj öteki işleri de içerir, Faz 1'in tek iş yalıtımı bozulurdu). Eski kayıtlarda yok → `text`.
+   */
+  source_text?: string;
   /**
    * Öncelik: 1=en yüksek. Çok-problem önceliklendirmesinden gelir; alan yoksa
    * sıralamada en sona düşer (eski kayıtlar + öncelendirilmemiş işler).
