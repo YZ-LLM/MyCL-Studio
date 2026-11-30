@@ -16,17 +16,30 @@ const FAIL_PATTERNS: RegExp[] = [
   /^\s*[×✕✗✖]\s+(.+?)(?:\s+\d+\s*m?s)?\s*$/,
   // vitest/jest dosya: "FAIL path/to/file"
   /^\s*FAIL\s+(.+?)\s*$/,
-  // pytest: "FAILED tests/x.py::test_y"
-  /^\s*FAILED\s+(.+?)\s*$/,
+  // pytest: "FAILED tests/x.py::test_y". unittest özeti "FAILED (failures=1)" kimlik DEĞİL (prompt 84: sayı değişince sahte
+  // "yeni kırılma" üretirdi) → parantezle başlayan atlanır.
+  /^\s*FAILED\s+(?!\()(.+?)\s*$/,
   // go: "--- FAIL: TestName (0.00s)"
   /^\s*---\s*FAIL:\s*(.+?)(?:\s*\(.*\))?\s*$/,
 ];
+
+/**
+ * Prompt 84 (koşu 69): Python unittest "FAIL: <ad> (<noktalı.kimlik>)" / "ERROR: <ad> (<noktalı.kimlik>)". Python 3.11+
+ * kimlik yöntem adıyla biter (`tests.test_x.T.test_a`); eskiler yalnız sınıfı verir (`tests.test_x.T`) → ad eklenir.
+ */
+const UNITTEST_FAIL = /^\s*(?:FAIL|ERROR):\s+(\S+)\s+\(([\w.]+)\)\s*$/;
 
 /** Çıktıdan fail-eden test kimliklerini çıkar (ANSI soy → normalize: trim + boşluk daralt). */
 export function parseFailures(output: string): Set<string> {
   const out = new Set<string>();
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, "");
+    const u = UNITTEST_FAIL.exec(line);
+    if (u) {
+      const [, name, dotted] = u as unknown as [string, string, string];
+      out.add(dotted.endsWith(`.${name}`) ? dotted : `${dotted}.${name}`);
+      continue;
+    }
     for (const re of FAIL_PATTERNS) {
       const m = line.match(re);
       if (m && m[1]) {

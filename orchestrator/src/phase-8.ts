@@ -892,21 +892,6 @@ export function filesInUnifiedDiff(unifiedDiff: string): Set<string> {
   return files;
 }
 
-const TEST_CMD_PATTERNS: RegExp[] = [
-  /\bnpm\s+(test|t)\b/,
-  /\bpnpm\s+(test|t)\b/,
-  /\byarn\s+test\b/,
-  /\bvitest\b/,
-  /\bjest\b/,
-  /\bmocha\b/,
-  /\bpytest\b/,
-  /\bcargo\s+test\b/,
-  /\bgo\s+test\b/,
-  /\brspec\b/,
-  /\bphpunit\b/,
-  /\bbun\s+test\b/,
-  /\bdeno\s+test\b/,
-];
 
 /**
  * Mutasyon probu koşsun mu — ve koşmayacaksa NEDEN? (SAF)
@@ -943,8 +928,243 @@ export function decideMutationProbe(
   return { run: true, candidates: [...computed] };
 }
 
+// ───────── Test komutu tanıma (prompt 84) ─────────
+// Koşu 18-69: çapanın yedek yolu (ajanın son test komutu) 7 kez kullanıldı, 7'si de yanlıştı. 6'sı `… 2>&1 | tail -N` ile
+// bitiyordu (çıkış kodu tail'in → kırık takım "GEÇTİ"), 1'i `pip install … pytest && echo OK` idi (yalnız "pytest" sözcüğü
+// yüzünden test sayıldı). Eski desenler komutun HERHANGİ bir yerinde arıyordu. Artık karar komut PARÇASINA göre: parçanın
+// başında bir test koşucusu var mı. Çapa da komutu ilk test parçasının sonunda keser (ardından gelen boru atılır).
+
+const TEST_RUNNER_BINS = new Set(["vitest", "jest", "mocha", "pytest", "rspec", "phpunit"]);
+const PKG_TEST_BINS = new Set(["npm", "pnpm", "yarn", "bun", "deno", "cargo", "go"]);
+
+/** SAF: komutu `&&`, `||`, `;`, `|`, `&` (arka plan) ve satır sonunda parçalara böl; her parçanın kaynak aralığı. Tırnak içi bölünmez. */
+export function commandSegments(cmd: string): Array<{ start: number; end: number; text: string }> {
+  const out: Array<{ start: number; end: number; text: string }> = [];
+  let quote: string | null = null;
+  let segStart = 0;
+  const push = (end: number) => out.push({ start: segStart, end, text: cmd.slice(segStart, end) });
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] as string;
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    const two = cmd.slice(i, i + 2);
+    if (two === "&&" || two === "||") {
+      push(i);
+      segStart = i + 2;
+      i++;
+      continue;
+    }
+    if (c === ";" || c === "\n" || c === "|") {
+      push(i);
+      segStart = i + 1;
+      continue;
+    }
+    // Tek `&` arka plan ayırıcısıdır; `2>&1`, `&>dosya`, `>&2` yönlendirmedir.
+    if (c === "&" && cmd[i - 1] !== ">" && cmd[i - 1] !== "<" && cmd[i + 1] !== ">") {
+      push(i);
+      segStart = i + 1;
+    }
+  }
+  push(cmd.length);
+  return out;
+}
+
+/** Yolun dosya adı; sürüm eki atılır (`vitest@1.6.0` → `vitest`). */
+const base = (t: string): string => {
+  const b = t.split("/").pop() ?? t;
+  const at = b.indexOf("@", 1);
+  return at > 0 ? b.slice(0, at) : b;
+};
+
+/** SAF: parçayı kabuk sözcüklerine ayır — tırnak içi bölünmez ve tırnaklar atılır; `\`+satır sonu ve alt kabuk parantezleri atılır. */
+function shellWords(segment: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let has = false;
+  let quote: string | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i] as string;
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i];
+      else cur += c;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      has = true;
+      continue;
+    }
+    if (c === "\\") {
+      const n = segment[i + 1];
+      i++;
+      if (n !== undefined && n !== "\n") {
+        cur += n;
+        has = true;
+      }
+      continue;
+    }
+    if (/\s/.test(c) || ((c === "(" || c === ")") && !has)) {
+      if (has) out.push(cur);
+      cur = "";
+      has = false;
+      continue;
+    }
+    if (c === ")") continue; // sözcüğün sonundaki alt kabuk kapanışı
+    cur += c;
+    has = true;
+  }
+  if (has) out.push(cur);
+  return out;
+}
+
+/** SAF: atamaları ve `env`/`time`/`nice`/`timeout N` sarmalayıcılarını atlayıp parçanın asıl komut sözcüklerini ver. */
+function headTokens(segment: string): string[] {
+  const t = shellWords(segment);
+  let i = 0;
+  for (;;) {
+    while (i < t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[i] as string)) i++;
+    const w = t[i];
+    if (w === "env") {
+      i++;
+      while (i < t.length && (t[i] as string).startsWith("-")) i++;
+      continue;
+    }
+    if (w === "time") {
+      i++;
+      while (i < t.length && (t[i] as string).startsWith("-")) i++;
+      continue;
+    }
+    if (w === "nice") {
+      i++;
+      if (t[i] === "-n") i += 2;
+      else if (/^-\d+$/.test(t[i] ?? "")) i++;
+      continue;
+    }
+    if (w === "timeout") {
+      i++;
+      while (i < t.length && (t[i] as string).startsWith("-")) {
+        const o = t[i] as string;
+        i += ["-s", "-k", "--signal", "--kill-after"].includes(o) ? 2 : 1;
+      }
+      if (/^\d/.test(t[i] ?? "")) i++;
+      continue;
+    }
+    return t.slice(i);
+  }
+}
+
+/** Seçenekleri (değer alanlar dahil) atlayıp ilk konumsal sözcüğün sırası. */
+function firstPositional(t: readonly string[], from: number, valued: readonly string[]): number {
+  let i = from;
+  while (i < t.length && (t[i] as string).startsWith("-")) i += valued.includes(t[i] as string) ? 2 : 1;
+  return i;
+}
+
+/** SAF: komut sözcükleri (sarmalayıcılar atlanmış) bir test koşucusuyla mı başlıyor. */
+function isTestTokens(t: readonly string[]): boolean {
+  if (t.length === 0) return false;
+  const head = base(t[0] as string);
+  const a1 = t[1];
+  if (PKG_TEST_BINS.has(head) && a1 === "test") return true;
+  // `yarn|pnpm|bun test:unit` kısaltması ve paket yöneticisiyle doğrudan koşucu (`yarn jest`, `pnpm vitest run`).
+  if (["pnpm", "yarn", "bun"].includes(head) && ((a1 ?? "").startsWith("test:") || TEST_RUNNER_BINS.has(base(a1 ?? "")))) {
+    return true;
+  }
+  if (head === "npm" && a1 === "exec") return TEST_RUNNER_BINS.has(base(t[firstPositional(t, 2, ["--package"])] ?? ""));
+  if (head === "php") return TEST_RUNNER_BINS.has(base(t[firstPositional(t, 1, [])] ?? ""));
+  if (["bash", "sh", "zsh"].includes(head) && a1 === "-c" && typeof t[2] === "string") return isTestCommand(t[2]);
+  if ((head === "npm" || head === "pnpm") && a1 === "t") return true;
+  if (["npm", "pnpm", "yarn", "bun"].includes(head) && a1 === "run" && (t[2] === "test" || (t[2] ?? "").startsWith("test:"))) {
+    return true;
+  }
+  if (TEST_RUNNER_BINS.has(head)) return true;
+  if (head === "npx" || head === "bunx") {
+    const i = firstPositional(t, 1, ["--prefix", "-p", "--package"]);
+    return TEST_RUNNER_BINS.has(base(t[i] ?? ""));
+  }
+  if ((head === "pnpm" || head === "yarn") && (a1 === "exec" || a1 === "dlx")) {
+    const i = firstPositional(t, 2, []);
+    return TEST_RUNNER_BINS.has(base(t[i] ?? ""));
+  }
+  if (/^python(\d+(\.\d+)*)?$/.test(head)) {
+    // `python [seçenekler] -m pytest|unittest`; `-c` kod koşar (test değil), betik dosyası da değil.
+    for (let i = 1; i < t.length; ) {
+      const o = t[i] as string;
+      if (o === "-m") return ["pytest", "unittest"].includes(t[i + 1] ?? "");
+      if (!o.startsWith("-") || o === "-c") return false;
+      i += o === "-W" || o === "-X" ? 2 : 1;
+    }
+    return false;
+  }
+  if ((head === "uv" || head === "poetry") && a1 === "run") return isTestTokens(t.slice(2));
+  if (head === "bundle" && a1 === "exec") return isTestTokens(t.slice(2));
+  if (head === "node") {
+    const valued = ["--import", "--require", "-r", "--loader"];
+    for (let i = 1; i < t.length && (t[i] as string).startsWith("-"); i += valued.includes(t[i] as string) ? 2 : 1) {
+      if (t[i] === "--test") return true;
+    }
+    const f = t[firstPositional(t, 1, valued)] ?? "";
+    return TEST_RUNNER_BINS.has(base(f).replace(/\.[cm]?[jt]s$/, "")) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(f);
+  }
+  return false;
+}
+
+/** SAF: komut parçalarından biri bir test koşucusuyla başlıyor mu (prompt 84). */
 export function isTestCommand(cmd: string): boolean {
-  return TEST_CMD_PATTERNS.some((re) => re.test(cmd));
+  return commandSegments(cmd).some((s) => isTestTokens(headTokens(s.text)));
+}
+
+/**
+ * SAF (prompt 84): çapanın koşacağı biçim — komut İLK test parçasının sonunda kesilir; ardından gelen boru, `&&`, `||`,
+ * `;` ve kalanı atılır (çıkış kodu testin olsun), öndeki parçalar (ör. `cd`, `source`) kalır. Test parçası yoksa null.
+ */
+export function anchorTestCommand(cmd: string): string | null {
+  const seg = commandSegments(cmd).find((s) => isTestTokens(headTokens(s.text)));
+  return seg ? cmd.slice(0, seg.end).trimEnd() : null;
+}
+
+/**
+ * SAF (prompt 84; koşu 69): `python… -m <m>` komutunun çıktısında "No module named <m>" → koşucu kurulu değil. Borulu komutta
+ * çıkış 0 olduğu için çapa "GEÇTİ" diyordu; kesilen komutta çıkış 1 olur ve bu sahte kırmızı olurdu. Eksik koşucu sayılır
+ * (`isMissingCommand` ile aynı dal: `tdd-unverified`, kırmızı yazılmaz).
+ */
+export function pythonRunnerMissing(cmd: string, output: string): boolean {
+  for (const s of commandSegments(cmd)) {
+    const t = headTokens(s.text);
+    if (!/^python(\d+(\.\d+)*)?$/.test(base(t[0] ?? ""))) continue;
+    const mi = t.indexOf("-m");
+    const mod = mi >= 0 ? t[mi + 1] : undefined;
+    if (mod && missingModules(output).includes(mod)) return true;
+  }
+  return false;
+}
+
+/** SAF: çıktıdaki "No module named <m>" iletilerinin modül adları (tam ad; `pytest_mock` `pytest` sayılmaz). */
+function missingModules(output: string): string[] {
+  const out: string[] = [];
+  const key = "No module named ";
+  for (let i = output.indexOf(key); i >= 0; i = output.indexOf(key, i + key.length)) {
+    const name = /^['"]?([\w.]+)/.exec(output.slice(i + key.length))?.[1];
+    if (name) out.push(name);
+  }
+  return out;
+}
+
+/** Koşucu eksik mi: komut bulunamadı (`isMissingCommand`) ya da Python koşucu modülü yok (prompt 84). */
+function testRunnerMissing(cmd: string, res: { code: number; stdout: string; stderr: string }): boolean {
+  return isMissingCommand(res) || pythonRunnerMissing(cmd, `${res.stdout}\n${res.stderr}`);
 }
 
 /**
@@ -1155,7 +1375,7 @@ export class Phase8Controller {
     if (!cmd) return { ok: true };
     emitChatMessage("system", `🔬 Faz 8 — düzeltmeden sonra test takımı yeniden koşuyor: \`${cmd.slice(0, 80)}\``);
     const res = await this.runCmdResult(cmd);
-    if (res.code === 0 || isMissingCommand(res) || isSpawnEnvFailure(res)) return { ok: true };
+    if (res.code === 0 || testRunnerMissing(cmd, res) || isSpawnEnvFailure(res)) return { ok: true };
     if (this.baseline) {
       const after = parseFailures(`${res.stdout}\n${res.stderr}`);
       if (after.size > 0) {
@@ -2115,7 +2335,8 @@ export class Phase8Controller {
 
     // Test script/runner yok → regresyon değil (yanlış-red yazma) AMA bağımsız doğrulama da YAPILAMADI →
     // sessizce geçirme: self-report doğrulanmadı (YZLLM tehlike-taraması) → `tdd-unverified` + görünür uyarı.
-    if (isMissingCommand(res)) {
+    // Prompt 84: Python koşucu modülü yoksa ("No module named pytest") da aynı dal.
+    if (testRunnerMissing(cmd, res)) {
       await appendAudit(this.state.project_root, {
         ts: Date.now(),
         phase: 8,
@@ -2433,7 +2654,7 @@ export class Phase8Controller {
    */
   private async checkSuiteAfterAdversarial(suiteCmd: string, adv: AdversarialResult): Promise<void> {
     const res = await this.runCmdResult(suiteCmd);
-    if (isMissingCommand(res) || isSpawnEnvFailure(res)) {
+    if (testRunnerMissing(suiteCmd, res) || isSpawnEnvFailure(res)) {
       log.warn("phase-8", "düşman testi sonrası takım koşulamadı", { cmd: suiteCmd.slice(0, 60), code: res.code });
       emitChatMessage("system", `ℹ️ Düşman testinden sonra test takımı koşulamadı (\`${suiteCmd.slice(0, 60)}\`) — ajanın beyanı ölçülemedi.`);
       return;
@@ -2574,7 +2795,8 @@ export class Phase8Controller {
           // CLI: gözlemci araç sonucu gelmeden çağrılır (is_error burada hep false). Yeşil MYCL_TEST_RESULT işaretinden
           // (recordTestResult), kırmızı ayrıca çıktı gözleminden (createCodegenBackend'e verilen onToolResult, prompt 56) gelir; burada yalnız
           // komutu sakla — MyCL anchor'da bu komutu KENDİ koşar (otoriter final).
-          this.lastTestCmd = cmd;
+          // Prompt 84: ilk test parçasının sonunda kesilmiş biçim (ardından gelen boru atılır → çıkış kodu testin).
+          this.lastTestCmd = anchorTestCommand(cmd) ?? cmd;
         } else {
           audits.push({
             event: is_error ? "tdd-red" : "tdd-green",

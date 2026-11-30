@@ -35,6 +35,19 @@ describe("regression-diff · parseFailures", () => {
     expect([...f].every((x) => !x.includes(E))).toBe(true); // hiçbir kimlikte ESC kalmamalı
   });
 
+  // Prompt 84 (koşu 69): unittest kırıkları tanınmıyordu; özet satırı "(failures=1)" kimlik sanılıyordu.
+  it("unittest FAIL/ERROR satırları kimlik verir; FAILED (failures=N) özeti kimlik değil", () => {
+    const out = [
+      "FAIL: test_add (tests.test_calc.TestCalc.test_add)",
+      "ERROR: test_div (tests.test_calc.TestCalc)",
+      "----------------------------------------------------------------------",
+      "FAILED (failures=1, errors=1)",
+    ].join("\n");
+    expect([...parseFailures(out)].sort()).toEqual(["tests.test_calc.TestCalc.test_add", "tests.test_calc.TestCalc.test_div"]);
+    expect(parseFailures("FAILED (failures=1)").size).toBe(0);
+    expect(parseFailures("FAILED (errors=2)").size).toBe(0);
+  });
+
   it("pytest FAILED ve go --- FAIL desenleri", () => {
     const out = ["FAILED tests/test_x.py::test_y", "--- FAIL: TestFoo (0.00s)"].join("\n");
     const f = parseFailures(out);

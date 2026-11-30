@@ -11,6 +11,8 @@ import {
   isStaticSafeAddedLine,
   filesInUnifiedDiff,
   isTestCommand,
+  anchorTestCommand,
+  pythonRunnerMissing,
   isTestPath,
   nonRuntimeProdExempt,
   staticProofPaths,
@@ -257,6 +259,83 @@ describe("isTestCommand", () => {
     expect(isTestCommand("npm install")).toBe(false);
     expect(isTestCommand("echo test")).toBe(false);
     expect(isTestCommand("ls -la")).toBe(false);
+  });
+});
+
+// Prompt 84 (koşu 18-69): çapanın yedek yolu 7 kez kullanıldı, 7'si de yanlıştı — borulu komut (çıkış kodu tail'in) ve
+// yalnız "pytest" sözcüğü geçen kurulum komutu. Karar artık komut parçasının başına göre.
+describe("isTestCommand — parça başında test koşucusu (prompt 84)", () => {
+  it("tanınan: borulu, sarmalayıcılı, Python ve node koşucuları", () => {
+    for (const c of [
+      "npx vitest run tests/a.test.ts 2>&1 | tail -40",
+      "python3 -m unittest discover -s tests -v 2>&1 | tail -40",
+      ".venv/bin/python -m pytest -q 2>&1 | tail -20",
+      ".venv/bin/pytest -q",
+      "node --test tests/",
+      "node tests/a.test.mjs",
+      "npm run test",
+      "npm run test:integration",
+      "CI=1 npx --yes vitest run",
+      "env CI=1 npm test",
+      "timeout 300 npm test",
+      "uv run pytest",
+      "poetry run python -m pytest",
+      "bundle exec rspec",
+      "pnpm exec vitest",
+      "cd /p && npx vitest run 2>&1 | tail -30 && echo done",
+      // İnceleme bulgusu (kural 14): eski desenlerin tanıdığı biçimler korunur.
+      "yarn test:unit",
+      "pnpm test:unit",
+      "yarn jest",
+      "pnpm vitest run 2>&1 | tail -30",
+      "npm exec -- vitest",
+      "npx vitest@1.6.0 run",
+      "npx -p vitest vitest run",
+      "php vendor/bin/phpunit",
+      "(npm test) | tail",
+      'bash -c "npm test"',
+      'NODE_OPTIONS="--a --b" npx vitest',
+      "npm \\\n  test",
+      "npm test -- --run",
+    ]) {
+      expect(isTestCommand(c), c).toBe(true);
+    }
+  });
+  it("tanınmayan: okuyucu, kurucu ve yalnız koşucu adı geçen komutlar", () => {
+    for (const c of [
+      "cat vitest.config.js",
+      "grep -r vitest .",
+      "npm view vitest versions",
+      "npm install -D vitest",
+      "pip3 install --user pytest",
+      "which pytest",
+      "node -e 'console.log(1)'",
+      "python3 -m venv .venv && .venv/bin/pip install -q pytest && echo OK",
+      "python3 script.py",
+      "yarn add -D vitest",
+      "pnpm install",
+    ]) {
+      expect(isTestCommand(c), c).toBe(false);
+    }
+  });
+});
+
+describe("anchorTestCommand — çapa ilk test parçasının sonunda keser (prompt 84)", () => {
+  it("ardından gelen boru, ||, && ve kalanı atılır; öndeki parçalar kalır", () => {
+    expect(anchorTestCommand("source .venv/bin/activate 2>/dev/null; python3 -m unittest discover -s tests -v 2>&1 | tail -40")).toBe(
+      "source .venv/bin/activate 2>/dev/null; python3 -m unittest discover -s tests -v 2>&1",
+    );
+    expect(anchorTestCommand("npm test || true")).toBe("npm test");
+    expect(anchorTestCommand("cd /p && npx vitest run 2>&1 | tail -30 && echo done")).toBe("cd /p && npx vitest run 2>&1");
+    expect(anchorTestCommand("npm install")).toBeNull();
+  });
+});
+
+describe("pythonRunnerMissing — koşucu modülü yoksa doğrulanmadı (prompt 84)", () => {
+  it("python -m pytest + 'No module named pytest' → eksik; başka modül eksikse değil", () => {
+    expect(pythonRunnerMissing("python3 -m pytest tests/ -q 2>&1", "/usr/bin/python3: No module named pytest\n")).toBe(true);
+    expect(pythonRunnerMissing("python3 -m pytest -q", "E   ModuleNotFoundError: No module named 'pytest_mock'\n")).toBe(false);
+    expect(pythonRunnerMissing("npm test", "No module named pytest")).toBe(false);
   });
 });
 

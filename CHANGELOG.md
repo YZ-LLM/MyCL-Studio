@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **fix(Faz 8 bütünlük çapası): ajanın son test komutu doğru tanınsın, çapada boru atılsın, Python'un test koşucuları
+  tanınsın.** Profilde test komutu yokken çapanın koştuğu "ajanın son test komutu" bütün deneme koşularında 7 kez
+  kullanıldı, 7'si de yanlıştı: 6'sı `… 2>&1 | tail -N` ile bitiyordu (çıkış kodu tail'in → kırık takım "GEÇTİ"), 1'i
+  `python3 -m venv .venv && .venv/bin/pip install -q pytest && echo OK` idi (yalnız "pytest" sözcüğü yüzünden test sayıldı).
+  Koşu 69'da çapa `python3 -m pytest … | tail -30` koştu; pytest yoktu ("No module named pytest"), hiç test koşmadı, MyCL
+  "GEÇTİ" dedi. Ajanın gerçek testi `python3 -m unittest …` hiç tanınmadı. Artık:
+  (1) `isTestCommand` komutu `&&`, `||`, `;`, `|`, `&` ve satır sonunda parçalara ayırır; bir parçanın başında (atamalar ve
+  `env`/`time`/`nice`/`timeout` atlanır, ilk sözcüğün dosya adı) test koşucusu varsa test sayar (`npm|pnpm|yarn|bun|deno|
+  cargo|go test`, `run test[:*]`, `vitest|jest|mocha|pytest|rspec|phpunit`, `npx|bunx`, `pnpm|yarn exec|dlx`, `python -m
+  pytest|unittest`, `uv|poetry run`, `bundle exec`, `node --test`, `node <*.test.*>`). Kabuk sözcükleri tırnağa duyarlı
+  ayrılır. Yalnız koşucu adı geçen okuyucu ve kurucu komutlar (`cat vitest.config.js`, `pip install pytest`) artık test değil.
+  İnceleme bulgusu (kural 14): ilk sürüm eski desenlerin tanıdığı `yarn test:unit`, `yarn jest`, `pnpm vitest run`, `npm exec
+  vitest`, `npx vitest@1.6.0`, `php vendor/bin/phpunit`, `(npm test)`, `bash -c "npm test"`, tırnaklı atama ve `\`+satır sonu
+  biçimlerini kaçırıyordu (prompt 56'nın gözlenen kırmızısı sessizce kaybolurdu); hepsi geri tanınır.
+  (2) `lastTestCmd`, ilk test parçasının sonunda kesilerek saklanır (`anchorTestCommand`; ardından gelen boru, `&&`, `||`
+  atılır, öndeki `cd`/`source` kalır) → çıkış kodu testin. Profil komutu kesilmez.
+  (3) Python koşucu modülü yoksa (`python -m <m>` + "No module named <m>", tam ad) koşucu eksik sayılır: `isMissingCommand`
+  ile aynı dal (`tdd-unverified`, görünür uyarı, kırmızı yazılmaz). Çapada, uygulama düzeltmesi sonrası takımda ve düşman
+  testi sonrası takımda aynı.
+  (4) `parseFailures` unittest `FAIL:`/`ERROR: <ad> (<noktalı.kimlik>)` satırlarını tanır; pytest `FAILED` deseni unittest
+  özetini (`FAILED (failures=1)`) artık kimlik saymaz (sayı değişince sahte "yeni kırılma" üretiyordu).
+  README Faz 8 satırı güncellendi. Yeni modül yok.
+
 - **fix(kod haritası): `unused_placed` senaryonun içine yazılsa da okunsun; talimat alanın yerini göstersin.** Koşu 69'da
   harita node-npm "Expense tracker REST API" senaryosunun 6 Express dosyasını boş Python projesine yerleştirdi; ajan 21 saniyede
   fark edip bildirdi ama `unused_placed`'ı senaryo nesnesinin içine yazdı. `parseCodeMapReport` yalnız üst düzeye baktığı için
