@@ -1,5 +1,12 @@
 ## 2026-11-28
 
+- **fix(sınıflandırıcı iletisi): kullanıcı metni yokken veri uyarısı `<user_request>` adını geçirmesin (prompt 101).**
+  Prompt 98'den beri CI kırmızıydı: `buildCliClassifyMessage`'ın veri uyarısı blok eklenmese de "(and <user_request> and
+  </user_request>)" diyordu. `project-type-classifier.test.ts` "kullanıcı metni yok/boş" testi bu yüzden düşüyordu; CI
+  kayıtlarında düşen tek test buydu. Artık etiket adı uyarıda yalnız blok eklenince geçer. Kullanıcı metni yokken ileti,
+  prompt 98 öncesiyle birebir aynıdır; tek fark JSON kalıbındaki `requested_language` alanıdır ve o bilerek eklendi. Test
+  gevşetilmedi. Yeni modül yok.
+
 - **feat(Faz 8 dil sözleşmesi): yeni projede stack bilinmiyor ama istenen dil biliniyorsa Faz 8 ajanı o dilin varsayılan
   profilinin sözleşmesini baştan bilsin (prompt 100).** Koşu 76'da Faz 8 başında stack bilinmiyordu, istenen dil `python`
   biliniyordu, ama ajana giden bölümler geneldi. Sonuç:
