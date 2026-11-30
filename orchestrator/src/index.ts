@@ -220,7 +220,7 @@ import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
 import { runLayerCostReport } from "./layer-cost-report.js";
-import { mechanicalGateShouldRun, specSignalMatches } from "./mechanical-skip-signal.js";
+import { mechanicalGateShouldRun, realAppStepEligible, specSignalMatches } from "./mechanical-skip-signal.js";
 import { generateGuideShots } from "./guide-shots.js";
 import { promoteVisualBaseline } from "./visual-regression.js";
 import {
@@ -9220,7 +9220,8 @@ async function restartAppAfterInPhaseFix(
 
 /**
  * Çalışan uygulama gereken adım (Faz 12 sayfa ölçümü, Faz 17 sızma testi) için uygulamayı aç (prompt 30).
- * Yalnız arayüzü boru hattının kurduğu projede; değilse null (eski davranış). E2E hazırlığıyla AYNI yardımcı
+ * Arayüzü boru hattının kurduğu projede ya da (prompt 92) boru hattının HTTP sunan (web/api) projesinde; değilse null
+ * (yabancı proje, CLI, kitaplık…). E2E hazırlığıyla AYNI yardımcı
  * (`ensureDevServerForReview`, tarayıcı açmadan): ayaktaysa dokunmaz, değilse başlatır. Sonuç denetim kaydına yazılır
  * (`app-open-ready` / `app-open-unavailable`; `-fail` soneki bilerek yok — faz kapısının sonucu değil). Açılamazsa
  * neden görünür yazılır ve hüküm bunu sayar (`harness-verdict` realAppSkipped).
@@ -9229,7 +9230,18 @@ async function ensureAppForRealAppStep(
   state: State,
   phase: PhaseId,
 ): Promise<{ ok: true } | { ok: false; reason: string } | null> {
-  if (!runtime.config || !(await uiBuiltByPipeline(state))) return null;
+  // Prompt 92: arayüzü boru hattı kurduysa ya da proje boru hattının ve HTTP sunan türdeyse (API) — karar saf
+  // `realAppStepEligible`'da (yabancı projede açılmaz). Açılamazsa bugünkü yol: `app-open-unavailable` + neden.
+  if (
+    !runtime.config ||
+    !realAppStepEligible({
+      uiBuiltByPipeline: await uiBuiltByPipeline(state),
+      origin: state.origin,
+      projectType: state.project_type,
+    })
+  ) {
+    return null;
+  }
   const dev = await ensureDevServerForReview(state, runtime.config, { openBrowser: false, phaseLabel: `Faz ${phase}` });
   // Sayfa ölçümü (perf-web) sabit bir port listesi dener; açılan portu MyCL'in kendi kaydına yaz ki önce o denensin
   // (Django 8000, Flask 5000… listede yok — inceleme bulgusu). Stack'e bağlı değil.
@@ -9290,7 +9302,8 @@ async function runPhase17Pentest(
   // Bu sayede kosamadigi durumda faz saniyeler icinde ve DURUSTCE gecer.
   // 2026-11-28 (prompt 30, danışman kararı — 2026-08-03 "sunucu başlatmaz" seçimini değiştirir): arayüzü boru hattı
   // kurduysa ve tarama koşabilecekse (platform + araç), "uygulama yok" demeden önce uygulamayı AÇMAYI dene (E2E
-  // hazırlığının yardımcısı, tarayıcı açmadan). Açılamazsa neden yazılır, atlama nötr sayılmaz.
+  // hazırlığının yardımcısı, tarayıcı açmadan). Açılamazsa neden yazılır, atlama nötr sayılmaz. Prompt 92: arayüzü olmayan
+  // ama HTTP sunan (API) boru hattı projelerinde de açılır (`realAppStepEligible`).
   // 2026-11-28 (prompt 42, KATI #4 "güvenlik aracı eksikse atlamak YOK — ya kur ya görünür hata"): yukarıdaki "araç
   // KURULUMU denenmez" kararı DEĞİŞTİ — nuclei ve katana ölçümden ÖNCE ortak kurucuyla (süreç içi tek uçuş, başarısızlık
   // belleği; boru hattının ek taramalarıyla aynı) kurulmaya çalışılır. Kurulamazsa bugünkü görünür atlama aynen.

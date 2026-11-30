@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Faz 12/17): arayüzü olmayan ama HTTP sunan (API) projelerde de MyCL uygulamayı açmayı denesin.** Koşu 73'te (arayüzsüz
+  Python REST API) Faz 17 `phase-17-skipped: no_dev_server` yazdı; iz kaydında hiçbir başlatma denemesi yoktu.
+  `ensureAppForRealAppStep` yalnız arayüzü boru hattı kurduysa (`uiBuiltByPipeline`) uygulamayı açıyordu; API projelerinde
+  sunucu hiç başlatılmıyor, sızma testi nötr atlanıyordu — oysa Faz 17'nin kendi koşulu (`has_web_target`) HTTP sunan her
+  projeyi kapsar (sessiz kapsam boşluğu, kural 4). Koşul artık saf `realAppStepEligible`: arayüz kurulduysa ya da proje
+  boru hattının (yabancı değil) ve HTTP sunan türdeyse; tür kümesi tek kaynakta (`mechanical-skip-signal.ts`
+  `HTTP_PROJECT_TYPES`, yeni `isHttpProjectType`; `mechanicalGateShouldRun` de onu kullanır). Açılamazsa bugünkü yol:
+  `app-open-unavailable` + neden, Faz 17 `devServerStartFailed` → boşluk → PARTIAL (bilinçli: API'si hiç çalıştırılamamış
+  proje "tam doğrulandı" sayılmaz). Başlatılan süreç bugünkü gibi kayda geçer ve kapanışta durdurulur. Değişmeyen:
+  `uiBuiltByPipeline`'ın öteki kullanıcıları (Faz 8 uygulama ölçümü, Faz 6, `mechanicalGateShouldRun`), gerçek uygulama
+  doğrulaması, yabancı projeler. İnceleme notu (davranış değişikliği, bilerek): API projelerinde artık uygulama açık olduğu
+  için prompt 69'un düzeltme sonrası yeniden başlatması da devreye girer. Hipotez — doğrulanmadı: Faz 12'nin Lighthouse
+  sayfa ölçümü API'nin kökünde (JSON ya da 404) anlamlı sonuç vermeyebilir. README güncellendi. Yeni modül yok.
+
 - **fix(Faz 10 Python hata yutma kuralı): yalnız gövdesi `pass` ya da `...` olan except bulgu sayılsın; Python için davranış
   kilidi.** Koşu 73'te (arayüzsüz Python REST API, PARTIAL `gateFailures: [10]`) `mycl-swallowed-error-python` 5 bulgu verdi,
   dört düzeltme turundan sonra 1 kaldı; mahkeme "kod `except ValueError: raise HttpError(...)`, yutulmuyor" dedi. Kök:

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { specSignalMatches } from "./mechanical-skip-signal.js";
+import { specSignalMatches, isHttpProjectType, realAppStepEligible } from "./mechanical-skip-signal.js";
 
 // SAHTE-YEŞİL-KRİTİK: bu regex bir mekanik gate'i (Faz 5 UI / DAST / perf / db) yanlış atlatırsa boş-build sahte-geçer
 // (project_faz5_skip_false_green). Eskiden bu mantık index.ts'te gömülüydü + test bir KOPYAYI test ediyordu (gölge-test).
@@ -79,5 +79,27 @@ describe("specSignalMatches — mekanik faz spec-sinyali (gerçek regex, gölge-
   it("bilinmeyen koşul → true (fail-open, kuşkuda gate'i koş — sessiz-skip sahte-yeşil önleme)", () => {
     // @ts-expect-error — kasıtlı geçersiz değer (runtime fail-open davranışı testi)
     expect(specSignalMatches("anything", "has_unknown_condition")).toBe(true);
+  });
+});
+
+// Prompt 92 (koşu 73): arayüzsüz API projesinde MyCL sunucuyu hiç açmıyordu; Faz 17 "no_dev_server" ile nötr atlanıyordu.
+describe("isHttpProjectType / realAppStepEligible — HTTP sunan projede uygulama açılmaya çalışılır", () => {
+  it("HTTP sunan türler: web ve api; ötekiler değil", () => {
+    expect(isHttpProjectType("web")).toBe(true);
+    expect(isHttpProjectType("api")).toBe(true);
+    for (const t of ["cli", "library", "ml", "unknown", "desktop", undefined]) expect(isHttpProjectType(t)).toBe(false);
+  });
+  it("api + boru hattının projesi → açma denenir", () => {
+    expect(realAppStepEligible({ uiBuiltByPipeline: false, projectType: "api" })).toBe(true);
+    expect(realAppStepEligible({ uiBuiltByPipeline: false, origin: "mycl", projectType: "api" })).toBe(true);
+  });
+  it("api + yabancı proje → açılmaz (bugünkü gibi)", () => {
+    expect(realAppStepEligible({ uiBuiltByPipeline: false, origin: "foreign", projectType: "api" })).toBe(false);
+  });
+  it("cli → açılmaz", () => {
+    expect(realAppStepEligible({ uiBuiltByPipeline: false, projectType: "cli" })).toBe(false);
+  });
+  it("arayüzü boru hattı kurduysa → bugünkü gibi açılır", () => {
+    expect(realAppStepEligible({ uiBuiltByPipeline: true, projectType: "web" })).toBe(true);
   });
 });

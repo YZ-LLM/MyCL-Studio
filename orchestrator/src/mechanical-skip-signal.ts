@@ -51,6 +51,21 @@ export function specSignalMatches(specLower: string, skip_unless: SkipUnless | u
 /** HTTP sunan proje türleri (has_web_target için durum kanıtı). */
 const HTTP_PROJECT_TYPES: ReadonlySet<string> = new Set(["web", "api"]);
 
+/** SAF (prompt 92): proje türü HTTP sunuyor mu (`web`, `api`) — tek kaynak `HTTP_PROJECT_TYPES`. */
+export function isHttpProjectType(projectType: string | undefined): boolean {
+  return projectType !== undefined && HTTP_PROJECT_TYPES.has(projectType);
+}
+
+/**
+ * SAF (prompt 92; koşu 73): gerçek uygulama gerektiren adım (Faz 12 sayfa ölçümü, Faz 17 sızma testi) için MyCL uygulamayı
+ * açmayı denesin mi. Eskiden yalnız arayüzü boru hattı kurduysa; arayüzsüz API projesinde sunucu hiç başlatılmıyor, Faz 17
+ * "no_dev_server" ile nötr atlanıyordu — oysa Faz 17'nin kendi koşulu (`has_web_target`) HTTP sunan her projeyi kapsar.
+ * Artık: arayüz kurulduysa, ya da proje boru hattının (yabancı değil) ve HTTP sunan türdeyse. Yabancı projede açılmaz.
+ */
+export function realAppStepEligible(p: { uiBuiltByPipeline: boolean; origin?: string; projectType?: string }): boolean {
+  return p.uiBuiltByPipeline || (p.origin !== "foreign" && isHttpProjectType(p.projectType));
+}
+
 /**
  * SAF (2026-11-28, prompt 45; koşu 47): koşullu mekanik faz koşsun mu? Durum kanıtı olumlu işarettir, şartname
  * sözcükleri yalnız EK olumlu işaret (tek başına atlatamaz):
@@ -72,7 +87,7 @@ export function mechanicalGateShouldRun(input: {
   if (input.specSignal) return true;
   if (input.skipUnless === "has_ui") return input.uiBuiltByPipeline;
   if (input.skipUnless === "has_web_target") {
-    return input.uiBuiltByPipeline || (input.projectType !== undefined && HTTP_PROJECT_TYPES.has(input.projectType));
+    return input.uiBuiltByPipeline || isHttpProjectType(input.projectType);
   }
   return false;
 }
