@@ -1046,7 +1046,7 @@ export class Phase5Controller {
     const DEV_SERVER_TIMEOUT_MS = 20_000;
     const stack = detectStack(this.state.project_root);
     const scripts = readNodeScripts(this.state.project_root);
-    const cmds = await devServerCandidates(stack, scripts); // profil `dev` öncelikli (KATI #1; non-Node web-server düzeltmesi)
+    const cmds = await devServerCandidates(stack, scripts, this.state.project_root); // profil `dev` öncelikli (KATI #1; non-Node web-server düzeltmesi)
     if (cmds.length === 0) {
       emitChatMessage(
         "error",

@@ -403,7 +403,7 @@ page. (A server that GENERATES the page sends the policy as a response header �
 
 The project's dev command — **{{DEV_COMMAND}}**, the command MyCL runs to open the app — starts the UI AND
 the server TOGETHER (one command; e.g. a process combiner such as `concurrently` or `npm-run-all` in Node,
-`honcho`/a Procfile runner in Python, or the framework's own dev server when it serves both — any stack).
+a root `Procfile` (`web:`) in any other ecosystem, or the framework's own dev server when it serves both).
 The UI's API target (the dev proxy or the base address it calls) is the SAME port the server listens on.
 Why: after this phase MyCL restarts the app with exactly that command and opens the entry page in a
 background browser; if a data request the page makes to its own origin cannot connect, returns 5xx or

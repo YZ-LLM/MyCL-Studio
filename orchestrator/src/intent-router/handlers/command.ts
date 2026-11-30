@@ -28,6 +28,7 @@ import { type MyclConfig } from "../../config.js";
 import {
   buildDevServerFailMessage,
   openBrowser,
+  stripDepsBinPrefix,
   type DevServerAttempt,
 } from "../../dev-server-launcher.js";
 import { emitChatMessage, emitPhaseIdle, emitPhaseRunning } from "../../ipc.js";
@@ -358,7 +359,8 @@ export function isDevServerCommand(cmd: string): boolean {
  * NOT (YZLLM 2026-07-14): `rackup`/`deno task` eklendi — profil `dev` komutu artık zincire giriyor
  * (dev-server-command.ts); portları yanlış tahmin edilirse waitForDevServer sağlıklı server'ı öldürür (mahkeme).
  */
-export function expectedPortFor(cmd: string): number {
+export function expectedPortFor(rawCmd: string): number {
+  const cmd = stripDepsBinPrefix(rawCmd);
   const phpPort = /php\s+-S\s+\S*?:(\d+)/.exec(cmd);
   if (phpPort) return parseInt(phpPort[1], 10);
   // Açık port bayrağı KAZANIR (framework tahmininden önce) — komut portu belirtmişse o hâkim (augmentPortFlag ile aynı desen).
@@ -389,10 +391,11 @@ export function expectedPortFor(cmd: string): number {
  * `nodemon`) → `[5173, 3000]` (Vite önce dene, sonra Express).
  */
 export function expectedPortsFor(
-  cmd: string,
+  rawCmd: string,
   _scripts: Record<string, string> = {},
   projectRoot?: string,
 ): number[] {
+  const cmd = stripDepsBinPrefix(rawCmd); // prompt 93: PATH öneki (proje yolu) tanımaya karışmasın
   const primary = expectedPortFor(cmd);
 
   // Vite-ish komutlarda vite.config(.ts|.js|.mjs) içinde `server.port` override

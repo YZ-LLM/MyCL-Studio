@@ -265,7 +265,7 @@ async function ensureDevServerAlive(
   // Başlatmayı dene — Phase 5 ile aynı aday-komut zinciri.
   const stack = detectStack(state.project_root);
   const scripts = readNodeScripts(state.project_root);
-  const cmds = await devServerCandidates(stack, scripts); // profil `dev` öncelikli (KATI #1)
+  const cmds = await devServerCandidates(stack, scripts, state.project_root); // profil `dev` öncelikli (KATI #1)
   if (cmds.length === 0) return { alive: false };
   const candidates = cmds.map((cmd) => ({
     cmd,

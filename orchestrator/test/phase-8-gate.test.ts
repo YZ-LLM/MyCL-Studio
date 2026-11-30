@@ -385,14 +385,29 @@ describe("Faz 8 şablonu — uygulama bütün hâlinde çalışır maddesi", () 
     const out = substitute(readFileSync(templatePath("phase-08-tdd.md"), "utf-8"), {
       PROJECT_ROOT: "/p",
       SPEC_PATH: "devs/spec.md",
-      DEV_COMMAND: templateDevCommand("npm run dev"),
+      DEV_COMMAND: templateDevCommand("node-npm", "npm run dev"),
     });
     expect(out).toContain("The project's dev command — **`npm run dev`**, the command MyCL runs to open the app");
     expect(out).toContain("projenin geliştirme komutu\n  (`npm run dev`)");
     expect(out).not.toMatch(/\{\{\s*DEV_COMMAND/);
   });
-  it("profilde komut yoksa açık tarif", () => {
-    expect(templateDevCommand(null)).toBe("the stack's dev command (none is defined in the stack profile)");
+  it("Node'da profilde komut yoksa açık tarif", () => {
+    expect(templateDevCommand("node-npm", null)).toBe("the stack's dev command (none is defined in the stack profile)");
+  });
+  // Prompt 93 (koşu 73): Node dışında başlatma sözleşmesi kökteki Procfile'ın web: satırı; ajan bunu bilmeli.
+  it("Node dışı bilinen stack: Procfile web: satırı, PATH ve PORT; yedek profil komutu", () => {
+    expect(templateDevCommand("python-pip", ".venv/bin/python -m uvicorn main:app --reload")).toBe(
+      "the `web:` line of a `Procfile` at the project root — MyCL runs it from the project root with the dependency folder's " +
+        "`bin` on PATH and the port in the `PORT` environment variable, so the server MUST listen on `$PORT` " +
+        "(fallback when there is no Procfile: `.venv/bin/python -m uvicorn main:app --reload`)",
+    );
+  });
+  it("stack bilinmiyor (yeni proje): iki sözleşme birlikte", () => {
+    expect(templateDevCommand("unknown", null)).toBe(
+      "Node: the package.json `dev` script; any other ecosystem: the `web:` line of a `Procfile` at the project root, run " +
+        "from the project root with the dependency folder's `bin` on PATH; the server MUST listen on the port in the `PORT` " +
+        "environment variable",
+    );
   });
 });
 

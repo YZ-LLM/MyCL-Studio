@@ -78,7 +78,7 @@ import {
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { PhaseSpec, State } from "./types.js";
+import type { PhaseSpec, StackId, State } from "./types.js";
 import { readdir } from "node:fs/promises";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
@@ -88,7 +88,7 @@ import { probeEntryPage, type ProbedRequest } from "./visual-regression.js";
 import { runtimeLinesSince } from "./runtime-error-watcher.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { devServerCandidates } from "./dev-server-command.js";
-import { detectStack, readNodeScripts, redetectStackIfUnknown } from "./intent-router/handlers/command.js";
+import { detectStack, NODE_STACKS, readNodeScripts, redetectStackIfUnknown } from "./intent-router/handlers/command.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 
 /**
@@ -243,9 +243,28 @@ export function appCheckFailDetail(lines: readonly string[], devOutput: readonly
   return lines.join(" | ") + (devOutput.length > 0 ? ` || dev output: ${devOutput.join(" ⏎ ")}` : "");
 }
 
-/** SAF (prompt 50): şablonun `{{DEV_COMMAND}}` değeri — profilin geliştirme komutu; yoksa açık bir tarif. */
-export function templateDevCommand(profileCommand: string | null | undefined): string {
-  return profileCommand ? `\`${profileCommand}\`` : "the stack's dev command (none is defined in the stack profile)";
+/**
+ * SAF (prompt 50 + 93): şablonun `{{DEV_COMMAND}}` değeri. Node: profilin (betiğin) geliştirme komutu. Node dışı bilinen
+ * stack: kökteki `Procfile`'ın `web:` satırı (MyCL onu bağımlılık klasörünün `bin`'i PATH'teyken ve portu `PORT`'ta vererek
+ * koşar; yedek profil komutu). Stack bilinmiyor (yeni proje): iki sözleşme birlikte. Koşu 73'te ajan MyCL'in hangi komutla
+ * başlatacağını bilmiyordu; profilin `uvicorn main:app` tahmini standart kütüphaneyle yazılmış sunucuda çalışmazdı.
+ */
+export function templateDevCommand(stackId: string | null | undefined, profileCommand: string | null | undefined): string {
+  if (!stackId || stackId === "unknown") {
+    return (
+      "Node: the package.json `dev` script; any other ecosystem: the `web:` line of a `Procfile` at the project root, run " +
+      "from the project root with the dependency folder's `bin` on PATH; the server MUST listen on the port in the `PORT` " +
+      "environment variable"
+    );
+  }
+  if (NODE_STACKS.has(stackId as StackId)) {
+    return profileCommand ? `\`${profileCommand}\`` : "the stack's dev command (none is defined in the stack profile)";
+  }
+  return (
+    "the `web:` line of a `Procfile` at the project root — MyCL runs it from the project root with the dependency folder's " +
+    "`bin` on PATH and the port in the `PORT` environment variable, so the server MUST listen on `$PORT` " +
+    (profileCommand ? `(fallback when there is no Procfile: \`${profileCommand}\`)` : "(no fallback: the stack profile defines no dev command)")
+  );
 }
 
 /** SAF (prompt 50): Faz 8 kapısı geçince uygulama için ne yapılır. */
@@ -1438,7 +1457,7 @@ export class Phase8Controller {
   private async appDevCommand(): Promise<string | null> {
     try {
       const stack = detectStack(this.state.project_root);
-      return (await devServerCandidates(stack, readNodeScripts(this.state.project_root)))[0] ?? null;
+      return (await devServerCandidates(stack, readNodeScripts(this.state.project_root), this.state.project_root))[0] ?? null;
     } catch {
       return null;
     }
@@ -1702,7 +1721,10 @@ export class Phase8Controller {
       systemPrompt = substitute(tmpl, {
         PROJECT_ROOT: this.state.project_root,
         SPEC_PATH: currentSpecRelPath(this.state),
-        DEV_COMMAND: templateDevCommand(profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null),
+        DEV_COMMAND: templateDevCommand(
+          String(stackId),
+          profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null,
+        ),
       });
     } catch (err) {
       log.error("phase-8", "template load failed", err);

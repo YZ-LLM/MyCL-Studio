@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **fix(başlatma sözleşmesi): Node dışı projelerde sunucu komutu kökteki `Procfile`'ın `web:` satırından gelsin; MyCL onu
+  bağımlılık klasörünün `bin`'i PATH'teyken koşsun.** Koşu 73'te (arayüzsüz Python API) ajan sunucuyu standart kütüphaneyle
+  yazdı (`python -m server.main`); MyCL'in deneyeceği komutlar yalnız profilin tahminiydi (`.venv/bin/python -m uvicorn
+  main:app --reload`, `.venv/bin/python main.py`), ikisi de çalışmazdı (prompt 92'den sonra Faz 12/17 açmayı deneyip
+  düşerdi). Ajan da MyCL'in hangi komutla başlatacağını bilmiyordu (`templateDevCommand` yeni projede "none is defined"
+  yazıyordu). `devServerCandidates` proje kökünü alır: Node dışında kökteki `Procfile`'da `web:` süreci varsa onun komutu İLK
+  aday olur (`#` yorumları ve öteki süreçler yok sayılır), `export PATH='<kök>/<deps_dir>/bin':"$PATH"; …` önekiyle (`deps_dir`
+  profilden; yoksa önek yok), ardından bugünkü profil `dev` → `run`. Node yığınlarında hiçbir şey değişmez (Procfile yok
+  sayılır); Procfile'sız Node dışı projede zincir aynen. Altı çağıran kökü geçirir. Port tahmini (`expectedPortFor`,
+  `expectedPortsFor`) ve port zorlama (`augmentPortFlag`) öneki ayıklar: proje yolundaki bir sözcük (ör. `puma`) yanlış porta
+  götürmez, açık `--port` kazanır; `shouldPassPortEnv` aynen. Önek yardımcıları döngüsel içe aktarma olmasın diye
+  `dev-server-launcher.ts`'te. `templateDevCommand(stackId, komut)` üç metin verir: Node → betik komutu; Node dışı bilinen
+  stack → `Procfile` `web:` satırı, PATH ve `PORT` sözleşmesi (yedek profil komutu); stack bilinmiyor → iki sözleşme birlikte.
+  Faz 8 şablonundaki "`honcho`/a Procfile runner in Python" örneği "a root `Procfile` (`web:`) in any other ecosystem" oldu.
+  Kural 15: yeni modül yok; başlatma adayları tek kaynak `dev-server-command.ts`'te kalır, Procfile profilin tahmininden önce
+  gelir. README güncellendi.
+
 - **fix(Faz 12/17): arayüzü olmayan ama HTTP sunan (API) projelerde de MyCL uygulamayı açmayı denesin.** Koşu 73'te (arayüzsüz
   Python REST API) Faz 17 `phase-17-skipped: no_dev_server` yazdı; iz kaydında hiçbir başlatma denemesi yoktu.
   `ensureAppForRealAppStep` yalnız arayüzü boru hattı kurduysa (`uiBuiltByPipeline`) uygulamayı açıyordu; API projelerinde

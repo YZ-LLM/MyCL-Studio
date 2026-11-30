@@ -409,7 +409,7 @@ async function resolveLocalhostTarget(state: State): Promise<string | null> {
   try {
     const stack = detectStack(state.project_root);
     const scripts = readNodeScripts(state.project_root);
-    const cmds = await devServerCandidates(stack, scripts); // profil `dev` öncelikli (KATI #1) → doğru port türetme
+    const cmds = await devServerCandidates(stack, scripts, state.project_root); // profil `dev` öncelikli (KATI #1) → doğru port türetme
     derived = cmds.flatMap((c) =>
       expectedPortsFor(c, scripts, state.project_root),
     );

@@ -483,6 +483,22 @@ export async function findFreePort(
 }
 
 /**
+ * SAF (prompt 93): komutun önüne bağımlılık klasörünün `bin`'ini PATH'e ekleyen önek
+ * (`export PATH='<kök>/<deps_dir>/bin':"$PATH"; <komut>`). `export`: Procfile komutu zincirli olabilir (`cd server && …`),
+ * satır içi atama yalnız ilk komuta geçerdi. `deps_dir` yoksa komut aynen.
+ */
+export function withDepsBinOnPath(cmd: string, projectRoot: string, depsDir: string | null | undefined): string {
+  if (!depsDir) return cmd;
+  const dir = `${projectRoot.replace(/\/+$/, "")}/${depsDir.replace(/^\.\/|\/+$/g, "")}/bin`.replace(/'/g, "'\\''");
+  return `export PATH='${dir}':"$PATH"; ${cmd}`;
+}
+
+/** SAF (prompt 93): `withDepsBinOnPath` önekini at — port tahmini proje yolundaki sözcüklerden etkilenmesin. */
+export function stripDepsBinPrefix(cmd: string): string {
+  return cmd.replace(/^export PATH='(?:[^']|'\\'')*':"\$PATH"; /, "");
+}
+
+/**
  * SAF: dev komutunu belirli bir porta ZORLA (CLI bayrağı; PORT env DEĞİL — vite
  * onu yok sayar). null = bu komutta port zorlanamaz (fail-closed sinyali). Komutta
  * zaten explicit port varsa idempotent: olduğu gibi döner. viteHint: proje vite mı
@@ -494,6 +510,14 @@ export function augmentPortFlag(
   viteHint = false,
 ): string | null {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  // Prompt 93: PATH öneki (proje yolu) komut tanımaya karışmasın; sonuç önekle döner.
+  const stripped = stripDepsBinPrefix(cmd.trim());
+  const prefix = cmd.trim().slice(0, cmd.trim().length - stripped.length);
+  const r = augmentLeafPortFlag(stripped, port, viteHint);
+  return r === null ? null : `${prefix}${r}`;
+}
+
+function augmentLeafPortFlag(cmd: string, port: number, viteHint: boolean): string | null {
   const c = cmd.trim();
   // Idempotent: explicit port (kullanıcı/komut belirlemiş) → dokunma.
   if (/--port[=\s]+\d{2,5}|(^|\s)-p[=\s]+\d{2,5}|-S\s+\S*?:\d{2,5}/.test(c)) return c;

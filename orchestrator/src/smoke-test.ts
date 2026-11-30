@@ -117,7 +117,7 @@ async function deriveDevPort(state: State): Promise<number | undefined> {
   try {
     const stack = detectStack(state.project_root);
     const scripts = readNodeScripts(state.project_root);
-    const cmd = (await devServerCandidates(stack, scripts))[0];
+    const cmd = (await devServerCandidates(stack, scripts, state.project_root))[0];
     if (!cmd) return undefined;
     return expectedPortsFor(cmd, scripts, state.project_root)[0];
   } catch {
@@ -200,7 +200,7 @@ export async function restartDevServerSimple(
   }
   const stack = detectStack(state.project_root);
   const scripts = readNodeScripts(state.project_root);
-  const cmds = await devServerCandidates(stack, scripts);
+  const cmds = await devServerCandidates(stack, scripts, state.project_root);
   if (cmds.length === 0) {
     emitChatMessage(
       "system",
