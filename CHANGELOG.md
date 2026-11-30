@@ -1,5 +1,15 @@
 ## 2026-11-28
 
+- **fix(python-pip entegrasyon komutu): pytest "hiç test toplanmadı" (çıkış 5) klasörün yokluğuyla aynı görünür atlama
+  sayılsın.** Koşu 74'te `tests/integration/` vardı ama boştu; pytest çıkış 5 verdi, Faz 15 `integration-fail … collected 0
+  items` yazdı. Mahkeme "kod hatası değil" dedi ama kanıt taşıyan faz olduğu için kabul reddedildi, ardından ~10 dk hata
+  analizi ve düzeltme turu geldi. Prompt 86'nın komutu yalnız klasörün varlığına bakıyordu. Artık: klasör yoksa stderr'e
+  "tests/integration yok — entegrasyon testi tanımlı değil" ve 127; ENSURE aynen; pytest çıkış 5 verirse stderr'e
+  "tests/integration: hiç test toplanmadı" ve 127 (görünür atlama; prompt 89'un iletisi stderr'in son satırını gösterir);
+  öteki çıkış kodları aynen geçer (kırık test kapıyı düşürür). `test` (Faz 14) değişmedi: testi olmayan projede çıkış 5'in
+  düşüş sayılması doğru (Faz 8 test yazdırıyor). Testler: komut metni ve sahte `.venv/bin` araçlarıyla `sh -c` davranış
+  testi (5 → 127 + neden, 1 → 1, 0 → 0, klasör yok → 127 + neden). README güncellendi.
+
 - **fix(Faz 8 şablonu + kapı içi düzeltme): hata kaydı yakalaması ruff'ın kabul ettiği biçimde yazılsın; düzeltme testin
   koruduğu davranışı lint için değiştirmesin.** Koşu 74'te (Python API) Faz 10 `BLE001 Do not catch blind exception`
   (`errors_db.record_error(...)`'ı saran blok) verdi — ENSURE ruff'ı sürüm sabitlemeden kurduğu için güncel varsayılan kural

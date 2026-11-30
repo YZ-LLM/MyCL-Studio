@@ -13,7 +13,7 @@
     "simplify": null,
     "perf": null,
     "security": "{ { [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }; } || exit 127; .venv/bin/pip-audit",
-    "integration": "{ [ -d tests/integration ] || exit 127; } && { { [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }; } || exit 127; .venv/bin/python -m pytest tests/integration/",
+    "integration": "{ [ -d tests/integration ] || { echo \"tests/integration yok — entegrasyon testi tanımlı değil\" >&2; exit 127; }; } && { { [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }; } || exit 127; .venv/bin/python -m pytest tests/integration/; rc=$?; [ \"$rc\" -eq 5 ] && { echo \"tests/integration: hiç test toplanmadı\" >&2; exit 127; }; exit $rc",
     "run": ".venv/bin/python main.py",
     "outdated": ".venv/bin/python -m pip list --outdated",
     "update": null

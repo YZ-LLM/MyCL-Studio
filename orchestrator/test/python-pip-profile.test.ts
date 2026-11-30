@@ -3,6 +3,8 @@
 // kurar; kurulum yardımcısı zincirli komutu kabukla koşar.
 
 import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +36,12 @@ describe("python-pip profili — projenin .venv'i", () => {
     expect(resolveCommand(profile, "security")).toMatch(/\} \|\| exit 127; \.venv\/bin\/pip-audit$/);
     // Kurulum anahtarı düşüşü görünür kalır (Faz 5 / sağlama): 127'ye çevrilmez.
     expect(resolveCommand(profile, "install")).not.toContain("exit 127");
-    expect(resolveCommand(profile, "integration")).toMatch(/^\{ \[ -d tests\/integration \] \|\| exit 127; \} && /);
+    expect(resolveCommand(profile, "integration")).toMatch(
+      /^\{ \[ -d tests\/integration \] \|\| \{ echo "tests\/integration yok — entegrasyon testi tanımlı değil" >&2; exit 127; \}; \} && /,
+    );
+    expect(resolveCommand(profile, "integration")).toMatch(
+      /\.venv\/bin\/python -m pytest tests\/integration\/; rc=\$\?; \[ "\$rc" -eq 5 \] && \{ echo "tests\/integration: hiç test toplanmadı" >&2; exit 127; \}; exit \$rc$/,
+    );
   });
 });
 
@@ -48,5 +55,43 @@ describe("tryInstallDeps — kurulum komutu kabukla koşar", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Prompt 96 (koşu 74): tests/integration vardı ama boştu; pytest çıkış 5 ("hiç test toplanmadı") kapı düşüşü sayıldı,
+// mahkeme kabulü kanıt fazında reddedildi, ~10 dk düzeltme turu geldi. Boş klasör, klasörün yokluğuyla aynı görünür atlama.
+describe("python-pip integration — boş ya da olmayan klasör görünür atlama (127), kırık test kapıyı düşürür", () => {
+  const run = async (opts: { pytestRc: number; withDir: boolean }) => {
+    const dir = await mkdtemp(join(tmpdir(), "mycl-pip-int-"));
+    try {
+      await mkdir(join(dir, ".venv", "bin"), { recursive: true });
+      // Sahte araçlar: ENSURE'un -x denetimlerini geçer; python yalnız `-m pytest` için FAKE_RC döner.
+      const py = '#!/bin/sh\nif [ "$1" = "-m" ] && [ "$2" = "pytest" ]; then exit "$FAKE_RC"; fi\nexit 0\n';
+      await writeFile(join(dir, ".venv", "bin", "python"), py);
+      for (const t of ["pytest", "ruff", "pip-audit"]) await writeFile(join(dir, ".venv", "bin", t), "#!/bin/sh\nexit 0\n");
+      for (const t of ["python", "pytest", "ruff", "pip-audit"]) await chmod(join(dir, ".venv", "bin", t), 0o755);
+      if (opts.withDir) await mkdir(join(dir, "tests", "integration"), { recursive: true });
+      const cmd = resolveCommand(await loadProfile("python-pip"), "integration")!;
+      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: dir, encoding: "utf-8", env: { ...process.env, FAKE_RC: String(opts.pytestRc) } });
+      return { code: r.status, stderr: r.stderr };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  it("klasör var, pytest 5 (hiç test toplanmadı) → 127 ve nedeni stderr'de", async () => {
+    const r = await run({ pytestRc: 5, withDir: true });
+    expect(r.code).toBe(127);
+    expect(r.stderr).toContain("tests/integration: hiç test toplanmadı");
+  });
+  it("klasör var, pytest 1 (kırık test) → 1 (kapı düşer)", async () => {
+    expect((await run({ pytestRc: 1, withDir: true })).code).toBe(1);
+  });
+  it("klasör var, pytest 0 → 0", async () => {
+    expect((await run({ pytestRc: 0, withDir: true })).code).toBe(0);
+  });
+  it("klasör yok → 127 ve 'yok' iletisi", async () => {
+    const r = await run({ pytestRc: 0, withDir: false });
+    expect(r.code).toBe(127);
+    expect(r.stderr).toContain("tests/integration yok — entegrasyon testi tanımlı değil");
   });
 });
