@@ -1,5 +1,21 @@
 ## 2026-11-28
 
+- **fix(Faz 13 osv-scanner): bağımlılık bildirmeyen `pyproject.toml` temiz sayılsın; bildiren `pyproject.toml`'da atlama
+  nedenli kalsın.** Koşu 71'de (Python komut satırı, PARTIAL) tek neden `osv-scanner-skipped` idi: ajanın `pyproject.toml`'u
+  bağımlılık bildirmiyordu, osv-scanner ise `pyproject.toml`'daki bağımlılıkları hiç okumuyor (2.7.1, danışman ölçtü:
+  bağımlılık bildiren dosyada da çıkış 3). Bağımlılıksız Python projesi her koşuda sahte "güvenlik atlandı" alıyordu.
+  `evaluateOsv` (saf kalır; içeriği `main` okuyup geçirir) "kaynak yok" dalında proje kökündeki `pyproject.toml`'a bakar:
+  bağımlılık bildirmiyorsa çıkış 0 ("taranacak paket yok"), bildiriyorsa çıkış 3 kalır ama nedeni yazılır (osv bu dosyayı
+  okumuyor, `requirements.txt` ya da kilit dosyası gerekir), dosya yoksa bugünkü davranış ve ileti. Yeni paket yok: satır
+  tabanlı küçük okuyucu (`pyprojectDeclaresDeps`). İnceleme düzeltmeleri (sahte temiz riskleri; iki tur): "bildirmiyor" yalnız
+  gerçek bir `[project]` tablosu varken ve bütün tablolar bilinen meta veri ya da ayar tabloları iken verilir (izin listesi;
+  poetry, uv çalışma alanı, flit, pdm, hatch ve `[[…]]` → bildiriyor); en üst düzeyde anahtar, `[project]` içinde noktalı
+  anahtar, tanınmayan satır, bağımlılık anahtarında liste dışı değer, kapanmayan metin → bildiriyor; her çok satırlı liste ve
+  üç tırnaklı metin bütünüyle tüketilir (kapanış ham satırda aranır), böylece `classifiers` gibi sıradan listeler ve
+  `"Bug Tracker"` gibi tırnaklı anahtarlar temiz sonucu bozmaz; kökte `setup.cfg` ya da `setup.py` varsa (bağımlılık orada
+  olabilir) pyproject'e bakılmaz. README Faz 13 satırı güncellendi. Kapsam dışı: python-pip'in `pyproject.toml`
+  bağımlılıklarını `.venv`'e kurması.
+
 - **fix(gerçek uygulama doğrulaması): hata özeti düşen seçiciyi göstersin; ajan etiket metnini çeviri anahtarından tahmin
   etmesin.** Koşu 70'te Faz 10-17'nin hepsi geçti, yalnız doğrulama düştü: `locator.fill: Test timeout of 30000ms exceeded`.
   Ajan dili `?lang=en` ile sabitledi, sayfa `t("reservations.startLabel")` kullanıyordu; çeviri dosyasını okumadan "Start time"

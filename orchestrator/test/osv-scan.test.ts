@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-type Evaluate = (parsed: unknown, stderr: string) => { exitCode: number; output: string };
+type Evaluate = (parsed: unknown, stderr: string, pyprojectText?: string | null) => { exitCode: number; output: string };
 let evaluateOsv: Evaluate;
 type FixedFor = (vuln: unknown, pkg: string, installed: string) => { covering: string | null; all: string[]; known: boolean };
 let fixedVersionsFor: FixedFor;
@@ -131,5 +131,94 @@ describe("osv-scan · düzeltildiği sürüm", () => {
       "Scanned /p/package-lock.json file and found 3 packages\n",
     ).output;
     expect(out).toMatch(/vitest@2\.1\.9: GHSA-5xrq-8626-4rwp — önem 9\.8 — geliştirme bağımlılığı — düzeltildiği sürüm: 3\.2\.6/);
+  });
+});
+
+// Prompt 88 (koşu 71): bağımlılıksız Python projesi her koşuda "kaynak tanınmadı" ile güvenlik taramasını atlatıyordu —
+// osv-scanner pyproject.toml'daki bağımlılıkları okumuyor (2.7.1, ölçüldü).
+describe("osv-scan — pyproject.toml bağımlılık bildirmiyorsa temiz, bildiriyorsa nedenli atlama", () => {
+  const CLEAN = "osv-scanner: üçüncü taraf bağımlılık yok (pyproject.toml bağımlılık bildirmiyor) — taranacak paket yok\n";
+  const SKIP =
+    "osv-scanner: pyproject.toml bağımlılık bildiriyor ama osv-scanner bu dosyayı okumuyor — requirements.txt ya da kilit dosyası olmadan bu bağımlılıklar taranmadı\n";
+  const run71 = [
+    "[build-system]",
+    'requires = ["setuptools>=61"]',
+    'build-backend = "setuptools.build_meta"',
+    "",
+    "[project]",
+    'name = "reading-list"',
+    'version = "0.1.0"',
+    'requires-python = ">=3.9"',
+    "",
+    "[tool.setuptools.packages.find]",
+    'where = ["."]',
+  ].join("\n");
+  it("koşu 71'deki dosya (dependencies yok) → 0, temiz iletisi", () => {
+    expect(evaluateOsv({ results: [] }, "", run71)).toEqual({ exitCode: 0, output: CLEAN });
+  });
+  it("dependencies = [] → 0", () => {
+    expect(evaluateOsv({ results: [] }, "", '[project]\nname = "x"\ndependencies = []\n').exitCode).toBe(0);
+  });
+  it("çok satırlı dolu dependencies → 3 ve nedenli ileti", () => {
+    const t = '[project]\nname = "x"\ndependencies = [\n  "requests==2.31.0",  # http\n  "rich[jupyter]>=13",\n]\n';
+    expect(evaluateOsv({ results: [] }, "", t)).toEqual({ exitCode: 3, output: SKIP });
+  });
+  it("dolu optional-dependencies → 3", () => {
+    const t = '[project]\nname = "x"\n\n[project.optional-dependencies]\ndev = []\ntest = ["pytest"]\n';
+    expect(evaluateOsv({ results: [] }, "", t).exitCode).toBe(3);
+  });
+  it("[tool.poetry.dependencies] → 3", () => {
+    const t = '[tool.poetry]\nname = "x"\n\n[tool.poetry.dependencies]\npython = "^3.11"\n';
+    expect(evaluateOsv({ results: [] }, "", t).exitCode).toBe(3);
+  });
+  it("dynamic bağımlılık ya da okunamayan değer → kuşkuda bildiriyor (3)", () => {
+    expect(evaluateOsv({ results: [] }, "", '[project]\ndynamic = ["dependencies"]\n').exitCode).toBe(3);
+    expect(evaluateOsv({ results: [] }, "", '[project]\ndependencies = {file = "req.txt"}\n').exitCode).toBe(3);
+  });
+  // İnceleme bulgusu: "bildirmiyor" yalnız gerçek [project] tablosu ve bilinen meta/ayar tablolarıyla; gerisi kuşkuda bildiriyor.
+  it("kuşkulu biçimler → 3 (sahte temiz yok)", () => {
+    const cases = [
+      '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n', // [project] yok (setup.cfg'de olabilir)
+      '[project]\nname = "x"\noptional-dependencies.dev = ["pytest"]\n', // noktalı anahtar
+      'project = { name = "x", dependencies = ["requests"] }\n', // satır içi tablo
+      '[project]\nname = "ws"\n[tool.uv.workspace]\nmembers = ["packages/*"]\n', // çalışma alanı
+      '[project]\nname = "x"\n[tool.flit.metadata]\nrequires = ["requests"]\n', // eski flit
+      '[project]\nname = "x"\noptional-dependencies . dev = ["requests"]\n', // noktanın çevresinde boşluk
+      '[project]\nname = "x"\ndescription = """\n[tool.ruff]\n"""\noptional-dependencies.dev = ["requests"]\n', // metin içinde başlık
+      "[project]\nname = \"x\"\ndescription = '''it's # ok'''\ndependencies = [\"requests\"]\nlicense = {text = '''MIT'''}\n", // tek satırlık üç tırnak içinde #
+      '[project]\nname = "x"\ndependencies = """\nrequests\n"""\n', // bağımlılık anahtarında metin
+    ];
+    for (const t of cases) expect(evaluateOsv({ results: [] }, "", t).exitCode, t).toBe(3);
+  });
+  it("boşluklu tırnaklı anahtar ([project.urls] \"Bug Tracker\") temiz sonucu bozmaz → 0", () => {
+    expect(evaluateOsv({ results: [] }, "", '[project]\nname = "x"\n[project.urls]\n"Bug Tracker" = "https://e.com"\n').exitCode).toBe(0);
+  });
+  it("sıradan çok satırlı ayar listeleri ve metinler temiz sonucu bozmaz → 0", () => {
+    const t = [
+      "[project]",
+      'name = "x"',
+      'description = """Okuma listesi',
+      'komut satırı aracı"""',
+      'readme = {file = "README.md", content-type = "text/markdown"}',
+      "classifiers = [",
+      '  "Programming Language :: Python :: 3",',
+      '  "License :: OSI Approved :: MIT License",',
+      "]",
+      "",
+      "[tool.ruff.lint]",
+      'select = [',
+      '  "E",  # pycodestyle',
+      '  "F",',
+      "]",
+    ].join("\n");
+    expect(evaluateOsv({ results: [] }, "", t).exitCode).toBe(0);
+  });
+  it("pyproject yok → bugünkü 3 ve bugünkü ileti", () => {
+    const r = evaluateOsv({ results: [] }, "", null);
+    expect(r.exitCode).toBe(3);
+    expect(r.output).toBe("osv-scanner: taranacak bağımlılık kilidi bulunamadı (bu proje için kaynak tanınmadı)\n");
+  });
+  it("kaynak tarandıysa pyproject'e bakılmaz (bugünkü sonuç)", () => {
+    expect(evaluateOsv({ results: [] }, STDERR, '[project]\ndependencies = ["x"]\n').exitCode).toBe(0);
   });
 });

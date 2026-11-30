@@ -167,7 +167,7 @@ Her faz ana komuta ek olarak kendi ek taramalarını paralel koşar. "Atlama kod
 | 10 | `code-quality` | semgrep + `assets/quality-rules/code-quality.yml` | 2, 7 |
 | 11 | `simplify-agnostic` (kopya kod) | [simplify-check.mjs](orchestrator/simplify-check.mjs) | 3 |
 | 12 | `bundle-budget`, `db-schema-perf`, `perf-web` (Lighthouse) | [bundle-budget-check.mjs](orchestrator/bundle-budget-check.mjs), [db-schema-check.mjs](orchestrator/db-schema-check.mjs), [perf-web-check.mjs](orchestrator/perf-web-check.mjs) | 3 |
-| 13 | `csp-evaluator`, `security-headers`, `db-schema-security`, `osv-scanner` | [csp-check.mjs](orchestrator/csp-check.mjs), [headers-check.mjs](orchestrator/headers-check.mjs), db-schema-check.mjs, [osv-scan.mjs](orchestrator/osv-scan.mjs) | yok; 2; 3; 3 |
+| 13 | `csp-evaluator`, `security-headers`, `db-schema-security`, `osv-scanner` (taranacak kaynak tanınmazsa atlama; bağımlılık bildirmeyen `pyproject.toml` temiz sayılır, bağımlılık bildiren `pyproject.toml` nedeni yazılarak atlama kalır — osv-scanner o dosyayı okumuyor) | [csp-check.mjs](orchestrator/csp-check.mjs), [headers-check.mjs](orchestrator/headers-check.mjs), db-schema-check.mjs, [osv-scan.mjs](orchestrator/osv-scan.mjs) | yok; 2; 3; 3 |
 | 13 | `semgrep`, `semgrep-secrets`, `semgrep-security-audit`, `semgrep-owasp-top-ten`, `data-sanitization`, `web-security` | semgrep (kayıt kuralları ve `assets/security-rules`) | 2 |
 | 13 | `gitleaks` (projenin tamamı, `--source . --no-git`; üretilen, paket, ortam klasörleri ve yerel `.env` dosyaları `assets/security-rules/gitleaks.toml` ile dışarıda; sızıntı çıkış 5 ile kapıyı düşürür) | gitleaks | 1 (gitleaks çalışamadı), 126 (bayrak tanınmadı) |
 

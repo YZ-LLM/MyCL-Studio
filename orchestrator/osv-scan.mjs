@@ -21,6 +21,8 @@
 // Alanlar (osv-scanner 2.7.1): packages[].dependency_groups (geliştirmede ["dev"], üretimde alan yok),
 // packages[].groups[].max_severity (CVSS sayısı, metin), vulnerabilities[].database_specific.severity.
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /** Kapıyı düşüren CVSS eşiği (dahil). */
 export const OSV_BLOCK_SCORE = 7.0;
@@ -124,9 +126,133 @@ function block(title, items) {
 }
 
 /**
- * SAF: osv-scanner JSON çıktısı + stderr → { exitCode, output }. Ağ ya da süreç yok (test edilebilir).
+ * SAF (prompt 88; koşu 71): `pyproject.toml` üçüncü taraf bağımlılık bildiriyor mu? osv-scanner bu dosyadaki bağımlılıkları
+ * hiç okumuyor (2.7.1, ölçüldü) → bağımlılıksız Python projesi her koşuda "kaynak tanınmadı" ile güvenlik taramasını
+ * atlatıyordu. Satır tabanlı küçük okuyucu (yeni paket yok): tablo başlıkları ve `anahtar = [ … ]` listeleri (tek ya da
+ * çok satırlı, tırnak içindeki köşeli parantez sayılmaz). "Bildirmiyor" = `[project]`'te `dependencies` yok ya da boş,
+ * `[project.optional-dependencies]` yok ya da bütün listeleri boş, başka bağımlılık tablosu (`[tool.poetry.dependencies]`,
+ * `[dependency-groups]`, `*dependencies` adlı her tablo) ya da dolu `*dependencies` anahtarı yok. KUŞKUDA (ayrıştırılamayan
+ * değer, `dynamic` bağımlılık) "bildiriyor" (true) — sahte temiz yok.
+ * İnceleme bulgusu (izin listesi): "bildirmiyor" yalnız gerçek bir `[project]` tablosu varken ve bütün tablolar bilinen
+ * meta veri ya da ayar tabloları iken verilir (`build-system`, `project`, `project.*` meta tabloları, araç ayarı olarak
+ * setuptools/pytest/ruff/mypy/black/isort/coverage/pyright/pylint). Başka her tablo (poetry, uv çalışma alanı, flit, pdm,
+ * hatch …), en üst düzeyde anahtar (`project = {…}`, `project.optional-dependencies.x = …`) ya da `[project]` içinde
+ * noktalı anahtar → bildiriyor.
  */
-export function evaluateOsv(parsed, stderr) {
+const CONFIG_ONLY_TOOLS = new Set(["setuptools", "pytest", "ruff", "mypy", "black", "isort", "coverage", "pyright", "pylint"]);
+const PROJECT_META_TABLES = new Set(["project.urls", "project.scripts", "project.gui-scripts", "project.optional-dependencies"]);
+function knownMetaOrConfigTable(t) {
+  if (t === "build-system" || t === "project" || PROJECT_META_TABLES.has(t) || t.startsWith("project.entry-points")) return true;
+  return t.startsWith("tool.") && CONFIG_ONLY_TOOLS.has(t.split(".")[1]);
+}
+
+export function pyprojectDeclaresDeps(text) {
+  const lines = String(text).split("\n");
+  let table = "";
+  let sawProject = false;
+  /** Satırdaki yorumu at (tırnak dışındaki `#`). */
+  const stripComment = (l) => {
+    let q = null;
+    for (let i = 0; i < l.length; i++) {
+      const c = l[i];
+      if (q) {
+        if (c === "\\" && q === '"') i++;
+        else if (c === q) q = null;
+      } else if (c === '"' || c === "'") q = c;
+      else if (c === "#") return l.slice(0, i);
+    }
+    return l;
+  };
+  /** `[` ile başlayan değeri (gerekirse sonraki satırlarla) oku: boş mu; ayrıştırılamazsa null. */
+  const readList = (first, idx) => {
+    let depth = 0;
+    let q = null;
+    let body = "";
+    let i = idx;
+    let chunk = first;
+    for (;;) {
+      for (let k = 0; k < chunk.length; k++) {
+        const c = chunk[k];
+        if (q) {
+          if (c === "\\" && q === '"') k++;
+          else if (c === q) q = null;
+          body += "x";
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          q = c;
+          body += "x";
+          continue;
+        }
+        if (c === "[") depth++;
+        else if (c === "]") {
+          depth--;
+          if (depth === 0) return { empty: body.replace(/[\s,\[]/g, "") === "", end: i };
+        } else if (depth > 0) body += c;
+      }
+      i++;
+      if (i >= lines.length) return null;
+      chunk = stripComment(lines[i]);
+    }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const l = stripComment(lines[i]).trim();
+    if (!l) continue;
+    const h = /^\[\[?\s*([^\]]+?)\s*\]\]?$/.exec(l);
+    if (h) {
+      table = h[1].replace(/["'\s]/g, "");
+      if (l.startsWith("[[") || !knownMetaOrConfigTable(table)) return true; // bilinmeyen tablo → kuşkuda bildiriyor
+      if (table === "project") sawProject = true;
+      continue;
+    }
+    // Anahtar: çıplak ya da tırnaklı parçalar (`"Bug Tracker"` gibi boşluklu tırnaklı anahtar dahil).
+    const kv = /^((?:"[^"]*"|'[^']*'|[A-Za-z0-9_.\-])+)\s*=\s*(.*)$/.exec(l);
+    // İnceleme bulgusu: tanınmayan satır (ör. `a . b = …`, beklenmeyen biçim) atlanmaz → kuşkuda bildiriyor.
+    if (!kv) return true;
+    const key = kv[1].replace(/["']/g, "");
+    const value = kv[2].trim();
+    const isDepKey = table === "project.optional-dependencies" || /dependencies$/.test(key);
+    // Bağımlılık anahtarı yalnız liste olabilir; başka her biçim (metin, satır içi tablo) → kuşkuda bildiriyor.
+    if (isDepKey && !value.startsWith("[")) return true;
+    // Çok satırlı metin (üç tırnak): kapanışa kadar tüketilir; içindeki başlık benzeri satırlar tablo sayılmaz. Kapanış
+    // yorum ayıklanmamış HAM satırda aranır (`'''it's # ok'''` yorum ayıklayıcıda kesilir, kapanış kaybolurdu).
+    const ml = value.startsWith('"""') ? '"""' : value.startsWith("'''") ? "'''" : null;
+    const rawValue = lines[i].slice(lines[i].indexOf("=") + 1).trim();
+    if (ml && rawValue.slice(3).indexOf(ml) < 0) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].includes(ml)) j++;
+      if (j >= lines.length) return true; // kapanmayan metin → ayrıştırılamadı
+      if (table === "" || key.includes(".")) return true;
+      i = j;
+      continue;
+    }
+    if (table === "") return true; // en üst düzeyde anahtar (`project = {…}`, noktalı `project.…`) → kuşkuda bildiriyor
+    if (table.startsWith("project") && key.includes(".")) return true; // `optional-dependencies.dev = …` gibi noktalı anahtar
+    if (table === "project" && key === "dynamic") {
+      const r = value.startsWith("[") ? readList(value, i) : null;
+      if (!r) return true;
+      if (/dependencies/.test(lines.slice(i, r.end + 1).join("\n").replace(/^[^=]*=/, ""))) return true;
+      i = r.end;
+      continue;
+    }
+    if (value.startsWith("[")) {
+      // Her çok satırlı liste bütünüyle tüketilir (ör. `classifiers`, ruff `select`) — devam satırları tanınmayan satır sanılmasın.
+      const r = readList(value, i);
+      if (!r || (isDepKey && !r.empty)) return true;
+      i = r.end;
+      continue;
+    }
+    if (isDepKey) return true; // satır içi tablo ya da başka biçim → kuşkuda bildiriyor
+    if (value.startsWith("{") && !value.endsWith("}")) return true; // çok satırlı satır içi tablo → ayrıştırılamadı
+  }
+  return !sawProject; // gerçek bir [project] tablosu yoksa (yalnız [build-system] …) bağımlılık başka yerde olabilir
+}
+
+/**
+ * SAF: osv-scanner JSON çıktısı + stderr (+ proje kökündeki `pyproject.toml` içeriği, yoksa null) → { exitCode, output }.
+ * Ağ ya da süreç yok (test edilebilir).
+ */
+export function evaluateOsv(parsed, stderr, pyprojectText = null) {
   const results = Array.isArray(parsed?.results) ? parsed.results : [];
   // Gerçekten kaç kaynak tarandı? (stderr'den — JSON bunu söylemiyor)
   const scannedLines = String(stderr || "").split("\n").filter((l) => /Scanned .* found \d+ package/i.test(l));
@@ -135,6 +261,21 @@ export function evaluateOsv(parsed, stderr) {
     return m?.[1]?.split("/").slice(-1)[0] ?? "?";
   });
   if (scannedSources.length === 0) {
+    // Prompt 88: osv `pyproject.toml`'u okumaz. Bağımlılık bildirmiyorsa taranacak paket yoktur (temiz); bildiriyorsa
+    // atlama kalır ama nedeni yazılır. pyproject yoksa bugünkü davranış.
+    if (typeof pyprojectText === "string") {
+      if (!pyprojectDeclaresDeps(pyprojectText)) {
+        return {
+          exitCode: 0,
+          output: "osv-scanner: üçüncü taraf bağımlılık yok (pyproject.toml bağımlılık bildirmiyor) — taranacak paket yok\n",
+        };
+      }
+      return {
+        exitCode: 3,
+        output:
+          "osv-scanner: pyproject.toml bağımlılık bildiriyor ama osv-scanner bu dosyayı okumuyor — requirements.txt ya da kilit dosyası olmadan bu bağımlılıklar taranmadı\n",
+      };
+    }
     // SAHTE TEMİZ KORUMASI: hiçbir kaynak/kilit dosyası tanınmadı → tarama YAPILMADI say ("temiz" DEĞİL).
     return {
       exitCode: 3,
@@ -228,7 +369,16 @@ function main() {
     process.stderr.write(`osv-scanner çıktısı ayrıştırılamadı (ilk 300): ${(res.stdout || "").slice(0, 300)}\n`);
     process.exit(3);
   }
-  const { exitCode, output } = evaluateOsv(parsed, res.stderr);
+  let pyproject = null;
+  // setup.cfg / setup.py varsa bağımlılıklar orada olabilir (osv onları da okumaz) → pyproject'e bakılmaz, bugünkü atlama.
+  if (!existsSync(join(projectRoot, "setup.cfg")) && !existsSync(join(projectRoot, "setup.py"))) {
+    try {
+      pyproject = readFileSync(join(projectRoot, "pyproject.toml"), "utf-8");
+    } catch {
+      pyproject = null; // yok ya da okunamadı → bugünkü davranış (kaynak yoksa atlama)
+    }
+  }
+  const { exitCode, output } = evaluateOsv(parsed, res.stderr, pyproject);
   process.stdout.write(output);
   process.exit(exitCode);
 }
