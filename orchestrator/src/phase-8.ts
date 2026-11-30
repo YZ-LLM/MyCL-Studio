@@ -88,7 +88,7 @@ import { probeEntryPage, type ProbedRequest } from "./visual-regression.js";
 import { runtimeLinesSince } from "./runtime-error-watcher.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { devServerCandidates } from "./dev-server-command.js";
-import { detectStack, readNodeScripts } from "./intent-router/handlers/command.js";
+import { detectStack, readNodeScripts, redetectStackIfUnknown } from "./intent-router/handlers/command.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 
 /**
@@ -571,6 +571,21 @@ export function adversarialScratchStep(
   return { kind: "remove", files };
 }
 
+/** Prompt 85: bildirim dosyası olmayan projede Faz 8 ajanına giden bölüm (dil ya da dosya adı saymaz — kural 1). */
+export const PROJECT_MANIFEST_SECTION =
+  "\n\n## PROJECT MANIFEST — FIRST STEP: This project has no dependency manifest yet. BEFORE any source file, create your " +
+  "language's standard manifest at the project root (the file your ecosystem uses to declare the project and its " +
+  "dependencies), even if there are no third-party dependencies. MyCL detects the stack from it; without it MyCL cannot " +
+  "run the lint, test and security gates.";
+
+/**
+ * SAF (prompt 85; koşu 69): Faz 8 mesajına bildirim dosyası bölümü eklensin mi. Taze `detectStack` sonucu `unknown` ve
+ * düzeltme kipi değilse bölüm; bildirim dosyası varsa ya da düzeltme kipindeyse "" (bugünkü akış).
+ */
+export function projectManifestSection(freshStack: string, isFixMode: boolean): string {
+  return freshStack === "unknown" && !isFixMode ? PROJECT_MANIFEST_SECTION : "";
+}
+
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
 export function reproTraceFields(isFixMode: boolean, r: ReproFirstResult): Record<string, unknown> {
   const changed = r.changed ?? [];
@@ -937,8 +952,40 @@ export function decideMutationProbe(
 const TEST_RUNNER_BINS = new Set(["vitest", "jest", "mocha", "pytest", "rspec", "phpunit"]);
 const PKG_TEST_BINS = new Set(["npm", "pnpm", "yarn", "bun", "deno", "cargo", "go"]);
 
+/**
+ * SAF (prompt 85 eki): kabuk yorumlarını (sözcük başındaki `#`'ten satır sonuna) boşlukla değiştir — uzunluk ve konumlar
+ * korunur. Gerçek iki komutta `# Let's try …` satırındaki kesme işareti tırnak sanılıyordu; arkasındaki test parçası
+ * görülmüyordu. Tırnak içindeki `#` (ör. `echo "a#b"`) ve sözcük içindeki `#` (`a#b`) yorum değildir.
+ */
+function blankShellComments(cmd: string): string {
+  const out = cmd.split("");
+  let quote: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] as string;
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (c === "#" && (i === 0 || /[\s;&|(]/.test(cmd[i - 1] as string))) {
+      for (; i < cmd.length && cmd[i] !== "\n"; i++) out[i] = " ";
+      i--; // satır sonu ayırıcı olarak işlensin
+    }
+  }
+  return out.join("");
+}
+
 /** SAF: komutu `&&`, `||`, `;`, `|`, `&` (arka plan) ve satır sonunda parçalara böl; her parçanın kaynak aralığı. Tırnak içi bölünmez. */
-export function commandSegments(cmd: string): Array<{ start: number; end: number; text: string }> {
+export function commandSegments(rawCmd: string): Array<{ start: number; end: number; text: string }> {
+  const cmd = blankShellComments(rawCmd);
   const out: Array<{ start: number; end: number; text: string }> = [];
   let quote: string | null = null;
   let segStart = 0;
@@ -1741,6 +1788,8 @@ export class Phase8Controller {
       this.mapScenarioId = prep.scenarioId;
       this.mapPlaced = prep.placed;
     }
+    // Prompt 85: bildirim dosyası yoksa (taze tespit `unknown`) ajan İLK iş olarak onu yazar; düzeltme kipinde eklenmez.
+    initialMessage += projectManifestSection(String(detectStack(this.state.project_root)), this.isFixMode);
 
     // YZLLM 2026-06-10: "silme kararı → önce yedek." TDD codegen ajanı dosya silebilir/üstüne yazabilir. Fix modu
     // zaten debug-fix yolunda snapshot'landı; normal TDD'de burada snapshot al → silinen geri alınabilir.
@@ -1877,6 +1926,15 @@ export class Phase8Controller {
     // MyCL profilden gelen DETERMİNİSTİK TAM-SUITE'i KENDİ koşar (gerçek exit code).
     // Otoriter SON tdd event'i bu olur → yanlış-green gate'i geçemez + regresyon
     // (yeni iş eskiyi kırdı) yakalanır. Hem Fix hem Development iterasyonunda geçerli.
+    // Prompt 85 (koşu 69): ajan bu fazda bildirim dosyasını yazdıysa stack ŞİMDİ tespit edilir — çapa (profil test komutu)
+    // ve fazın sonundaki harita kaydı onu görür. Durum nesnesi orkestratörle paylaşılır; statePatch de taşır (kalıcılık).
+    {
+      const freshStack = redetectStackIfUnknown(this.state, "phase-8 anchor");
+      if (freshStack) {
+        this.state.stack = freshStack;
+        this.statePatch = { ...this.statePatch, stack: freshStack };
+      }
+    }
     await this.runIntegrityAnchor();
 
     // Gate evaluation (v15.2.4 "ASLA TEKNİK BORÇ BIRAKMA" enforcement):

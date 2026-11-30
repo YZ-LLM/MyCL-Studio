@@ -69,6 +69,25 @@ export const NODE_STACKS: ReadonlySet<StackId> = new Set<StackId>([
 // IntentClassification.intent_kind veya extracted_command zorunlu.
 
 /**
+ * Prompt 85: stack bilinmiyorsa (`unknown` ya da yok) bildirim dosyalarından yeniden tespit et; bulunursa sohbete ve
+ * günlüğe yaz, yeni stack'i döndür (çağıran durumuna yazar). Biliniyorsa ya da hâlâ bulunamıyorsa null (dokunulmaz).
+ * TEK YER: faz geçişi (index.ts) ve Faz 8 çapadan önce (phase-8.ts) bunu kullanır. Koşu 69: Faz 5'in atlandığı komut
+ * satırı projesinde stack Faz 8 boyunca `unknown` kaldı; çapa profil komutu bulamadı, harita kaydı alınamadı.
+ */
+export function redetectStackIfUnknown(state: { project_root: string; stack?: StackId }, where: string): StackId | null {
+  if (state.stack && state.stack !== "unknown") return null;
+  const fresh = detectStack(state.project_root);
+  // String() — detectStack runtime'da "unknown" dönebilir; tip görünümü dışlasa da güvenli karşılaştırma.
+  if (String(fresh) === "unknown" || fresh === state.stack) return null;
+  emitChatMessage(
+    "system",
+    `🧭 Proje stack'i tespit edildi: **${fresh}** — mekanik kalite gate'leri (lint/test/…) bu profile göre çalışacak.`,
+  );
+  log.info("orchestrator", "stack re-detected post-codegen", { stack: fresh, where });
+  return fresh;
+}
+
+/**
  * FS: projeRoot içindeki manifest dosyalarından stack tespit et. İlk eşleşen
  * stack döner; eşleşme yoksa "unknown". Stack tespiti deterministik —
  * package.json varsa Node, kilit dosyasına göre paket yöneticisi.

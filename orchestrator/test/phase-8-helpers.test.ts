@@ -12,6 +12,7 @@ import {
   filesInUnifiedDiff,
   isTestCommand,
   anchorTestCommand,
+  commandSegments,
   pythonRunnerMissing,
   isTestPath,
   nonRuntimeProdExempt,
@@ -317,6 +318,21 @@ describe("isTestCommand — parça başında test koşucusu (prompt 84)", () => 
     ]) {
       expect(isTestCommand(c), c).toBe(false);
     }
+  });
+});
+
+// Prompt 85 eki: yorum satırındaki kesme işareti tırnak sanılıyor, arkasındaki test parçası görülmüyordu.
+describe("isTestCommand — kabuk yorumları (prompt 85 eki)", () => {
+  it("yorum satırındaki kesme işareti tırnak sayılmaz; ardından gelen test parçası tanınır", () => {
+    expect(isTestCommand("# Let's try the suite\ncd /p && npx vitest run 2>&1 | tail -20")).toBe(true);
+    expect(anchorTestCommand("# Let's try the suite\ncd /p && npx vitest run 2>&1 | tail -20")).toBe(
+      "# Let's try the suite\ncd /p && npx vitest run 2>&1",
+    );
+  });
+  it("tırnak ya da sözcük içindeki # yorum değildir, bölünmez", () => {
+    expect(commandSegments('echo "a#b"')).toHaveLength(1);
+    expect(commandSegments('echo "a#b"')[0]!.text).toBe('echo "a#b"');
+    expect(commandSegments("echo a#b; npm test").map((s) => s.text.trim())).toEqual(["echo a#b", "npm test"]);
   });
 });
 

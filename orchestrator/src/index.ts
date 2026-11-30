@@ -270,7 +270,7 @@ import {
 } from "./agent-memory/store.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { detectStack, handleCommandIntent } from "./intent-router/handlers/command.js";
+import { handleCommandIntent, redetectStackIfUnknown } from "./intent-router/handlers/command.js";
 import { createCheckpoint } from "./git.js";
 import {
   snapshotBeforeAutofix,
@@ -7630,21 +7630,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // hiç koşmaz). Stack "unknown"/eksikse her ilerlemede deterministik yeniden
     // tespit (ucuz + idempotent); çözülünce kalıcı. Mevcut projelerde (FIX/DEV)
     // zaten doğru tespit edilir → no-op.
-    if (!state.stack || state.stack === "unknown") {
-      const freshStack = detectStack(state.project_root);
-      // String() — detectStack runtime'da "unknown" dönebilir; tip görünümü
-      // dışlasa da güvenli karşılaştırma.
-      if (String(freshStack) !== "unknown" && freshStack !== state.stack) {
-        state = { ...state, stack: freshStack };
-        emitChatMessage(
-          "system",
-          `🧭 Proje stack'i tespit edildi: **${freshStack}** — mekanik kalite gate'leri (lint/test/…) bu profile göre çalışacak.`,
-        );
-        log.info("orchestrator", "stack re-detected post-codegen", {
-          stack: freshStack,
-          phase: next,
-        });
-      }
+    // Prompt 85: tek yer `redetectStackIfUnknown` (Faz 8 çapadan önce de çağırır).
+    {
+      const freshStack = redetectStackIfUnknown(state, `phase ${next}`);
+      if (freshStack) state = { ...state, stack: freshStack };
     }
     runtime.state = state;
     await saveState(state);

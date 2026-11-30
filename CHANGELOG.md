@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(Faz 8 stack): yeni projede stack Faz 8 içinde bilinsin — ajan önce bildirim dosyasını yazsın, MyCL çapadan önce
+  stack'i yeniden tespit etsin.** Koşu 69'da Faz 5'in atlandığı komut satırı projesinde stack Faz 8 başında `unknown` idi;
+  ajan yalnız standart kütüphane kullanıp bildirim dosyası yazmadı. Yeniden tespit yalnız faz geçişinde koşuyordu: Faz 8
+  çapası profil komutu bulamayıp yedek yola düştü, harita kaydı alınamadı, Faz 10-13 `profile_resolve_null` ile atlandı;
+  stack ancak Faz 13'ün hata analizi "pyproject.toml ekle" deyince bulundu. (1) Önden çözüm: taze `detectStack` `unknown`
+  ve düzeltme kipi değilken Faz 8 mesajına "PROJECT MANIFEST — FIRST STEP" bölümü eklenir (dil ya da dosya adı saymaz, kural
+  1; saf `projectManifestSection`). (2) Yeniden tespit tek yerde: `redetectStackIfUnknown` (`command.ts`, `detectStack`'in
+  yanında); faz geçişi aynen onu kullanır (aynı koşul, ileti ve günlük satırı), Faz 8 de `runIntegrityAnchor`'dan ÖNCE çağırır
+  (paylaşılan durum nesnesine ve `statePatch`'e yazar) → çapa profil test komutunu, faz sonundaki harita kaydı stack'i görür.
+  Değişmeyen: stack biliniyorsa hiçbir şey; bildirim dosyası hiç yazılmazsa çapa bugünkü gibi yedek yola düşer (prompt 84'ün
+  kesmesiyle). Bilinen geçici sonuç: python-pip profili çıplak `pytest` ister; yoksa çapa 127 ile `tdd-unverified` yazar
+  (dürüst sonuç; profil düzeltmesi sıradaki iş). Ek (prompt 84 kenar durumu): `commandSegments` sözcük başındaki `#`'ten
+  satır sonuna kadar olan kabuk yorumlarını tırnak izlemeden önce atar (konumlar korunur); `# Let's try …` satırındaki kesme
+  işareti artık tırnak sanılmaz, `echo "a#b"` bölünmez. README Faz 8 satırı güncellendi. Yeni modül yok.
+
 - **fix(Faz 8 bütünlük çapası): ajanın son test komutu doğru tanınsın, çapada boru atılsın, Python'un test koşucuları
   tanınsın.** Profilde test komutu yokken çapanın koştuğu "ajanın son test komutu" bütün deneme koşularında 7 kez
   kullanıldı, 7'si de yanlıştı: 6'sı `… 2>&1 | tail -N` ile bitiyordu (çıkış kodu tail'in → kırık takım "GEÇTİ"), 1'i
