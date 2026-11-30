@@ -104,6 +104,7 @@ describe("isTsToolNotApplicable (TS aracı JS projesinde)", () => {
 
 // 2026-06-11 (YZLLM "1 saniyede geçti — normal mi?"): echo-stub gate + tsconfig-kalıntılı JS projesi.
 import { isStubGateCommand } from "../src/base/mechanical-runner.js";
+import { loadProfile, resolveCommand } from "../src/profile-loader.js";
 describe("isStubGateCommand (echo-stub gate = doğrulama değil)", () => {
   it("echo 'perf check passed' → stub", () => {
     expect(isStubGateCommand("vite build --mode production && echo 'perf check passed'")).toBe(true);
@@ -113,5 +114,21 @@ describe("isStubGateCommand (echo-stub gate = doğrulama değil)", () => {
     expect(isStubGateCommand("vitest run")).toBe(false);
     expect(isStubGateCommand("eslint . --max-warnings 0")).toBe(false);
     expect(isStubGateCommand("npx ts-prune --error")).toBe(false);
+  });
+  // Prompt 102 (koşu 77): "yok" içindeki "ok" yer tutucu sayılıyordu → Faz 15 Python projelerinde hiç koşmuyordu.
+  it("sözcükler ayrı sözcük olarak aranır", () => {
+    expect(isStubGateCommand('echo "OK"')).toBe(true);
+    expect(isStubGateCommand('echo "✓ ok"')).toBe(true);
+    expect(isStubGateCommand('echo "all tests passed" && exit 0')).toBe(true);
+    expect(isStubGateCommand('echo "tests yok"')).toBe(false);
+    expect(isStubGateCommand('echo "çok yavaş"')).toBe(false);
+  });
+  it("python-pip profilinin integration, test, lint ve security komutları yer tutucu değil", async () => {
+    const profile = await loadProfile("python-pip");
+    for (const key of ["integration", "test", "lint", "security"] as const) {
+      const cmd = resolveCommand(profile, key);
+      expect(cmd, key).toBeTruthy();
+      expect(isStubGateCommand(cmd!), key).toBe(false);
+    }
   });
 });

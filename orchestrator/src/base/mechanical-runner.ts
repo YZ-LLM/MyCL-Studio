@@ -509,9 +509,12 @@ export function invokesTsOnlyTool(cmd: string): boolean {
  * 2026-06-11 (YZLLM: "Faz 12 1 saniyede geçti — normal mi?"): gate script'i GERÇEK kontrol değil, echo-stub
  * ("vite build && echo 'perf check passed'" gibi). Echo'yla "geçti" basan script o boyutu DOĞRULAMAZ → gate
  * görünür biçimde atlanır (sahte-yeşil sayılmaz). SAF.
+ * Prompt 102 (koşu 77): sözcükler AYRI sözcük olarak aranır — eskiden Türkçe "yok" içindeki "ok" python-pip'in entegrasyon
+ * komutunu yer tutucu sayıyordu, Faz 15 Python projelerinde hiç koşmuyordu. Sınır Unicode harfine bakar (`\b` ASCII
+ * olduğu için "çok" içindeki "ok"u ayrı sözcük sanırdı).
  */
 export function isStubGateCommand(cmd: string): boolean {
-  return /echo\s+['"][^'"]*(pass|passed|ok|success|check)[^'"]*['"]/i.test(cmd);
+  return /echo\s+['"][^'"]*(?<![\p{L}\p{N}_])(pass|passed|ok|success|check)(?![\p{L}\p{N}_])[^'"]*['"]/iu.test(cmd);
 }
 
 /**

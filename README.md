@@ -151,7 +151,7 @@ Atlama nedenleri:
 |---|---|
 | `profile_resolve_null` | Profilde bu faz için komut yok ya da stack tespit edilemedi. |
 | `missing_command` | Komut bulunamadı: çıkış kodu 127 ya da npm/pnpm'in kendi "Missing script" satırı. Aracın serbest çıktısına bakılmaz. |
-| `stub_script` | Komut tırnaklı bir `echo` ile pass, passed, ok, success ya da check sözcüğü basıyor, örneğin `vite build && echo 'perf check passed'`. |
+| `stub_script` | Komut tırnaklı bir `echo` ile ayrı sözcük olarak geçen pass, passed, ok, success ya da check basıyor ("yok" içindeki "ok" sayılmaz), örneğin `vite build && echo 'perf check passed'`. |
 | `redundant_gate_command` | Faz 11, 12, 13 ya da 15'in komutu, `npm run` betikleri açıldıktan sonra build, test ya da lint komutunun aynısı. |
 | `ts_tool_*` | TypeScript aracı bir JavaScript projesinde. |
 | `mycl_tool_broken` | MyCL'in kendi aracı bozuk. |

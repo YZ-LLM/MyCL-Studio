@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **fix(yer tutucu dedektörü): sözcükler ayrı sözcük olarak aransın; Türkçe "yok" içindeki "ok" Python entegrasyon komutunu
+  yer tutucu saymasın (prompt 102).** Koşu 77'de `phase-15-skipped: stub_script` görüldü. Sorun: python-pip'in `integration`
+  komutundaki "tests/integration yok" iletisi `isStubGateCommand`'ın sınırsız `ok` eşleşmesine takılıyordu. Bu yüzden
+  cdcfbbf'den beri Python projelerinde Faz 15 hiç koşmadı ve ileti yanlış neden söyledi. Artık pass, passed, ok, success ve
+  check yalnız ayrı sözcük olarak sayılır. Sınır Unicode harfine bakar (`(?<![\p{L}\p{N}_])…(?![\p{L}\p{N}_])`, `u` bayrağı):
+  brief `\b` diyordu, ama ASCII `\b` "çok" içindeki "ok"u ayrı sözcük sanırdı. Var olan örneklerin hepsi aynı sonucu verir.
+  Bilerek değişen davranış: "successful" ya da "checks" gibi türemiş sözcükler artık yer tutucu sayılmaz. README'deki
+  `stub_script` satırı netleştirildi. Yeni modül yok.
+
 - **fix(sınıflandırıcı iletisi): kullanıcı metni yokken veri uyarısı `<user_request>` adını geçirmesin (prompt 101).**
   Prompt 98'den beri CI kırmızıydı: `buildCliClassifyMessage`'ın veri uyarısı blok eklenmese de "(and <user_request> and
   </user_request>)" diyordu. `project-type-classifier.test.ts` "kullanıcı metni yok/boş" testi bu yüzden düşüyordu; CI
