@@ -1,0 +1,15 @@
+# MyCL Faz 13 gitleaks ayarı (prompt 82; koşu 69). Tarama projenin TAMAMINA bakar (`--source .`); eskiden sabit `src/`
+# klasörüne bakıyordu: `src/` olmayan projede gitleaks ölümcül hatayla düşüyordu, olan projede sunucu ve kök dosyalar
+# taranmıyordu. Dışlama listesi `orchestrator/src/semgrep-excludes.ts` ile aynı klasörler, artı Python ortam klasörleri,
+# artı yerel `.env` dosyaları (`.env` daha önce de taranmıyordu; eşitlik korunuyor). gitleaks `.gitignore`'a bakmaz;
+# `.git/` ve `node_modules/` kendi varsayılanında zaten atlanır.
+title = "mycl"
+[extend]
+useDefault = true
+[allowlist]
+description = "MyCL: generated, vendored, tool and local env files"
+paths = [
+  '''(^|/)(node_modules|vendor|\.venv|venv|site-packages|__pycache__|\.pytest_cache|\.mycl|dist|build|out|coverage|target|\.next|\.turbo|\.svelte-kit|\.nuxt)(/|$)''',
+  '''(^|/)mycl-audit[^/]*$''',
+  '''(^|/)\.env(\.[^/]+)?$''',
+]

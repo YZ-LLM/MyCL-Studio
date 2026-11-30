@@ -32,3 +32,7 @@ semgrep --config assets/security-rules/sql-injection.yml src/
 ```
 
 Hata varsa CI/CD'ye manuel eklenir. Otomatik entegrasyon v16'da.
+
+## gitleaks ayarı
+
+`gitleaks.toml`: Faz 13 gitleaks taramasının ayarı (prompt 82). Varsayılan kurallar aynen, yalnız üretilen, paket ve ortam klasörleri ile yerel `.env` dosyaları dışarıda.

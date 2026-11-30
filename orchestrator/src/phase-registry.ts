@@ -510,11 +510,17 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
           tool_error_codes: [2],
         },
         {
-          // Secret-scan (gitleaks — semgrep p/secrets'e ek, daha özel entropy+regex).
-          // `detect` v8'in TÜM sürümlerinde çalışır (v8.19+ deprecated ama gizli/mevcut);
-          // kurulu değilse exit 127 → isMissingCommand skip; leak → exit 1 → blocking.
+          // Secret-scan (gitleaks — semgrep p/secrets'e ek, daha özel entropy+regex). Prompt 82 (koşu 69): projenin
+          // TAMAMI taranır (`--source .`; eskiden sabit `src/` — `src/` olmayan Python projesinde "FTL stat src/" ile düştü,
+          // `src/` olanda sunucu ve kök dosyalar taranmıyordu). Dışlamalar `assets/security-rules/gitleaks.toml`
+          // (semgrep-excludes klasörleri + Python ortamları + yerel `.env`). Sızıntı → exit 5 → blocking; gitleaks'in
+          // ölümcül hatası 1 (çalışamadı, ör. bozuk ayar) ve eski sürümün bayrağı tanımaması 126 → tool_error_codes:
+          // bulgu değil, görünür atlama (securitySkipped → PARTIAL). `-v --log-level error`: sızıntıda dosya, satır ve
+          // kural stdout'a düşer (sır REDACTED) → düzeltme ajanı dosyayı bilir. Kurulu değilse exit 127 → isMissingCommand.
+          // `detect` v8'in TÜM sürümlerinde çalışır (v8.19+ deprecated ama gizli/mevcut).
           name: "gitleaks",
-          cmd: "gitleaks detect --source src/ --no-git --no-banner --redact --exit-code 1",
+          cmd: `gitleaks detect --source . --no-git --no-banner --redact -v --log-level error --config "${securityRulePath("gitleaks.toml")}" --exit-code 5`,
+          tool_error_codes: [1, 126],
         },
       ],
     },

@@ -169,7 +169,7 @@ Her faz ana komuta ek olarak kendi ek taramalarını paralel koşar. "Atlama kod
 | 12 | `bundle-budget`, `db-schema-perf`, `perf-web` (Lighthouse) | [bundle-budget-check.mjs](orchestrator/bundle-budget-check.mjs), [db-schema-check.mjs](orchestrator/db-schema-check.mjs), [perf-web-check.mjs](orchestrator/perf-web-check.mjs) | 3 |
 | 13 | `csp-evaluator`, `security-headers`, `db-schema-security`, `osv-scanner` | [csp-check.mjs](orchestrator/csp-check.mjs), [headers-check.mjs](orchestrator/headers-check.mjs), db-schema-check.mjs, [osv-scan.mjs](orchestrator/osv-scan.mjs) | yok; 2; 3; 3 |
 | 13 | `semgrep`, `semgrep-secrets`, `semgrep-security-audit`, `semgrep-owasp-top-ten`, `data-sanitization`, `web-security` | semgrep (kayıt kuralları ve `assets/security-rules`) | 2 |
-| 13 | `gitleaks` (yalnız `src/` klasörü, `--source src/ --no-git`) | gitleaks | yok |
+| 13 | `gitleaks` (projenin tamamı, `--source . --no-git`; üretilen, paket, ortam klasörleri ve yerel `.env` dosyaları `assets/security-rules/gitleaks.toml` ile dışarıda; sızıntı çıkış 5 ile kapıyı düşürür) | gitleaks | 1 (gitleaks çalışamadı), 126 (bayrak tanınmadı) |
 
 Ana tarama ya da ek taramalardan biri başarısızsa faz başarısız olur. Ana komut atlanırsa ek taramalar yalnız Faz 11, 12 ve 13'te koşar. Bunlardan en az biri gerçekten koşarsa `phase-N-covered-by-extras` olayı yazılır ve doğrulama özeti o boyutu doğrulanmış gösterir. Faz 13'te bu hükmü kurtarmaz: `phase-13-skipped` olayı kayıtta kaldığı için hüküm yine PARTIAL olur. Faz 10'da ana komut atlanırsa ek taramalar da koşmaz. Faz 14 ve 15'te ek tarama yoktur. Faz 14 ve 15 düşünce kısa neden kırık test adlarıyla başlar, ardından çıktının sonu gelir (stdout ve stderr ayrı ayrı); adlar ayrıştırılamazsa çıktının başı ve sonu verilir.
 

@@ -1,5 +1,17 @@
 ## 2026-11-28
 
+- **fix(Faz 13 gitleaks): tarama projenin tamamına baksın, araç hatası sızıntıdan ayrılsın.** Koşu 69'da (ilk Python
+  denemesi) Faz 13 yalnız gitleaks yüzünden düştü: `FTL stat src/: no such file or directory` (projede `src/` yok). Komut
+  sabit `--source src/` ile kuruluydu ve gitleaks'in ölümcül hatası da sızıntı kodu da 1'di; MyCL araç hatasını bulgu sandı,
+  ardından ~4 dk hata analizi, "tarayıcıyı atla" düzeltmesi ve geri alma geldi. `src/` olan projelerde de sunucu ve kök
+  dosyalar hiç taranmıyordu (sessiz kapsam boşluğu, kural 1 ve 4). Komut artık `--source .` ile projenin tamamını tarar,
+  dışlamalar yeni `assets/security-rules/gitleaks.toml` ayarında (varsayılan kurallar aynen; `semgrep-excludes.ts` klasörleri,
+  Python ortam klasörleri ve yerel `.env` dosyaları dışarıda — `.env` daha önce de taranmıyordu). Sızıntı `--exit-code 5`
+  ile kapıyı düşürür; `tool_error_codes: [1, 126]` (gitleaks çalışamadı, bayrak tanınmadı) bulgu değil görünür atlamadır
+  (securitySkipped → PARTIAL). `-v --log-level error`: sızıntıda dosya, satır ve kural stdout'a düşer (sır REDACTED), düzeltme
+  ajanı dosyayı bilir. Danışman ölçümü: gitleaks 8.30.1. README güncellendi. Kilit testi
+  `test/mechanical-extras-when-skipped.test.ts`. Yeni ayar dosyası var olan ek taramanın ayarıdır, yeni mekanizma değil.
+
 - **fix(gerçek uygulama doğrulaması): test Playwright'ın sıkı kipine uygun, kapsamlı seçicilerle yazılsın; onarma düşen
   seçiciyi görsün.** Koşu 67 (PARTIAL, `gateFailures: [16]`): doğrulama testi `getByLabel('Student', { exact: true })` ile
   "strict mode violation … resolved to 2 elements" düştü (aynı etiket sayfada iki kez). Onarma denemesi kaynağı derlenmiş

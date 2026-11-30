@@ -6,6 +6,7 @@
 // koşmuyordu. Kullanıcının "hiçbir katmanda güvenlik açığı olmasın" hedefinin tam tersi: sıfır doğrulama.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -206,5 +207,23 @@ describe("kapsama kanıtı", () => {
     await runner.run();
     const audit = await readFile(join(projectRoot, ".mycl/audit.log"), "utf-8");
     expect(audit).not.toContain("phase-12-covered-by-extras");
+  });
+});
+
+// Prompt 82 (koşu 69): gitleaks sabit `src/` taradığı için `src/` olmayan projede "FTL stat src/" ile düştü (çıkış 1 = sızıntı
+// kodu sanıldı); `src/` olan projede sunucu ve kök dosyalar taranmıyordu.
+describe("Faz 13 gitleaks — projenin tamamı, araç hatası sızıntıdan ayrı", () => {
+  const gl = PHASE_SPECS[13]?.mechanical_config?.extra_scans?.find((e) => e.name === "gitleaks");
+  it("komut projenin tamamını tarar; sızıntı 5 ile çıkar; ayar dosyası var", () => {
+    expect(gl).toBeDefined();
+    expect(gl!.cmd).not.toContain("src/");
+    expect(gl!.cmd).toContain("--source .");
+    expect(gl!.cmd).toContain("--exit-code 5");
+    const cfg = /--config "([^"]+)"/.exec(gl!.cmd)?.[1];
+    expect(cfg).toBeDefined();
+    expect(existsSync(cfg!)).toBe(true);
+  });
+  it("gitleaks çalışamadı (1) ve bayrak tanınmadı (126) bulgu değil, görünür atlama", () => {
+    expect(gl!.tool_error_codes).toEqual(expect.arrayContaining([1, 126]));
   });
 });
