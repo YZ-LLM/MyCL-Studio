@@ -783,6 +783,64 @@ export async function recordCodeMapAfterGate(opts: {
   }
 }
 
+/**
+ * Prompt 90 (koşu 72): akış SONUNDA, hükümde kapı düşüşü yoksa bu projenin bu yinelemedeki Faz 5 ve Faz 8 senaryolarını
+ * bütün kapıları geçen dosya sürümleriyle tazele (var olan `refreshStaleScenarios`; `needsRefresh` kuralı aynen —
+ * dosyalar değişmediyse yeni kayıt açılmaz). Faz 10-13'ün kapı içi düzeltmeleri son Faz 8 kaydına ulaşmıyordu: harita
+ * düzeltilen hatayı (12 koşuda aynı `detect-non-literal-regexp`) taşıyan sürümü saklayıp yeni projelere yerleştiriyordu.
+ * Kapı düşüşü varsa ya da akış sona ermediyse tazeleme yok (doğrulanmamış sürüm "geçti" diye yazılmaz); güvenlik
+ * atlamaları tazelemeyi engellemez (kod koşan bütün kapılardan geçti). Başka projenin kaydına dokunulmaz. ASLA throw etmez.
+ * Bilinen sınır: başka projeden gelmiş eski bayat kayıt, o projenin kaydı olduğu için burada tazelenmez.
+ */
+export async function refreshCodeMapAtPipelineEnd(
+  state: State,
+  verdict: { completed: boolean; gateFailures: readonly unknown[]; verdict?: string } | null,
+): Promise<RecordOutcome | null> {
+  const PIPELINE_END_PHASE = 17;
+  try {
+    if (!verdict || !verdict.completed || verdict.gateFailures.length > 0) return null;
+    const known = state.stack && state.stack !== "unknown" ? state.stack : null;
+    const stack: string = known ?? String(detectStack(state.project_root));
+    if (stack === "unknown") return null;
+    const out: RecordOutcome = { recorded: [], reused: [], rejected: [], dropped_bindings: [], noReport: false, refreshed: [] };
+    const write = async (rec: CodeMapRecord) => {
+      if (await writeRecordOnce(rec)) out.recorded.push(rec.id);
+      else out.reused.push(rec.id);
+    };
+    const commit = await myclCommit();
+    for (const phase of [5, 8]) {
+      const provenance: Provenance = {
+        project: basename(state.project_root),
+        project_root_sha: sha256(state.project_root).slice(0, 16),
+        iteration: state.iteration_count ?? 1,
+        phase,
+        mycl_commit: commit,
+        gates_passed: [`pipeline-end: verdict=${verdict.verdict ?? "?"} gate_failures=0`],
+        gate_passed: true,
+        created_at: Date.now(),
+      };
+      await refreshStaleScenarios(state.project_root, stack, provenance, new Set(), write, out);
+    }
+    if (out.refreshed.length === 0 && out.rejected.length === 0) return out; // değişen yok → ileti yok
+    const names = `${out.refreshed.slice(0, 5).join(", ")}${out.refreshed.length > 5 ? ", …" : ""}`;
+    const rej =
+      out.rejected.length > 0
+        ? ` Reddedilen ${out.rejected.length}: ${out.rejected.slice(0, 5).map((r) => `${r.key} (${r.reason})`).join("; ")}${out.rejected.length > 5 ? "; …" : ""}.`
+        : "";
+    await visible(
+      state,
+      PIPELINE_END_PHASE,
+      "code-map-refreshed",
+      `🗺️ Kod haritası (akış sonu): ${out.refreshed.length} senaryo, bütün kapıları geçen sürümle tazelendi${out.refreshed.length > 0 ? `: ${names}` : ""}.${rej}`,
+    );
+    return out;
+  } catch (e) {
+    log.error("code-map", "akış sonu tazelemesi alınamadı (non-fatal)", { error: String(e) });
+    await visible(state, PIPELINE_END_PHASE, "code-map-error", `⚠️ Kod haritası akış sonu tazelemesi yapılamadı (${String(e).slice(0, 120)}) — akış etkilenmedi.`).catch(() => {});
+    return null;
+  }
+}
+
 /** Görünür: sohbet + denetim kaydı (kural 4). */
 async function visible(state: State, phase: number, event: string, text: string): Promise<void> {
   emitChatMessage("system", text);

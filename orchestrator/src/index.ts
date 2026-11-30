@@ -379,6 +379,7 @@ import { loadI18n, t } from "./i18n.js";
 import { log } from "./logger.js";
 import { readFile as fsReadFile, stat as fsStat, readdir as fsReaddir } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { refreshCodeMapAtPipelineEnd } from "./code-map.js";
 import { join as pathJoin } from "node:path";
 import type { CostRecord, PhaseId, PhaseSpec, PhaseStatus, State } from "./types.js";
 import type { MyclConfig } from "./config.js";
@@ -7541,6 +7542,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       }
       state = runtime.state ?? state; // gate marker'ı tüketti + statePatch uygulamış olabilir → yerel state tazele
       const endVerdict = await emitPipelineEndSummary(state);
+      // Prompt 90: kapı düşüşü yoksa bu projenin senaryoları bütün kapıları geçen sürümle tazelenir (fail-soft, ASLA throw).
+      await refreshCodeMapAtPipelineEnd(state, endVerdict);
       // v15.11: Yaşayan dökümantasyon + UI kılavuzu güncelle (projeye dokunuldu).
       // Non-blocking — fail görünür uyarı, pipeline'ı bloklamaz.
       // 2026-08-03: bayatlık kontrolünden geçer — kaynak değişmediyse LLM çağrısı YOK (ucuz).

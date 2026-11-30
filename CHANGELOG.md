@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **fix(kod haritası): akış sonunda bu projenin senaryoları bütün kapıları geçen sürümle tazelensin.** Koşu 72'de (PASS) tek
+  gecikme haritadandı: Faz 5'te yerleşen eski kaydın `src/context/LangContext.jsx`'i prompt 79'un şablondan kaldırdığı
+  `new RegExp` çerez okumasını geri getirdi, Faz 13 `detect-non-literal-regexp` verdi ve kapı içi düzeltildi. Aynı bulgu 12
+  koşunun Faz 13'ünde düzeltildi (48-64, 72): tazeleme (`refreshStaleScenarios`) yalnız Faz 5 ve Faz 8 kaydında koşuyordu,
+  Faz 10-13'ün kapı içi düzeltmeleri kayda hiç ulaşmıyordu. Yeni `refreshCodeMapAtPipelineEnd` akış özetinden hemen sonra
+  çağrılır: hüküm tamamlanmış ve kapı düşüşü yoksa bu projenin bu yinelemedeki Faz 5 ve Faz 8 senaryolarını var olan
+  tazelemeyle diskteki son içerikten yeniden kaydeder (`gate_passed: true`, `gates_passed` akış sonunu yazar; `needsRefresh`
+  aynen — dosyalar değişmediyse kayıt yok). Kapı düşüşü varsa ya da akış sona ermediyse tazeleme yok; güvenlik atlamaları
+  engellemez. Tazeleme olduysa sohbet iletisi ve `code-map-refreshed`, reddedilen dosya nedeniyle; değişen yoksa ileti yok;
+  ASLA throw etmez. Değişmeyen: Faz 5/8 kaydı ve tazelemesi, seçim kuralı, başka projelerin kayıtları. Bilinen sınır: başka
+  projeden gelmiş eski bayat kayıt (ör. 'Single-salon appointment booking UI') kendi projesinin kaydı olduğu için tazelenmez;
+  bu düzeltme yeni koşuların kayıtlarını temiz tutar. README güncellendi. Yeni modül yok.
+
 - **fix(iletiler): otomatik kabul "kullanıcı kabul etti" diye yazılmasın; bulunamayan araç "komut tanımlı değil" diye
   gösterilmesin.** Koşu 69'da MyCL Faz 13 bulgusu için otomatik "kabul et + devam" seçti, ama sohbet "kullanıcı tarafından
   kabul edildi" yazdı ve denetim `caller=user detail=security_accepted_by_user` kaydetti; iki kabul yolu da seçim nereden

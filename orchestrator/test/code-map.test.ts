@@ -33,6 +33,7 @@ import {
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
   CODE_MAP_REPORT_INSTRUCTION,
+  refreshCodeMapAtPipelineEnd,
   skippedLintConfigLine,
   mandatoryTemplateSections,
   templateReviewLine,
@@ -763,6 +764,64 @@ describe("şablonun zorunlu bölümleri — yerleşen dosyalar bunlara göre de 
   });
   it("başlık ya da kalın etiket dışındaki MANDATORY geçen satır sayılmaz", () => {
     expect(mandatoryTemplateSections("## A — MANDATORY\nplain MANDATORY text\n**B — MANDATORY (x).** rest")).toEqual(["A", "B"]);
+  });
+});
+
+// Prompt 90 (koşu 72): Faz 13'ün kapı içi düzeltmesi son Faz 8/5 kaydına ulaşmıyordu; harita düzeltilen hatayı taşıyan
+// sürümü yeni projelere yerleştiriyordu (aynı detect-non-literal-regexp 12 koşuda).
+describe("refreshCodeMapAtPipelineEnd — akış sonunda bütün kapıları geçen sürümle tazeleme", () => {
+  const recordPhase5 = () =>
+    recordCodeMapAfterGate({
+      state: state(),
+      phase: 5,
+      gatePassed: true,
+      gatesPassed: ["phase-5-complete"],
+      agentText: agentText({ frameworks: ["react"], scenarios: [SCENARIO] }),
+    });
+  const ok = { completed: true, gateFailures: [], verdict: "PASS" };
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  it("Faz 13 düzeltmesi dosyayı değiştirdi, kapı düşüşü yok → senaryo düzeltilmiş içerikle tazelenir", async () => {
+    await seedFiles(proj);
+    await recordPhase5();
+    await tick();
+    const fixed = TODO_STORE.replace("JSON.parse(localStorage.getItem(TODO_KEY) || '[]')", "safeParse(localStorage.getItem(TODO_KEY))");
+    await writeFile(join(proj, "src", "todoStore.js"), fixed); // Faz 13 kapı içi düzeltmesini taklit
+    const out = await refreshCodeMapAtPipelineEnd(state(), ok);
+    expect(out?.refreshed).toEqual([SCENARIO.name]);
+    const all = await listRecords();
+    const latest = latestScenarios(all).find((r) => r.name === SCENARIO.name)!;
+    expect(latest.provenance.gate_passed).toBe(true);
+    expect(latest.provenance.phase).toBe(5);
+    const files = latest.files.map((id) => all.find((r) => r.id === id) as FileRecord);
+    const values = Object.fromEntries(latest.bindings.map((b) => [b.name, b.source_value]));
+    const store = files.find((f) => renderTemplate(f.path_template, values) === "src/todoStore.js")!;
+    expect(renderTemplate(store.template, values)).toBe(fixed);
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("🗺️ Kod haritası (akış sonu): 1 senaryo, bütün kapıları geçen sürümle tazelendi"))).toBe(true);
+  });
+
+  it("hükümde kapı düşüşü varsa ya da akış sona ermediyse kayıt yok", async () => {
+    await seedFiles(proj);
+    await recordPhase5();
+    await tick();
+    await writeFile(join(proj, "src", "todoStore.js"), TODO_STORE + "// fix\n");
+    const before = (await listRecords()).length;
+    expect(await refreshCodeMapAtPipelineEnd(state(), { completed: true, gateFailures: [{ phase: 13 }], verdict: "PARTIAL" })).toBeNull();
+    expect(await refreshCodeMapAtPipelineEnd(state(), { completed: false, gateFailures: [], verdict: "FAIL" })).toBeNull();
+    expect(await refreshCodeMapAtPipelineEnd(state(), null)).toBeNull();
+    expect((await listRecords()).length).toBe(before);
+  });
+
+  it("dosyalar değişmediyse kayıt ve ileti yok", async () => {
+    await seedFiles(proj);
+    await recordPhase5();
+    await tick();
+    chatMock.mockClear();
+    const before = (await listRecords()).length;
+    const out = await refreshCodeMapAtPipelineEnd(state(), ok);
+    expect(out?.refreshed).toEqual([]);
+    expect((await listRecords()).length).toBe(before);
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("akış sonu"))).toBe(false);
   });
 });
 
