@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(python-pip profili): projenin `.venv`'inde koşsun; MyCL kapı araçlarını oraya kendisi kursun.** Koşu 69'da stack
+  `python-pip` olduktan sonra Faz 10 (`ruff`), 13 (`pip-audit`, PARTIAL), 14 (`pytest`) ve 15 hepsi `missing_command` ile
+  atlandı: bu Mac'te `python`/`pip` yok, yalnız `python3` 3.15 (PEP 668: sistem Python'una pip kurulumu yasak); ajan kendi
+  `.venv`'ini açıp yalnız pytest kurmuştu. Profil artık `deps_dir: ".venv"`; kurulum (ENSURE) ortamı `python3 -m venv` ile
+  kurar, pytest, ruff ve pip-audit'ten biri eksikse üçünü, `requirements.txt` varsa onu kurar; test, lint ailesi, güvenlik ve
+  entegrasyon ENSURE + `.venv/bin/…` ile koşar (ajanın yalnız pytest kurduğu `.venv` de tamamlanır); entegrasyon klasörü yoksa
+  127 (Node'daki eksik betikle aynı görünür atlama); run/dev/outdated `.venv/bin/python`. `tryInstallDeps` kurulum komutunu
+  Faz 5 ve mekanik koşucu gibi kabukla (`/bin/sh -c`, ayrı süreç grubu; zaman aşımında bütün grup kapatılır) koşar —
+  `safeEnv`, `LC_ALL`, zaman aşımı, çıktı sınırı ve bozuk kurulum klasörü kurtarması aynen; tek parça kurulum komutları
+  kabukta da aynı davranır, bulunamayan araç artık 127 ile düşer. İnceleme düzeltmeleri: (1) kapı komutlarında hazırlık
+  düşerse (venv modülü yok, ağ yok, `requirements.txt` çözülmüyor) kapı kod bulgusu sanmasın diye `{ ENSURE; } || exit 127`
+  — görünür atlama; kurulum anahtarı ise görünür biçimde düşer (danışman metninden bilerek sapma). (2) MyCL'in yazdığı
+  `.semgrepignore` semgrep'in varsayılan dışlamalarının yerine geçtiği için `SEMGREP_EXCLUDE_FLAGS`'e `.venv`, `venv`,
+  `site-packages`, `__pycache__`; db-schema, arch, headers ve CSP taramalarına da aynı klasörler. (3) `.venv` git'te "değişen
+  dosya" sayılıyordu (Python < 3.13 kendi `.gitignore`'unu yazmaz): kapsam, teknik borç taraması ve kapsamlı lint onu
+  okuyordu, ağaç kirli görünüp denetim noktası kapanıyordu, yedeğe kopyalanıyordu → `getChangedFiles` bu klasörleri her
+  derinlikte atar, `isWorkingTreeClean` `.venv`'i saymaz, geri alma ve yedek `.venv`'e dokunmaz, MyCL'in açtığı depoda
+  `.gitignore`'a `.venv/` yazılır. (4) Eski python-pip komutlarını bekleyen iki test güncellendi. Kapsam dışı: E2E ve yük
+  komutları (ayrı konu). README güncellendi. Yeni modül yok.
+
 - **fix(Faz 8 stack): yeni projede stack Faz 8 içinde bilinsin — ajan önce bildirim dosyasını yazsın, MyCL çapadan önce
   stack'i yeniden tespit etsin.** Koşu 69'da Faz 5'in atlandığı komut satırı projesinde stack Faz 8 başında `unknown` idi;
   ajan yalnız standart kütüphane kullanıp bildirim dosyası yazmadı. Yeniden tespit yalnız faz geçişinde koşuyordu: Faz 8

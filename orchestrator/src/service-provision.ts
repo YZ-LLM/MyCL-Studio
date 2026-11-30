@@ -41,7 +41,8 @@ export async function launchWithProvision(
   const auditParts: string[] = [];
 
   // Kurulum komutu + deps dizini PROFİLDEN — TEK KAYNAK (KATI #1, hardcode YOK; stack-bağımsız). stackId çağırandan
-  // TAZE detectStack ile gelir. Global cache kullanan stack'ler (python/go/rust) deps_dir bildirmez → proaktif atlanır.
+  // TAZE detectStack ile gelir. Global cache kullanan stack'ler (go/rust, poetry/uv) deps_dir bildirmez → proaktif atlanır;
+  // python-pip projenin `.venv`'ini bildirir (prompt 86).
   const profile = opts.stackId ? await loadProfile(opts.stackId) : null;
   const installCmd = resolveCommand(profile, "install");
   const depsDir = profile?.deps_dir ?? null;
@@ -405,7 +406,9 @@ export function safeDepsDirTarget(projectRoot: string, depsDir: string | null | 
 /**
  * Eksik bağımlılıkları stack'in kurulum komutuyla (installCmd — çağıran profile'dan stack-bağımsız çözer) KUR.
  * Fail-soft: komut yok/hata/timeout → {ok:false} + görünür ANLAMLI hata (sessiz fallback YOK). installCmd profilden
- * gelir (kullanıcı girdisi değil), basit "npm install" biçimi → boşlukla ayır (shell yok).
+ * gelir (kullanıcı girdisi değil) → Faz 5 ve mekanik koşucu gibi KABUKLA koşar (prompt 86: python-pip'in kurulum komutu
+ * zincirli — `.venv` kurulumu + araçlar + requirements; eskiden boşluktan bölünüp kabuksuz başlatılıyordu). Tek parça
+ * kurulum komutları (`npm install`) kabukta da aynı davranır; bulunamayan araç 127 ile düşer (eskiden spawn hatası).
  * KURTARMA (YZLLM cave log'u — ENOTEMPTY rename): kurulum "bozuk deps dizini" (yarım kalmış kurulum kalıntısı) ile
  * düşerse ve depsDir biliniyorsa (profilden) dizini TEMİZLE + BİR KEZ yeniden kur. deps_dir yeniden üretilebilir
  * (kaynak değil) → güvenli; stack-bağımsız (dizin adı çağırandan). Temizleme görünür (KATI #4).
@@ -415,10 +418,7 @@ export async function tryInstallDeps(
   installCmd: string,
   opts: { depsDir?: string | null } = {},
 ): Promise<InstallResult> {
-  const parts = installCmd.trim().split(/\s+/).filter(Boolean);
-  const bin = parts[0];
-  if (!bin) return { attempted: false, ok: false, message: "" };
-  const args = parts.slice(1);
+  if (!installCmd.trim()) return { attempted: false, ok: false, message: "" };
 
   const runOnce = (): Promise<{ code: number; out: string }> =>
     new Promise((resolve) => {
@@ -432,10 +432,12 @@ export async function tryInstallDeps(
       };
       // safeEnv (mahkeme CRITICAL): foreign projede `npm install` üçüncü-taraf postinstall = keyfi kod → orkestratörün
       // TAM env'ini (API anahtarları) child'a SIZDIRMA. Kardeş kod da böyle: phase-5 install + dev-server-launcher.
-      const child = spawn(bin, args, {
+      // detached: kabuk kendi süreç grubunun başı olur → zaman aşımında bütün grup (kabuk + pip/npm alt süreçleri) kapatılır.
+      const child = spawn("/bin/sh", ["-c", installCmd], {
         cwd: projectRoot,
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...safeEnv(), LC_ALL: "C" },
+        detached: true,
       });
       const CAP = 16 * 1024; // out üst-sınır (mahkeme feedback_resource_careful): gevşek-loglayan kurulum belleği şişirmesin.
       const append = (d: Buffer): void => {
@@ -443,9 +445,14 @@ export async function tryInstallDeps(
       };
       const timer = setTimeout(() => {
         try {
-          child.kill("SIGKILL");
+          if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+          else child.kill("SIGKILL");
         } catch {
-          /* zaten öldü */
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* zaten öldü */
+          }
         }
         done({ code: -2, out: `${out}\n[MyCL: ${installCmd} ${INSTALL_TIMEOUT_MS / 1000}s'i aştı — kesildi]` });
       }, INSTALL_TIMEOUT_MS);

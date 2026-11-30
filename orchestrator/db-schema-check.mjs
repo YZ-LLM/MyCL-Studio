@@ -16,7 +16,7 @@ const projectRoot = process.argv[2] ?? process.cwd();
 const dimension = process.argv[3] === "performance" ? "performance" : "security";
 
 const SCHEMA_DIRS = [".mycl/migrations", "migrations", "db/migrate", "prisma", "supabase/migrations", "sql"];
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "vendor"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "vendor", ".venv", "venv", "__pycache__"]); // prompt 86: Python ortamı
 const MAX_FILES = 200;
 const MAX_BYTES = 512 * 1024;
 

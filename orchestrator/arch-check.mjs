@@ -42,7 +42,7 @@ const explicitFiles = [];
 }
 
 const DENY = new Set([
-  "node_modules", "dist", "build", ".git", ".mycl", "coverage", ".next", "out", "tmp",
+  "node_modules", "dist", "build", ".git", ".mycl", "coverage", ".next", "out", "tmp", ".venv", "venv", "__pycache__", // prompt 86
 ]);
 const SRC_EXT = new Set([
   ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte",

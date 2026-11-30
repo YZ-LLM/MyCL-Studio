@@ -136,7 +136,7 @@ export async function ensureLocalGitRepo(projectRoot: string): Promise<EnsureRep
     }
     // Kritik ignore'lar — baseline commit'e sızmasınlar (idempotent; mevcut .gitignore korunur).
     // Yazılamazsa (izin/disk) SESSİZ devam YOK: .env/node_modules commit'e sızardı → fail-closed (mahkeme bulgusu).
-    for (const entry of ["node_modules/", ".mycl/", "error_folder/", ".env", ".env.*", ".DS_Store"]) {
+    for (const entry of ["node_modules/", ".mycl/", "error_folder/", ".env", ".env.*", ".DS_Store", ".venv/"]) {
       try {
         await ensureGitignoreEntry(projectRoot, entry);
       } catch (e) {
@@ -391,7 +391,10 @@ export async function getBlameForLines(
 // (.mycl) ve hata kataloğu (error_folder) rollback'ten DAİMA hariç tutulur.
 
 const GIT_WRITE_ALLOWED = new Set(["checkout", "clean", "reset", "stash", "add"]);
-const ROLLBACK_EXCLUDES = [".mycl", "error_folder"];
+// Prompt 86: python-pip profili projenin `.venv`'ini MyCL kurar → geri almada silinmez, "değişen dosya" sayılmaz.
+const ROLLBACK_EXCLUDES = [".mycl", "error_folder", ".venv"];
+/** Değişen kapsamdan her derinlikte atılan üretilen klasörler (prompt 86; Python ortamı ve önbelleği). */
+const SCOPE_EXCLUDED_SEGMENTS = new Set([".venv", "venv", "site-packages", "__pycache__"]);
 
 function runGitWrite(projectRoot: string, args: string[]): Promise<SpawnResult> {
   if (args.length === 0 || !GIT_WRITE_ALLOWED.has(args[0])) {
@@ -411,7 +414,8 @@ export interface CheckpointResult {
 
 /** Working tree temiz mi? `git status --porcelain` boş → temiz. */
 export async function isWorkingTreeClean(projectRoot: string): Promise<boolean> {
-  const r = await runGit(projectRoot, ["status", "--porcelain"]);
+  // Prompt 86: MyCL'in kurduğu `.venv` (Python < 3.13 kendi .gitignore'unu yazmaz) ağacı "kirli" göstermesin.
+  const r = await runGit(projectRoot, ["status", "--porcelain", "--", ".", ":(exclude).venv"]);
   if (r.code !== 0) {
     throw new GitError(`git status failed (exit ${r.code}): ${r.stderr.slice(0, 200)}`);
   }
@@ -549,7 +553,10 @@ export async function previewRestoreCheckpoint(
 
 /** Bir yolun `.mycl`/`error_folder` (MyCL state + hata kataloğu) altında mı. */
 function isExcludedScopePath(file: string): boolean {
-  return ROLLBACK_EXCLUDES.some((ex) => file === ex || file.startsWith(`${ex}/`));
+  return (
+    ROLLBACK_EXCLUDES.some((ex) => file === ex || file.startsWith(`${ex}/`)) ||
+    file.split("/").some((s) => SCOPE_EXCLUDED_SEGMENTS.has(s))
+  );
 }
 
 /**

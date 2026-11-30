@@ -50,9 +50,10 @@ describe("intent-router/command · commandFor (Node: script-tespiti; diğerleri:
     expect(await commandFor("python-poetry", "test")).toBe("poetry run pytest");
     expect(await commandFor("python-uv", "install")).toBe("uv sync");
     expect(await commandFor("python-uv", "test")).toBe("uv run pytest");
-    expect(await commandFor("python-pip", "install")).toBe("pip install -r requirements.txt");
-    expect(await commandFor("python-pip", "test")).toBe("pytest");
-    expect(await commandFor("python-pip", "run")).toBe("python main.py");
+    // Prompt 86: python-pip projenin .venv'inde koşar (MyCL ortamı ve kapı araçlarını kurar).
+    expect(await commandFor("python-pip", "install")).toMatch(/^\{ \[ -x \.venv\/bin\/python \] \|\| python3 -m venv \.venv; \}/);
+    expect(await commandFor("python-pip", "test")).toMatch(/\|\| exit 127; \.venv\/bin\/python -m pytest$/);
+    expect(await commandFor("python-pip", "run")).toBe(".venv/bin/python main.py");
   });
 
   it("Go", async () => {
@@ -133,6 +134,10 @@ describe("intent-router/command · eski switch değerleri uygunluk tablosu (anti
     "elixir:lint": "mix credo --strict",
     "swift:lint": "swiftlint",
     "dotnet:build": "dotnet build --configuration Release",
+    "python-pip:run": ".venv/bin/python main.py", // prompt 86: projenin .venv'i
+    "python-pip:test": "{ { [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }; } || exit 127; .venv/bin/python -m pytest", // prompt 86: projenin .venv'i
+    "python-pip:install": "{ [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }", // prompt 86: projenin .venv'i
+    "python-pip:lint": "{ { [ -x .venv/bin/python ] || python3 -m venv .venv; } && { [ -x .venv/bin/pytest ] && [ -x .venv/bin/ruff ] && [ -x .venv/bin/pip-audit ] || .venv/bin/python -m pip install -q --disable-pip-version-check pytest ruff pip-audit; } && { [ ! -f requirements.txt ] || .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; }; } || exit 127; .venv/bin/ruff check .", // prompt 86: projenin .venv'i
   };
   const INTENTS = ["run", "test", "build", "install", "lint"] as const;
 

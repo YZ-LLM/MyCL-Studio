@@ -27,4 +27,7 @@ export const SEMGREP_EXCLUDE_FLAGS =
   "--exclude='mycl-audit*' --exclude='.mycl' --exclude='.next' --exclude='dist' --exclude='build' --exclude='out' " +
   "--exclude='coverage' --exclude='.turbo' --exclude='.svelte-kit' --exclude='.nuxt' --exclude='node_modules' " +
   "--exclude='vendor' --exclude='target' --exclude='*.min*.js' --exclude='*.min*.css' --exclude='*.bundle.js' " +
-  "--exclude='*.chunk.js' --exclude='*.vendor.js'";
+  "--exclude='*.chunk.js' --exclude='*.vendor.js' " +
+  // Prompt 86: python-pip profili projenin `.venv`'inde koşar (MyCL kurar) → üçüncü taraf paketler taranmasın. MyCL'in
+  // yazdığı `.semgrepignore` semgrep'in kendi varsayılan dışlamalarının yerine geçtiği için açıkça yazılır.
+  "--exclude='.venv' --exclude='venv' --exclude='site-packages' --exclude='__pycache__'";

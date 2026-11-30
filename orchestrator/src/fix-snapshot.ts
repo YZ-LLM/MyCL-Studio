@@ -26,6 +26,8 @@ const EXCLUDE_TOP = new Set([
   ".turbo",
   ".cache",
   ".vite",
+  ".venv", // prompt 86: MyCL'in kurduğu Python ortamı (yeniden üretilebilir)
+  "venv",
 ]);
 
 export interface FixSnapshot {

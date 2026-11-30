@@ -8,7 +8,7 @@ describe("devServerCandidates — profil `dev` öncelikli (dev-server profil byp
   it("python-pip: profil dev (uvicorn) zincirin BAŞINDA, commandsFor fallback korunur", async () => {
     const cmds = await devServerCandidates("python-pip", {});
     expect(cmds[0]).toContain("uvicorn"); // profil dev — hardcode 'python main.py' DEĞİL
-    expect(cmds).toContain("python main.py"); // commandsFor(run) fallback hâlâ zincirde
+    expect(cmds).toContain(".venv/bin/python main.py"); // commandsFor(run) fallback hâlâ zincirde (prompt 86: proje .venv'i)
   });
 
   it("ruby: profil dev (rackup) başta — web-server başlatır (eski 'ruby main.rb' değil)", async () => {

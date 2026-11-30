@@ -20,7 +20,7 @@ function argVal(name) {
 const projectDir = argVal("project") || process.cwd();
 
 const DENY = new Set([
-  "node_modules", "dist", "build", ".git", ".mycl", "coverage", ".next", "out", "tmp",
+  "node_modules", "dist", "build", ".git", ".mycl", "coverage", ".next", "out", "tmp", ".venv", "venv", "__pycache__", // prompt 86
 ]);
 // Üstte tanımlı olmalı: aşağıdaki ana akış scanForHints'i bu satırdan SONRA, fonksiyon tanımından ÖNCE çağırır.
 const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec", "e2e", "__mocks__"]);

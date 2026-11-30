@@ -8,7 +8,7 @@ import { ensureSemgrepIgnore } from "../src/ensure-gate-configs.js";
 describe("SEMGREP_EXCLUDE_FLAGS (tek kaynak)", () => {
   it("build-dir + vendor + minified/bundle desenlerini içerir", () => {
     // Mevcut (regresyon): build çıktısı + paket dizinleri.
-    for (const d of [".next", "dist", "build", "node_modules", "vendor", "target", "mycl-audit*"]) {
+    for (const d of [".next", "dist", "build", "node_modules", "vendor", "target", "mycl-audit*", ".venv", "venv", "site-packages"]) {
       expect(SEMGREP_EXCLUDE_FLAGS).toContain(`--exclude='${d}'`);
     }
     // YENİ (cave5 false-positive fix): minified + bundle vendor globları.

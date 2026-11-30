@@ -43,7 +43,7 @@ export interface CspMetaResult {
 const SCAN_EXTS = new Set([".html", ".htm", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".mjs", ".cjs"]);
 // Üretim/araç dizinleri — tarama dışı (yalnız PROJE kaynağı önemli).
 const SKIP_DIRS = new Set([
-  "node_modules", ".git", ".mycl", "dist", "build", "coverage", ".next", "out", "devs", "public",
+  "node_modules", ".git", ".mycl", "dist", "build", "coverage", ".next", "out", "devs", "public", ".venv", "venv", // prompt 86
 ]);
 // Test/spec dosyaları TAMAMEN tarama-DIŞI: fixture'ları meşru 'unsafe-inline' ÖRNEKLERİ içerebilir
 // (uygulama davranışı DEĞİL). YZLLM 2026-06-17 canlı bulgu: csp.test.js fixture'ı yanlış-flag'leniyordu.
