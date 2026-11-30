@@ -31,6 +31,17 @@ export interface GateAutofixResult {
 }
 
 /**
+ * Prompt 95 (koşu 74): düzeltme ruff BLE001 için hata kaydı yakalamasını `except sqlite3.Error`'a daralttı, şablonun testi
+ * (h) ("recordError fırlatsa da istek bozulmaz") kırıldı; Faz 14 geri genişletti, Faz 10 yine daralttı (iki tur). Kuralı
+ * susturmak değil (o yasak kalır), kuralın kabul ettiği biçime geçmek: yığın iziyle günlüğe yaz ya da yeniden fırlat.
+ */
+export const BROAD_CATCH_LINT_RULE: readonly string[] = [
+  "- If a lint finding flags a deliberate broad catch that a test exercises (e.g. error recording that must never",
+  "  break the request path), do NOT narrow the caught type or change the behavior; rewrite the handler into the form",
+  "  the rule itself accepts — for ruff BLE001 log the exception with its traceback (`logger.exception(...)`) or re-raise.",
+];
+
+/**
  * Bağımlılık açığı düzeltme kuralları (yönergenin parçası; 2026-11-29 prompt 65). Koşu 57: düzeltme açıklı DOĞRUDAN
  * bağımlılıkları (`vite`, `vitest`) `overrides`'a koydu ama `devDependencies`'teki kendi aralıklarına dokunmadı; npm kurulumu
  * `EOVERRIDE — Override for vite@^5.4.0 conflicts with direct dependency` ile düştü, Faz 13 ~7,5 dk sürdü (koşu 55-56'da aynı
@@ -188,6 +199,7 @@ export async function runGateAutofix(
     "  version to the fixed one). MyCL runs the stack's install command after you stop; do not run it yourself.",
     ...DEPENDENCY_UPGRADE_RULES,
     "- Do NOT refactor, rename, reformat, change behavior, or edit unrelated files.",
+    ...BROAD_CATCH_LINT_RULE,
     "- Unused variable/import → remove it; BUT if it's a test that clearly intended to use it, add the missing",
     "  usage (e.g. an assertion) instead of deleting. Pick the change that keeps the test meaningful.",
     "",

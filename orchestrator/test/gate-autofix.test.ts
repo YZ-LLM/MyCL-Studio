@@ -2,7 +2,7 @@
 // kurulum koşmazsa osv-scan kilit dosyasını okuduğu için aynı bulguyu verir, yeni paket kurulmadığı için testler düşer.
 
 import { describe, expect, it } from "vitest";
-import { courtEscalatedGuidanceLines, DEPENDENCY_UPGRADE_RULES, fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
+import { BROAD_CATCH_LINT_RULE, courtEscalatedGuidanceLines, DEPENDENCY_UPGRADE_RULES, fixHeld, fixTouchedManifest } from "../src/gate-autofix.js";
 
 const ROOT = "/p/proje";
 
@@ -71,5 +71,14 @@ describe("DEPENDENCY_UPGRADE_RULES — doğrudan bağımlılık kendi aralığı
   it("geçersiz kılma alanı yalnız dolaylı paket için", () => {
     expect(text).toContain("For a vulnerable TRANSITIVE dependency");
     expect(text).toContain("The override field is ONLY for transitive packages.");
+  });
+});
+
+// Prompt 95 (koşu 74): düzeltme lint için hata kaydı yakalamasını daralttı, testin koruduğu davranış bozuldu.
+describe("BROAD_CATCH_LINT_RULE — testin koruduğu geniş yakalama daraltılmaz", () => {
+  it("yakalanan tür daraltılmaz; kuralın kabul ettiği biçime geçilir (BLE001: logger.exception ya da yeniden fırlat)", () => {
+    const t = BROAD_CATCH_LINT_RULE.join("\n");
+    expect(t).toContain("do NOT narrow the caught type or change the behavior");
+    expect(t).toContain("for ruff BLE001 log the exception with its traceback (`logger.exception(...)`) or re-raise.");
   });
 });

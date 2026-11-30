@@ -1,5 +1,21 @@
 ## 2026-11-28
 
+- **fix(Faz 8 şablonu + kapı içi düzeltme): hata kaydı yakalaması ruff'ın kabul ettiği biçimde yazılsın; düzeltme testin
+  koruduğu davranışı lint için değiştirmesin.** Koşu 74'te (Python API) Faz 10 `BLE001 Do not catch blind exception`
+  (`errors_db.record_error(...)`'ı saran blok) verdi — ENSURE ruff'ı sürüm sabitlemeden kurduğu için güncel varsayılan kural
+  seti (BLE001 dahil) geçerli. Kapı içi düzeltme yakalamayı `except sqlite3.Error`'a daralttı, şablonun kendi testi (h)
+  ("recordError fırlatsa da istek bozulmaz") kırıldı; Faz 14 geri genişletti, Faz 10 yine daralttı (iki tur). Şablon
+  yakalamanın biçimini söylemiyordu; düzeltme istemi ise hem davranış değiştirmeyi hem lint susturmayı yasaklayıp yalnız
+  daraltmayı bırakıyordu. Faz 8 şablonu güvenli varsayılanları: yakalama GENİŞ kalır (tür daraltılmaz), başarısızlık yığın
+  iziyle loglanır — Python `except Exception: logger.exception("recording the error failed")` (ruff BLE001 bu biçimi kabul
+  eder; `pass` ya da yalnız `print` yok), JS şablonun kendi sıfır bağımlılıklı günlükçüsüyle `catch (err) {
+  logger.error("recording the error failed", { stack: err?.stack ?? String(err) }) }`; ardından özgün yanıt aynen.
+  "Silent-catch" paragrafı bu istisnayı anar. İnceleme düzeltmesi: danışman metnindeki JS örneği pino sırasıyla
+  (`logger.error({ err }, …)`) yazılmıştı; şablonun günlükçüsü önce ileti sonra alan alır ve Error'ın yığın izi JSON'da
+  kendiliğinden görünmez — örnek buna uyduruldu. Emniyet ağı: `gate-autofix` istemine `BROAD_CATCH_LINT_RULE` (testin
+  çalıştırdığı bilinçli geniş yakalamayı daraltma; kuralın kabul ettiği biçime geç — BLE001 için `logger.exception(...)` ya da
+  yeniden fırlat); "lint susturma" yasağıyla çelişmez. Kapsam dışı: ruff sürümünü ya da kural setini sabitlemek.
+
 - **fix(Faz 7 kapsamı): veritabanı varsa ve şema henüz yoksa Faz 7 kapsam listesinden bağımsız koşsun.** Koşu 69, 71, 72, 73,
   74'ün beşinde de Faz 2 "Veritabanı var — Faz 7 çalışacak" dedi; ama Faz 3 kapsamı 69 ve 74'te 7'yi önermedi,
   `phase-7-skipped-by-scope` yazıldı, şema (`.mycl/migrations/*.sql`) oluşmadı, Faz 13'ün `db-schema-check` denetimi çıkış 3

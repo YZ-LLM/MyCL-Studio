@@ -249,7 +249,13 @@ fix pass. Build them in from the start:
   in the database (MyCL's own scanner reads the database file directly).
 - `recordError` must never break the request path: wrap the call in the error middleware in
   try/catch; if recording fails, write only to the server log and still send the original
-  error response unchanged.
+  error response unchanged. Keep the catch BROAD (test (h) throws an arbitrary error — do NOT
+  narrow the caught type) and log the failure WITH its stack trace, in the form linters accept:
+  Python `except Exception: logger.exception("recording the error failed")` (ruff's BLE001
+  accepts this; never `pass` or a bare `print`); JS (the Observability logger below — message
+  first, fields second; an Error's stack is not serialised on its own, so pass it explicitly)
+  `catch (err) { logger.error("recording the error failed", { stack: err?.stack ?? String(err) }) }`.
+  Then send the original error response unchanged.
 
 Schema (must match exactly so Phase 0 Debug Triage and MyCL's "Hata Ara"
 scanner can read it):
@@ -315,7 +321,8 @@ When a backend exists, treat these as ACs and TDD them (RED first):
 
 Silent-catch stays forbidden (the tech-debt scan flags bare empty catches):
 every `catch`/`except` logs, rethrows, or carries a one-line comment stating why
-the swallow is safe. A commented best-effort catch is fine.
+the swallow is safe. A commented best-effort catch is fine (the `recordError` wrapper is
+the exception: it logs with the stack trace, see the Error catalog safe defaults).
 
 **TDD these (RED first, in-process — do NOT boot a long-running server):**
 - `GET /health` → 200 with `status: "ok"` (your route, not a framework default).

@@ -16,6 +16,11 @@ describe("Faz 8 şablonu — hata kaydı uçlarının güvenli varsayılanları"
     expect(tmpl).toContain("the table keeps at most N rows (e.g. 1000)");
     expect(tmpl).toContain("return the newest N rows (e.g. 200, newest first) WITHOUT `stack`");
     expect(tmpl).toContain("`recordError` must never break the request path");
+    // Prompt 95 (koşu 74): yakalama geniş kalır, başarısızlık yığın iziyle loglanır (ruff BLE001'in kabul ettiği biçim).
+    expect(tmpl).toContain("Keep the catch BROAD (test (h) throws an arbitrary error — do NOT\n  narrow the caught type)");
+    expect(tmpl).toContain('Python `except Exception: logger.exception("recording the error failed")` (ruff\'s BLE001\n  accepts this; never `pass` or a bare `print`)');
+    expect(tmpl).toContain('`catch (err) { logger.error("recording the error failed", { stack: err?.stack ?? String(err) }) }`');
+    expect(tmpl).toContain("message\n  first, fields second"); // şablonun kendi sıfır bağımlılıklı günlükçüsünün imzası (inceleme bulgusu)
   });
   it("TDD listesi dört güvenli varsayılanı da sınar", () => {
     expect(tmpl).toContain("(e) an over-long field is truncated");
