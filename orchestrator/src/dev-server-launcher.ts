@@ -733,6 +733,14 @@ export async function portEnvForCommand(projectRoot: string, command: string): P
   return shouldPassPortEnv(script ?? command, scripts);
 }
 
+/** SAF (prompt 99): ölen başlatmanın notu — denenen komutlar adıyla (tek komut ya da sırayla hepsi). */
+export function startCommandsNote(commands: readonly string[] | undefined): string {
+  const cmds = [...new Set((commands ?? []).filter(Boolean))];
+  if (cmds.length === 0) return "başlatma komutu başlangıçta çöktü";
+  if (cmds.length === 1) return `başlatma komutu başlangıçta çöktü: \`${cmds[0]}\``;
+  return `denenen başlatma komutlarının hiçbiri hazır olmadı: ${cmds.map((c) => `\`${c}\``).join(", ")}`;
+}
+
 export async function buildDevServerFailMessage(
   projectRoot: string,
   pid: number,
@@ -750,14 +758,19 @@ export async function buildDevServerFailMessage(
     /** Denemelerin yakalanan GERÇEK çıktısı (başarısız adayların `output` alanları). Verilirse ilk hata
      *  satırları iletiye yazılır ve süreç öldüyse tahmin listesinin yerini alır. */
     output?: string;
+    /** Prompt 99: MyCL'in denediği başlatma komutları, sırayla (süreç öldüyse iletide adıyla geçer; kural 1). */
+    commands?: readonly string[];
   } = {},
 ): Promise<string> {
   // package.json scripts.dev + scripts.start oku — parse fail veya dosya yoksa boş
   let devScript = "";
   let startScript = "";
   let allScripts: Record<string, string> = {};
+  // Prompt 99 (koşu 76): `package.json` satırı yalnız dosya varken yazılır — Python projesinde "npm run dev" yönlendirici değil.
+  let hasPackageJson = false;
   try {
     const pkgRaw = await fs.readFile(join(projectRoot, "package.json"), "utf-8");
+    hasPackageJson = true;
     const pkg = JSON.parse(pkgRaw) as { scripts?: Record<string, string> };
     allScripts = pkg.scripts ?? {};
     devScript = String(allScripts.dev ?? "");
@@ -779,9 +792,9 @@ export async function buildDevServerFailMessage(
   lines.push(`   pid=${pid}, beklenen port=${port}, timeout=${Math.floor(timeoutMs / 1000)}s.`);
   lines.push(``);
   lines.push(
-    `Process durumu: ${alive ? "✓ canlı (port'ta yanıt yok — port mismatch veya cold-start yavaş)" : "✗ ÖLDÜ (npm run dev başlangıçta crash etti)"}`,
+    `Process durumu: ${alive ? "✓ canlı (port'ta yanıt yok — port mismatch veya cold-start yavaş)" : `✗ ÖLDÜ (${startCommandsNote(opts.commands)})`}`,
   );
-  lines.push(`package.json "dev" script: \`${devScript || "(yok)"}\``);
+  if (hasPackageJson) lines.push(`package.json "dev" script: \`${devScript || "(yok)"}\``);
   lines.push(``);
 
   // GERÇEK HATA ÖNCE (2026-11-27, deneme koşusu 11): süreç öldüyse ileti eskiden sabit bir tahmin listesi
@@ -806,7 +819,15 @@ export async function buildDevServerFailMessage(
   if (opts.depsMissing) {
     lines.push(`⚠ Bağımlılıklar kurulu değil — hiçbir script çalışamaz. Gerçek sebep bu.`);
     lines.push(`MyCL kurulumu kendi denedi; başarısız olduysa nedeni yukarıdaki çıktıda.`);
-    lines.push(`Elle: \`cd ${projectRoot} && npm install\``);
+    if (hasPackageJson) lines.push(`Elle: \`cd ${projectRoot} && npm install\``);
+  } else if (!hasPackageJson) {
+    // Prompt 99 (koşu 76): package.json olmayan projede (Python, Go …) npm/Vite önerileri yanıltıcı — stack'ten bağımsız
+    // yalnız gerçek komut ve başlatma sözleşmesi.
+    // Süreç hazır olmadan bittiyse (çöktü ya da beklenen portu dinlemedi) sözleşme: sunucu `PORT`'taki portu dinler.
+    if (errorLines.length > 0) lines.push(`Asıl neden yukarıdaki hata satırlarında.`);
+    lines.push(`Sunucu \`PORT\` ortam değişkenindeki portu dinlemeli (beklenen port ${port}).`);
+    const first = opts.commands?.[0];
+    if (first && errorLines.length === 0) lines.push(`Elle görmek için: \`cd ${projectRoot} && ${first}\``);
   } else if (!devScript && startScript) {
     // Backend / start-tabanlı proje (dev script YOK ama start VAR — ör. Express `node ./bin/www`). Vite/frontend
     // önerme ALAKASIZ. Gerçek çöküş nedeni (eksik bağımlılık / çalışmayan servis) yukarıdaki çıktıda + MyCL onu

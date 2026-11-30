@@ -1262,7 +1262,7 @@ export class Phase5Controller {
         lastAttempt?.port ?? 5173,
         DEV_SERVER_TIMEOUT_MS,
         isNeverAsk(), // otonom modda "sen çöz + devam et yaz" park talimatı basılmaz (DONMUŞ HEDEF #1)
-        { output: attemptOutput },
+        { output: attemptOutput, commands: chainResult.attempts.map((a) => a.cmd) },
       );
       const attemptsLog = chainResult.attempts
         .map((a) => `  • \`${a.cmd}\` (port=${a.port}, ${a.reason})`)

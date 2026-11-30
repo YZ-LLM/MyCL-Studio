@@ -37,6 +37,8 @@ import { readFileSync } from "node:fs";
 import { templatePath } from "../src/phase-registry.js";
 import { substitute } from "../src/template-engine.js";
 import { realAppRuntimeNote } from "../src/runtime-error-watcher.js";
+import { realAppStepEligible } from "../src/mechanical-skip-signal.js";
+import { loadProfile, resolveCommand } from "../src/profile-loader.js";
 import {
   acCoverage,
   adversarialScratchStep,
@@ -54,6 +56,7 @@ import {
   devOutputTail,
   DEV_OUTPUT_MAX_CHARS,
   appRestartStep,
+  apiStartFailureText,
   lastAppCheckFailed,
   appWholeFailureText,
   decideAppWholeResponse,
@@ -293,6 +296,49 @@ describe("appRestartStep — Faz 8 bitince uygulama", () => {
   it("arayüz yok → ölçüm yok (süreç ayakta olsa da)", () => {
     expect(appRestartStep({ uiBuiltByPipeline: false, appProcessAlive: true })).toBe("no-ui");
     expect(appRestartStep({ uiBuiltByPipeline: false, appProcessAlive: false })).toBe("no-ui");
+  });
+  // Prompt 99 (koşu 76): arayüzsüz HTTP projesinde sunucu Faz 8'e kadar hiç başlatılmaz; açılmadığı ancak Faz 12'de görüldü.
+  it("API (uygun) + süreç yok → başlat ve ölç; süreç ayaktaysa da", () => {
+    const eligible = realAppStepEligible({ uiBuiltByPipeline: false, origin: "mycl", projectType: "api" });
+    expect(appRestartStep({ uiBuiltByPipeline: false, appEligible: eligible, appProcessAlive: false })).toBe("restart-and-measure");
+    expect(appRestartStep({ uiBuiltByPipeline: false, appEligible: eligible, appProcessAlive: true })).toBe("restart-and-measure");
+  });
+  it("arayüzlü + süreç yok → dokunma (bugünkü kural, uygunluk değiştirmez)", () => {
+    expect(appRestartStep({ uiBuiltByPipeline: true, appEligible: true, appProcessAlive: false })).toBe("leave");
+  });
+  it("komut satırı / kitaplık / yabancı API → ölçüm yok", () => {
+    for (const p of [
+      { projectType: "cli" },
+      { projectType: "library" },
+      { origin: "foreign", projectType: "api" },
+    ]) {
+      const appEligible = realAppStepEligible({ uiBuiltByPipeline: false, ...p });
+      expect(appRestartStep({ uiBuiltByPipeline: false, appEligible, appProcessAlive: false })).toBe("no-ui");
+    }
+  });
+});
+
+describe("apiStartFailureText — arayüzsüz HTTP projesinde sunucu açılmadı (prompt 99)", () => {
+  it("Python: Procfile sözleşmesi, $PORT ve profilin kurulum komutu", async () => {
+    const profile = await loadProfile("python-pip");
+    const text = apiStartFailureText({
+      lines: ["app did not start: spawned process exited before ready"],
+      startContract: templateDevCommand("python-pip", resolveCommand(profile, "dev")),
+      installCommand: resolveCommand(profile, "install"),
+    });
+    expect(text).toContain("- app did not start: spawned process exited before ready");
+    expect(text).toContain("MyCL could not start the server. Make it start with: the `web:` line of a `Procfile`");
+    expect(text).toContain("listening on `$PORT`.");
+    expect(text).toContain(`MyCL installs dependencies with \`${resolveCommand(profile, "install")}\``);
+    expect(text).toContain("declare every runtime dependency where that command reads it.");
+    expect(text).not.toContain("UI's API target");
+  });
+  it("kurulum komutu tanımsız profil → bildirim dosyasına yönlendirir", () => {
+    const text = apiStartFailureText({ lines: [], startContract: "x", installCommand: null });
+    expect(text).toContain("The stack profile defines no install command");
+  });
+  it("Node başlatma sözleşmesi bugünkü metin (profilin geliştirme komutu)", () => {
+    expect(templateDevCommand("node-npm", "npm run dev")).toBe("`npm run dev`");
   });
 });
 

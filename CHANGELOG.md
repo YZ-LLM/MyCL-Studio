@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **fix(Faz 8 uygulama ölçümü): arayüzsüz HTTP projelerinde (API) sunucunun açıldığı ölçülsün; başlatma hata iletisi
+  stack'ten bağımsız olsun (prompt 99).** Koşu 76'da Python API'sinin `Procfile`'ı yoktu. MyCL sunucuyu ancak Faz 12'de açmayı
+  denedi ve açamadı (`app-open-unavailable`). Faz 8 bunu ölçmüyordu: `appRestartStep` arayüz yoksa `no-ui` dönüyordu. Başlatma
+  iletisi de Python projesinde "npm run dev başlangıçta crash etti" ve `package.json "dev" script` yazıyordu.
+  Artık:
+  - Faz 8 ölçümünün koşulu `realAppStepEligible`. Arayüzsüz ama uygun (boru hattının `web`/`api` projesi) projede adım her
+    zaman "başlat ve ölç"tür.
+  - API ölçümü başlatmanın kendisidir: başlatıcı portun yanıt verdiğini bekledi; tarayıcı yoklaması yapılmaz.
+  - Başlatma düşerse bugünkü yol işler: `phase-8-app-check-fail`, tek kapı içi düzeltme, yeniden ölçüm. Düzeltme metni
+    (`apiStartFailureText`) başlatma sözleşmesini (`templateDevCommand`: Node'da profilin geliştirme komutu, öteki
+    stack'lerde `Procfile` `web:` satırı ve yedek profil komutu), `$PORT`'u ve profilin kurulum komutunu söyler.
+  - Başlatma iletisi denenen gerçek komutları adlandırır (`startCommandsNote`). `package.json` satırı ve npm/Vite önerileri
+    yalnız `package.json` varken yazılır. Yoksa ileti hata satırlarını, `PORT` sözleşmesini ve gerekirse ilk komutu verir.
+  - İnceleme bulgusu: Faz 8'in açık bıraktığı süreç sonraki fazlarda "zaten ayakta" sayılınca port beklenen porttan
+    türetiliyordu. Birincil port doluyken bu yanlıştı. `deriveDevPort` artık başlatıcının bağladığı portu
+    (`managedAppPortFor`) önce kullanıyor. Arayüzlü projelerde de aynı düzeltme geçerli.
+
+  Değişmeyen davranış (kural 14):
+  - Arayüzlü projede ölçüm, bekleme ve yoklama aynen (`leave` dahil); `appEligible` verilmezse eski karar.
+  - Komut satırı, kitaplık ve yabancı projede ölçüm yok.
+  - Başlatılan süreç `dev_server_pid` ile kayıtlı kalır.
+  - Node projesinde başlatma iletisi yalnız "ÖLDÜ" ekiyle değişti.
+
+  Bilerek değişen davranış: `package.json` olmayan projede ileti artık "npx vite" önermiyor (yanlış yönlendiriyordu).
+
+  Kural 15: yeni modül yok. Yalnız saf işlevler test edildi; kontrolcünün API kipini seçmesi testlerin dışında. Kalan, önceden
+  var olan metinler (kapsam dışı): başlatıcı komut türetemezse "`npm run dev` çalıştır" diyor; ortak ileti sonu "Faz 5 yeniden
+  başlar" diyor.
+
 - **feat(istenen dil): kullanıcının istediği programlama dili yapısal alan; boş projede Faz 8 kod haritası yalnız o dilin
   senaryolarını yerleştirir, Faz 8 ajanına dil şart olarak söylenir (prompt 98).** Koşu 69, 73, 74 ve 75'te (dördü de
   Python) Faz 8 başında, proje boş ve stack bilinmezken harita bir node-npm senaryosu yerleştirdi; 75'te ajan projeyi Node

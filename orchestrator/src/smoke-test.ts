@@ -31,7 +31,7 @@ import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { replaceActiveWatcher } from "./runtime-error-watcher.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "./vite-runtime-injector.js";
-import { isProcessAliveSync, noteManagedApp } from "./process-utils.js";
+import { isProcessAliveSync, managedAppPortFor, noteManagedApp } from "./process-utils.js";
 import { readAuditLog } from "./audit.js";
 import type { State } from "./types.js";
 
@@ -114,6 +114,10 @@ export async function ensureDevServerForReview(
  * taraması için URL kurmaya yeter; yanlışsa tarama görünür şekilde "taranamadı" der (blocking değil).
  */
 async function deriveDevPort(state: State): Promise<number | undefined> {
+  // Prompt 99: süreci MyCL bu oturumda başlattıysa başlatıcının bağladığı gerçek port (Faz 8 artık API sunucusunu da
+  // açık bırakıyor; birincil port doluyken beklenen port yanlış olurdu). Kayıt yoksa (ör. yeniden açılış) bugünkü türetme.
+  const known = state.dev_server_pid !== undefined ? managedAppPortFor(state.dev_server_pid) : undefined;
+  if (known !== undefined) return known;
   try {
     const stack = detectStack(state.project_root);
     const scripts = readNodeScripts(state.project_root);
@@ -281,7 +285,12 @@ export async function restartDevServerSimple(
     candidates[0]?.ports[0] ?? 5173,
     20_000,
     false,
-    { phaseLabel: opts.phaseLabel ?? "Faz 6", depsMissing: await projectDepsMissing(state.project_root, stack), output },
+    {
+      phaseLabel: opts.phaseLabel ?? "Faz 6",
+      depsMissing: await projectDepsMissing(state.project_root, stack),
+      output,
+      commands: result.attempts.length > 0 ? result.attempts.map((a) => a.cmd) : candidates.map((c) => c.cmd),
+    },
   );
   emitChatMessage(
     "error",

@@ -13,10 +13,12 @@ import {
   killProcessTree,
   portEnvForCommand,
   spawnDevServer,
+  startCommandsNote,
   stopActiveDevServer,
   tryDevServerChain,
   waitForDevServer,
 } from "../src/dev-server-launcher.js";
+import { clearManagedApp, managedAppPortFor, noteManagedApp } from "../src/process-utils.js";
 
 describe("dev-server-launcher · isProcessAlive", () => {
   it("PID 0 → false (geçersiz)", () => {
@@ -43,14 +45,46 @@ describe("dev-server-launcher · buildDevServerFailMessage", () => {
     await rm(projectRoot, { recursive: true, force: true });
   });
 
-  it("package.json yok → '(yok)' + manuel başlat önerisi", async () => {
-    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 5173, 15_000);
+  it("package.json yok (ör. Python projesi) → npm/Vite önerisi ve package.json satırı yok; gerçek komut adıyla (prompt 99)", async () => {
+    const cmd = ".venv/bin/python -m uvicorn main:app --reload --port 8000";
+    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 5173, 15_000, false, { commands: [cmd] });
     expect(msg).toContain("Faz 5: Dev server başlatılamadı");
     expect(msg).toContain("pid=99999999");
     expect(msg).toContain("port=5173");
-    expect(msg).toContain("(yok)");
-    expect(msg).toContain("npx vite");
+    expect(msg).toContain(`Process durumu: ✗ ÖLDÜ (başlatma komutu başlangıçta çöktü: \`${cmd}\`)`);
+    expect(msg).toContain(`Elle görmek için: \`cd ${projectRoot} && ${cmd}\``);
+    expect(msg).toContain("Sunucu `PORT` ortam değişkenindeki portu dinlemeli (beklenen port 5173).");
+    expect(msg).not.toContain("npm run dev");
+    expect(msg).not.toContain("package.json");
+    expect(msg).not.toContain("npx vite");
     expect(msg).toContain("devam et");
+  });
+
+  it("package.json yok + süreç çıktısında hata → yalnız 'asıl neden yukarıda', npm önerisi yok (prompt 99)", async () => {
+    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 8000, 15_000, true, {
+      commands: ["python main.py"],
+      output: "Traceback (most recent call last):\nModuleNotFoundError: No module named 'flask'",
+      depsMissing: false,
+    });
+    expect(msg).toContain("Asıl neden yukarıdaki hata satırlarında.");
+    expect(msg).not.toContain("Elle görmek için");
+    expect(msg).not.toContain("npm");
+    expect(msg).not.toContain("package.json");
+  });
+
+  it("package.json var (Node) → package.json \"dev\" satırı yazılır; komut verilmezse ÖLDÜ ekinde komut yok", async () => {
+    await writeFile(join(projectRoot, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 5173, 15_000);
+    expect(msg).toContain('package.json "dev" script: `vite`');
+    expect(msg).toContain("Process durumu: ✗ ÖLDÜ (başlatma komutu başlangıçta çöktü)");
+  });
+
+  it("birden çok aday denendiyse hepsi sırayla adlandırılır (çıktı tek komuta yüklenmez)", () => {
+    expect(startCommandsNote(["web: python app.py", ".venv/bin/python -m uvicorn main:app", "web: python app.py"])).toBe(
+      "denenen başlatma komutlarının hiçbiri hazır olmadı: `web: python app.py`, `.venv/bin/python -m uvicorn main:app`",
+    );
+    expect(startCommandsNote(["python main.py"])).toBe("başlatma komutu başlangıçta çöktü: `python main.py`");
+    expect(startCommandsNote(undefined)).toBe("başlatma komutu başlangıçta çöktü");
   });
 
   it("scripts.dev backend node script → 'Vite başlatmıyor' uyarısı", async () => {
@@ -343,4 +377,16 @@ describe("dev-server-launcher · PORT kuralı (başlatıcı)", () => {
     await rm(join(dir, "port.txt"), { force: true });
     expect(await portSeenBySpawned(undefined)).toBe("5999");
   }, 15_000);
+});
+
+// Prompt 99: Faz 8 API sunucusunu açık bırakır; sonraki fazlar "zaten ayakta" yolunda başlatıcının GERÇEK portunu kullanır.
+describe("managedAppPortFor — yönetilen uygulamanın gerçek portu", () => {
+  afterEach(() => clearManagedApp());
+  it("kayıtlı ve yaşayan süreç → bağlanan port; başka süreç ya da kayıt yok → undefined", () => {
+    noteManagedApp(process.pid, 8123);
+    expect(managedAppPortFor(process.pid)).toBe(8123);
+    expect(managedAppPortFor(99_999_999)).toBeUndefined();
+    clearManagedApp();
+    expect(managedAppPortFor(process.pid)).toBeUndefined();
+  });
 });

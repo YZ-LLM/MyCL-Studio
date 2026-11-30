@@ -101,6 +101,16 @@ export function clearManagedApp(): void {
   managedApp = null;
 }
 
+/**
+ * Prompt 99: verilen süreç yönetilen uygulamaysa ve yaşıyorsa başlatıcının GERÇEKTEN bağladığı port (birincil port doluysa
+ * başlatıcı sonraki boş porta geçer; beklenen porttan türetmek o durumda yanlış olurdu). Yoksa undefined.
+ */
+export function managedAppPortFor(pid: number): number | undefined {
+  if (!managedApp || managedApp.pid !== pid || !isProcessAliveSync(pid)) return undefined;
+  const port = Number(new URL(managedApp.url).port);
+  return Number.isInteger(port) && port > 0 ? port : undefined;
+}
+
 /** Yönetilen uygulamanın adresi — süreci hâlâ yaşıyorsa; yoksa null (yönerge adresi atlar). */
 export function managedAppUrl(): string | null {
   if (!managedApp) return null;

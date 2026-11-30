@@ -83,6 +83,7 @@ import type { PhaseSpec, RequestedLanguage, StackId, State } from "./types.js";
 import { readdir } from "node:fs/promises";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
+import { realAppStepEligible } from "./mechanical-skip-signal.js";
 import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { isProcessAliveSync } from "./process-utils.js";
 import { probeEntryPage, type ProbedRequest } from "./visual-regression.js";
@@ -272,11 +273,18 @@ export function templateDevCommand(stackId: string | null | undefined, profileCo
 export type AppRestartStep = "no-ui" | "leave" | "restart-and-measure";
 export function appRestartStep(p: {
   uiBuiltByPipeline: boolean;
+  /**
+   * Prompt 99: gerçek uygulama adımına uygun mu (`realAppStepEligible`: arayüz kurulduysa ya da boru hattının HTTP sunan
+   * projesiyse). Verilmezse `uiBuiltByPipeline` (eski davranış).
+   */
+  appEligible?: boolean;
   appProcessAlive: boolean;
   /** Bu yinelemede son uygulama bütünlüğü ölçümü düştü mü (süreç bu ölçümün başarısız yeniden başlatmasıyla ölmüş olabilir). */
   lastAppCheckFailed?: boolean;
 }): AppRestartStep {
-  if (!p.uiBuiltByPipeline) return "no-ui"; // arayüzsüz proje (API, komut satırı, kitaplık): ölçüm yok, davranış aynen
+  // Arayüzsüz proje: HTTP sunan boru hattı projesinde (API) süreç Faz 8'e kadar hiç başlatılmaz → her zaman "başlat ve
+  // ölç" (prompt 99, koşu 76: açılmayan sunucu ancak Faz 12'de görüldü). Komut satırı, kitaplık, yabancı proje: ölçüm yok.
+  if (!p.uiBuiltByPipeline) return (p.appEligible ?? false) ? "restart-and-measure" : "no-ui";
   // Süreç yoksa dokunma (sonraki başlatma güncel dosyayla koşar) — ANCAK önceki ölçüm düştüyse süreç o ölçümün kendi
   // başarısız yeniden başlatmasıyla ölmüş olabilir: yeniden denemede ölçüm atlanırsa Faz 8 yalnız yeşil testle geçerdi.
   return p.appProcessAlive || p.lastAppCheckFailed ? "restart-and-measure" : "leave";
@@ -374,6 +382,22 @@ export function apiTargetsFromText(
     }
   }
   return [...out].slice(0, 5);
+}
+
+/**
+ * SAF (prompt 99; koşu 76): arayüzsüz HTTP projesinde (API) sunucu açılmadıysa kapı içi düzeltmeye giden metin —
+ * başlatma sözleşmesi (`templateDevCommand`: Node'da profilin geliştirme komutu, öteki stack'lerde `Procfile` `web:` satırı
+ * ve yedek profil komutu) ve profilin kurulum komutu. Komutlar profilden gelir (kural 1).
+ */
+export function apiStartFailureText(p: { lines: readonly string[]; startContract: string; installCommand: string | null }): string {
+  return [
+    "the server of this HTTP project (no UI) does not start after the backend was written",
+    ...p.lines.map((l) => `- ${l}`),
+    `MyCL could not start the server. Make it start with: ${p.startContract}, listening on \`$PORT\`.`,
+    p.installCommand
+      ? `MyCL installs dependencies with \`${p.installCommand}\` — declare every runtime dependency where that command reads it.`
+      : "The stack profile defines no install command — declare every runtime dependency in the project's standard manifest.",
+  ].join("\n");
 }
 
 /** SAF (prompt 50): düşüş nedeni (kapı çıktısı) — yakalanan satırlar + geliştirme komutu + API hedefi. */
@@ -1355,7 +1379,7 @@ export class Phase8Controller {
    * adreste kalır), profilin geliştirme komutuyla yeniden başlat (var olan başlatıcı, tarayıcı açmadan), giriş sayfasını
    * arka plan tarayıcısıyla yokla ve izleyicinin o penceredeki satırlarıyla karar ver (prompt 50).
    */
-  private async restartAndMeasureApp(): Promise<
+  private async restartAndMeasureApp(mode: "ui" | "api" = "ui"): Promise<
     | { kind: "pass" }
     | { kind: "fail"; text: string; lines: string[]; devOutput: string[] }
     | { kind: "unmeasured"; reason: string }
@@ -1383,7 +1407,9 @@ export class Phase8Controller {
         lines,
         devOutput,
         text:
-          appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) }) +
+          (mode === "api"
+            ? await this.apiStartFailureTextForProject(lines)
+            : appWholeFailureText({ lines, devCommand, apiTargets: await this.appApiTargets(runtime) })) +
           extraText +
           (devOutput.length > 0 ? `\ndev process output (last ${devOutput.length} lines):\n${devOutput.join("\n")}` : ""),
       };
@@ -1392,6 +1418,9 @@ export class Phase8Controller {
       const lines = [`app did not start: ${(restart.firstError ?? restart.reason ?? "unknown").slice(0, 240)}`];
       return failWith(lines, runtimeLinesSince(windowStart), restart.failReason ? `\n\n${restart.failReason.slice(0, 1500)}` : "");
     }
+    // Prompt 99: arayüzsüz HTTP projesinde ölçüm başlatmanın kendisidir — başlatıcı portun yanıt verdiğini bekledi; giriş
+    // sayfası tarayıcı yoklaması (arayüzün veri istekleri) API'ye uymaz.
+    if (mode === "api") return { kind: "pass" };
     // HAZIR OLMAYI BEKLE (prompt 52): arayüz kapısı hazır olunca arka uç henüz dinlemiyor olabilir (koşu 51: iki ölçüm de
     // başlatmadan ~2 sn sonra). Yoklama düşerse APP_READY_WAIT_MS içinde APP_PROBE_INTERVAL_MS aralıkla yinelenir; karar
     // saf `appProbeStep`'te. İzleyici satırları yalnız o denemenin penceresinden sayılır.
@@ -1467,6 +1496,20 @@ export class Phase8Controller {
     return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
   }
 
+  /** Prompt 99: API başlatma düzeltme metni — başlatma sözleşmesi ve kurulum komutu bu projenin stack profilinden. */
+  private async apiStartFailureTextForProject(lines: readonly string[]): Promise<string> {
+    const stackId = detectStack(this.state.project_root);
+    const profile = await loadProfile(stackId).catch(() => null);
+    return apiStartFailureText({
+      lines,
+      startContract: templateDevCommand(
+        String(stackId),
+        profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null,
+      ),
+      installCommand: resolveCommand(profile, "install"),
+    });
+  }
+
   /** MyCL'in uygulamayı açmak için koşturduğu komut (başlatıcıyla aynı aday zinciri; ilk aday). */
   private async appDevCommand(): Promise<string | null> {
     try {
@@ -1498,10 +1541,18 @@ export class Phase8Controller {
   private async checkAppWhole(): Promise<{ ok: true } | { ok: false; reason: string }> {
     const pid = this.state.dev_server_pid;
     const uiBuilt = await uiBuiltByPipeline(this.state);
+    // Prompt 99: arayüzsüz ama HTTP sunan boru hattı projesi (API) de ölçülür — başlatmanın kendisi ölçümdür.
+    const appEligible = realAppStepEligible({
+      uiBuiltByPipeline: uiBuilt,
+      origin: this.state.origin,
+      projectType: this.state.project_type,
+    });
+    const mode: "ui" | "api" = uiBuilt ? "ui" : "api";
     // Kaydın TAMAMI (inceleme bulgusu): yeniden deneme yüzlerce TDD olayı yazar, kuyruk penceresi önceki düşüşü kaçırırdı.
     const events = uiBuilt ? await readAuditLog(this.state.project_root).catch(() => []) : [];
     const step = appRestartStep({
       uiBuiltByPipeline: uiBuilt,
+      appEligible,
       appProcessAlive: pid !== undefined && isProcessAliveSync(pid),
       lastAppCheckFailed: lastAppCheckFailed(events, this.state.iteration_started_at ?? 0),
     });
@@ -1514,7 +1565,7 @@ export class Phase8Controller {
         detail: detail.slice(0, max),
       }).catch(() => {});
     if (step === "no-ui") {
-      log.info("phase-8", "app check not run (no pipeline-built UI)");
+      log.info("phase-8", "app check not run (no pipeline-built UI, not an HTTP pipeline project)");
       return { ok: true };
     }
     if (step === "leave") {
@@ -1526,25 +1577,38 @@ export class Phase8Controller {
       await audit("phase-8-app-check-skipped", "no running app process started by MyCL");
       return { ok: true };
     }
-    emitChatMessage("system", "🔄 Arka uç değişti — uygulamayı yeniden başlatıyorum (betik ve sunucu dosyaları güncel hâliyle koşsun).");
-    let m = await this.restartAndMeasureApp();
+    emitChatMessage(
+      "system",
+      mode === "api"
+        ? "🔄 Arka uç yazıldı — sunucuyu başlatıp açıldığını ölçüyorum (arayüzsüz HTTP projesi)."
+        : "🔄 Arka uç değişti — uygulamayı yeniden başlatıyorum (betik ve sunucu dosyaları güncel hâliyle koşsun).",
+    );
+    let m = await this.restartAndMeasureApp(mode);
     if (m.kind === "unmeasured") {
       emitChatMessage("system", `⚠️ Faz 8: uygulamanın bütün hâlinde yanıt verdiği ÖLÇÜLEMEDİ (${m.reason}) — bu ölçüm bu koşuda doğrulanmadı.`);
       await audit("phase-8-app-check-skipped", m.reason);
       return { ok: true };
     }
     if (m.kind === "pass") {
-      await audit("phase-8-app-check-pass", "entry page data requests ok");
+      await audit("phase-8-app-check-pass", mode === "api" ? "server started and its port answered" : "entry page data requests ok");
       return { ok: true };
     }
     emitChatMessage(
       "system",
-      `❌ Faz 8: uygulama bütün hâlinde yanıt vermiyor (testler yeşil, ama arayüzün veri istekleri sunucuya ulaşmıyor):\n${m.lines.map((l) => `• ${l}`).join("\n")}` +
+      (mode === "api"
+        ? `❌ Faz 8: sunucu açılmadı (testler yeşil, ama MyCL uygulamayı başlatamadı):\n`
+        : `❌ Faz 8: uygulama bütün hâlinde yanıt vermiyor (testler yeşil, ama arayüzün veri istekleri sunucuya ulaşmıyor):\n`) +
+        m.lines.map((l) => `• ${l}`).join("\n") +
         devOutputChatBlock(m.devOutput),
     );
     await audit("phase-8-app-check-fail", appCheckFailDetail(m.lines, m.devOutput), 4000);
     if (this.userAborted) return { ok: false, reason: m.text };
-    emitChatMessage("system", "🔧 Faz 8 — uygulamanın çalıştırma komutunu ve API hedefini fazın içinde düzeltiyorum (tek deneme).");
+    emitChatMessage(
+      "system",
+      mode === "api"
+        ? "🔧 Faz 8 — sunucunun başlatma komutunu ve bağımlılık bildirimini fazın içinde düzeltiyorum (tek deneme)."
+        : "🔧 Faz 8 — uygulamanın çalıştırma komutunu ve API hedefini fazın içinde düzeltiyorum (tek deneme).",
+    );
     await audit("phase-8-app-check-autofix", m.lines[0] ?? "");
     const fix = await runGateAutofix(this.state, this.config, 8, "Faz 8 uygulama bütünlüğü (app responds as a whole)", m.text, undefined, {
       onBackend: (b) => {
@@ -1569,16 +1633,18 @@ export class Phase8Controller {
         return { ok: false, reason: `${m.text}\n[in-phase app fix broke tests: ${t.reason}]` };
       }
     }
-    m = await this.restartAndMeasureApp();
+    m = await this.restartAndMeasureApp(mode);
     const resolved = m.kind !== "fail";
     await audit("phase-8-app-check-autofix-result", resolved ? `resolved${m.kind === "unmeasured" ? " (unmeasured after fix)" : ""}` : "unresolved");
     emitChatMessage(
       "system",
       m.kind === "pass"
-        ? "✅ Faz 8: düzeltmeden sonra uygulama bütün hâlinde yanıt veriyor — faz sürüyor."
+        ? mode === "api"
+          ? "✅ Faz 8: düzeltmeden sonra sunucu açıldı — faz sürüyor."
+          : "✅ Faz 8: düzeltmeden sonra uygulama bütün hâlinde yanıt veriyor — faz sürüyor."
         : m.kind === "unmeasured"
           ? `⚠️ Faz 8: düzeltmeden sonra ölçüm yapılamadı (${m.reason}) — bu ölçüm bu koşuda doğrulanmadı.`
-          : `⚠️ Faz 8: düzeltmeden sonra da uygulama bütün hâlinde yanıt vermiyor:\n${m.lines.map((l) => `• ${l}`).join("\n")}` +
+          : `⚠️ Faz 8: düzeltmeden sonra da ${mode === "api" ? "sunucu açılmadı" : "uygulama bütün hâlinde yanıt vermiyor"}:\n${m.lines.map((l) => `• ${l}`).join("\n")}` +
             devOutputChatBlock(m.devOutput) +
             "\nNormal hata yoluna düşülüyor.",
     );
