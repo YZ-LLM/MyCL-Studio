@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Faz 5 + Faz 8 şablonları): `/api/log-error` için tek gövde sözleşmesi.** Koşu 62, 63 ve 66'da Faz 9 hata kaydı ucundan
+  yine düzeltme bulgusu çıkardı (66: "log-error 'context' field has no length cap", "leaks internal error details"). Neden iki
+  şablon arasında tanımsız kalan gövdeydi: Faz 5 istemcisi `{ scope, message, context }` gönderiyor, Faz 8 şeması ve güvenli
+  varsayılanları `error_code, location, description_tr, stack` alanlarına göre yazılmış; ajan sunucuyu istemciye uydurunca
+  `context` sınırsız kalıyor, sunucu hatasının iç ayrıntısı `description_tr` ile `GET /api/errors`'tan dönüyordu. Faz 5
+  "Hata Kodları Sayfası" bölümüne zorunlu sözleşme: istemci tam olarak `{ error_code, location, description_tr, stack }`
+  gönderir, sunucunun uzunluklarıyla (64/200/2000/8000) keser; sessiz `.catch(() => { // best-effort … })` biçimli kısa
+  `reportError` örneği (konsol `log.*` yardımcısından ayrı). Faz 8 "Error catalog" güvenli varsayılanları: `POST
+  /api/log-error` yalnız bu dört alanı kabul eder, bilinmeyenleri (`scope`, `message`, `context`) yok sayar; sunucu tarafı
+  hatada `description_tr` genel bir Türkçe iletidir (ham `err.message` ya da yığın değil), yığın yalnız `stack` sütununda.
+  İkisi de kod haritası gözden geçirme kuralının (prompt 78) okuduğu zorunlu bölümlerde. Değişmeyen: şema, uç yolları,
+  prompt 67'nin güvenli varsayılanları. Kilitler: `test/phase-08-template-error-catalog.test.ts`,
+  `test/phase-05-template-ui-security.test.ts`.
+
 - **fix(Faz 5 şablonu): Faz 13'ün her koşuda yeniden düzelttiği iki bulgu baştan önlensin.** Koşu 55-64'te Faz 13 aynı iki
   bulguyu faz içinde düzeltiyordu; her düzeltme ardından kurulum ve uygulamanın yeniden başlatılmasını getiriyordu.
   (1) osv-scanner `vitest@2.1.9: GHSA-5xrq-8626-4rw` (ve `vite`, dolaylı `tinypool`), on koşunun onunda; şablon `vitest`'i

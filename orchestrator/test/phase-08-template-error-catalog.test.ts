@@ -23,6 +23,11 @@ describe("Faz 8 şablonu — hata kaydı uçlarının güvenli varsayılanları"
     expect(tmpl).toContain("(g) the `/api/errors` response has\n   NO `stack` field");
     expect(tmpl).toContain("(h) when `recordError` throws, the error middleware still\n   sends the original error response.");
   });
+  it("gövde sözleşmesi: yalnız dört alan, bilinmeyen alan yok sayılır; sunucu hatasında genel Türkçe ileti (prompt 80)", () => {
+    expect(tmpl).toContain("accept\n  exactly `error_code`, `location`, `description_tr`, `stack` (optional) and IGNORE every other\n  field");
+    expect(tmpl).toContain("`description_tr` is a generic Turkish message");
+    expect(tmpl).toContain("NEVER the raw `err.message` or a stack");
+  });
   it("şema ve uç yolları aynen (MyCL'in taraması bağlı)", () => {
     expect(tmpl).toContain("CREATE TABLE IF NOT EXISTS errors (");
     expect(tmpl).toContain("  stack TEXT,");

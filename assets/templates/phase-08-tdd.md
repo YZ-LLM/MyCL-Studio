@@ -234,9 +234,14 @@ patterns.md gives the backend + frontend pattern. You MUST implement:
 the risk review flags these same endpoints in every run (no size limit, unbounded growth,
 public stack traces, a logger that swallows the real error) and each finding costs an extra
 fix pass. Build them in from the start:
-- `POST /api/log-error`: accept ONLY the schema fields; cap the request body size (e.g.
+- `POST /api/log-error` body contract (shared with the Phase 5 client `reportError`): accept
+  exactly `error_code`, `location`, `description_tr`, `stack` (optional) and IGNORE every other
+  field (e.g. `scope`, `message`, `context` are dropped, never stored); cap the request body size (e.g.
   `express.json({ limit: "16kb" })`) and truncate every text field to a sane length (e.g.
   `error_code` 64, `location` 200, `description_tr` 2000, `stack` 8000 characters).
+- Server-side errors (error middleware): `description_tr` is a generic Turkish message (e.g.
+  "Sunucu hatası — işlem tamamlanamadı"), NEVER the raw `err.message` or a stack; the stack goes
+  only into the `stack` column, which `GET /api/errors` does not return.
 - Growth cap: the table keeps at most N rows (e.g. 1000); inserting a new row deletes the
   oldest ones beyond the cap.
 - `GET /api/errors`: return the newest N rows (e.g. 200, newest first) WITHOUT `stack` —

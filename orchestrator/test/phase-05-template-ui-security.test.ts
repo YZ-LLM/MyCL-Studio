@@ -25,3 +25,15 @@ describe("Faz 5 şablonu — Faz 13 bulgularını baştan önleyen kurallar", ()
     expect(s).toContain("`detect-non-literal-regexp`");
   });
 });
+
+// Prompt 80 (koşu 62, 63, 66): istemci `scope/message/context` gönderiyordu, sunucu ona uyunca `context` sınırsız kaldı.
+describe("Faz 5 şablonu — /api/log-error gövde sözleşmesi (Hata Kodları Sayfası bölümünde)", () => {
+  it("istemci tam olarak dört alanı, sunucunun uzunluklarıyla kesip gönderir; sessiz catch gövdesinde gerekçe", () => {
+    const s = section("## Hata Kodları Sayfası (MANDATORY", "## Dil Sistemi");
+    expect(s).toContain("**`/api/log-error` body contract — MANDATORY (shared with the Phase 8 server).**");
+    expect(s).toContain("sends EXACTLY `{ error_code, location, description_tr, stack }`");
+    expect(s).toContain("(64 / 200 / 2000 / 8000)");
+    expect(s).toContain("export function reportError({ error_code, location, description_tr, stack }) {");
+    expect(s).toContain("// best-effort: logging must never throw, retry, or recurse");
+  });
+});

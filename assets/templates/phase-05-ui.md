@@ -368,6 +368,29 @@ Implementation requirements:
 - Filter/search box on description and location is a plus, not required.
 - The page itself uses the global ErrorBoundary + fetch wrapper (the page
   showing errors must not itself crash silently if the API fails).
+- **`/api/log-error` body contract — MANDATORY (shared with the Phase 8 server).** The client
+  (ErrorBoundary, fetch wrapper) sends EXACTLY `{ error_code, location, description_tr, stack }`:
+  `error_code` a short fixed code (e.g. `UI_RENDER`, `FETCH_FAILED`), `location` the page or
+  component, `description_tr` a Turkish description the user may see, `stack` optional. No other
+  fields (no `scope` / `message` / `context`). Truncate on the client too, with the server's lengths
+  (64 / 200 / 2000 / 8000). One `reportError` helper, separate from the console `log.*` helper:
+  ```js
+  const cut = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  export function reportError({ error_code, location, description_tr, stack }) {
+    fetch("/api/log-error", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        error_code: cut(error_code, 64),
+        location: cut(location, 200),
+        description_tr: cut(description_tr, 2000),
+        stack: stack ? cut(stack, 8000) : undefined,
+      }),
+    }).catch(() => {
+      // best-effort: logging must never throw, retry, or recurse
+    });
+  }
+  ```
 
 ## Dil Sistemi (i18n) — MANDATORY for any project with a UI
 
