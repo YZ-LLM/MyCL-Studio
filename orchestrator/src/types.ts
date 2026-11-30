@@ -119,6 +119,29 @@ export function stackLanguage(stack: string): Exclude<RequestedLanguage, "unspec
     : null;
 }
 
+/**
+ * Prompt 100: istenen dil → o dilin VARSAYILAN stack'i (yeni projede stack henüz bilinmiyorken Faz 8 ajanına o profilin
+ * sözleşmesi söylenir). `Record` her dili zorunlu kılar. Aile eşlemesinin (`STACK_LANGUAGE`) yanında, tek yer.
+ */
+const LANGUAGE_DEFAULT_STACK: Record<Exclude<RequestedLanguage, "unspecified">, (typeof ALL_STACK_IDS)[number]> = {
+  python: "python-pip",
+  "javascript-typescript": "node-npm",
+  go: "go",
+  rust: "rust",
+  ruby: "ruby",
+  php: "php",
+  "java-kotlin": "maven",
+  csharp: "dotnet",
+  dart: "dart",
+  elixir: "elixir",
+  swift: "swift",
+};
+
+/** SAF (prompt 100): istenen dilin varsayılan stack'i; `unspecified`/yok → null. */
+export function defaultStackForLanguage(lang: RequestedLanguage | undefined): (typeof ALL_STACK_IDS)[number] | null {
+  return lang === undefined || lang === "unspecified" ? null : LANGUAGE_DEFAULT_STACK[lang];
+}
+
 /** SAF (prompt 98): ham değeri kapalı listeye indir — geçersiz/eksik → `unspecified`. */
 export function parseRequestedLanguage(raw: unknown): RequestedLanguage {
   return typeof raw === "string" && (REQUESTED_LANGUAGES as readonly string[]).includes(raw)

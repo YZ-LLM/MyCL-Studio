@@ -7,7 +7,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redetectStackIfUnknown } from "../src/intent-router/handlers/command.js";
-import { PROJECT_MANIFEST_SECTION, projectManifestSection } from "../src/phase-8.js";
+import {
+  devCommandStack,
+  firstStepSection,
+  PROJECT_MANIFEST_SECTION,
+  projectContractSection,
+  projectManifestSection,
+  templateDevCommand,
+} from "../src/phase-8.js";
+import { isCompoundShellCommand, loadProfile, profileCoreCommand, resolveCommand } from "../src/profile-loader.js";
+import { defaultStackForLanguage } from "../src/types.js";
 
 describe("redetectStackIfUnknown — stack yeniden tespiti (tek yer)", () => {
   let dir: string;
@@ -42,5 +51,77 @@ describe("projectManifestSection — bildirim dosyası yokken Faz 8 ajanına ilk
   });
   it("düzeltme kipinde yok", () => {
     expect(projectManifestSection("unknown", true)).toBe("");
+  });
+});
+
+// Prompt 100 (koşu 76): stack bilinmiyor ama istenen dil biliniyor → o dilin varsayılan profilinin sözleşmesi.
+describe("dil sözleşmesi — Faz 8 ilk adım (prompt 100)", () => {
+  it("dil → varsayılan stack eşlemesi", () => {
+    expect(defaultStackForLanguage("python")).toBe("python-pip");
+    expect(defaultStackForLanguage("javascript-typescript")).toBe("node-npm");
+    expect(defaultStackForLanguage("go")).toBe("go");
+    expect(defaultStackForLanguage("rust")).toBe("rust");
+    expect(defaultStackForLanguage("ruby")).toBe("ruby");
+    expect(defaultStackForLanguage("php")).toBe("php");
+    expect(defaultStackForLanguage("java-kotlin")).toBe("maven");
+    expect(defaultStackForLanguage("csharp")).toBe("dotnet");
+    expect(defaultStackForLanguage("dart")).toBe("dart");
+    expect(defaultStackForLanguage("elixir")).toBe("elixir");
+    expect(defaultStackForLanguage("swift")).toBe("swift");
+    expect(defaultStackForLanguage("unspecified")).toBeNull();
+    expect(defaultStackForLanguage(undefined)).toBeNull();
+  });
+
+  it("profil komutunun asıl kısmı: hazırlık ön eki atılır, ön eksiz komut aynen", () => {
+    expect(profileCoreCommand("{ a || b; } || exit 127; .venv/bin/python -m pytest")).toBe(".venv/bin/python -m pytest");
+    expect(profileCoreCommand("npm test")).toBe("npm test");
+    expect(isCompoundShellCommand("{ [ -x .venv/bin/python ] || python3 -m venv .venv; }")).toBe(true);
+    expect(isCompoundShellCommand("npm install")).toBe(false);
+  });
+
+  it("python + HTTP projesi: requirements.txt, test ve lint asıl komutları, Procfile sözleşmesi, kurulum cümlesi", async () => {
+    const profile = await loadProfile("python-pip");
+    const s = projectContractSection({ language: "python", stackId: "python-pip", profile, httpProject: true });
+    expect(s).toContain("## PROJECT CONTRACT — FIRST STEP (this project is python; MyCL uses the python-pip profile)");
+    expect(s).toContain("create `requirements.txt` at the project root BEFORE any source file");
+    expect(s).toContain("(it prepares `.venv` and installs `requirements.txt` into it)");
+    expect(s).toContain("runs the tests with `.venv/bin/python -m pytest`");
+    expect(s).toContain("lints with `.venv/bin/ruff check .`");
+    expect(s).toContain("the `web:` line of a `Procfile`");
+    expect(s).toContain("Declare every runtime dependency there BEFORE you install it; to run your tests you may install the declared dependencies with MyCL's install command");
+    expect(s).toContain("Never install a package that is not declared — MyCL rebuilds the environment from that file only, so an undeclared package does not exist for MyCL.");
+    expect(s).not.toContain("exit 127");
+    expect(s).not.toContain("python3 -m venv");
+  });
+
+  it("HTTP değilse başlatma cümlesi yok; Node'da package.json ve npm komutları aynen", async () => {
+    const py = projectContractSection({ language: "python", stackId: "python-pip", profile: await loadProfile("python-pip"), httpProject: false });
+    expect(py).not.toContain("starts the server");
+    const node = projectContractSection({ language: "javascript-typescript", stackId: "node-npm", profile: await loadProfile("node-npm"), httpProject: true });
+    expect(node).toContain("create `package.json`");
+    expect(node).toContain("(`npm install`)");
+    expect(node).toContain("runs the tests with `npm test`, lints with `npm run lint`, and starts the server with `npm run dev`.");
+  });
+
+  it("profil yok → '' (genel bölümle sürülür)", () => {
+    expect(projectContractSection({ language: "python", stackId: "python-pip", profile: null, httpProject: true })).toBe("");
+  });
+
+  it("ilk adım seçimi: sözleşme varsa o; unspecified (sözleşme '') → prompt 85 metni; düzeltme kipinde ve bildirim dosyası varken yok", () => {
+    expect(firstStepSection("unknown", false, "\n\n## PROJECT CONTRACT")).toBe("\n\n## PROJECT CONTRACT");
+    expect(firstStepSection("unknown", false, "")).toBe(PROJECT_MANIFEST_SECTION);
+    expect(firstStepSection("unknown", true, "\n\n## PROJECT CONTRACT")).toBe("");
+    expect(firstStepSection("python-pip", false, "\n\n## PROJECT CONTRACT")).toBe("");
+  });
+
+  it("DEV_COMMAND: stack unknown + python → python-pip sözleşmesi; dil yoksa bugünkü iki sözleşmeli metin; stack biliniyorsa aynen", async () => {
+    expect(devCommandStack("unknown", "python")).toBe("python-pip");
+    expect(devCommandStack("unknown", "unspecified")).toBe("unknown");
+    expect(devCommandStack("node-npm", "python")).toBe("node-npm");
+    const py = await loadProfile("python-pip");
+    const text = templateDevCommand(devCommandStack("unknown", "python"), resolveCommand(py, "dev"));
+    expect(text).toContain("the `web:` line of a `Procfile`");
+    expect(text).toContain("(fallback when there is no Procfile: `.venv/bin/python -m uvicorn main:app --reload`)");
+    expect(templateDevCommand(devCommandStack("unknown", undefined), null)).toContain("Node: the package.json `dev` script");
   });
 });

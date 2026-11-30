@@ -79,7 +79,7 @@ import {
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { PhaseSpec, RequestedLanguage, StackId, State } from "./types.js";
+import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
 import { readdir } from "node:fs/promises";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
@@ -91,7 +91,7 @@ import { runtimeLinesSince } from "./runtime-error-watcher.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { devServerCandidates } from "./dev-server-command.js";
 import { detectStack, NODE_STACKS, readNodeScripts, redetectStackIfUnknown } from "./intent-router/handlers/command.js";
-import { loadProfile, resolveCommand } from "./profile-loader.js";
+import { isCompoundShellCommand, loadProfile, profileCoreCommand, resolveCommand, type ProfileCommandKey, type StackProfile } from "./profile-loader.js";
 
 /**
  * Spec.md'nin Acceptance Criteria bölümünden AC sayısını çıkarır. Phase 4
@@ -267,6 +267,11 @@ export function templateDevCommand(stackId: string | null | undefined, profileCo
     "`bin` on PATH and the port in the `PORT` environment variable, so the server MUST listen on `$PORT` " +
     (profileCommand ? `(fallback when there is no Procfile: \`${profileCommand}\`)` : "(no fallback: the stack profile defines no dev command)")
   );
+}
+
+/** SAF (prompt 100): şablonun `DEV_COMMAND`'ı için stack — bilinmiyorsa istenen dilin varsayılan stack'i, o da yoksa aynen. */
+export function devCommandStack(stack: string, requested: RequestedLanguage | undefined): string {
+  return stack === "unknown" ? (defaultStackForLanguage(requested) ?? stack) : stack;
 }
 
 /** SAF (prompt 50): Faz 8 kapısı geçince uygulama için ne yapılır. */
@@ -628,6 +633,69 @@ export const PROJECT_MANIFEST_SECTION =
  */
 export function projectManifestSection(freshStack: string, isFixMode: boolean): string {
   return freshStack === "unknown" && !isFixMode ? PROJECT_MANIFEST_SECTION : "";
+}
+
+/**
+ * SAF (prompt 100): Faz 8 mesajının ilk adım bölümü — prompt 85'in koşulu (stack bilinmiyor, düzeltme kipi değil) aynen;
+ * koşul tutarsa dil sözleşmesi varsa o, yoksa genel bölüm. Koşul tutmazsa "" (bugünkü akış).
+ */
+export function firstStepSection(freshStack: string, isFixMode: boolean, languageContract: string): string {
+  const general = projectManifestSection(freshStack, isFixMode);
+  return general ? languageContract || general : "";
+}
+
+/**
+ * SAF (prompt 100; koşu 76): bildirim dosyası yokken (stack bilinmiyor) ama istenen dil biliniyorsa genel bölümün YERİNE
+ * o dilin varsayılan profilinden kurulan sözleşme — bağımlılıkların yazılacağı dosya, MyCL'in kurulum, test, lint ve (HTTP
+ * projesiyse) başlatma komutları. Koşu 76'da ajan bağımlılığı bildirmedi, elle kurdu; MyCL'in neyi nereden okuyacağını
+ * bilmiyordu. Komutlar profilden (kural 1); profilde olmayan komut yazılmaz. Hazırlık ön eki (`profileCoreCommand`) ve
+ * bileşik kurulum komutu ajana gösterilmez, profilin `deps_dir` + bildirim dosyasıyla özetlenir. Profil yoksa ya da
+ * bildirim dosyası tanımsızsa "" (çağıran genel bölümle sürer).
+ */
+export function projectContractSection(p: {
+  language: string;
+  stackId: string;
+  profile: Pick<StackProfile, "commands" | "manifest_files" | "deps_dir"> | null;
+  httpProject: boolean;
+}): string {
+  const profile = p.profile as StackProfile | null;
+  const manifest = profile?.manifest_files?.[0];
+  if (!profile || !manifest) return "";
+  const cmd = (k: ProfileCommandKey): string | null => {
+    const c = resolveCommand(profile, k);
+    return c ? profileCoreCommand(c) : null;
+  };
+  const manifestRef = manifest.includes("*") ? `a \`${manifest}\` file` : `\`${manifest}\``;
+  const rawInstall = resolveCommand(profile, "install");
+  // Bileşik kurulum komutu (python-pip hazırlığı) ajana aynen gösterilmez: profilin `deps_dir`'i ve bildirim dosyasıyla özet.
+  const installSummary = !rawInstall
+    ? null
+    : !isCompoundShellCommand(rawInstall)
+      ? `\`${rawInstall}\``
+      : profile.deps_dir
+        ? `it prepares \`${profile.deps_dir}\` and installs ${manifestRef} into it`
+        : `it installs ${manifestRef}`;
+  const clauses: string[] = [];
+  if (installSummary) clauses.push(`installs dependencies with its install command (${installSummary})`);
+  const test = cmd("test");
+  const lint = cmd("lint");
+  if (test) clauses.push(`runs the tests with \`${test}\``);
+  if (lint) clauses.push(`lints with \`${lint}\``);
+  if (p.httpProject) clauses.push(`starts the server with ${templateDevCommand(p.stackId, cmd("dev") ?? cmd("run"))}`);
+  const commands =
+    clauses.length === 0
+      ? ""
+      : ` MyCL ${clauses.length === 1 ? clauses[0] : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`}.`;
+  return (
+    `\n\n## PROJECT CONTRACT — FIRST STEP (this project is ${p.language}; MyCL uses the ${p.stackId} profile): create ` +
+    `${manifestRef} at the project root BEFORE any source file and declare EVERY runtime dependency there.${commands} ` +
+    "Declare every runtime dependency there BEFORE you install it" +
+    (installSummary
+      ? `; to run your tests you may install the declared dependencies with MyCL's install command (${installSummary}). `
+      : ". ") +
+    "Never install a package that is not declared — MyCL rebuilds the environment from that file only, so an undeclared " +
+    "package does not exist for MyCL."
+  );
 }
 
 /**
@@ -1496,6 +1564,20 @@ export class Phase8Controller {
     return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
   }
 
+  /** Prompt 100: istenen dilin varsayılan profilinden sözleşme bölümü; dil yoksa ya da profil okunamazsa "". */
+  private async languageContractSection(): Promise<string> {
+    const lang = this.state.requested_language;
+    const stackId = defaultStackForLanguage(lang);
+    if (!stackId || !lang) return "";
+    const profile = await loadProfile(stackId).catch(() => null);
+    return projectContractSection({
+      language: lang,
+      stackId,
+      profile,
+      httpProject: realAppStepEligible({ uiBuiltByPipeline: false, origin: this.state.origin, projectType: this.state.project_type }),
+    });
+  }
+
   /** Prompt 99: API başlatma düzeltme metni — başlatma sözleşmesi ve kurulum komutu bu projenin stack profilinden. */
   private async apiStartFailureTextForProject(lines: readonly string[]): Promise<string> {
     const stackId = detectStack(this.state.project_root);
@@ -1796,8 +1878,11 @@ export class Phase8Controller {
     let systemPrompt: string;
     try {
       const tmpl = await readFile(this.spec.prompt_template_path!, "utf-8");
-      const stackId = this.state.stack ?? detectStack(this.state.project_root);
-      const profile = await loadProfile(stackId).catch(() => null);
+      const knownStack = this.state.stack ?? detectStack(this.state.project_root);
+      // Prompt 100: stack bilinmiyor ama istenen dil biliniyorsa o dilin varsayılan stack'inin sözleşmesi (yoksa bugünkü
+      // iki sözleşmeli metin).
+      const stackId = devCommandStack(String(knownStack), this.state.requested_language);
+      const profile = await loadProfile(stackId as StackId).catch(() => null);
       systemPrompt = substitute(tmpl, {
         PROJECT_ROOT: this.state.project_root,
         SPEC_PATH: currentSpecRelPath(this.state),
@@ -1893,7 +1978,12 @@ export class Phase8Controller {
     // Prompt 98: istenen dil şart olarak (düzeltme kipinde eklenmez).
     initialMessage += languageRequirementLine(this.state.requested_language, this.isFixMode);
     // Prompt 85: bildirim dosyası yoksa (taze tespit `unknown`) ajan İLK iş olarak onu yazar; düzeltme kipinde eklenmez.
-    initialMessage += projectManifestSection(String(detectStack(this.state.project_root)), this.isFixMode);
+    // Prompt 100: istenen dil biliniyorsa genel bölümün yerine o dilin varsayılan profilinin sözleşmesi.
+    initialMessage += firstStepSection(
+      String(detectStack(this.state.project_root)),
+      this.isFixMode,
+      await this.languageContractSection(),
+    );
 
     // YZLLM 2026-06-10: "silme kararı → önce yedek." TDD codegen ajanı dosya silebilir/üstüne yazabilir. Fix modu
     // zaten debug-fix yolunda snapshot'landı; normal TDD'de burada snapshot al → silinen geri alınabilir.

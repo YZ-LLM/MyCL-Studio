@@ -1,5 +1,37 @@
 ## 2026-11-28
 
+- **feat(Faz 8 dil sözleşmesi): yeni projede stack bilinmiyor ama istenen dil biliniyorsa Faz 8 ajanı o dilin varsayılan
+  profilinin sözleşmesini baştan bilsin (prompt 100).** Koşu 76'da Faz 8 başında stack bilinmiyordu, istenen dil `python`
+  biliniyordu, ama ajana giden bölümler geneldi. Sonuç:
+  - Ajan `pyproject.toml`'a bağımlılık yazmadı ve Flask'ı `.venv`'e elle kurdu (yaklaşık 3 dk sertifika uğraşı).
+  - Kurulum komutu yalnız `requirements.txt` okuduğu için güvenlik taraması atlandı.
+  - `Procfile` yazılmadı.
+
+  Artık:
+  - Dil → varsayılan stack eşlemesi `types.ts` `defaultStackForLanguage`'tadır, aile eşlemesinin yanında.
+  - Prompt 85'in koşulu tutunca (stack bilinmiyor, düzeltme kipi değil) ve dil biliniyorsa genel bölümün yerine profilden
+    kurulan `## PROJECT CONTRACT — FIRST STEP` gider (`projectContractSection`, seçim `firstStepSection`'da). Bölüm şunları
+    söyler:
+    - bağımlılıkların yazılacağı dosya (`manifest_files[0]`);
+    - kurulum: bileşik komut ajana gösterilmez, `deps_dir` ve bildirim dosyasıyla özetlenir;
+    - test ve lint komutlarının asıl kısmı: `profileCoreCommand` `|| exit 127;` ön ekini atar;
+    - HTTP projesinde başlatma sözleşmesi (`templateDevCommand`).
+
+    Profilde olmayan komut yazılmaz. Danışmanın ekiyle son cümle şöyledir: "Declare every runtime dependency there BEFORE you
+    install it; to run your tests you may install the declared dependencies with MyCL's install command (…). Never install a
+    package that is not declared — …".
+  - Şablonun `DEV_COMMAND`'ı stack bilinmiyorsa istenen dilin varsayılan stack'inden gelir (`devCommandStack`).
+
+  Değişmeyen davranış (kural 14):
+  - Stack biliniyorsa hiçbir şey değişmez.
+  - Dil `unspecified` ise ya da profil okunamazsa prompt 85'in bölümü aynen gider.
+  - Düzeltme kipinde bölüm yoktur.
+  - Faz 5'in `package.json` kurallarına dokunulmadı.
+
+  Kural 15: yeni modül yok. Bilinen sınır, inceleme notu olarak: python-pip kurulum özeti MyCL'in kendi araçlarını (pytest,
+  ruff, pip-audit) da kurduğunu söylemiyor. Ajan pytest'i bildirirse ya da elle kurarsa sonuç bozulmaz (MyCL yine kurar),
+  ama metin bunu açıkça söylemiyor.
+
 - **fix(Faz 8 uygulama ölçümü): arayüzsüz HTTP projelerinde (API) sunucunun açıldığı ölçülsün; başlatma hata iletisi
   stack'ten bağımsız olsun (prompt 99).** Koşu 76'da Python API'sinin `Procfile`'ı yoktu. MyCL sunucuyu ancak Faz 12'de açmayı
   denedi ve açamadı (`app-open-unavailable`). Faz 8 bunu ölçmüyordu: `appRestartStep` arayüz yoksa `no-ui` dönüyordu. Başlatma

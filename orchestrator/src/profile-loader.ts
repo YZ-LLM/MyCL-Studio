@@ -223,6 +223,22 @@ export async function _loadProfileFromPath(
 }
 
 /**
+ * SAF (prompt 100): profil komutunun ajana gösterilecek ASIL kısmı. Bazı profiller (python-pip) komutun önüne ortamı
+ * hazırlayan bir ön ek koyar: `{ …hazırlık… } || exit 127; <asıl komut>`. Ön ek MyCL'in işidir; ajana yalnız sondaki
+ * asıl komut söylenir. Ön ek yoksa komut aynen.
+ */
+export function profileCoreCommand(cmd: string): string {
+  const marker = "|| exit 127;";
+  const i = cmd.lastIndexOf(marker);
+  return i >= 0 ? cmd.slice(i + marker.length).trim() : cmd.trim();
+}
+
+/** SAF (prompt 100): komut kabuk bileşimi mi (grup, zincir, ayraç) — öyleyse ajana aynen gösterilmez, özetlenir. */
+export function isCompoundShellCommand(cmd: string): boolean {
+  return /[{};]|&&|\|\|/.test(cmd);
+}
+
+/**
  * Stack profilinden basit komut key'i resolve eder. Profil yoksa veya key
  * tanımlı değilse null → caller mechanical-runner.ts isMissingCommand
  * pattern'i ile skip eder.
