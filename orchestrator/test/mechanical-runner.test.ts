@@ -22,6 +22,7 @@ import {
   buildScriptMissing,
   buildToolMissing,
   collectToolGaps as collectToolGapsP62,
+  missingCommandSkipMessage,
 } from "../src/base/mechanical-runner.js";
 import { getSpec } from "../src/phase-registry.js";
 import { writeFile } from "node:fs/promises";
@@ -977,5 +978,30 @@ describe("derleme adımı — betik yok / araç yok / ortam (prompt 62 inceleme 
   it("betiği olmayan projenin atlaması sahte 'aracı kur' işi açmaz", () => {
     const gaps = collectToolGapsP62([{ event: "build-skipped", detail: 'no_build_script cmd="npm run build"', phase: 12 }] as never);
     expect(gaps.size).toBe(0);
+  });
+});
+
+// Prompt 89 (koşu 69): Faz 14 pytest kurulu olmadığı için (127) atlandı ama ileti "komut tanımlı değil" dedi.
+describe("missingCommandSkipMessage — atlama iletisi nedeni doğru söyler", () => {
+  it("127 + stderr satırı → komut çalıştırılamadı ve son satır", () => {
+    const m = missingCommandSkipMessage("Faz 14: Birim Testler", { code: 127, stdout: "", stderr: "x\nsh: pytest: command not found\n\n" });
+    expect(m).toBe("⏭ Faz 14: Birim Testler atlandı — komut çalıştırılamadı (bulunamadı ya da hazırlık adımı düştü; çıkış 127) — sh: pytest: command not found");
+  });
+  it("127, stderr boş → yalnız neden", () => {
+    expect(missingCommandSkipMessage("Faz 10: Lint", { code: 127, stdout: "", stderr: "" })).toBe(
+      "⏭ Faz 10: Lint atlandı — komut çalıştırılamadı (bulunamadı ya da hazırlık adımı düştü; çıkış 127)",
+    );
+  });
+  it("uzun stderr satırı 160 karakterde kesilir", () => {
+    const m = missingCommandSkipMessage("F", { code: 127, stdout: "", stderr: "e".repeat(300) });
+    expect(m.endsWith(`${"e".repeat(160)}…`)).toBe(true);
+  });
+  it("npm ve pnpm 'Missing script' → betik tanımlı değil", () => {
+    expect(missingCommandSkipMessage("Faz 15", { code: 1, stdout: "", stderr: 'npm error Missing script: "test:integration"\n' })).toBe(
+      "⏭ Faz 15 atlandı — bu projede ilgili betik tanımlı değil.",
+    );
+    expect(missingCommandSkipMessage("Faz 15", { code: 1, stdout: ' ERR_PNPM_NO_SCRIPT  Missing script: test\n', stderr: "" })).toBe(
+      "⏭ Faz 15 atlandı — bu projede ilgili betik tanımlı değil.",
+    );
   });
 });

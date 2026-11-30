@@ -143,6 +143,19 @@ describe("harness-verdict · computeVerdict", () => {
     expect(r.gateFailures[0]!.event).toBe("security-fail");
   });
 
+  // Prompt 89 (koşu 69): MyCL'in otomatik kabulü ayrı ayrıntıyla yazılır; hüküm sınıfı kullanıcı kabulüyle aynı.
+  it("MyCL'in otomatik kabulü (security_accepted_auto) → 'accepted' sınıfı, security-fail durduğu için PARTIAL", () => {
+    expect(classifyCompletionDetail(13, "security_accepted_auto")).toBe("accepted");
+    expect(classifyCompletionDetail(13, "security_accepted_by_user")).toBe("accepted");
+    const r = computeVerdict([
+      ...cleanRun(),
+      ev(13, "security-fail", "csp HIGH bulgusu"),
+      ev(13, "phase-13-complete", "security_accepted_auto"),
+    ]);
+    expect(r.verdict).toBe("PARTIAL");
+    expect(r.gateFailures.map((g) => g.phase)).toContain(13);
+  });
+
   it("gerçek-app doğrulama KOŞAMADI (realapp-verify-skipped) → false-green değil, PARTIAL (KATI #4)", () => {
     // Gate patlamadı ama Playwright/dev-server yok → fix yalnız birim-doğrulandı, çalışan app kanıtlanmadı.
     const events = [...cleanRun(), ev(16, "realapp-verify-skipped", "no_playwright")];

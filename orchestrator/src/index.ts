@@ -163,6 +163,7 @@ import {
   type PendingErrorAnalysis,
   emitBlockingFindingAskq,
   askqOffersAcceptOverride,
+  securityAcceptanceRecord,
 } from "./error-analysis.js";
 import {
   type FindingQueue,
@@ -702,6 +703,22 @@ function emitForeignAutoFixNotice(context: string): void {
   }
 }
 
+/** Prompt 89: şu an MyCL'in KENDİSİNİN cevapladığı askq kimlikleri (otomatik seçim, otonom cevap, hatırlanan cevap). */
+const _autoAnsweredAskqIds = new Set<string>();
+
+/**
+ * Prompt 89 (koşu 69): askq'yı MyCL adına cevapla — `handleAskqAnswer` ile aynı yol, ama cevap süresince kimlik
+ * işaretlenir; kabul dalı denetime ve sohbete seçimi MyCL'in yaptığını yazar (`securityAcceptanceRecord`).
+ */
+async function answerAskqAutomatically(id: string, selected: string): Promise<void> {
+  _autoAnsweredAskqIds.add(id);
+  try {
+    await handleAskqAnswer(id, selected);
+  } finally {
+    _autoAnsweredAskqIds.delete(id);
+  }
+}
+
 /**
  * YZLLM 2026-07-03: mevcut finding fix'lendikten SONRA kuyruğu ilerlet. Sonraki finding varsa onu sor (auto ise
  * dispatch et → intercept bir sonrakine ilerletir), yoksa kuyruğu temizle → çağıran gate'i BİR kez yeniden koşar
@@ -722,7 +739,7 @@ async function advanceFindingQueue(): Promise<"asked" | "exhausted"> {
   // awaitingRerun'ı tekrar set eder → intercept bir sonrakine ilerletir (tam otonom teker teker).
   if (pending.auto_selected_solution) {
     await emitSecurityFixImpact(pending); // entegre opt-in: uygulamadan önce dokunulan davranışı göster (foreign)
-    await handleAskqAnswer(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
+    await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
       log.error("orchestrator", "finding-queue auto-solve routing failed", e),
     );
   } else if (autoAnswerSuggested()) {
@@ -735,7 +752,7 @@ async function advanceFindingQueue(): Promise<"asked" | "exhausted"> {
       "error",
       `🔴 Faz 13: bir güvenlik sorunu otomatik çözülemedi — bulgu yutulmadı; "kabul et + devam" ile ilerliyorum (elle düzeltme istenmez).`,
     );
-    await handleAskqAnswer(pending.id, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
+    await answerAskqAutomatically(pending.id, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
       log.error("orchestrator", "finding-queue auto-accept-continue failed", e),
     );
   }
@@ -1342,7 +1359,7 @@ async function escalateUnanalyzableError(n: PhaseId, autoResolve: boolean, sig?:
   if (autoResolve) {
     // Oto-çözüm: askq UI'a basmadan doğrudan "kaydet + devam" route et. emitAskq'yi ATLA ki merkezî otonom-cevap
     // hook'u (onAutonomousAskq) AYNI id'yi ikinci kez cevaplamaya kalkmasın (çift-cevap yarışı + boşa LLM turu).
-    await handleAskqAnswer(fbId, OPT_QUEUE).catch((e: unknown) =>
+    await answerAskqAutomatically(fbId, OPT_QUEUE).catch((e: unknown) =>
       log.error("orchestrator", "escalateUnanalyzableError auto-route (queue) failed", e),
     );
     return;
@@ -1472,7 +1489,7 @@ async function autonomouslyAnswerAskq(a: {
       "system",
       `🤖 Hiçbir şey sorma: "${a.question.slice(0, 80)}" sorusunu ${a.courtFirst ? "mahkeme" : "orkestra ajanı"} **${pick}** ile otomatik cevapladı.`,
     );
-    await handleAskqAnswer(a.id, pick).catch((e: unknown) =>
+    await answerAskqAutomatically(a.id, pick).catch((e: unknown) =>
       log.error("orchestrator", "otonom-cevap handleAskqAnswer failed", e),
     );
   } finally {
@@ -1628,7 +1645,7 @@ async function applyRecalledErrorAnswer(
     solutions_en: [await toEnglishForMain(rec.answer)],
     fromRecall: true,
   };
-  await handleAskqAnswer(pid, rec.answer);
+  await answerAskqAutomatically(pid, rec.answer);
 }
 
 // ── CEVAP-HATIRLAMA — Faz 3 KAPSAM ailesi (YZLLM 2026-07-03) ─────────────────────────────────────────
@@ -1664,7 +1681,7 @@ function emitPhaseScopeAskq(proposed: number[]): void {
 async function applyRecalledPhaseScope(proposed: number[], rec: AnswerMemoryRecord): Promise<void> {
   const askqId = `phase_scope_${randomUUID()}`;
   runtime.pendingPhaseScope = { askqId, proposed, fromRecall: true };
-  await handleAskqAnswer(askqId, rec.answer);
+  await answerAskqAutomatically(askqId, rec.answer);
 }
 
 /**
@@ -2433,7 +2450,7 @@ async function failPhase(
     // FIX B kaydı BURADA YAPILMAZ (mahkeme HIGH 2026-07-18): aşağıdaki handleAskqAnswer aynı (phase,sig)
     // için EN çeviriyi kaydediyor; buradaki TR kayıt çift + dil-karışık priorSolutions üretiyordu.
     // Aynı routing'i (askq-cevap dalı) otomatik sür — soru kartı hiç açılmadı.
-    const routed = await handleAskqAnswer(pendingAuto.id, pendingAuto.auto_selected_solution)
+    const routed = await answerAskqAutomatically(pendingAuto.id, pendingAuto.auto_selected_solution)
       .then(() => true)
       .catch((e: unknown) => {
         log.error("orchestrator", "auto-solve routing failed", e);
@@ -2902,7 +2919,7 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
           `🔍 **Önceki debug oturumu**\n\n${pendingDiag.rootCauseTR}\n\n🤖 Önerilen çözüm otomatik uygulanıyor: **${pendingDiag.auto_selected_label}**`,
           { persist: false },
         );
-        void handleAskqAnswer(pendingDiag.askq_id, pendingDiag.auto_selected_label).catch(
+        void answerAskqAutomatically(pendingDiag.askq_id, pendingDiag.auto_selected_label).catch(
           (e: unknown) => log.error("orchestrator", "boot auto-fix routing failed", e),
         );
       } else {
@@ -5017,7 +5034,7 @@ async function executeAgentDecision(
       // "Projeye özel" otomatik seçilir (kararı MyCL verir; genel hafızayı kirletmez). Mevcut cevap-işleme yolu kullanılır.
       if (isNeverAsk()) {
         emitChatMessage("system", '🤖 Hiçbir şey sorma modu: hafıza kaydı "Projeye özel" olarak otomatik seçildi.');
-        await handleAskqAnswer(askqId, "📁 Projeye özel").catch((e: unknown) =>
+        await answerAskqAutomatically(askqId, "📁 Projeye özel").catch((e: unknown) =>
           log.error("orchestrator", "never-ask memory-proposal auto-route failed", e),
         );
         return;
@@ -5464,7 +5481,7 @@ async function executeDispatchedIntent(
     // sorulmadan otomatik uygulanır — askq cevabıyla aynı routing (handleAskqAnswer).
     const diag = runtime.state?.pending_diagnostic;
     if (result === "complete" && diag?.phase === "D2_WAITING" && diag.auto_selected_label) {
-      await handleAskqAnswer(diag.askq_id, diag.auto_selected_label);
+      await answerAskqAutomatically(diag.askq_id, diag.auto_selected_label);
     } else if (result === "fail") {
       // FROZEN-GOAL #5: Faz 0 (debug) iş-kuyruğu DIŞINDA → reconcileAndDrainTasks orphan-drop tetiklenmez +
       // bazı fail yolları (abort/SDK-fail) hiç mesaj emit etmiyordu → kullanıcı SESSİZCE terk ediliyordu.
@@ -8438,7 +8455,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // F1 analiz askq'ına yönlendir (Çöz / Kabul et devam / Tekrar analiz). security-fail
       // / csp-evaluator-fail / semgrep-*-fail event'lerini runner zaten yazdı → harness
       // bunları *-fail görür. Akış DURUR; "Kabul et, devam et" cevabı handleAskqAnswer'da
-      // phase-13-complete (security_accepted_by_user) yazıp advanceToNextPhase(13) ile
+      // phase-13-complete (security_accepted_by_user; MyCL otomatik seçtiyse security_accepted_auto) yazıp advanceToNextPhase(13) ile
       // sürdürür (takılma yok — kullanıcı override edebilir).
       if (next === 13) {
         emitPhaseChanged(13, 13, "error");
@@ -8642,7 +8659,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             runtime.pendingErrorAnalysis = pending;
             // HİÇBİR ŞEY SORMA foreign: uygulamadan ÖNCE dokunulan mevcut davranışı GÖSTER (kullanıcı kararı "göster+oto").
             if (state.origin === "foreign") await emitSecurityFixImpact(pending);
-            await handleAskqAnswer(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
+            await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
               log.error("orchestrator", "faz-13 auto-solve routing failed", e),
             );
           } else {
@@ -8660,7 +8677,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               solutions_tr: [],
               acceptContinuePhase: 13,
             };
-            await handleAskqAnswer(accId, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
+            await answerAskqAutomatically(accId, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
               log.error("orchestrator", "faz-13 auto-accept-continue failed", e),
             );
           }
@@ -8673,7 +8690,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         if (autoFixSec && pending?.auto_selected_solution && secStep.converging) {
           runtime.pendingErrorAnalysis = pending;
           await emitSecurityFixImpact(pending);
-          await handleAskqAnswer(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
+          await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
             log.error("orchestrator", "faz-13 entegre auto-solve routing failed", e),
           );
           return;
@@ -10051,14 +10068,21 @@ export async function handleAskqAnswer(
           await advanceToNextPhase(12); // → Faz 13 gate final doğrulama (kuyruk null → normal koşar)
         } else {
           const p = (cached.acceptContinuePhase ?? cached.phase) as PhaseId;
+          // Prompt 89: seçimi kim yaptı — MyCL otomatik seçtiyse kayıt ve ileti MyCL'i gösterir.
+          const acc = securityAcceptanceRecord(p, _autoAnsweredAskqIds.has(id));
           await appendAuditModule(runtime.state.project_root, {
             ts: Date.now(),
             phase: p,
             event: `phase-${p}-complete`,
-            caller: "user",
-            detail: "security_accepted_by_user",
+            caller: acc.caller,
+            detail: acc.detail,
           }).catch((e) => log.warn("orchestrator", "finding-queue accept audit fail", e));
-          emitChatMessage("system", `⚠️ Tüm güvenlik bulguları kabul edildi — akış devam ediyor (Faz ${p}).`);
+          emitChatMessage(
+            "system",
+            acc.caller === "user"
+              ? `⚠️ Tüm güvenlik bulguları kabul edildi — akış devam ediyor (Faz ${p}).`
+              : acc.message,
+          );
           await advanceToNextPhase(p);
         }
         return;
@@ -10190,17 +10214,17 @@ export async function handleAskqAnswer(
     // yine PARTIAL = "tamamlandı ama güvenlik kabul edildi", asla çıplak PASS değil).
     if (sel === OPT_ACCEPT_CONTINUE && cached.acceptContinuePhase !== undefined) {
       const p = cached.acceptContinuePhase as PhaseId;
+      // Prompt 89: seçimi kim yaptı — MyCL otomatik seçtiyse kayıt ve ileti MyCL'i gösterir (kuşkuda "kullanıcı" denmez:
+      // işaret yalnız MyCL'in kendi cevap yolunda konur; arayüz ve sohbet cevabı kullanıcınındır).
+      const acc = securityAcceptanceRecord(p, _autoAnsweredAskqIds.has(id));
       await appendAuditModule(runtime.state.project_root, {
         ts: Date.now(),
         phase: p,
         event: `phase-${p}-complete`,
-        caller: "user",
-        detail: "security_accepted_by_user",
+        caller: acc.caller,
+        detail: acc.detail,
       }).catch((e) => log.warn("orchestrator", "accept-continue audit fail", e));
-      emitChatMessage(
-        "system",
-        `⚠️ Faz ${p} güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).`,
-      );
+      emitChatMessage("system", acc.message);
       gateFailStreak.delete(p); // kabul = faz kapandı → döngü sayacı sıfır (sonraki iterasyon taze).
       await advanceToNextPhase(p);
       return;

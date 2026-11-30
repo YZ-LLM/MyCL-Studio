@@ -375,6 +375,27 @@ function hasToolStdout(stdout: string): boolean {
   return false;
 }
 
+/**
+ * SAF (prompt 89; koşu 69): `isMissingCommand` iki ayrı durumu kapsar; atlama iletisi hangisi olduğunu söyler. Koşu 69'da
+ * Faz 14 `pytest` kurulu olmadığı için (127) atlandı ama ileti "komut tanımlı değil" dedi (profilde tanımlıydı); prompt
+ * 86'dan sonra python-pip hazırlığı düşerse de 127 döner ve neden görünmüyordu. Denetim satırı (`missing_command cmd="…"`)
+ * DEĞİŞMEZ — araç boşluğu ayrıştırıcıları ona bağlı; yalnız sohbet iletisi ayrılır.
+ */
+export function missingCommandSkipMessage(label: string, result: { code: number; stdout: string; stderr: string }): string {
+  const both = `${result.stderr}\n${result.stdout}`;
+  if (result.code !== 127 && (/^npm (error|ERR!) Missing script:/m.test(result.stderr) || PNPM_MISSING_LINE.test(both))) {
+    return `⏭ ${label} atlandı — bu projede ilgili betik tanımlı değil.`;
+  }
+  const last = stripAnsi(result.stderr)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .pop();
+  const tail = last ? ` — ${last.length > 160 ? `${last.slice(0, 160)}…` : last}` : "";
+  const why = result.code === 127 ? "bulunamadı ya da hazırlık adımı düştü; çıkış 127" : `çıkış ${result.code}`;
+  return `⏭ ${label} atlandı — komut çalıştırılamadı (${why})${tail}`;
+}
+
 export function isMissingCommand(result: {
   code: number;
   stdout: string;
@@ -1156,10 +1177,7 @@ export class MechanicalRunnerBase {
           detail: `missing_command cmd="${scanCmd}"`,
         });
         if (shouldAnnounceSkip(skipKey, "missing_command"))
-          emitChatMessage(
-            "system",
-            `⏭ ${this.label} atlandı — bu proje için ilgili komut tanımlı değil.`,
-          );
+          emitChatMessage("system", missingCommandSkipMessage(this.label, scanResult));
         return { kind: "skipped", reason: "missing_command" };
       }
       // MyCL'in kendi aracı bozuk (bundle module-not-found) → proje hatası DEĞİL → skip.

@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(iletiler): otomatik kabul "kullanıcı kabul etti" diye yazılmasın; bulunamayan araç "komut tanımlı değil" diye
+  gösterilmesin.** Koşu 69'da MyCL Faz 13 bulgusu için otomatik "kabul et + devam" seçti, ama sohbet "kullanıcı tarafından
+  kabul edildi" yazdı ve denetim `caller=user detail=security_accepted_by_user` kaydetti; iki kabul yolu da seçim nereden
+  gelirse gelsin kullanıcıyı yazıyordu. Artık MyCL'in kendi cevap yolları (otomatik çözüm seçimi, bulgu kuyruğunun otomatik
+  kabulü, analizsiz hata için otomatik "kaydet", "hiçbir şey sorma" otonom cevabı, hatırlanan cevaplar, açılıştaki otomatik
+  düzeltme, hafıza kapsamı, Faz 13 otomatik dalları) tek yardımcıdan geçer (`answerAskqAutomatically`: cevap süresince askq
+  kimliği işaretlenir); iki kabul dalı da saf `securityAcceptanceRecord` ile seçimi kimin yaptığını yazar: otomatikse denetim
+  `caller=mycl-orchestrator detail=security_accepted_auto` ve ileti 'MyCL otomatik "kabul et + devam" seçti'; arayüzden ya da
+  sohbetten gelen cevapta bugünkü metin ve ayrıntı aynen. Hüküm sınıfı değişmedi: `security_accepted_auto`
+  `ACCEPTED_EXACT`'te (kabul; `-fail` olayları durduğu için PARTIAL). Mekanik koşucunun atlama iletisi `isMissingCommand`'ın
+  iki durumunu ayırır (saf `missingCommandSkipMessage`): 127 → "komut çalıştırılamadı (bulunamadı ya da hazırlık adımı düştü;
+  çıkış 127)" ve stderr'in son boş olmayan satırı (en çok 160 karakter); npm/pnpm "Missing script" → "bu projede ilgili betik
+  tanımlı değil". Denetim satırı `missing_command cmd="…"` biçimi aynen (araç boşluğu ayrıştırıcıları ona bağlı). README hüküm
+  bölümü güncellendi. Yeni modül yok.
+
 - **fix(Faz 13 osv-scanner): bağımlılık bildirmeyen `pyproject.toml` temiz sayılsın; bildiren `pyproject.toml`'da atlama
   nedenli kalsın.** Koşu 71'de (Python komut satırı, PARTIAL) tek neden `osv-scanner-skipped` idi: ajanın `pyproject.toml`'u
   bağımlılık bildirmiyordu, osv-scanner ise `pyproject.toml`'daki bağımlılıkları hiç okumuyor (2.7.1, danışman ölçtü:

@@ -136,7 +136,7 @@ export function eventsSince(events: AuditEvent[], iterStart: number): AuditEvent
  * (`index.ts`, `phase-complete.ts`, faz denetleyicileri); her biri açıkça sınıflandı:
  * - `accepted`: faz bulgusu ÇÖZÜLMEDEN geçildi → düşüş işareti (başarısız kalır).
  *   `soft_complete_after_fail` (yumuşak geçiş, döngü kırıcının kabulü, eksik çıktı, Faz 17 kısmi),
- *   `security_accepted_by_user` (kullanıcı kabulü, bulgu kuyruğu kabulü), `finding_accepted_permanently …`,
+ *   `security_accepted_by_user` (kullanıcı kabulü, bulgu kuyruğu kabulü), `security_accepted_auto` (MyCL'in otomatik kabulü), `finding_accepted_permanently …`,
  *   `mahkeme_false_positive_suppressed` (bugün de başarısız sayılıyordu: önünde kapının `-fail` olayı durur — aynı kalır).
  * - `clean`: kapı/faz gerçekten geçti. Ayrıntısız (mekanik geçiş, Faz 17), `gate_autofix_resolved` (kapı yeniden koştu
  *   ve geçti), `never_ask_auto_review` (Faz 6 kip onayı — bir düşüşün kabulü değil), faz denetleyicilerinin kendi
@@ -152,6 +152,7 @@ export type CompletionClass = "clean" | "accepted" | "skipped" | "unknown";
 const ACCEPTED_EXACT = new Set([
   "soft_complete_after_fail",
   "security_accepted_by_user",
+  "security_accepted_auto", // prompt 89: MyCL'in otomatik kabulü — kullanıcı kabulüyle aynı sınıf (PARTIAL)
   "mahkeme_false_positive_suppressed",
 ]);
 const ACCEPTED_PREFIX = ["finding_accepted_permanently"];

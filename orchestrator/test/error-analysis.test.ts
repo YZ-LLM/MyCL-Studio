@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildErrorAnalysisAskq,
+  securityAcceptanceRecord,
   OPT_ACCEPT_CONTINUE,
   OPT_ACCEPT_PERMANENT,
   OPT_STOP_MANUAL,
@@ -437,5 +438,24 @@ describe("parseErrorAnalysisBlock — findings[] (teker teker)", () => {
     const txt = JSON.stringify({ kind: "error_analysis", blocking: true, findings: [{ summary_tr: "x", solutions_tr: ["a"], best_index: 0, code_ref: { file: "a.ts", startLine: 10 } }] });
     const r = parseErrorAnalysisBlock(txt);
     expect(r!.findings[0].code_ref).toEqual({ file: "a.ts", startLine: 10, endLine: 10, snippet: "" });
+  });
+});
+
+// Prompt 89 (koşu 69): MyCL otomatik "kabul et + devam" seçti ama denetim ve sohbet "kullanıcı kabul etti" dedi.
+describe("securityAcceptanceRecord — kabulü kimin seçtiği", () => {
+  it("MyCL'in otomatik seçimi → denetim MyCL'i gösterir, ayrıntı security_accepted_auto", () => {
+    const r = securityAcceptanceRecord(13, true);
+    expect(r.caller).toBe("mycl-orchestrator");
+    expect(r.detail).toBe("security_accepted_auto");
+    expect(r.message).toBe(
+      '⚠️ Faz 13 güvenlik bulgusu en güçlü düzeltme basamağında da çözülemedi; MyCL otomatik "kabul et + devam" seçti — bulgu rapora yazıldı, bu iş "mükemmel" sayılmaz.',
+    );
+    expect(r.message).not.toContain("kullanıcı");
+  });
+  it("kullanıcı seçimi → bugünkü metin ve ayrıntı aynen", () => {
+    const r = securityAcceptanceRecord(13, false);
+    expect(r.caller).toBe("user");
+    expect(r.detail).toBe("security_accepted_by_user");
+    expect(r.message).toBe('⚠️ Faz 13 güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).');
   });
 });

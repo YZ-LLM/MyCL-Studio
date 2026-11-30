@@ -47,7 +47,7 @@ export interface ErrorContext {
   allowAcceptContinue?: boolean;
   /**
    * "Kabul et, devam et" seçilirse hangi fazın `phase-N-complete`
-   * (detail:"security_accepted_by_user") yazılıp advanceToNextPhase(N) çağrılacağı.
+   * (detail:"security_accepted_by_user"; MyCL otomatik seçtiyse "security_accepted_auto") yazılıp advanceToNextPhase(N) çağrılacağı.
    * allowAcceptContinue=true iken set edilmeli (yoksa accept-continue dalı no-op).
    */
   acceptContinuePhase?: number;
@@ -135,7 +135,7 @@ export interface PendingErrorAnalysis {
   solutions_en?: string[];
   /**
    * Güvenlik-baseline Unit 2: "Kabul et, devam et" seçilirse phase-N-complete
-   * (detail:"security_accepted_by_user") yazılıp advanceToNextPhase(N) çağrılacak faz.
+   * (detail:"security_accepted_by_user"; MyCL otomatik seçtiyse "security_accepted_auto") yazılıp advanceToNextPhase(N) çağrılacak faz.
    * undefined → accept-continue seçeneği sunulmadı (normal hata akışı).
    */
   acceptContinuePhase?: number;
@@ -958,4 +958,29 @@ export async function analyzeAndAskError(
     // Sonuç askq açarsa ActivityBar zaten "senden cevap bekliyorum"a geçer; auto-resolve'da caller fix banner'ı açar.
     emitPhaseIdle();
   }
+}
+
+/**
+ * SAF (prompt 89; koşu 69): güvenlik bulgusunun "kabul et + devam" kaydı ve iletisi — seçimi KİMİN yaptığına göre. Koşu
+ * 69'da MyCL otomatik kabul seçti ama denetim `caller=user detail=security_accepted_by_user`, sohbet "kullanıcı tarafından
+ * kabul edildi" yazdı. Otomatik seçimde kayıt MyCL'i gösterir; kullanıcı seçiminde bugünkü metin ve ayrıntı aynen. Hüküm
+ * sınıfı ikisinde de "accepted" (`harness-verdict` ACCEPTED_EXACT) — faz `-fail` olayları durduğu için yine PARTIAL.
+ */
+export function securityAcceptanceRecord(
+  phase: number,
+  byMycl: boolean,
+): { caller: "user" | "mycl-orchestrator"; detail: string; message: string } {
+  return byMycl
+    ? {
+        caller: "mycl-orchestrator",
+        detail: "security_accepted_auto",
+        message:
+          `⚠️ Faz ${phase} güvenlik bulgusu en güçlü düzeltme basamağında da çözülemedi; MyCL otomatik "kabul et + devam" ` +
+          `seçti — bulgu rapora yazıldı, bu iş "mükemmel" sayılmaz.`,
+      }
+    : {
+        caller: "user",
+        detail: "security_accepted_by_user",
+        message: `⚠️ Faz ${phase} güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).`,
+      };
 }
