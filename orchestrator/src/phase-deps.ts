@@ -28,4 +28,10 @@ export interface PhaseDeps {
    * Yalnız Phase1Controller okur; diğer controller'lar yok sayar.
    */
   isolatedIntent?: boolean;
+  /**
+   * Prompt 98: yinelemenin Faz 1 girdisi (kuyruk işinin `taskIntentText`'i — kullanıcının kendi metni). Yalnız
+   * Phase2Controller okur: proje tipi sınıflandırıcısına özetin YANINDA verilir (istenen dil özette düşse bile kaynakta).
+   * Yoksa (kuyruk işi bulunamadı) yalnız özet — bugünkü girdi.
+   */
+  userRequestText?: string;
 }

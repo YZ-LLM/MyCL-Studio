@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyclConfig } from "../src/config.js";
 import {
+  buildApiClassifyMessage,
   classifyProjectType,
   shouldSkipUiPhases,
 } from "../src/project-type-classifier.js";
@@ -194,5 +195,56 @@ describe("shouldSkipUiPhases", () => {
     for (const t of allTypes) {
       expect(typeof shouldSkipUiPhases(t)).toBe("boolean");
     }
+  });
+});
+
+// Prompt 98: istenen dil — kapalı liste, geçersiz/eksik → unspecified; kullanıcının kendi metni özetin yanında veri olarak.
+describe("classifyProjectType — requested_language (prompt 98)", () => {
+  const cfg = {
+    api_keys: { main: "fake", translator: "fake" },
+    selected_models: { translator: "claude-haiku-4-5" },
+  } as unknown as MyclConfig;
+  const SUMMARY = "Single-user note CRUD API with SQLite.";
+  const reply = (extra: string) => ({
+    ok: true,
+    text: `{"kind":"project_type","project_type":"api","has_database":true${extra}}`,
+    toolUses: [],
+    turns: 1,
+  });
+
+  beforeEach(() => {
+    cliMock.mockReset();
+    subscription = true;
+  });
+
+  it("geçerli değer → aynen", async () => {
+    cliMock.mockResolvedValueOnce(reply(',"requested_language":"python"'));
+    expect((await classifyProjectType(cfg, SUMMARY)).requested_language).toBe("python");
+  });
+  it("geçersiz değer → unspecified", async () => {
+    cliMock.mockResolvedValueOnce(reply(',"requested_language":"cobol"'));
+    expect((await classifyProjectType(cfg, SUMMARY)).requested_language).toBe("unspecified");
+  });
+  it("alan yok → unspecified", async () => {
+    cliMock.mockResolvedValueOnce(reply(""));
+    expect((await classifyProjectType(cfg, SUMMARY)).requested_language).toBe("unspecified");
+  });
+  it("kullanıcının metni <user_request> içinde, özetin ardından; ileti JSON kalıbıyla biter", async () => {
+    cliMock.mockResolvedValueOnce(reply(',"requested_language":"python"'));
+    await classifyProjectType(cfg, SUMMARY, "Python ile not tutma API'si yaz");
+    const msg = (cliMock.mock.calls[0]![0] as { userMessage: string }).userMessage;
+    expect(msg.indexOf("</summary>")).toBeLessThan(msg.indexOf("\n<user_request>\nPython ile not tutma API'si yaz\n</user_request>"));
+    expect(msg).toContain('"requested_language":"<one language>"');
+    expect(msg.trimEnd().endsWith("}")).toBe(true);
+  });
+  it("kullanıcı metni yok/boş → <user_request> bloğu yok (bugünkü girdi)", async () => {
+    cliMock.mockResolvedValue(reply(""));
+    await classifyProjectType(cfg, SUMMARY);
+    await classifyProjectType(cfg, SUMMARY, "   ");
+    for (const c of cliMock.mock.calls) expect((c[0] as { userMessage: string }).userMessage).not.toContain("<user_request>");
+  });
+  it("API yolu iletisi: kullanıcı metni yoksa özet aynen", () => {
+    expect(buildApiClassifyMessage(SUMMARY)).toBe(SUMMARY);
+    expect(buildApiClassifyMessage(SUMMARY, "Go ile")).toBe(`${SUMMARY}\n\n<user_request>\nGo ile\n</user_request>`);
   });
 });

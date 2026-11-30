@@ -30,7 +30,7 @@ import {
 } from "./conversation-context.js";
 import { buildClarifyResumeBlock } from "./clarify-log.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { PhaseSpec, State } from "./types.js";
+import type { PhaseSpec, RequestedLanguage, State } from "./types.js";
 
 const TOOL_ASK_CLARIFYING: ToolDef = {
   name: "ask_clarifying",
@@ -133,10 +133,12 @@ export class Phase2Controller {
   private readonly state: State;
   private readonly config: MyclConfig;
   private readonly spec: PhaseSpec;
+  private readonly userRequestText: string | undefined;
   constructor(deps: PhaseDeps) {
     this.state = deps.state;
     this.config = deps.config;
     this.spec = deps.spec;
+    this.userRequestText = deps.userRequestText;
   }
 
   submitAskqAnswer(askqId: string, selected_tr: string): void {
@@ -301,8 +303,10 @@ export class Phase2Controller {
     // kapsamı + Faz 5/7 skip kararı buna bağlı. Tespiti kullanıcıya onaylatan bir confirm
     // askq YOK (planlanmadı) — şimdilik auto + chat'e bilgi mesajı; yanlış tespit edilirse
     // kullanıcı sonraki fazlarda fark edip sidebar üzerinden müdahale eder.
-    const classification = await classifyProjectType(this.config, enriched);
+    // Prompt 98: kullanıcının kendi metni de verilir — istenen dil özette düşse bile kaynakta duruyor.
+    const classification = await classifyProjectType(this.config, enriched, this.userRequestText);
     const projectType = classification.project_type;
+    const requestedLanguage = classification.requested_language ?? "unspecified";
     const hasDatabase = classification.has_database;
     const uiComplexity = classification.ui_complexity;
     const skipUi = shouldSkipUiPhases(projectType);
@@ -312,7 +316,8 @@ export class Phase2Controller {
       emitChatMessage(
         "system",
         `⚠️ Proje tipi otomatik belirlenemedi. UI fazları varsayılan olarak çalıştırılacak. ` +
-          `Yanlışsa Phase 5 öncesi mesaj yazarak yönlendirme yapabilirsin.`,
+          `Yanlışsa Phase 5 öncesi mesaj yazarak yönlendirme yapabilirsin.` +
+          requestedLanguageNote(requestedLanguage),
       );
     } else {
       const dbNote =
@@ -327,7 +332,8 @@ export class Phase2Controller {
           (skipUi
             ? `UI fazları (6/7) atlanacak.`
             : `UI fazları çalıştırılacak.`) +
-          dbNote,
+          dbNote +
+          requestedLanguageNote(requestedLanguage),
       );
     }
     log.info("phase-2", "project_type classified", {
@@ -335,6 +341,7 @@ export class Phase2Controller {
       skip_ui_phases: skipUi,
       has_database: hasDatabase,
       ui_complexity: uiComplexity,
+      requested_language: requestedLanguage,
     });
 
     this.statePatch = {
@@ -343,6 +350,8 @@ export class Phase2Controller {
       skip_ui_phases: skipUi,
       ...(hasDatabase !== undefined ? { has_database: hasDatabase } : {}),
       ...(uiComplexity !== undefined ? { ui_complexity: uiComplexity } : {}),
+      // Prompt 98: her Faz 2 koşusunda yazılır (yeni yinelemede yeniden hesaplanır; bayat değer kalmaz).
+      requested_language: requestedLanguage,
     };
     log.info("phase-2", "complete", {
       enriched_len: enriched.length,
@@ -353,6 +362,11 @@ export class Phase2Controller {
     });
     return "complete";
   }
+}
+
+/** SAF (prompt 98): Faz 2 sohbet satırının dil eki — `unspecified` iken boş (bugünkü satır birebir). */
+export function requestedLanguageNote(lang: RequestedLanguage): string {
+  return lang === "unspecified" ? "" : ` İstenen dil: ${lang}.`;
 }
 
 /** Türkçe etiketler — kullanıcıya gösterilen chat mesajları için. */

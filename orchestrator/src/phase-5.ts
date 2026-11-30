@@ -18,6 +18,7 @@ import {
   prepareFromCodeMap,
   recordCodeMapAfterGate,
   removeUnusedPlaced,
+  scenarioIdAfterRemoval,
   type PlacedFile,
 } from "./code-map.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
@@ -791,7 +792,11 @@ export class Phase5Controller {
     }
 
     // Prompt 63: ajanın kullanmadığını bildirdiği, bu geçişte haritadan yerleşen dosyalar kapıdan ÖNCE kaldırılır.
-    if (this.codeMapEligible) await removeUnusedPlaced(this.state, 5, this.agentText, this.mapPlaced);
+    if (this.codeMapEligible) {
+      const { removed } = await removeUnusedPlaced(this.state, 5, this.agentText, this.mapPlaced);
+      // Prompt 98: yerleşen dosyaların hepsi kaldırıldıysa senaryo kullanılmadı — kapı geçse de sayaç artmaz.
+      this.mapScenarioId = scenarioIdAfterRemoval(this.mapScenarioId, this.mapPlaced, removed);
+    }
 
     // Çıktı bazlı doğrulama — Claude'un belirli bir marker echo etmesine
     // güvenmek yerine **diskte gerçekte ne var** ile karar verilir.

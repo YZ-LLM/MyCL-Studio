@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **feat(istenen dil): kullanıcının istediği programlama dili yapısal alan; boş projede Faz 8 kod haritası yalnız o dilin
+  senaryolarını yerleştirir, Faz 8 ajanına dil şart olarak söylenir (prompt 98).** Koşu 69, 73, 74 ve 75'te (dördü de
+  Python) Faz 8 başında, proje boş ve stack bilinmezken harita bir node-npm senaryosu yerleştirdi; 75'te ajan projeyi Node
+  ile yazdı, kaldırılan senaryoların kullanım sayısı da arttı. Artık:
+  - Faz 2 sınıflandırıcısı `requested_language` üretir. Kapalı liste: `javascript-typescript`, `python`, `go`, `rust`,
+    `ruby`, `php`, `java-kotlin`, `csharp`, `dart`, `elixir`, `swift`, `unspecified`. Geçersiz ya da eksik değer
+    `unspecified` olur.
+  - Sınıflandırıcı özetin yanında yürüyen kuyruk işinin `taskIntentText`'ini `<user_request>` veri bloğunda görür; iş,
+    kuyruk dosyasından bulunduğu için yeniden açılışta da bulunur.
+  - Değer her Faz 2'de state'e yazılır ve yeni yinelemede ve düşen işte sıfırlanır. Dil belirtildiyse Faz 2 sohbet
+    satırına ` İstenen dil: <ad>.` eklenir.
+  - Stack'ten dil ailesine eşleme tek yerdedir (`types.ts` `stackLanguage`, her stack zorunlu).
+  - Faz 8'de, proje boşsa ve stack bilinmiyorsa, harita adayları istenen dilin stack'leriyle sınırlanır. Aday kalmazsa
+    bugünkü "kayıt yok, haritasız devam" yolu izlenir. İleti dili söyler.
+  - Faz 8 ajan iletisine `LANGUAGE REQUIREMENT` satırı eklenir (düzeltme kipinde eklenmez).
+  - Yerleşen dosyaların hepsi `unused_placed` ile kaldırılan geçişte senaryonun kullanım sayısı artmaz (Faz 5 ve Faz 8).
+  - CLI talimatındaki "yalnız özetten karar ver" cümlesi "verilen veriden (özet ve kullanıcı metni)" oldu.
+
+  Değişmeyen davranış (kural 14):
+  - `unspecified` ya da alan yoksa her şey bugünkü gibi.
+  - Stack biliniyorsa süzgeç aynen `r.stack === stack`.
+  - Faz 5 araması ve yerleştirmesi süzülmez (arayüz her dilde Node).
+  - Kuyruk işi bulunamazsa sınıflandırıcı yalnız özeti görür.
+
+  Kural 15: yeni modül yok; alanlar var olan sınıflandırıcıya, `types.ts`'e, `code-map.ts`'e ve `phase-8.ts`'e eklendi.
+  Test kapsamı dışında kalanlar: Phase2Controller'ın sınıflandırma sonucunu state'e ve sohbete bağlaması ve kontrolcülerin
+  sayaç bağlantısı test edilmedi, yalnız saf işlevler test edildi.
+
 - **fix(iş kuyruğu): kullanıcının açık kısıtları (dil, çerçeve…) kuyruğa girerken kaybolmasın; Faz 1 tek işlik
   mesajda kullanıcının kendi metnini görsün (prompt 97).** Koşu 75'te "Python ile …" diye istenen iş kuyruğa kısaltılarak
   girdi, "Python" düştü, Faz 1 yalnız kısa metni gördü ve proje Node ile teslim edildi. Artık: tek işlik mesajda kuyruk

@@ -35,7 +35,7 @@ import { keywordPreFilter } from "./relevance/relevance-engine.js";
 import type { Chunk } from "./relevance/types.js";
 import { isSubscriptionMode } from "./subscription-mode.js";
 import { ZERO_TOOLS_DISALLOWED } from "./tool-policy.js";
-import type { PhaseId, State } from "./types.js";
+import { stackLanguage, type PhaseId, type RequestedLanguage, type State } from "./types.js";
 import { getSpec } from "./phase-registry.js";
 
 // ───────── Tipler ─────────
@@ -1225,6 +1225,37 @@ export function skippedLintConfigLine(phase: number, skipped: ReadonlyArray<{ pa
 }
 
 /**
+ * SAF (prompt 98; koşu 69, 73, 74, 75): boş projede (stack bilinmiyor) Faz 8 araması kullanıcının istediği dilin
+ * stack'leriyle sınırlanır — dört Python koşusunda da bir node-npm senaryosu yerleşti. Süzgeç yalnız Faz 8 + boş proje +
+ * belirtilmiş dil üçlüsünde; dönen dil null ise süzgeç yok (bugünkü davranış). Faz 5'e dokunulmaz: arayüz şablonu her
+ * dilde Node (Vite/React), Python web projesinin ön yüzü de Node senaryosundan beslenebilir.
+ */
+export function codeMapLanguageFilter(
+  phase: number,
+  allStacks: boolean,
+  requested: RequestedLanguage | undefined,
+): Exclude<RequestedLanguage, "unspecified"> | null {
+  if (phase !== 8 || !allStacks || requested === undefined || requested === "unspecified") return null;
+  return requested;
+}
+
+/**
+ * SAF (prompt 98; koşu 73, 74): bu geçişte yerleştirilen dosyaların HEPSİ ajanın `unused_placed` bildirimiyle
+ * kaldırıldıysa senaryo kullanılmamıştır — kullanım sayısı artmasın (yanlış senaryo sonraki seçimde öne çıkıyordu).
+ * Hiç dosya yerleştirilmediyse (yalnız aynı içerikle var olanlar) karar bugünkü gibi: senaryo kullanılmış sayılır.
+ */
+export function scenarioIdAfterRemoval(
+  scenarioId: string | undefined,
+  placedThisPass: readonly PlacedFile[],
+  removed: readonly string[],
+): string | undefined {
+  if (!scenarioId || placedThisPass.length === 0) return scenarioId;
+  const norm = (p: string) => p.trim().split("\\").join("/").replace(/^(\.\/)+/, "");
+  const gone = new Set(removed.map(norm));
+  return placedThisPass.every((p) => gone.has(norm(p.path))) ? undefined : scenarioId;
+}
+
+/**
  * Kod yazmadan ÖNCE (Faz 5 rötuş dışı, Faz 8 düzeltme dışı): senaryo kayıtlarını spec'e karşı var olan ilgililik
  * puanlayıcısıyla tara. İsabet yoksa bugünkü akış (promptAddition ""). İsabet varsa bağlama değerlerini tek araçsız
  * çağrıyla seç, dosyaları yerleştir, ajana toplu inceleme talimatı ver. ASLA throw etmez.
@@ -1243,11 +1274,20 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       await visible(state, phase, "code-map-search", "🗺️ Kod haritası: projenin stack'i bilinmiyor ve projede kod var — aranmadı, haritasız devam (bugünkü akış).");
       return none;
     }
-    const where = allStacks ? "stack bilinmiyor, proje boş: bütün stack'lerde" : `stack ${stack}`;
-    // Aynı stack (boş projede bütün stack'ler) + AYNI FAZ (Faz 5 arayüz, Faz 8 arka uç/test) + başka projeler.
+    const lang = codeMapLanguageFilter(phase, allStacks, state.requested_language);
+    const where = !allStacks
+      ? `stack ${stack}`
+      : lang
+        ? `stack bilinmiyor, proje boş, istenen dil: ${lang}: yalnız bu dilin stack'lerinde`
+        : "stack bilinmiyor, proje boş: bütün stack'lerde";
+    // Aynı stack (boş projede bütün stack'ler; Faz 8'de istenen dil varsa yalnız o dilin stack'leri) + AYNI FAZ (Faz 5
+    // arayüz, Faz 8 arka uç/test) + başka projeler.
     const rootSha = sha256(state.project_root).slice(0, 16);
     const scenarios = latestScenarios(all).filter(
-      (r) => (allStacks || r.stack === stack) && r.provenance.phase === phase && r.provenance.project_root_sha !== rootSha,
+      (r) =>
+        (allStacks ? lang === null || stackLanguage(r.stack) === lang : r.stack === stack) &&
+        r.provenance.phase === phase &&
+        r.provenance.project_root_sha !== rootSha,
     );
     if (scenarios.length === 0) {
       await visible(state, phase, "code-map-search", `🗺️ Kod haritası (${where}): Faz ${phase} için başka projeden senaryo kaydı yok — haritasız devam (bugünkü akış).`);

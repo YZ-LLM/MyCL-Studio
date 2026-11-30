@@ -29,7 +29,9 @@ vi.mock("../src/ipc.js", async (orig) => ({
 vi.mock("../src/logger.js", () => ({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 import {
+  codeMapLanguageFilter,
   countCodeMapUse,
+  scenarioIdAfterRemoval,
   isLintConfigPath,
   LINT_CONFIG_SKIP_REASON,
   CODE_MAP_REPORT_INSTRUCTION,
@@ -825,3 +827,106 @@ describe("refreshCodeMapAtPipelineEnd — akış sonunda bütün kapıları geç
   });
 });
 
+// Prompt 98 (koşu 69, 73, 74, 75): boş projede Faz 8 araması istenen dilin stack'leriyle sınırlanır; bütün dosyaları
+// kaldırılan senaryo kullanılmış sayılmaz.
+describe("istenen dil — boş projede Faz 8 harita süzgeci (prompt 98)", () => {
+  const withLang = (lang: string | undefined) =>
+    ({ ...state(proj, "unknown"), requested_language: lang }) as unknown as State;
+  const seedBoth = async (phase: number) => {
+    await seedMapFromProjectA(phase, "node-npm", "Node note API");
+    await seedMapFromProjectA(phase, "python-pip", "Python note API");
+  };
+  const scoredTexts = () => (scoreCliMock.mock.calls[0]![2] as Array<{ text: string }>).map((c) => c.text);
+
+  it("SAF: süzgeç yalnız Faz 8 + boş proje + belirtilmiş dilde", () => {
+    expect(codeMapLanguageFilter(8, true, "python")).toBe("python");
+    expect(codeMapLanguageFilter(8, true, "unspecified")).toBeNull();
+    expect(codeMapLanguageFilter(8, true, undefined)).toBeNull();
+    expect(codeMapLanguageFilter(8, false, "python")).toBeNull();
+    expect(codeMapLanguageFilter(5, true, "python")).toBeNull();
+  });
+
+  it("python isteğinde yalnız python-* senaryoları aday; ileti dili söyler", async () => {
+    await seedBoth(8);
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap(withLang("python"), config, 8, "note api");
+    const texts = scoredTexts();
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Python note API");
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("(stack bilinmiyor, proje boş, istenen dil: python: "))).toBe(true);
+  });
+
+  it("istenen dilde senaryo yoksa bugünkü 'kayıt yok — haritasız devam' yolu", async () => {
+    await seedBoth(8);
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap(withLang("go"), config, 8, "note api");
+    expect(scoreCliMock).not.toHaveBeenCalled();
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("senaryo kaydı yok — haritasız devam"))).toBe(true);
+  });
+
+  it("unspecified ya da alan yok → bütün stack'ler (bugünkü davranış)", async () => {
+    await seedBoth(8);
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap(withLang("unspecified"), config, 8, "note api");
+    expect(scoredTexts()).toHaveLength(2);
+    scoreCliMock.mockClear();
+    await prepareFromCodeMap(withLang(undefined), config, 8, "note api");
+    expect(scoredTexts()).toHaveLength(2);
+  });
+
+  it("Faz 5'te süzgeç yok (arayüz şablonu her dilde Node)", async () => {
+    await seedBoth(5);
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap(withLang("python"), config, 5, "note api");
+    expect(scoredTexts()).toHaveLength(2);
+  });
+
+  it("stack biliniyorsa süzgeç aynen r.stack === stack", async () => {
+    await seedBoth(8);
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap({ ...state(proj, "node-npm"), requested_language: "python" } as unknown as State, config, 8, "note api");
+    const texts = scoredTexts();
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Node note API");
+  });
+});
+
+describe("kullanım sayacı — bütün dosyaları kaldırılan senaryo sayılmaz (prompt 98)", () => {
+  const placed = [
+    { path: "server/app.ts", recordId: "f1" },
+    { path: "tests/app.test.ts", recordId: "f2" },
+  ];
+  it("SAF: hepsi kaldırıldıysa undefined; biri kaldıysa ya da hiç yerleştirme yoksa senaryo kimliği", () => {
+    expect(scenarioIdAfterRemoval("s1", placed, ["./server/app.ts", "tests/app.test.ts"])).toBeUndefined();
+    expect(scenarioIdAfterRemoval("s1", placed, ["server/app.ts"])).toBe("s1");
+    expect(scenarioIdAfterRemoval("s1", [], [])).toBe("s1");
+    expect(scenarioIdAfterRemoval(undefined, placed, [])).toBeUndefined();
+  });
+
+  it("bütün dosyalar kaldırılan geçişte kapı geçse de sayaç artmıyor", async () => {
+    await mkdir(join(proj, "server"), { recursive: true });
+    await mkdir(join(proj, "tests"), { recursive: true });
+    await writeFile(join(proj, "server", "app.ts"), "export {};\n");
+    await writeFile(join(proj, "tests", "app.test.ts"), "export {};\n");
+    const { removed } = await removeUnusedPlaced(
+      state(),
+      8,
+      agentText({ scenarios: [], unused_placed: ["server/app.ts", "tests/app.test.ts"] }),
+      placed,
+    );
+    const id = scenarioIdAfterRemoval("scenario-x", placed, removed);
+    expect(await countCodeMapUse(state(), 8, id, true)).toBe(false);
+    expect(await usageCount("scenario-x")).toBe(0);
+  });
+
+  it("bir dosya kaldıysa senaryo kullanılmış sayılır, sayaç artar (bugünkü davranış)", async () => {
+    await mkdir(join(proj, "server"), { recursive: true });
+    await mkdir(join(proj, "tests"), { recursive: true });
+    await writeFile(join(proj, "server", "app.ts"), "export {};\n");
+    await writeFile(join(proj, "tests", "app.test.ts"), "export {};\n");
+    const { removed } = await removeUnusedPlaced(state(), 8, agentText({ scenarios: [], unused_placed: ["server/app.ts"] }), placed);
+    const id = scenarioIdAfterRemoval("scenario-y", placed, removed);
+    expect(await countCodeMapUse(state(), 8, id, true)).toBe(true);
+    expect(await usageCount("scenario-y")).toBe(1);
+  });
+});

@@ -70,6 +70,63 @@ const _allStackIdsExhaustive: _AllStackIdsExhaustive = true;
 void _allStackIdsExhaustive;
 
 /**
+ * Prompt 98: kullanıcının AÇIKÇA istediği (ya da adı geçen çerçevenin gerektirdiği) programlama dili — Faz 2
+ * sınıflandırıcısının kapalı listesi. `unspecified`: ikisi de yok (bugünkü davranış).
+ */
+export const REQUESTED_LANGUAGES = [
+  "javascript-typescript",
+  "python",
+  "go",
+  "rust",
+  "ruby",
+  "php",
+  "java-kotlin",
+  "csharp",
+  "dart",
+  "elixir",
+  "swift",
+  "unspecified",
+] as const;
+export type RequestedLanguage = (typeof REQUESTED_LANGUAGES)[number];
+
+/** Prompt 98: stack → dil ailesi (TEK yer). `Record` her stack'i zorunlu kılar; StackId'ye eleman eklenince tsc kırmızı. */
+const STACK_LANGUAGE: Record<(typeof ALL_STACK_IDS)[number], Exclude<RequestedLanguage, "unspecified">> = {
+  "node-npm": "javascript-typescript",
+  "node-yarn": "javascript-typescript",
+  "node-pnpm": "javascript-typescript",
+  "node-bun": "javascript-typescript",
+  deno: "javascript-typescript",
+  "python-pip": "python",
+  "python-poetry": "python",
+  "python-uv": "python",
+  go: "go",
+  rust: "rust",
+  ruby: "ruby",
+  php: "php",
+  maven: "java-kotlin",
+  gradle: "java-kotlin",
+  dotnet: "csharp",
+  dart: "dart",
+  flutter: "dart",
+  elixir: "elixir",
+  swift: "swift",
+};
+
+/** SAF (prompt 98): bir stack'in dil ailesi; bilinmeyen/`unknown` stack → null. */
+export function stackLanguage(stack: string): Exclude<RequestedLanguage, "unspecified"> | null {
+  return Object.prototype.hasOwnProperty.call(STACK_LANGUAGE, stack)
+    ? STACK_LANGUAGE[stack as (typeof ALL_STACK_IDS)[number]]
+    : null;
+}
+
+/** SAF (prompt 98): ham değeri kapalı listeye indir — geçersiz/eksik → `unspecified`. */
+export function parseRequestedLanguage(raw: unknown): RequestedLanguage {
+  return typeof raw === "string" && (REQUESTED_LANGUAGES as readonly string[]).includes(raw)
+    ? (raw as RequestedLanguage)
+    : "unspecified";
+}
+
+/**
  * Proje tipi — Phase 2 hassasiyet sonu Haiku ile sınıflandırılır. Faz 16 (E2E)
  * test runner seçimi, Faz 17 (sızma testi/pentest) kapsamı + Faz 5/7 skip
  * kararı buna bağlıdır.
@@ -441,6 +498,12 @@ export interface State {
    * KOŞAR. Eski state'ler undefined kalır (backward-compat; regresyon yok).
    */
   ui_complexity?: UiComplexity;
+  /**
+   * Prompt 98: kullanıcının açıkça istediği programlama dili (Faz 2 sınıflandırıcısı; her yinelemede yeniden hesaplanır).
+   * Boş projede (stack bilinmiyor) Faz 8 kod haritası araması bu dilin stack'leriyle sınırlanır, Faz 8 ajanına şart olarak
+   * söylenir. undefined/`unspecified` → bugünkü davranış.
+   */
+  requested_language?: RequestedLanguage;
   current_phase: PhaseId;
   session_id: string;                 // UUIDv4
   spec_approved: boolean;

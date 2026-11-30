@@ -53,6 +53,7 @@ import {
   prepareFromCodeMap,
   recordCodeMapAfterGate,
   removeUnusedPlaced,
+  scenarioIdAfterRemoval,
   type PlacedFile,
 } from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
@@ -78,7 +79,7 @@ import {
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { PhaseSpec, StackId, State } from "./types.js";
+import type { PhaseSpec, RequestedLanguage, StackId, State } from "./types.js";
 import { readdir } from "node:fs/promises";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
@@ -603,6 +604,19 @@ export const PROJECT_MANIFEST_SECTION =
  */
 export function projectManifestSection(freshStack: string, isFixMode: boolean): string {
   return freshStack === "unknown" && !isFixMode ? PROJECT_MANIFEST_SECTION : "";
+}
+
+/**
+ * SAF (prompt 98; koşu 75): kullanıcı bir dil istediyse Faz 8 ajanına ŞART olarak söylenir — koşu 75'te haritanın
+ * yerleştirdiği Node dosyaları görülüp proje Node ile yazıldı. `unspecified`/yok ya da düzeltme kipinde "" (bugünkü
+ * mesaj). Satır "this phase" der: Faz 5'in yazdığı arayüz dosyaları (her dilde Node) kapsamı dışında.
+ */
+export function languageRequirementLine(requested: RequestedLanguage | undefined, isFixMode: boolean): string {
+  if (isFixMode || requested === undefined || requested === "unspecified") return "";
+  return (
+    `\n\nLANGUAGE REQUIREMENT: the user explicitly requires ${requested}. Write the code of this phase in ${requested}; ` +
+    "do not switch languages because of files that already exist or were placed for you."
+  );
 }
 
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
@@ -1810,6 +1824,8 @@ export class Phase8Controller {
       this.mapScenarioId = prep.scenarioId;
       this.mapPlaced = prep.placed;
     }
+    // Prompt 98: istenen dil şart olarak (düzeltme kipinde eklenmez).
+    initialMessage += languageRequirementLine(this.state.requested_language, this.isFixMode);
     // Prompt 85: bildirim dosyası yoksa (taze tespit `unknown`) ajan İLK iş olarak onu yazar; düzeltme kipinde eklenmez.
     initialMessage += projectManifestSection(String(detectStack(this.state.project_root)), this.isFixMode);
 
@@ -1942,7 +1958,11 @@ export class Phase8Controller {
 
     // Prompt 63: ajanın kullanmadığını bildirdiği, bu geçişte haritadan yerleşen dosyalar MyCL'in tam takım koşusundan ve
     // kapıdan ÖNCE kaldırılır (yerleştirme yalnız düzeltme kipi dışında yapılır).
-    if (!this.isFixMode) await removeUnusedPlaced(this.state, 8, this.agentText, this.mapPlaced);
+    if (!this.isFixMode) {
+      const { removed } = await removeUnusedPlaced(this.state, 8, this.agentText, this.mapPlaced);
+      // Prompt 98: yerleşen dosyaların hepsi kaldırıldıysa senaryo kullanılmadı — kapı geçse de sayaç artmaz.
+      this.mapScenarioId = scenarioIdAfterRemoval(this.mapScenarioId, this.mapPlaced, removed);
+    }
 
     // v15.9 BÜTÜNLÜK ÇAPASI (HER İKİ MOD): ajanın testine körü körüne güvenme —
     // MyCL profilden gelen DETERMİNİSTİK TAM-SUITE'i KENDİ koşar (gerçek exit code).

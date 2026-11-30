@@ -604,6 +604,26 @@ export function __initRuntimeForTest(state: State, config: MyclConfig): void {
 }
 
 /**
+ * Prompt 98: yürüyen kuyruk işinin Faz 1 girdisi (`taskIntentText`) — kuyruk dosyası kalıcı olduğu için yeniden açılışta da
+ * bulunur. Önce `currentTaskId` (aynı projeye aitse), yoksa `running` durumundaki iş. Bulunamazsa ya da okuma hata verirse
+ * undefined (çağıran yalnız özetle sürer — bugünkü girdi). ASLA throw etmez.
+ */
+async function currentTaskIntentText(root: string): Promise<string | undefined> {
+  try {
+    const tasks = await readTasks(root);
+    const byId =
+      runtime.currentTaskId && (runtime.currentTaskRoot === null || runtime.currentTaskRoot === root)
+        ? tasks.find((t) => t.id === runtime.currentTaskId)
+        : undefined;
+    const task = byId ?? tasks.find((t) => t.status === "running");
+    return task ? taskIntentText(task) : undefined;
+  } catch (e) {
+    log.warn("orchestrator", "kuyruk işinin metni okunamadı — sınıflandırıcı yalnız özetle sürer", e);
+    return undefined;
+  }
+}
+
+/**
  * TEST-ONLY seam (prompt 70): kuyruk sürücüsünün gördüğü yarım işi kur ve uzlaştırmayı doğrudan koş — proje değişince
  * önceki projenin yarım işi açık projenin durumunu silmesin (kararlı yeniden üretim; CI'daki kararsız e2e'nin kökü).
  */
@@ -5941,6 +5961,8 @@ async function runDevelopIteration(
       // Faz 3 LLM tekrar önerir, kullanıcı tekrar onaylar.
       needed_phases: undefined,
       needed_phases_proposed: undefined,
+      // Prompt 98: istenen dil yinelemeye özgü — Faz 2 yeniden hesaplar; Faz 2'yi atlayan sistem işine bayat değer sızmasın.
+      requested_language: undefined,
       iteration_count: newIter,
       // Escalation (YZLLM 2026-06-11): "yeni iterasyon baştan başlamasın; önceki tecrübeler önemli; yükseltme var
       // düşürme yok." → escalation_rung'ı SIFIRLAMA — önceki iterasyonun tırmandığı seviye TAŞINIR (monotonik:
@@ -7024,6 +7046,7 @@ async function reconcileAndDrainTasks(): Promise<void> {
           spec_hash: undefined,
           needed_phases: undefined,
           needed_phases_proposed: undefined,
+          requested_language: undefined, // prompt 98: düşen işin istenen dili sonraki işe sızmasın
           fix_checkpoint_ref: undefined, // 2026-11-28: düşen işin düzeltme checkpoint'i sonraki işe sızmasın
           updated_at: Date.now(),
         };
@@ -7791,7 +7814,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // recordTokenUsage üzerinden buraya akar; bir sonraki loop başında flush).
     beginPhaseCost(next, state.iteration_count ?? 1);
     if (next === 2) {
-      const p2 = new Phase2Controller({ state, config: cfg, spec });
+      // Prompt 98: sınıflandırıcı kullanıcının kendi metnini de görsün (istenen dil özette düşse bile kaynakta).
+      const p2 = new Phase2Controller({ state, config: cfg, spec, userRequestText: await currentTaskIntentText(state.project_root) });
       const r = await runController(p2, () => p2.run(), "Hassasiyet denetleniyor");
       log.info("orchestrator", "phase 2 end", { result: r });
       if (r === "complete") {
