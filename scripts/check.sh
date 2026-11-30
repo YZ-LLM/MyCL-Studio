@@ -62,17 +62,20 @@ if command -v semgrep >/dev/null 2>&1; then
   else
     bad "assets/quality-rules/ — geçersiz semgrep kuralı (Faz 10 kod-kalite gate'i sessizce düşer)"
   fi
-  # 2026-11-29 (prompt 55): hata yutma kuralının davranış kilidi. Örnek dosyada işaret satırının (EXPECT_FINDING_NEXT_LINE)
-  # bir altındaki satırlar raporlanmalı, başka hiçbir satır raporlanmamalı (gerekçe yorumlu catch serbest, boş olan yasak).
-  fx=scripts/semgrep-fixtures/swallowed-error.js
-  want=$(awk '/EXPECT_FINDING_NEXT_LINE/ && !/MARK =/ {print NR+1}' "$fx")
-  got=$(semgrep --metrics=off --quiet --json --config assets/quality-rules/code-quality.yml "$fx" 2>/dev/null \
-        | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const r=(JSON.parse(s||"{}").results)||[];const l=[...new Set(r.filter((x)=>String(x.check_id).endsWith("mycl-swallowed-error-js")).map((x)=>x.start.line))].sort((a,b)=>a-b);console.log(l.join(" "))})' 2>/dev/null)
-  if [ -n "$(echo $want)" ] && [ "$(echo $got)" = "$(echo $want)" ]; then
-    ok "hata yutma kuralı örnek dosyada beklenen satırları raporluyor (Faz 10)"
-  else
-    bad "mycl-swallowed-error-js davranışı değişti — beklenen satırlar: $(echo $want) | raporlanan: $(echo $got) ($fx)"
-  fi
+  # 2026-11-29 (prompt 55; prompt 91 Python): hata yutma kurallarının davranış kilidi. Örnek dosyada işaret satırının
+  # (EXPECT_FINDING_NEXT_LINE) bir altındaki satırlar raporlanmalı, başka hiçbir satır raporlanmamalı.
+  for pair in "swallowed-error.js:mycl-swallowed-error-js" "swallowed-error.py:mycl-swallowed-error-python"; do
+    fx="scripts/semgrep-fixtures/${pair%%:*}"
+    rid="${pair#*:}"
+    want=$(awk '/EXPECT_FINDING_NEXT_LINE/ && !/MARK =/ {print NR+1}' "$fx")
+    got=$(semgrep --metrics=off --quiet --json --config assets/quality-rules/code-quality.yml "$fx" 2>/dev/null \
+          | RID="$rid" node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const r=(JSON.parse(s||"{}").results)||[];const l=[...new Set(r.filter((x)=>String(x.check_id).endsWith(process.env.RID)).map((x)=>x.start.line))].sort((a,b)=>a-b);console.log(l.join(" "))})' 2>/dev/null)
+    if [ -n "$(echo $want)" ] && [ "$(echo $got)" = "$(echo $want)" ]; then
+      ok "hata yutma kuralı ($rid) örnek dosyada beklenen satırları raporluyor (Faz 10)"
+    else
+      bad "$rid davranışı değişti — beklenen satırlar: $(echo $want) | raporlanan: $(echo $got) ($fx)"
+    fi
+  done
 elif [ -n "${CI:-}" ]; then
   # CI tek zorlayıcı kat: orada atlamak "doğrulandı" demek olurdu. Kurulum adımı check.yml'de.
   bad "semgrep CI'da kurulu değil — kural doğrulaması koşamadı (check.yml 'Install semgrep' adımına bak)"

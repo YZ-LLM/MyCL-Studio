@@ -65,28 +65,99 @@ rules:
       İstisna sessizce yutuluyor (`except: pass`/`...`). Hatayı işle/logla/yeniden-fırlat.
       Bilerek ise `try:` SATIRINA `# nosemgrep: mycl-swallowed-error-python` + gerekçe ekle
       (Python except tek başına pattern olamaz → muafiyet try satırına).
+    # Prompt 91 (koşu 73): eski kalıplar gövdeye `...` koyuyordu; semgrep'te `...` "herhangi bir deyim dizisi" demek, bu yüzden
+    # `except ValueError: raise HttpError(...)` gibi her except bulgu sayılıyordu (mahkeme yanlış alarm dedi). Artık gövde TEK
+    # deyim ($BODY) ve yalnız `pass` ya da `...` (Ellipsis) ise bulgu; else/finally kuyrukları da kapsanır. Davranış kilidi:
+    # scripts/semgrep-fixtures/swallowed-error.py (scripts/check.sh 6. adım).
     patterns:
       - pattern-either:
           - pattern: |
               try:
                   ...
               except:
-                  pass
-          - pattern: |
-              try:
-                  ...
-              except $EXC:
-                  pass
+                  $BODY
           - pattern: |
               try:
                   ...
               except:
+                  $BODY
+              else:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except:
+                  $BODY
+              finally:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except:
+                  $BODY
+              else:
+                  ...
+              finally:
                   ...
           - pattern: |
               try:
                   ...
               except $EXC:
+                  $BODY
+          - pattern: |
+              try:
                   ...
+              except $EXC:
+                  $BODY
+              else:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except $EXC:
+                  $BODY
+              finally:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except $EXC:
+                  $BODY
+              else:
+                  ...
+              finally:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except $EXC as $E:
+                  $BODY
+          - pattern: |
+              try:
+                  ...
+              except $EXC as $E:
+                  $BODY
+              else:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except $EXC as $E:
+                  $BODY
+              finally:
+                  ...
+          - pattern: |
+              try:
+                  ...
+              except $EXC as $E:
+                  $BODY
+              else:
+                  ...
+              finally:
+                  ...
+      - metavariable-regex:
+          metavariable: $BODY
+          regex: ^(pass|\.\.\.)$
 
   # ── Debug artığı: debugger ifadesi ────────────────────────────────────────
   - id: mycl-leftover-debugger

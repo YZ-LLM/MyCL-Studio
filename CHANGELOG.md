@@ -1,5 +1,17 @@
 ## 2026-11-28
 
+- **fix(Faz 10 Python hata yutma kuralı): yalnız gövdesi `pass` ya da `...` olan except bulgu sayılsın; Python için davranış
+  kilidi.** Koşu 73'te (arayüzsüz Python REST API, PARTIAL `gateFailures: [10]`) `mycl-swallowed-error-python` 5 bulgu verdi,
+  dört düzeltme turundan sonra 1 kaldı; mahkeme "kod `except ValueError: raise HttpError(...)`, yutulmuyor" dedi. Kök:
+  kalıpların ikisi gövdeye `...` koyuyordu; semgrep'te `...` "herhangi bir deyim dizisi" demek, `as` bağı olmayan her except
+  bulgu sayılıyordu; `else`/`finally` kuyruklu `pass` yutmaları da kaçıyordu. Kural artık 12 kalıp (`except:`, `except $EXC:`,
+  `except $EXC as $E:` × kuyruksuz, `else`, `finally`, `else`+`finally`) ve tek deyimlik gövde (`$BODY`) için
+  `metavariable-regex ^(pass|\.\.\.)$`; ileti, `nosemgrep` notu ve önem aynen. Davranış kilidi
+  `scripts/semgrep-fixtures/swallowed-error.py` (14 biçim; 9'u bulgu: çıplak/tipli/bağlı except'te `pass` ya da `...`,
+  else/finally kuyrukları, çok yakalayıcılı blokta tek yutan; 5'i değil: yeniden fırlatma, `raise … from e`, günlük + dönüş,
+  değer döndürme, günlük + `pass`) ve `scripts/check.sh` 6. adımı iki örnek dosyayı da kural kimliğine göre denetler. Danışman
+  bu davranışı semgrep 1.187.0 ile ölçtü; yerelde koşturulmadı, hakem CI. README güncellendi.
+
 - **fix(kod haritası): akış sonunda bu projenin senaryoları bütün kapıları geçen sürümle tazelensin.** Koşu 72'de (PASS) tek
   gecikme haritadandı: Faz 5'te yerleşen eski kaydın `src/context/LangContext.jsx`'i prompt 79'un şablondan kaldırdığı
   `new RegExp` çerez okumasını geri getirdi, Faz 13 `detect-non-literal-regexp` verdi ve kapı içi düzeltildi. Aynı bulgu 12
