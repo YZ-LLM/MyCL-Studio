@@ -27,6 +27,19 @@ describe("collectSchemaFiles — şema kaynağı (tek kaynak)", () => {
     const files = await collectSchemaFiles(root);
     expect(files.map((f) => f.path)).toEqual([join(".mycl", "migrations", "x.sql")]);
   });
+  // Prompt 105 (koşu 79): kök "." iken yol iki karakter fazla kesiliyordu (`ycl/migrations/…`).
+  it("kök '.' iken de yol .mycl/migrations/… (mutlak kökle aynı)", async () => {
+    await mkdir(join(root, ".mycl", "migrations"), { recursive: true });
+    await writeFile(join(root, ".mycl", "migrations", "002-registrations.sql"), "CREATE TABLE t (id INTEGER PRIMARY KEY);\n");
+    const prev = process.cwd();
+    process.chdir(root);
+    try {
+      expect((await collectSchemaFiles(".")).map((f) => f.path)).toEqual([".mycl/migrations/002-registrations.sql"]);
+    } finally {
+      process.chdir(prev);
+    }
+    expect((await collectSchemaFiles(root)).map((f) => f.path)).toEqual([".mycl/migrations/002-registrations.sql"]);
+  });
   it(".venv içindeki .sql sayılmaz", async () => {
     await mkdir(join(root, ".venv", "lib"), { recursive: true });
     await writeFile(join(root, ".venv", "lib", "x.sql"), "CREATE TABLE t (id INT);\n");

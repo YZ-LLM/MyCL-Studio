@@ -12,7 +12,7 @@
 // Veritabanı bağımsız: şema METNİ üzerinden çalışır (Postgres/MySQL/SQLite/Prisma), canlı bağlantı istemez.
 
 import { promises as fsp } from "node:fs";
-import { join as joinPath } from "node:path";
+import { join as joinPath, relative as relativePath, sep as pathSep } from "node:path";
 
 export type DbFindingKind =
   | "plaintext_password" // parola/gizli alan düz metin saklanıyor görünüyor
@@ -60,6 +60,22 @@ const HASHED_HINTS = [
   "hash", "digest", "encrypted", "bcrypt", "argon", "scrypt", "sha256",
   "salt", "last_four", "masked", "updated_at", "created_at", "expires", "reset",
 ];
+
+/**
+ * SAF (prompt 105; koşu 79): `CREATE TABLE` gövdesindeki (küçük harf) yabancı anahtar sütunları — iki yazım:
+ *  - tablo düzeyi `[CONSTRAINT ad] FOREIGN KEY (col[, …]) REFERENCES t(…)` → anahtarın İLK sütunu (dizinin öncü sütunu);
+ *  - satır içi `col TYPE … REFERENCES t(…)` → `col`.
+ * Eskiden tek ifade tablo düzeyi kısıtta ilk sözcüğü (`foreign`) yakalıyordu → her seferinde yanlış "dizin yok".
+ * Tablo düzeyi kısıtlar önce okunup gövdeden çıkarılır, satır içi arama kalan metinde bugünkü ifadeyle yapılır.
+ */
+export function foreignKeyColumns(bodyLower: string): string[] {
+  const cols: string[] = [];
+  const tableLevel = /(?:constraint\s+["'`]?\w+["'`]?\s+)?foreign\s+key\s*\(\s*["'`]?(\w+)[^)]*\)\s*references\s+["'`]?\w+["'`]?\s*(?:\([^)]*\))?/g;
+  for (const m of bodyLower.matchAll(tableLevel)) if (m[1]) cols.push(m[1]);
+  const rest = bodyLower.replace(tableLevel, "");
+  for (const m of rest.matchAll(/(\w+)\s+[^,]*references\s+/g)) if (m[1]) cols.push(m[1]);
+  return [...new Set(cols)];
+}
 
 /** Çok dosyalı bağlam: index'ler AYRI migration'da tanımlanmış olabilir (mahkeme bulgusu). */
 export interface DbAnalysisContext {
@@ -119,9 +135,7 @@ export function analyzeDbFile(file: DbSchemaFile, ctx: DbAnalysisContext = {}): 
         });
       }
       // 3) PERFORMANS — yabancı anahtar var ama index yok
-      for (const fk of b.matchAll(/(\w+)\s+[^,]*references\s+/g)) {
-        const col = fk[1];
-        if (!col) continue;
+      for (const col of foreignKeyColumns(b)) {
         const hasIndex = new RegExp(`create\\s+(unique\\s+)?index[^;]*\\(\\s*["'\`]?${col}`, "i").test(indexHaystack);
         if (!hasIndex && !b.includes(`primary key (${col})`)) {
           out.push({
@@ -240,7 +254,9 @@ async function collectFrom(projectRoot: string, dir: string, depth: number, acc:
       try {
         const st = await fsp.stat(full);
         if (st.size > SCHEMA_MAX_BYTES) continue;
-        acc.push({ path: full.slice(projectRoot.length + 1), content: await fsp.readFile(full, "utf-8") });
+        // Prompt 105 (koşu 79): `join(".", …)` baştaki `./`yı attığı için `slice(kök + 1)` iki karakter fazla kesiyordu
+        // (`ycl/migrations/…`). Göreli yol hesabı `.` ve mutlak kökte aynı sonucu verir; ayırıcı POSIX.
+        acc.push({ path: relativePath(projectRoot, full).split(pathSep).join("/"), content: await fsp.readFile(full, "utf-8") });
       } catch {
         /* okunamayan dosya — atla */
       }

@@ -8,7 +8,7 @@
 // anahtar, geri alması olan migration temiz geçmeli.
 
 import { describe, expect, it } from "vitest";
-import { analyzeDbFile, analyzeDbSchemas } from "../src/db-schema-rules.js";
+import { analyzeDbFile, analyzeDbSchemas, foreignKeyColumns } from "../src/db-schema-rules.js";
 
 const f = (content: string, path = "migrations/001.sql") => ({ path, content });
 
@@ -77,6 +77,43 @@ describe("performans kuralları", () => {
       "CREATE TABLE orders (\n id SERIAL PRIMARY KEY,\n user_id INTEGER REFERENCES users(id)\n);\n" +
       "CREATE INDEX idx_orders_user ON orders(user_id);";
     expect(analyzeDbFile(f(sql)).some((x) => x.kind === "fk_without_index")).toBe(false);
+  });
+
+  // Prompt 105 (koşu 79): tablo düzeyi `FOREIGN KEY (col) REFERENCES …` yazımında sütun adı "foreign" okunuyordu.
+  const REG =
+    "CREATE TABLE registrations (\n id INTEGER PRIMARY KEY,\n course_id INTEGER NOT NULL,\n" +
+    " FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE\n);";
+  const fkFindings = (files: { path: string; content: string }[]) =>
+    analyzeDbSchemas(files).performance.filter((x) => x.kind === "fk_without_index");
+
+  it("tablo düzeyi FK + ayrı dosyada dizin → bulgu yok", () => {
+    expect(
+      fkFindings([
+        { path: ".mycl/migrations/002.sql", content: REG },
+        { path: ".mycl/migrations/003.sql", content: "CREATE INDEX idx_reg_course ON registrations(course_id);" },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("tablo düzeyi FK, dizin yok → bulgu var, ayrıntıda registrations.course_id", () => {
+    const out = fkFindings([{ path: ".mycl/migrations/002.sql", content: REG }]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.detail).toContain('"registrations.course_id"');
+    expect(out[0]!.detail).not.toContain("foreign");
+  });
+
+  it("CONSTRAINT önekli tablo düzeyi FK ve çok sütunlu anahtar → ilk sütun", () => {
+    expect(foreignKeyColumns("id integer primary key, course_id integer, constraint fk_x foreign key (course_id) references courses(id)")).toEqual([
+      "course_id",
+    ]);
+    expect(foreignKeyColumns('a int, b int, foreign key ("a", b) references t(x, y)')).toEqual(["a"]);
+  });
+
+  it("satır içi biçim bugünkü gibi; iki yazım bir arada", () => {
+    expect(foreignKeyColumns("id serial primary key, user_id integer references users(id)")).toEqual(["user_id"]);
+    expect(
+      foreignKeyColumns("id int primary key, user_id int references users(id), course_id int, foreign key (course_id) references courses(id)"),
+    ).toEqual(["course_id", "user_id"]);
   });
 });
 

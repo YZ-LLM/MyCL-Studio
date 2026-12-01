@@ -45,6 +45,7 @@ Before calling write_db_schema, confirm against the spec, not intuition:
 - Use canonical types: `text`, `integer`, `boolean`, `timestamptz`, `uuid`.
 - Every table has a primary key.
 - Foreign keys explicitly declared.
+- Every foreign key column has an index (`CREATE INDEX … ON child(fk_col)`) in the same or a later migration — MyCL's schema gate blocks a foreign key without one.
 - **Ziyaretçi parmak izi standardı (YZLLM 2026-06-19) — proje-düzeyi standart**: `visitors`/`visitor_events`/
   `login_verifications` tabloları (Faz 8 kullanır; bkz. phase-08-tdd "Ziyaretçi parmak izi"). **AMA İTERASYON-
   KAPSAMINA SAYGI DUY (YZLLM 2026-06-20, canlı bulgu): küçük/alakasız iterasyona ZORLA SOKMA.** Bu tabloları

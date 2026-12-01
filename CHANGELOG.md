@@ -1,5 +1,21 @@
 ## 2026-11-28
 
+- **fix(şema denetimi): tablo düzeyi `FOREIGN KEY (col) REFERENCES …` sütunu doğru okunsun; bulgu yolu `.` kökünde
+  kırpılmasın; Faz 7 şablonu yabancı anahtar dizinini baştan istesin (prompt 105).** Koşu 79'da Faz 12
+  `fk_without_index … ycl/migrations/002-…: "registrations.foreign"` ile düştü, ama dizin 003 ve 004'te vardı. İki kök vardı:
+  - `db-schema-rules.ts`'in tek ifadesi tablo düzeyi kısıtta ilk sözcüğü (`foreign`) sütun sanıyordu.
+  - `collectSchemaFiles` `slice(kök + 1)` ile `.` kökünde iki karakter fazla kesiyordu.
+
+  Faz 7 şablonu dizini istemediği için MyCL kendi kapısıyla çelişiyordu.
+
+  Artık:
+  - Saf `foreignKeyColumns` iki yazımı okur: tablo düzeyi (isteğe bağlı `CONSTRAINT ad`; çok sütunluda ilk sütun) ve satır
+    içi. Dizin araması bugünkü gibi bütün şemada yapılır.
+  - Yol `path.relative` ile, POSIX ayırıcıyla hesaplanır.
+  - Faz 7 "Hard constraints"a her yabancı anahtar sütununa dizin satırı eklendi.
+
+  Değişmeyen davranış: satır içi yazım ve var olan test beklentileri aynen. Yeni modül yok.
+
 - **fix(kod haritası): kullanılmayan yerleştirilmiş dosya kaldırılırken ajanın yeniden yazdığı dosya silinmesin (prompt 104).**
   Koşu 79'da harita `app/db.py` ile `app/factory.py`'yi yerleştirdi. Ajan ikisini baştan yeniden yazıp kullandı, ama
   `unused_placed`'e de koydu. `removeUnusedPlaced` içeriğe bakmadan ikisini sildi; çapa `No module named 'app.factory'` ile
