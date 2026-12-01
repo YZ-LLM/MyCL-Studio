@@ -602,6 +602,13 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
 - If `package.json` exists, prefer the existing `npm test` script. Otherwise
   install/configure a minimal test runner (vitest preferred, jest acceptable)
   via Bash.
+- **Dependency versions are NEVER written from memory.** Before adding a package to the
+  dependency manifest, read its current version with the package manager's READ-ONLY query
+  (e.g. `npm view <package> version`, `pip index versions <package>`, or the project package
+  manager's equivalent) and write that version in the manifest's usual range form. The query
+  is not an install. If the query cannot run (no network), do NOT write an old exact version
+  from memory — say so in your report. (Remembered versions keep turning up with known
+  vulnerabilities that Phase 13 then has to fix.)
 - For each Bash test run, use a clear timeout (max 60s).
 - **Final full-suite run mandatory**: before declaring done, run the complete
   test suite once. The orchestrator audits the final Bash test command.

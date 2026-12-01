@@ -56,6 +56,13 @@ export const DEPENDENCY_UPGRADE_RULES: readonly string[] = [
   "- For a vulnerable TRANSITIVE dependency you may upgrade the parent package or use the package manager's",
   "  version-override field (e.g. `overrides` in npm); target the \"düzeltildiği sürüm\" (fixed version) the",
   "  finding line names. The override field is ONLY for transitive packages.",
+  // Prompt 134 (deneme 106): `overrides: { "react-router": "^7.18.3" }` → react-router-dom 6 altında react-router 7; uygulama
+  // bozuldu, Faz 16'nın düzeltmesi override'ı geri alıp açığı geri getirdi.
+  "- If the vulnerable package is TRANSITIVE and its fixed version is a MAJOR version jump from what the parent",
+  "  expects, do NOT force it with `overrides` / `resolutions` — that breaks the parent (e.g. forcing react-router 7",
+  "  under react-router-dom 6). Upgrade the DIRECT dependency that pulls it in (e.g. react-router-dom) to a version",
+  "  that ships the fixed transitive package. If you can run the package manager's read-only",
+  "  version query, read current versions with it; otherwise do not guess an old exact version from memory.",
 ];
 
 /**

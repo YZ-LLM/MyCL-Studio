@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **fix(bağımlılık sürümleri): ajanlar sürümü ezberden yazmasın, paket yöneticisinin salt okuma sorgusundan alsın; Faz 13'ün
+  güvenlik düzeltmesi geçişli bir paketi büyük sürüme zorlamasın (prompt 134).** Python'da Faz 8 ajanı `requirements.txt`'i
+  ezberden yazıyordu (`flask==3.1.0`) ve Faz 13 her seferinde "Found 6 known vulnerabilities … flask 3.1.0 … Fix Versions 3.1.1
+  / 3.1.3" yakaladı (denemeler 91, 93, 94, 98, 105). Node web'de Faz 5 ajanı `"react-router-dom": "^6.28.0"` yazdı (106, 107);
+  Faz 13 "react-router 6.0.0 - 7.18.2 … Open redirect" yakaladı. 107'de düzeltme doğruydu (`react-router-dom` → `^7.18.7`);
+  106'da `"overrides": { "react-router": "^7.18.3" }` eklendi — `react-router-dom` 6 altında 7, uygulama bozuldu, Faz 16'nın
+  düzeltmesi override'ı geri alıp açığı geri getirdi. Şablonlar "doğru sürümle yaz" diyor ama nereden öğrenileceğini
+  söylemiyordu; ajan kurulum çalıştıramadığı için eğitimindeki sürümü yazıyordu.
+  - `phase-05-ui.md` ve `phase-08-tdd.md` (stack bağımsız): sürüm EZBERDEN yazılmaz; manifeste eklemeden önce güncel sürüm
+    paket yöneticisinin SALT OKUMA sorgusuyla okunur (ör. `npm view <paket> version`, `pip index versions <paket>`) ve
+    manifestin olağan aralık biçimiyle yazılır. Sorgu kurulum değildir; Faz 5'in "kurulum/build/dev komutu ÇALIŞTIRMA"
+    cümlesine tek istisna olarak açıkça yazıldı, kurulum yine MyCL'in işi. Sorgu yapılamazsa (ağ yok) ezberden eski bir tam
+    sürüm yazılmaz, bu raporda söylenir.
+  - `DEPENDENCY_UPGRADE_RULES` (`gate-autofix.ts`, prompt 65): açıklı paket geçişliyse ve düzeltme büyük sürüm atlaması
+    gerektiriyorsa `overrides`/`resolutions` ile zorlanmaz; onu çeken DOĞRUDAN bağımlılık yükseltilir (react-router 7'yi
+    react-router-dom 6 altında zorlamak yerine react-router-dom).
+  - İnceleme bulguları (brifin ötesinde karar): (1) ajanların ağ izin listesinde (`PACKAGE_REGISTRY_DOMAINS`,
+    `agent-sandbox.ts`) PyPI yoktu; varsayılan CLI yolunda `pip index versions` hep düşerdi ve kural kanıttaki asıl vakada
+    (Python) işlemezdi. `pypi.org` ve `files.pythonhosted.org` eklendi — npm kaydıyla aynı sınıfta güvenilir paket kaydı
+    (kural 1: stack eşitliği); liste izin listesi olarak kalır, keyfi alan adı yine kapalı. (2) API yolundaki kapı
+    düzeltme ajanında Bash yok; `DEPENDENCY_UPGRADE_RULES`'taki sorgu cümlesi koşullu yazıldı ("sorgu yapabiliyorsan";
+    yoksa eski bir tam sürüm tahmin edilmez).
+  - Davranış değişimi (kural 14): yalnız ajan talimatları değişti. Faz 5'in "kurulumu MyCL yapar" kuralı ve kurulum akışı,
+    prompt 65'in doğrudan bağımlılık maddesi ve şablonların öteki bölümleri aynen. README'nin Faz 5 ve Faz 8 satırları bunu
+    söyler; ajan ağ izin listesi iki PyPI alan adı dışında aynen. Yeni modül yok.
+
 - **fix(kapı içi düzeltme): Faz 11-17'deki düzeltme test dışı bir ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşsun;
   geç bir düzeltme önceki bir kapının sağladığını sessizce geri almasın (prompt 133).** Deneme 106'da Faz 13'ün kapı içi
   düzeltmesi güvenlik açığı için `package.json`'a `"overrides": { "react-router": "^7.18.3" }` ekledi (`react-router-dom` 6

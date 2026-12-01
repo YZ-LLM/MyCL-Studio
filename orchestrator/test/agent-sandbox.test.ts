@@ -226,6 +226,9 @@ describe("agent-sandbox · buildAgentSandboxSettings · macOS home-deny + allowR
     const domains = (settings.sandbox as { allowedDomains?: string[] }).allowedDomains ?? [];
     expect(domains).toContain("registry.npmjs.org");
     expect(domains).toContain("registry.yarnpkg.com");
+    // Prompt 134: Python sürüm sorgusu (`pip index versions`) da açık — npm ile eşitlik.
+    expect(domains).toContain("pypi.org");
+    expect(domains).toContain("files.pythonhosted.org");
     expect(domains).not.toContain("*"); // wildcard YOK — whitelist disiplini (keyfi domain deny kalır)
   });
 

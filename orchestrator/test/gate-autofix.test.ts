@@ -82,3 +82,18 @@ describe("BROAD_CATCH_LINT_RULE — testin koruduğu geniş yakalama daraltılma
     expect(t).toContain("for ruff BLE001 log the exception with its traceback (`logger.exception(...)`) or re-raise.");
   });
 });
+
+// Prompt 134 (deneme 106): `overrides: { "react-router": "^7.18.3" }` react-router-dom 6 altında react-router 7'yi zorladı;
+// uygulama bozuldu ve Faz 16'nın düzeltmesi override'ı geri alıp açığı geri getirdi.
+describe("DEPENDENCY_UPGRADE_RULES — geçişli paket büyük sürüme zorlanmaz (prompt 134)", () => {
+  const text = DEPENDENCY_UPGRADE_RULES.join("\n");
+  it("(c) geçişli + büyük sürüm atlaması → overrides/resolutions yasak, doğrudan bağımlılık yükseltilir", () => {
+    expect(text).toContain("If the vulnerable package is TRANSITIVE and its fixed version is a MAJOR version jump");
+    expect(text).toContain("do NOT force it with `overrides` / `resolutions`");
+    expect(text).toContain("Upgrade the DIRECT dependency that pulls it in (e.g. react-router-dom)");
+  });
+  it("davranış regresyonu: prompt 65'in doğrudan bağımlılık maddesi aynen", () => {
+    expect(text).toContain("raise ITS OWN version range");
+    expect(text).toContain("The override field is ONLY for transitive packages.");
+  });
+});

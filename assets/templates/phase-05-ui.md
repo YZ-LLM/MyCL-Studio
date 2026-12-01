@@ -153,9 +153,16 @@ task as an **extension** of that work, not a green-field rewrite.
 
    **Bağımlılık KURULUMUNU MyCL yapar — sen YALNIZ package.json'a YAZ.** `npm install`
    / `npm install -D` / `npx playwright install` veya HERHANGİ bir kurulum/build/dev
-   komutu ÇALIŞTIRMA. İhtiyacın olan HER kütüphaneyi (runtime + araçlar) doğru bölüme
+   komutu ÇALIŞTIRMA. (TEK İSTİSNA: aşağıdaki salt okuma sürüm sorgusu — kurulum değildir.)
+   İhtiyacın olan HER kütüphaneyi (runtime + araçlar) doğru bölüme
    (`dependencies` / `devDependencies`) doğru sürümle yaz; sen durunca MyCL kurulumu
    (registry'den, senkron, tam-bekleyerek) KENDİSİ yapar ve dev server'ı başlatır. Bu yüzden:
+   - **Sürüm EZBERDEN yazılmaz.** Bir paketi manifeste eklemeden önce güncel sürümünü paket
+     yöneticisinin SALT OKUMA sorgusuyla oku (ör. `npm view <paket> version`, `pip index versions
+     <paket>`; projenin paket yöneticisinin eşdeğeri) ve o sürümü manifestin olağan aralık biçimiyle
+     yaz (ör. `"^<sürüm>"`). Bu sorgu kurulum DEĞİLDİR; kurulum yine MyCL'in işidir. Sorgu
+     yapılamazsa (ağ yok) ezberden eski bir tam sürüm YAZMA — bunu raporunda açıkça söyle.
+     (Ezberdeki sürümler açıklı çıkıyor: Faz 13 her seferinde yakalayıp düzeltmek zorunda kalıyordu.)
    - **Import ettiğin her paket package.json'da OLMALI.** En sık bug: kodda
      `import { PrismaClient } from "@prisma/client"` yazıp paketi `dependencies`'e
      EKLEMEMEK → kurulumdan sonra `Cannot find module` → dev-server çöker. Yazmadan

@@ -55,6 +55,10 @@ const PACKAGE_REGISTRY_DOMAINS = [
   "codeload.github.com", // github tarball indirme
   "objects.githubusercontent.com", // github release asset (prebuilt binary)
   "raw.githubusercontent.com", // github ham içerik (bazı postinstall script'leri)
+  // Prompt 134: Python ajanı da sürümü paket yöneticisinin salt okuma sorgusundan (`pip index versions`) okur;
+  // npm kaydıyla aynı sınıfta güvenilir paket kaydı (kural 1: stack eşitliği). Whitelist disiplini aynen.
+  "pypi.org", // pip index/install
+  "files.pythonhosted.org", // pip paket dosyaları
 ];
 
 /** Platforma göre runtime allow-set (denyRead'e konulmayacak home girdileri). */
