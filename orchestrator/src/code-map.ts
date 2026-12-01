@@ -372,6 +372,8 @@ export const CODE_MAP_REPORT_INSTRUCTION = [
   '- Never list secrets or .env files. If nothing is reusable, emit {"kind":"code_map","scenarios":[]}.',
   '- "unused_placed":["<project-relative path>", …] (TOP LEVEL, next to "scenarios" — not inside a scenario; [] if none): files the CODE MAP placed for you in this phase that you did NOT',
   "  use. MyCL removes them before the gate (you cannot delete files). Never list a file MyCL did not place.",
+  "  List a placed path only if your finished project does not need that path at all — MyCL deletes it. If you rewrote or",
+  "  edited a placed file, it is yours: do NOT list it.",
 ].join("\n");
 
 // ───────── Depo ─────────
@@ -875,9 +877,12 @@ export function selectUnplaceable(
   return { remove, ignored };
 }
 
+/** Prompt 104: ajanın değiştirdiği yerleştirilmiş dosya kaldırılmadığında iletideki neden. */
+export const UNPLACE_CHANGED_REASON = "ajan dosyayı değiştirmiş — kaldırılmadı";
+
 /**
- * Prompt 63: ajanın iş sonu bildirimindeki `unused_placed` dosyalarını, bu geçişte MyCL yerleştirdiyse ve hâlâ normal bir
- * dosya olarak duruyorsa kaldır (kapıdan ÖNCE çağrılır). Her silme `code-map-unplaced` denetim satırına, özet sohbete düşer;
+ * Prompt 63: ajanın iş sonu bildirimindeki `unused_placed` dosyalarını, bu geçişte MyCL yerleştirdiyse, hâlâ normal bir
+ * dosya olarak duruyorsa ve içeriği yerleştirildiği gibi kaldıysa (prompt 104: sha256 eşit) kaldır (kapıdan ÖNCE çağrılır). Her silme `code-map-unplaced` denetim satırına, özet sohbete düşer;
  * yok sayılan yollar nedeniyle yazılır. Liste boşsa hiçbir şey yapmaz. ASLA throw etmez.
  */
 export async function removeUnusedPlaced(
@@ -893,6 +898,8 @@ export async function removeUnusedPlaced(
     requested,
     placedThisPass.map((p) => p.path),
   );
+  // Prompt 104: yerleştirilen içeriğin özeti (yol selectUnplaceable ile aynı biçimde normalleşir).
+  const placedSha = new Map(placedThisPass.map((p) => [p.path.trim().split("\\").join("/").replace(/^(\.\/)+/, ""), p.sha256]));
   const root = resolve(state.project_root);
   const removed: string[] = [];
   for (const rel of remove) {
@@ -913,6 +920,13 @@ export async function removeUnusedPlaced(
       }
       if (!st.isFile()) {
         ignored.push({ path: rel, reason: "normal dosya değil" });
+        continue;
+      }
+      // Prompt 104 (koşu 79): ajan dosyayı yeniden yazdıysa ya da düzenlediyse o artık ajanındır — beyanı ne derse desin
+      // silinmez. Okunamazsa da silinmez (kanıt yok → kuşkuda koru).
+      const now = await fs.readFile(abs, "utf-8").catch(() => null);
+      if (now === null || sha256(now) !== placedSha.get(rel)) {
+        ignored.push({ path: rel, reason: UNPLACE_CHANGED_REASON });
         continue;
       }
       await fs.rm(abs);
@@ -941,6 +955,11 @@ export async function removeUnusedPlaced(
 export interface PlacedFile {
   path: string;
   recordId: string;
+  /**
+   * Prompt 104 (koşu 79): MyCL'in yazdığı içeriğin sha256 özeti. `removeUnusedPlaced` dosyayı yalnız şimdiki içeriği bununla
+   * AYNIYSA kaldırır — ajanın yeniden yazdığı dosya onundur (koşu 79'da silinen `app/factory.py` Faz 8'i düşürdü).
+   */
+  sha256: string;
 }
 export interface PlacementResult {
   /** Kod yazan ajanın ilk mesajına eklenecek metin ("" → bugünkü akış). */
@@ -1097,7 +1116,7 @@ export async function placeScenarioFiles(
     try {
       await fs.mkdir(dirname(abs), { recursive: true });
       await fs.writeFile(abs, text, { encoding: "utf-8", flag: "wx" });
-      placed.push({ path: relNorm, recordId: r.id });
+      placed.push({ path: relNorm, recordId: r.id, sha256: sha256(text) });
     } catch (e) {
       skipped.push({ path: rel, reason: `yazılamadı (${(e as { code?: string }).code ?? "hata"})` });
     }

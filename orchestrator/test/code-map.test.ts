@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,6 +44,7 @@ import {
   pinLockedValues,
   parseCodeMapReport,
   removeUnusedPlaced,
+  UNPLACE_CHANGED_REASON,
   selectUnplaceable,
   latestScenarios,
   listRecords,
@@ -140,6 +142,10 @@ async function seedMapFromProjectA(phase = 5, stack = "node-npm", name = SCENARI
 }
 
 const hit = async (_m: string, _i: string, chunks: Array<{ id: string }>) => chunks.map((c) => ({ ...c, score: 9, reason: "x" }));
+/** Prompt 104: yerleştirilen içeriğin özeti (PlacedFile.sha256). */
+const shaOf = (t: string) => createHash("sha256").update(t).digest("hex");
+const STUB = "export {};\n";
+
 const miss = async (_m: string, _i: string, chunks: Array<{ id: string }>) => chunks.map((c) => ({ ...c, score: 2, reason: "x" }));
 const bindingReply = {
   ok: true,
@@ -707,7 +713,7 @@ describe("unused_placed — haritanın yerleştirdiği kullanılmayan dosyalar",
       state(),
       8,
       agentText({ scenarios: [], unused_placed: ["server/app.ts", "src/app.js", "../outside.js"] }),
-      [{ path: "server/app.ts", recordId: "file-x" }],
+      [{ path: "server/app.ts", recordId: "file-x", sha256: shaOf(STUB) }],
     );
     expect(res.removed).toEqual(["server/app.ts"]);
     expect(existsSync(join(proj, "server", "app.ts"))).toBe(false);
@@ -720,10 +726,48 @@ describe("unused_placed — haritanın yerleştirdiği kullanılmayan dosyalar",
   it("alan yoksa hiçbir şey yapılmaz (davranış aynı)", async () => {
     await mkdir(join(proj, "server"), { recursive: true });
     await writeFile(join(proj, "server", "app.ts"), "export {};\n");
-    const res = await removeUnusedPlaced(state(), 8, agentText({ scenarios: [] }), [{ path: "server/app.ts", recordId: "file-x" }]);
+    const res = await removeUnusedPlaced(state(), 8, agentText({ scenarios: [] }), [{ path: "server/app.ts", recordId: "file-x", sha256: shaOf(STUB) }]);
     expect(res).toEqual({ removed: [], ignored: [] });
     expect(existsSync(join(proj, "server", "app.ts"))).toBe(true);
     expect(chatMock).not.toHaveBeenCalled();
+  });
+
+  // Prompt 104 (koşu 79): ajan yerleşen app/factory.py'yi yeniden yazıp yine de listeledi; MyCL sildi, Faz 8 düştü.
+  it("yerleştirilip yeniden yazılmış ve listelenmiş dosya kalır, nedeni 'değiştirmiş'; dokunulmamış olan silinir", async () => {
+    await mkdir(join(proj, "app"), { recursive: true });
+    const placedDb = "def get_db():\n    pass\n";
+    const placedFactory = "def create_app():\n    pass\n";
+    await writeFile(join(proj, "app", "db.py"), placedDb); // dokunulmadı
+    await writeFile(join(proj, "app", "factory.py"), "def create_app():\n    return Flask(__name__)\n"); // ajan yeniden yazdı
+    const res = await removeUnusedPlaced(
+      state(),
+      8,
+      agentText({ scenarios: [], unused_placed: ["app/db.py", "app/factory.py"] }),
+      [
+        { path: "app/db.py", recordId: "f1", sha256: shaOf(placedDb) },
+        { path: "app/factory.py", recordId: "f2", sha256: shaOf(placedFactory) },
+      ],
+    );
+    expect(res.removed).toEqual(["app/db.py"]);
+    expect(existsSync(join(proj, "app", "db.py"))).toBe(false);
+    expect(existsSync(join(proj, "app", "factory.py"))).toBe(true);
+    expect(res.ignored).toEqual([{ path: "app/factory.py", reason: UNPLACE_CHANGED_REASON }]);
+    expect(UNPLACE_CHANGED_REASON).toBe("ajan dosyayı değiştirmiş — kaldırılmadı");
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("app/factory.py (ajan dosyayı değiştirmiş — kaldırılmadı)"))).toBe(true);
+  });
+
+  it("talimat: yeniden yazılan ya da düzenlenen yerleştirilmiş dosya listelenmez", () => {
+    expect(CODE_MAP_REPORT_INSTRUCTION).toContain("List a placed path only if your finished project does not need that path at all — MyCL deletes it.");
+    expect(CODE_MAP_REPORT_INSTRUCTION).toContain("edited a placed file, it is yours: do NOT list it.");
+  });
+
+  it("placeScenarioFiles yazdığı içeriğin özetini taşır", async () => {
+    const out = await placeScenarioFiles(
+      proj,
+      [{ level: "file", id: "file-1", path_template: "src/x.js", template: "export const x = 1;\n" } as unknown as FileRecord],
+      {},
+    );
+    expect(out.placed).toEqual([{ path: "src/x.js", recordId: "file-1", sha256: shaOf("export const x = 1;\n") }]);
   });
 });
 
@@ -893,8 +937,8 @@ describe("istenen dil — boş projede Faz 8 harita süzgeci (prompt 98)", () =>
 
 describe("kullanım sayacı — bütün dosyaları kaldırılan senaryo sayılmaz (prompt 98)", () => {
   const placed = [
-    { path: "server/app.ts", recordId: "f1" },
-    { path: "tests/app.test.ts", recordId: "f2" },
+    { path: "server/app.ts", recordId: "f1", sha256: shaOf(STUB) },
+    { path: "tests/app.test.ts", recordId: "f2", sha256: shaOf(STUB) },
   ];
   it("SAF: hepsi kaldırıldıysa undefined; biri kaldıysa ya da hiç yerleştirme yoksa senaryo kimliği", () => {
     expect(scenarioIdAfterRemoval("s1", placed, ["./server/app.ts", "tests/app.test.ts"])).toBeUndefined();

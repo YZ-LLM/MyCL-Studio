@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **fix(kod haritası): kullanılmayan yerleştirilmiş dosya kaldırılırken ajanın yeniden yazdığı dosya silinmesin (prompt 104).**
+  Koşu 79'da harita `app/db.py` ile `app/factory.py`'yi yerleştirdi. Ajan ikisini baştan yeniden yazıp kullandı, ama
+  `unused_placed`'e de koydu. `removeUnusedPlaced` içeriğe bakmadan ikisini sildi; çapa `No module named 'app.factory'` ile
+  düştü ve Faz 8 iki kez kaybetti. Kök prompt 63'tü: silme kararı yalnız beyana ve yerleştirme kaydına dayanıyordu.
+
+  Artık:
+  - `PlacedFile` yerleştirilen içeriğin `sha256`'sını taşır (`placeScenarioFiles` yazarken).
+  - Bir yol yalnız şimdiki içeriğinin özeti aynıysa silinir. Değişmişse ya da okunamıyorsa kalır; nedeni
+    `UNPLACE_CHANGED_REASON` ("ajan dosyayı değiştirmiş — kaldırılmadı") olarak iletiye yazılır.
+  - Talimata, yeniden yazılan ya da düzenlenen yerleştirilmiş dosyanın listelenmemesi kuralı eklendi.
+
+  Değişmeyen davranış (kural 14):
+  - Dokunulmamış yerleştirilmiş dosya bugünkü gibi silinir.
+  - Kullanıcı dosyası ve proje dışı yol korumaları aynen.
+  - Prompt 98'in sayacı yalnız gerçekten silinenlere bakar.
+
+  Yeni modül yok.
+
+  Süreç notu: bu oturumda `python3` sessizce öldürülmeye başladı (çıkış 137); ilk düzenlemeler bu yüzden uygulanmamıştı.
+  İlk inceleme boş çalışma ağacını yakaladı. Düzenlemeler Edit aracıyla yeniden yapıldı, ikinci inceleme temiz çıktı.
+
 - **fix(ajan ortamı): pip korumalı ortamda sertifika hatası vermesin — `PIP_USE_DEPRECATED=legacy-certs` (prompt 103).**
   Koşu 74, 76 ve 77'de Faz 8 ajanı Flask'ı kuramadı. Doğrulamayı kapatmayı denedi, anahtar zincirinden sertifika topladı,
   bütün diski taradı. Danışmanın korumalı ortam ölçümü: pip 24.2 ve sonrasının varsayılanı `truststore`, macOS güven servisine
