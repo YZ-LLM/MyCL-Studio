@@ -340,3 +340,78 @@ describe("dast-runner · zaman aşımında ilerleme", () => {
     expect(coverageLine({ crawled: true, urlCount: 4, capped: true, katanaMissing: false, cap: 4 })).toContain("ilk 4 ile");
   });
 });
+
+// Prompt 109 (koşu 82): nuclei işletim sistemince (Santa) 0,12 sn'de öldü, `close` exitCode:null + exitSignal:"SIGKILL" verdi
+// ve tarama "temiz" çıktı. Sinyalle ölen tarama "yapılmadı" sayılır.
+import { katanaCrawlOutcome, killedBySignal, nucleiSignalKillResult } from "../src/dast-runner.js";
+import { pentestFailureDetail } from "../src/phase-17-decision.js";
+import { computeVerdict } from "../src/harness-verdict.js";
+import type { AuditEvent } from "../src/types.js";
+
+describe("dast-runner · sinyalle ölen nuclei ve katana (prompt 109)", () => {
+  const T = "http://localhost:3000/";
+  const base = { stdout: "", stderr: "", timedOut: false };
+
+  it("(a) SIGKILL, çıktı yok → ok:false, killed_at_start; ileti 'temiz' sonucu vermez", () => {
+    const r = nucleiSignalKillResult({ ...base, exitCode: null, exitSignal: "SIGKILL" }, 1, T);
+    expect(r?.ok).toBe(false);
+    expect(r?.error).toBe("killed_at_start");
+    expect(r?.summary_tr).toContain("`nuclei` başlar başlamaz işletim sistemi tarafından durduruldu (SIGKILL, çıktı yok)");
+    expect(r?.summary_tr).toContain("sonuç temiz DEĞİL");
+    expect(r?.summary_tr).not.toMatch(/temiz —|✅/);
+    // Durum satırı tek başına "çıktı" sayılmaz; çıkış 137 de sinyal sayılır.
+    const stats = JSON.stringify({ requests: "0", total: "10", percent: "0" });
+    expect(nucleiSignalKillResult({ ...base, stderr: stats, exitCode: 137 }, 1, T)?.error).toBe("killed_at_start");
+    // İstek atılmışsa tarama başlamıştı → killed_by_signal, ilerlemeyle.
+    const mid = JSON.stringify({ requests: "6", total: "10", percent: "60" });
+    const r2 = nucleiSignalKillResult({ ...base, stderr: mid, exitCode: null, exitSignal: "SIGKILL" }, 1, T);
+    expect(r2?.error).toBe("killed_by_signal");
+    expect(r2?.summary_tr).toContain("yüzde 60");
+  });
+
+  it("(b) Faz 17 ayrıntısı killed_at_start tool=\"nuclei\" → hüküm PARTIAL, blockedTools'ta nuclei, güvenlik listesinde değil", () => {
+    const detail = pentestFailureDetail({ error: "killed_at_start" });
+    expect(detail).toBe('killed_at_start tool="nuclei"');
+    const v = computeVerdict([
+      { ts: 1, phase: 17, event: "phase-17-skipped", caller: "t", detail },
+      { ts: 2, phase: 17, event: "phase-17-complete", caller: "t" },
+    ] as AuditEvent[]);
+    expect(v.verdict).toBe("PARTIAL");
+    expect(v.blockedTools).toEqual(["nuclei"]);
+    expect(v.securitySkipped).toEqual([]);
+  });
+
+  it("(c) çıktı varken sinyal → killed_by_signal; Faz 17 ayrıntısı bugünkü scan_failed biçimi, hüküm PARTIAL", () => {
+    const r = nucleiSignalKillResult({ ...base, stderr: "[INF] Templates loaded\n", exitCode: null, exitSignal: "SIGKILL" }, 4, T);
+    expect(r?.error).toBe("killed_by_signal");
+    expect(r?.summary_tr).toContain("MyCL zaman aşımı değil");
+    expect(r?.summary_tr).toContain("sonuç temiz DEĞİL");
+    const detail = pentestFailureDetail(r!);
+    expect(detail).toBe("scan_failed killed_by_signal");
+    const v = computeVerdict([
+      { ts: 1, phase: 17, event: "phase-17-skipped", caller: "t", detail },
+      { ts: 2, phase: 17, event: "phase-17-complete", caller: "t" },
+    ] as AuditEvent[]);
+    expect(v.verdict).toBe("PARTIAL");
+    expect(v.securitySkipped).toEqual(["phase-17-skipped"]);
+  });
+
+  it("(d) değişmeyenler: çıkış 0 temiz; bulgu yazılmışsa bugünkü yol; zaman aşımı ve başlatma hatası kendi yolunda", () => {
+    expect(nucleiSignalKillResult({ ...base, exitCode: 0, exitSignal: null }, 1, T)).toBeNull();
+    const finding = JSON.stringify({ "template-id": "x", info: { severity: "high", name: "X" }, "matched-at": T });
+    expect(nucleiSignalKillResult({ ...base, stdout: finding, exitCode: null, exitSignal: "SIGKILL" }, 1, T)).toBeNull();
+    expect(killedBySignal({ timedOut: true, exitSignal: "SIGKILL" })).toBe(false);
+    expect(killedBySignal({ timedOut: false, spawnError: new Error("ENOENT") })).toBe(false);
+    expect(killedBySignal({ timedOut: false, exitCode: 1, exitSignal: null })).toBe(false);
+    expect(pentestFailureDetail({ error: "timeout", progress: { percent: 40, requests: 4, total: 10 } })).toBe(
+      "scan_failed timeout 40% (4/10 requests)",
+    );
+  });
+
+  it("(e) katana sinyalle ölünce crawl başarısız: crawled false, kapsam satırı bunu söyler", () => {
+    expect(katanaCrawlOutcome({ ...base, exitCode: null, exitSignal: "SIGKILL" }, T, 4)).toEqual({ ok: false });
+    expect(coverageLine({ crawled: false, urlCount: 1, capped: false, katanaMissing: false })).toContain("crawl başarısız");
+    const ok = katanaCrawlOutcome({ ...base, stdout: `${T}a\n${T}b\n`, exitCode: 0, exitSignal: null }, T, 4);
+    expect(ok.ok).toBe(true);
+  });
+});

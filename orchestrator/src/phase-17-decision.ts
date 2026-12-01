@@ -93,3 +93,20 @@ export function decidePhase17(inp: Phase17Input): Phase17Decision {
   }
   return { run: true, crawl: inp.katanaInstalled };
 }
+
+/**
+ * SAF: tarama koşamadığında (`runDast` `ok: false`) `phase-17-skipped` ayrıntısı. Prompt 109 (koşu 82): nuclei işletim
+ * sistemince başlar başlamaz durdurulduysa ayrıntı `killed_at_start tool="nuclei"` ile başlar → hüküm onu
+ * `blockedTools` ile bir kez sayar ("işletim sistemi engelledi: …, nuclei"). Öteki nedenler (`killed_by_signal`,
+ * zaman aşımı, araç hatası…) bugünkü `scan_failed …` biçiminde kalır ve güvenlik atlaması sayılır; ikisi de PARTIAL.
+ */
+export function pentestFailureDetail(res: {
+  error?: string;
+  progress?: { percent: number; requests: number; total: number };
+}): string {
+  if (res.error === "killed_at_start") return 'killed_at_start tool="nuclei"';
+  return (
+    `scan_failed ${res.error ?? ""}` +
+    (res.progress ? ` ${res.progress.percent}% (${res.progress.requests}/${res.progress.total} requests)` : "")
+  ).trim();
+}

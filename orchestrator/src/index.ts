@@ -82,7 +82,7 @@ import {
   toolInstalled,
   type DastSummary,
 } from "./dast-runner.js";
-import { decidePhase17 } from "./phase-17-decision.js";
+import { decidePhase17, pentestFailureDetail } from "./phase-17-decision.js";
 import { runDependencyAudit, dependencyAuditLine } from "./dependency-audit.js";
 import { runSemgrepScans, sastLine } from "./sast-scan.js";
 import { ensureSecurityToolOnce, ensureSecurityTools } from "./tool-ensure.js";
@@ -9420,10 +9420,8 @@ async function runPhase17Pentest(
       event: "phase-17-skipped",
       caller: "mycl-orchestrator",
       // İlerleme (prompt 36): "yüzde kaçı tamamlandı (a/b istek)" kayda da düşer; okunamazsa bugünkü hâli.
-      detail: (
-        `scan_failed ${res.error ?? ""}` +
-        (res.progress ? ` ${res.progress.percent}% (${res.progress.requests}/${res.progress.total} requests)` : "")
-      ).trim(),
+      // Prompt 109: işletim sisteminin durdurduğu nuclei `killed_at_start` ayrıntısıyla (hüküm `blockedTools` ile sayar).
+      detail: pentestFailureDetail(res),
     }).catch(() => {});
     emitChatMessage("system", `⚠️ Sızma testi tamamlanamadı — bu boyut DOĞRULANMADI.\n${res.summary_tr}`);
     return { status: "complete", partial: false };

@@ -443,7 +443,7 @@ const SIGKILL_GRACE_MS = 5_000;
  * (2) GRACE sonra SIGKILL (yakalanamaz) + `close`'u BEKLEMEDEN Promise'i ZORLA çöz.
  * `settled` guard → ikinci resolve no-op. Böylece dönüş timeoutMs+grace ile SINIRLI.
  */
-type SpawnCappedResult = {
+export type SpawnCappedResult = {
   stdout: string;
   timedOut: boolean;
   spawnError?: Error;
@@ -598,6 +598,71 @@ export function stripNucleiStats(stderr: string): string {
     .split(/\r\n|\r|\n/)
     .filter((l) => parseStatsLine(l) === null)
     .join("\n");
+}
+
+/**
+ * SAF (prompt 109; koşu 82): süreç MyCL'in zaman aşımı olmadan bir sinyalle mi öldü (ya da çıkış 137)? Zaman aşımı ve
+ * başlatma hatası kendi yollarında kalır.
+ */
+export function killedBySignal(r: Pick<SpawnCappedResult, "timedOut" | "spawnError" | "exitCode" | "exitSignal">): boolean {
+  if (r.timedOut || r.spawnError) return false;
+  return Boolean(r.exitSignal) || r.exitCode === 137;
+}
+
+/**
+ * SAF (prompt 109; koşu 82): sinyalle ölen nuclei "0 bulgu = temiz" sayılmasın. Koşu 82'de nuclei (Santa) 0,12 sn'de öldü,
+ * `close` `exitCode: null, exitSignal: "SIGKILL"` verdi; sahte temiz koruması yalnız sayısal çıkış koduna baktığı için
+ * sonuç `ok: true` ve "temiz" oldu. Bulgu yazılmışsa null (bugünkü yol: bulgular sayılır ve kuyruğa girer); sinyal
+ * yoksa null. Çıktı hiç yoksa `killed_at_start`, varsa `killed_by_signal`.
+ */
+export function nucleiSignalKillResult(r: SpawnCappedResult, routeCount: number, target: string): DastResult | null {
+  if (!killedBySignal(r)) return null;
+  const partial = parseNucleiJsonl(r.stdout);
+  if (partial.total > 0) return null;
+  const sig = r.exitSignal ?? "SIGKILL";
+  const errText = stripNucleiStats(r.stderr).trim();
+  const progress = parseNucleiProgress(r.stderr);
+  // İstek atıldığını gösteren durum satırı varsa tarama başlamıştı → "başlar başlamaz" denmez (inceleme bulgusu).
+  if (r.stdout.trim() === "" && errText === "" && (progress === null || progress.requests === 0)) {
+    return {
+      ok: false,
+      error: "killed_at_start",
+      summary_tr:
+        `❌ Sızma testi yapılamadı — \`nuclei\` başlar başlamaz işletim sistemi tarafından durduruldu (${sig}, çıktı yok). ` +
+        `Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Tarama yapılmadı, sonuç temiz DEĞİL.`,
+    };
+  }
+  const progressTxt = progress
+    ? ` Taramanın yüzde ${progress.percent}'i tamamlandı (${progress.requests}/${progress.total} istek).`
+    : "";
+  const tail = errText ? ` Son çıktı: ${sanitizeField(errText.split(/\r?\n/).filter(Boolean).pop() ?? "", 160)}` : "";
+  return {
+    ok: false,
+    error: "killed_by_signal",
+    summary_tr:
+      `⏹ Güvenlik taraması MyCL dışından bir sinyalle durduruldu (${sig}; MyCL zaman aşımı değil; ${routeCount} route). ` +
+      `Hedef: ${target}. Tarama tamamlanmadı, sonuç temiz DEĞİL.${progressTxt}${tail}`,
+    ...(progress ? { progress } : {}),
+  };
+}
+
+/**
+ * SAF (prompt 109): katana sonucu. Başlatma hatası, zaman aşımı ya da sinyalle ölüm → crawl başarısız (kök taranır,
+ * `crawled` false kalır, kapsam satırı "crawl başarısız" der). Koşu 82'de sinyalle ölen katana boş çıktıyla
+ * "crawled: true" yazdırıyordu.
+ */
+export function katanaCrawlOutcome(
+  cr: SpawnCappedResult,
+  target: string,
+  maxScanUrls: number,
+): { ok: false } | { ok: true; urls: string[]; capped: boolean } {
+  if (cr.spawnError || cr.timedOut || killedBySignal(cr)) return { ok: false };
+  const parsed = parseKatanaUrls(cr.stdout, target);
+  return {
+    ok: true,
+    urls: parsed.urls.slice(0, maxScanUrls),
+    capped: parsed.capped || parsed.urls.length > maxScanUrls,
+  };
 }
 
 function runNucleiCapped(
@@ -790,18 +855,20 @@ export async function runDast(
   if (profile.katana.enabled && toolInstalled("katana")) {
     log.info("dast-runner", "crawling app with katana", { target, profile: profile.id });
     const cr = await runKatanaCapped(target, state.project_root, headers, profile);
-    if (cr.spawnError || cr.timedOut) {
+    const crawl = katanaCrawlOutcome(cr, target, profile.maxScanUrls);
+    if (!crawl.ok) {
       // crawl başarısız → kök taramaya düş (görünür: coverageLine "crawl başarısız" der).
       log.warn("dast-runner", "katana crawl failed (root-only scan)", {
         timedOut: cr.timedOut,
         err: cr.spawnError?.message,
+        exitCode: cr.exitCode,
+        signal: cr.exitSignal,
       });
     } else {
-      const parsed = parseKatanaUrls(cr.stdout, target);
       // Profil tavanı (hızlı profil daha dar) — kapsam DÜRÜSTÇE capped olarak bildirilir.
-      scanUrls = parsed.urls.slice(0, profile.maxScanUrls);
+      scanUrls = crawl.urls;
       cov.crawled = true;
-      cov.capped = parsed.capped || parsed.urls.length > profile.maxScanUrls;
+      cov.capped = crawl.capped;
       cov.cap = Math.min(profile.maxScanUrls, MAX_SCAN_URLS);
       cov.urlCount = scanUrls.length;
     }
@@ -875,6 +942,16 @@ export async function runDast(
         summary_tr: `❌ Güvenlik taraması başlatılamadı: ${sanitizeField(spawnError.message, 200)}`,
         error: "spawn_error",
       };
+    }
+    // Prompt 109: sinyalle ölen nuclei (bulgu yok) "temiz" sayılmaz — tarama yapılmadı.
+    const killed = nucleiSignalKillResult(result, cov.urlCount, target);
+    if (killed) {
+      log.warn("dast-runner", "nuclei killed by signal (not MyCL timeout) — false-clean önlendi", {
+        error: killed.error,
+        exitCode,
+        signal: result.exitSignal,
+      });
+      return killed;
     }
     // nuclei bulgu bulunca exit kodu !=0 dönebilir — çıktıyı yine PARSE et
     // (semgrep exit-2 dersi: exit kodunu fail sayma, stdout'u oku).

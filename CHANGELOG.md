@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **fix(sızma testi): işletim sistemi nuclei'yi öldürünce tarama "temiz" sayılmasın; yapılmadı sayılsın, hüküm KISMİ
+  olsun (prompt 109).** Koşu 82'de nuclei (Santa, Lockdown) 0,12 sn'de öldü ve Faz 17 "✅ … temiz" yazdı; denetim kaydı
+  ayrıntısız `phase-17-complete`. Neden: `spawnCapped` `close`'ta `exitCode: null, exitSignal: "SIGKILL"` veriyor, sahte
+  temiz koruması ise yalnız sayısal ve sıfır olmayan çıkış koduna bakıyordu; `parseNucleiJsonl("")` 0 bulgu → `ok: true`.
+  Aynı `runDast` 🛡️ Güvenlik Taraması butonunda da kullanılıyor.
+  - Saf `killedBySignal` (zaman aşımı ve başlatma hatası hariç; sinyal ya da çıkış 137) ve `nucleiSignalKillResult`.
+    Bulgu yazılmamış sinyalli ölüm: çıktı hiç yoksa (stdout boş, durum satırları çıkarılınca stderr boş)
+    `error: "killed_at_start"` ve "Sızma testi yapılamadı … Tarama yapılmadı, sonuç temiz DEĞİL." iletisi; çıktı varsa
+    `error: "killed_by_signal"`, ilerleme ve son çıktı satırıyla. Durum satırı istek atıldığını gösteriyorsa (requests > 0)
+    tarama başlamış sayılır ve yine `killed_by_signal` olur. İkisi de `ok: false`.
+  - Faz 17 atlama ayrıntısı saf `pentestFailureDetail`'den (`phase-17-decision.ts`): `killed_at_start` için
+    `killed_at_start tool="nuclei"` → hüküm onu `blockedTools` ile bir kez sayar; öteki nedenler bugünkü
+    `scan_failed …` biçiminde, güvenlik atlaması olarak. İkisi de PARTIAL.
+  - Katana sinyalle ölünce gezinme başarısız sayılır (saf `katanaCrawlOutcome`): kök taranır, `crawled: true` yazılmaz,
+    kapsam satırı "crawl başarısız" der.
+  - Davranış değişimi (kural 14): yalnız bulgusuz sinyalli ölüm değişti (eskiden `ok: true` ve "temiz"). Çıkış 0 temiz
+    tarama, bulgulu tarama (sinyalle ölse bile bulgular sayılır ve kuyruğa girer), zaman aşımı, başlatma hatası ve
+    stderr'li araç hatası aynen. 🛡️ butonunda bu durum artık `dast-run-failed killed_at_start` ya da
+    `dast-run-failed killed_by_signal` olarak kaydedilir ve ileti taramanın yapılmadığını söyler. Katana'nın yalnız
+    gezinmesi düşerse hüküm bugünkü gibi değişmez (kök tarandı, kapsam satırı söyler). Yeni modül yok.
+
 - **fix(kapı komutları): işletim sistemi aracı başlar başlamaz öldürünce MyCL bunu kod hatası ya da zaman aşımı
   sanmasın; araç görünür atlansın, hüküm KISMİ olsun (prompt 108).** Koşu 81'de (Santa, Lockdown kipi) Faz 10'da ruff
   `Killed: 9` ile 137 döndü ve sıradan lint düşüşü sayıldı: mahkeme, kapı içi düzeltme, iki hata analizi, Faz 8 iki kez,
