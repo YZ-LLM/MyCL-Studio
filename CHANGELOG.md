@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **fix(çalışma zamanı hata eklentisi): MyCL'in Vite geliştirme eklentisi sayfaya satır içi betik koymasın; uygulamanın CSP'sine
+  dokunmadan aynı kökenden çalışsın (prompt 129).** `mycl-runtime-error-plugin.cjs`'in `transformIndexHtml`'i sayfaya satır
+  içi `<script>` ekliyor ve hataları başka bir kökene (`http://localhost:<port>/__mycl/runtime-error`) POST ediyordu. MyCL'in
+  kendi Faz 5 şablonu üretilen sayfada `script-src 'self'` ve `connect-src 'self'` istiyor (geliştirmede de istisna yok);
+  tarayıcı betiği engelliyordu. Deneme 102-104'te her uçtan uca test çıktısı "Executing inline script violates … 'script-src
+  'self''" satırıyla başladı; düzelticiler bunu düşüşün parçası sanıp ÜRÜNÜN politikasını değiştirdi (17:41 Faz 16 kapı içi
+  düzeltme `'unsafe-inline'` ekledi ve o yineleme bu hâliyle geçti; 18:47 mahkeme düzeltmesi tam bu betiğin sha256 özetini
+  ekledi). Çıkarım (ölçülmedi): betik engellendiği için tarayıcı tarafı hata yakalama hiç çalışmıyordu.
+  - Eklenti: `configureServer` geliştirme sunucusuna ara katman ekler. `GET /__mycl/runtime-error-reporter.js` raporlayıcı
+    betiği aynı kökenden JavaScript olarak sunar; `POST /__mycl/runtime-error` gövdeyi okur (64 KB sınır), tarayıcıya 204 döner
+    ve gövdeyi sunucu tarafında MyCL'in ucuna (`http://127.0.0.1:<port>/__mycl/runtime-error`; MyCL 127.0.0.1'e bağlanır)
+    aynen iletir, MyCL kapalıysa sessiz kalır. `transformIndexHtml` yalnız `<script src="/__mycl/runtime-error-reporter.js">`
+    ekler; raporlayıcı aynı kökendeki göreli yola gönderir (MyCL'in portu tarayıcıya gitmez). `apply: "serve"` aynen.
+  - `vite-runtime-injector.ts`: içerik farklıysa üzerine yazma zaten vardı; var olan (boş olmayan) eski kopya yenilenince artık
+    sohbete bir satır düşer ("🔄 MyCL'in geliştirme eklentisi … güncel sürümle yenilendi"). İlk kopyalama ve aynı içerik sessiz.
+  - Davranış değişimi (kural 14): MyCL'e giden gövde biçimi (`kind`, `message`, `source`, `stack`, `url`, `status`) ve port
+    yer tutucusunun doldurulması aynen; `vite build`, Vite kullanmayan projeler ve yabancı projeler etkilenmez. Var olan test
+    iletim adresini `localhost` yerine `127.0.0.1` olarak bekler. README'nin çalışma zamanı hataları satırı bunu söyler. Yeni
+    modül yok.
 - **fix(uçtan uca testler): MyCL'in yazdırdığı e2e testleri uygulamanın tekil tutabileceği her değeri koşu başına tekil
   üretsin; aynı veritabanında yeniden ve paralel koşabilsin (prompt 128).** Deneme 102'de uygulamanın kuralı "aynı tarih ve
   saatte ikinci randevu alınmasın" iken `mycl-e2e/` altındaki iki test (ilk yinelemenin gerçek uygulama doğrulama testi ve

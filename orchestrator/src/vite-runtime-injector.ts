@@ -12,6 +12,7 @@ import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureGitignoreEntry } from "./gitignore-util.js";
+import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { getRuntimeHttpPort } from "./runtime-http-server.js";
 import type { State } from "./types.js";
@@ -109,6 +110,11 @@ export async function ensureViteRuntimeInjection(
     if (existing !== pluginSource) {
       await fs.writeFile(targetPluginPath, pluginSource, "utf-8");
       log.info("vite-injector", "plugin copied", { targetPluginPath });
+      // Prompt 129: var olan projedeki ESKİ kopya (ör. satır içi betikli, CSP'yi ihlal eden sürüm) yenilenince görünür söyle
+      // (kural 4). İlk kopyalama ve aynı içerik sessiz kalır (bugünkü gibi).
+      if (existing !== "") {
+        emitChatMessage("system", "🔄 MyCL'in geliştirme eklentisi (.mycl/runtime-error-plugin.cjs) güncel sürümle yenilendi.");
+      }
     }
   } catch (err) {
     log.warn("vite-injector", "plugin copy failed", err);
