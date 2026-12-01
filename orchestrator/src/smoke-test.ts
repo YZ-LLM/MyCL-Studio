@@ -267,7 +267,7 @@ export async function restartDevServerSimple(
   }
   if (result.ok && result.handle) {
     state.dev_server_pid = result.handle.pid;
-    noteManagedApp(result.handle.pid, result.handle.port);
+    noteManagedApp(result.handle.pid, result.handle.port, result.handle.recentOutput);
     replaceActiveWatcher({
       pid: result.handle.pid,
       stdout: result.handle.stdout,

@@ -298,7 +298,7 @@ async function ensureDevServerAlive(
     DEV_SERVER_TIMEOUT_MS,
   );
   if (chain.ok && chain.handle) {
-    noteManagedApp(chain.handle.pid, chain.handle.port);
+    noteManagedApp(chain.handle.pid, chain.handle.port, chain.handle.recentOutput);
     return {
       alive: true,
       statePatch: { dev_server_pid: chain.handle.pid },

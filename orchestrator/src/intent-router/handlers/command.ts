@@ -628,7 +628,7 @@ async function runDevServer(
 
     const handle = chainResult.handle;
     const usedCmd = chainResult.cmd;
-    noteManagedApp(handle.pid, handle.port); // ajan yönergesi uygulamanın adresini bilsin (prompt 52)
+    noteManagedApp(handle.pid, handle.port, handle.recentOutput); // ajan yönergesi uygulamanın adresini bilsin (prompt 52)
     replaceActiveWatcher({
       pid: handle.pid,
       stdout: handle.stdout,

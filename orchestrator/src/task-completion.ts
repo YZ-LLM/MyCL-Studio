@@ -20,6 +20,8 @@
 import { allBlindspotLensTasks } from "./task-queue/system-task.js";
 import { lastOutcomeByPhase } from "./harness-verdict.js";
 import type { AuditEvent } from "./types.js";
+import { isTestPath } from "./file-classify.js";
+import { isAbsolute, relative } from "node:path";
 
 /** Audit olayının bu modül için gereken alanları (harness-verdict ile aynı gevşek şekil). */
 export interface CompletionAuditEvent {
@@ -199,4 +201,29 @@ export function filterAgentAuthored(files: readonly string[]): string[] {
     out.push(f);
   }
   return out;
+}
+
+/**
+ * SAF (prompt 133; deneme 106 ve 103): Faz 11+ kapısının kapı içi düzeltmesi (kapının kendi düzeltmesi ya da mahkeme
+ * düzeltmesi) geçtikten ve gerileme koruması yeşil olduktan SONRA ne yapılır? Geç düzeltme önceki bir kapının sağladığını
+ * sessizce geri alabiliyordu: 106'da Faz 13 `package.json`'a override ekledi, Faz 16'nın düzeltmesi onu SİLDİ (açık geri
+ * geldi, Faz 13 yeniden koşmadı); 103'te Faz 16'nın düzeltmesi CSP'ye `'unsafe-inline'` ekledi (Faz 13'ün CSP denetimi yeniden
+ * koşmadı).
+ * - Faz < 11 ya da değişen dosyaların HEPSİ test dosyası / MyCL'in kendi çıktısı → `none` (bugünkü davranış).
+ * - Ürün dosyası değişti, bu yinelemede dönüş yapılmadı → `recheck` (Faz 10'dan o faza kesin kapılar yeniden koşar).
+ * - Ürün dosyası değişti, dönüş zaten yapıldı → `refuse` (kapı içi kabul edilmez; normal hata yolu kapıları yeniden koşar).
+ */
+export function lateFixRecheckStep(p: {
+  phase: number;
+  projectRoot: string;
+  editedFiles: readonly string[];
+  alreadyRechecked: boolean;
+}): { kind: "none" } | { kind: "recheck" | "refuse"; productFiles: string[] } {
+  if (p.phase < 11) return { kind: "none" };
+  const rel = p.editedFiles
+    .map((f) => (isAbsolute(f) ? relative(p.projectRoot, f) : f).replace(/^\.\//, ""))
+    .filter((f) => f && !f.startsWith(".."));
+  const productFiles = filterAgentAuthored(rel).filter((f) => !isTestPath(f));
+  if (productFiles.length === 0) return { kind: "none" };
+  return { kind: p.alreadyRechecked ? "refuse" : "recheck", productFiles: [...new Set(productFiles)] };
 }

@@ -89,11 +89,23 @@ export function isProcessAliveSync(pid: number): boolean {
 // yazar; `dev-server-launcher.ts stopActiveDevServer` siler. Ajan yönergeleri (`tool-policy.ts withReadOnlyProject`,
 // `gate-autofix.ts`) "uygulamayı MyCL yönetir, şu adreste" cümlesini buradan kurar. Bağımlılıksız modülde durur ki araç
 // politikası döngüsel içe aktarma yaratmadan okuyabilsin.
-let managedApp: { pid: number; url: string } | null = null;
+let managedApp: { pid: number; url: string; recentOutput?: () => string } | null = null;
 
-/** Yönetilen uygulamanın sürecini ve adresini kaydet. */
-export function noteManagedApp(pid: number, port: number | undefined): void {
-  managedApp = port ? { pid, url: `http://localhost:${port}` } : null;
+/**
+ * Yönetilen uygulamanın sürecini ve adresini kaydet. `recentOutput` (prompt 133): başlatıcının yakaladığı süreç çıktısı —
+ * gerçek uygulama doğrulaması düşünce arka ucun neden ayakta olmadığı kayda girsin.
+ */
+export function noteManagedApp(pid: number, port: number | undefined, recentOutput?: () => string): void {
+  managedApp = port ? { pid, url: `http://localhost:${port}`, ...(recentOutput ? { recentOutput } : {}) } : null;
+}
+
+/** Prompt 133: yönetilen uygulamanın yakalanan çıktısı (kayıt ya da okuyucu yoksa ""). Süreç ölmüş olsa da son çıktı döner. */
+export function managedAppRecentOutput(): string {
+  try {
+    return managedApp?.recentOutput?.() ?? "";
+  } catch {
+    return "";
+  }
 }
 
 /** Yönetilen uygulama kaydını sil (süreç durduruldu). */

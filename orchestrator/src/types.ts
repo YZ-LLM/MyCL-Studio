@@ -604,6 +604,12 @@ export interface State {
    */
   pending_env_block?: { program: string; signal: string; phase: number; task_id?: string };
   /**
+   * Prompt 133: geç kapı içi düzeltme (Faz 11+) ürün dosyasına dokunduğu için önceki kesin kapıların yeniden koşturulduğu
+   * yinelemenin `iteration_started_at` damgası. Yinelemede EN ÇOK bir dönüş: aynı damga varsa ikinci ürün dokunuşu kapı
+   * içinde kabul edilmez (normal hata yolu). Süreç yeniden başlasa da sınır tutsun diye durumda.
+   */
+  late_fix_recheck_iter?: number;
+  /**
    * Faz 6 incelemesinde uygulamanın ekranı BOŞ göründü mü (görsel tarama `nearlyBlank`).
    * Onay kapısı bunu okur: boş bir ekran "gördüm ve beğendim" anlamına gelemez, bu yüzden çıplak
    * bir "tamam/devam et" onayı doğrudan kabul edilmez — bir kez açıkça sorulur.

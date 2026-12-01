@@ -1,5 +1,35 @@
 ## 2026-11-28
 
+- **fix(kapı içi düzeltme): Faz 11-17'deki düzeltme test dışı bir ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşsun;
+  geç bir düzeltme önceki bir kapının sağladığını sessizce geri almasın (prompt 133).** Deneme 106'da Faz 13'ün kapı içi
+  düzeltmesi güvenlik açığı için `package.json`'a `"overrides": { "react-router": "^7.18.3" }` ekledi (`react-router-dom` 6
+  altında 7 → uygulama bozuldu); Faz 16'nın uçtan uca komutu zaman aşımına uğradı, Faz 16'nın kapı içi düzeltmesi override'ı
+  SİLDİ ve geçti; Faz 13 yeniden koşmadı, açık o akışın kalanında geri geldi. Deneme 103'te Faz 16'nın düzeltmesi
+  `script-src 'self'`'i `'unsafe-inline'`'a gevşetti; Faz 13'ün CSP denetimi yeniden koşmadı, akış PASS aldı. Faz 9 sonrasında
+  kapı kendi içinde düzelip geçince yalnız gerileme koruması (test takımı) koşuyordu; kesin kapıları yeniden koşturan tek yol
+  hata analizinden gelen düzeltme dönüşüydü (prompt 46).
+  - Saf `lateFixRecheckStep` (`task-completion.ts`): Faz < 11 ya da değişen dosyaların hepsi test dosyası (`isTestPath`) ya da
+    MyCL'in kendi çıktısı (`filterAgentAuthored`: `.mycl/`, `devs/`, kılavuz, `.md`/görsel) → `none`; ürün dosyası değiştiyse
+    yinelemede ilk kez `recheck`, ikinci kez `refuse`.
+  - Ana döngü (`index.ts`): genel kapı içi düzeltme/mahkeme düzeltmesi bloğunda ve Faz 13'ün güvenlik düzeltmesi bloğunda,
+    gerileme koruması yeşilken karar verilir. `recheck` → görünür satır ("🔁 Faz 16'nın düzeltmesi ürün dosyasına dokundu
+    (package.json) — önceki kesin kapılar Faz 10'dan yeniden koşuyor"), `late-fix-recheck` olayı, `state.late_fix_recheck_iter`
+    (yineleme damgası; süreç yeniden başlasa da sınır tutar) ve akış Faz 10'dan o faza kadar yeniden koşar (Faz 6 incelemesi
+    yeniden istenmez). `refuse` → `late-fix-recheck-refused` olayı, görünür satır ve kapı içi kabul edilmez: faz bugünkü normal
+    hata yoluna düşer (`failPhase` → hata analizi → düzeltme dönüşü), o yol kapıları zaten yeniden koşar. İnceleme bulgusu: mahkeme yönlendirmeli düzeltmede eski "escalate" hükmü
+    (düzeltmenin çözdüğü ÖZGÜN bulguya ait) `failPhase`'e taşınıp yeniden kullanılıyordu; Faz 11/12'de bu "kabul et, devam et"
+    dalına düşüp önceki kapıları yeniden koşmadan ilerlerdi. Reddetmede hüküm düşer, `failPhase` reddetme nedenini taze inceler. Hüküm yeniden koşan
+    kapıların son sonucunu bugünkü kuralla okur (`lastOutcomeByPhase`); ayrı hüküm kuralı yok.
+  - Gerçek uygulama doğrulaması düşünce (`realapp-verify-fail`) ayrıntıya geliştirme sunucusunun ARKA UÇ çıktısının son satırları
+    eklenir (saf `backendOutputTail`, `phase-8.ts`: `[ad]` önekli birleşik çıktıda ön yüz önekleri atılır — tam sözcük
+    eşleşmesi; önek yoksa bütün çıktının kuyruğu; satır kırpma ve sır gizleme `devOutputTail` ile aynı); satırların tamamı iz
+    kaydına yazılır. Deneme 106'da ayrıntı 503 karakterde kesiliyor ve yalnız ön yüzün "proxy error … ECONNREFUSED" satırlarını
+    taşıyordu. Çıktı, yönetilen uygulama kaydına eklenen isteğe bağlı okuyucudan gelir (`noteManagedApp(pid, port,
+    recentOutput)`, `managedAppRecentOutput`; dört başlatma yeri başlatıcının `recentOutput`'unu geçirir).
+  - Davranış değişimi (kural 14): yalnız Faz 11+ kapı içi düzeltmesi ürün dosyasına dokunduğunda akış Faz 10'a döner. Faz 9 ve
+    10'un düzeltmesi, yalnız test dosyası değiştiren geç düzeltme, gerileme koruması kırmızıyken yol ve prompt 46'nın düzeltme
+    dönüşü aynen; `gateFailStreak` ve dönüş işaretine dokunulmadı. README'nin "Kapı düşerse" paragrafı bunu söyler. Yeni
+    modül yok.
 - **fix(Python ortamı): bayat bayt kodu önbelleği eski kodu çalıştırmasın; MyCL'in başlattığı komutlar ve ajanlar projeye
   `__pycache__` yazmasın (prompt 132).** Sabit Python denemesi 105 PASS ama 33 dk (önceki iki deneme 18-19 dk): 19:19:57 Faz 14
   `unit-fail` (7 kırık test); mahkeme ~21 dk uğraştı ("Check pyc header - stored timestamp vs actual file mtime") ve sonunda

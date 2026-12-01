@@ -236,6 +236,24 @@ export function devOutputTail(lines: readonly string[]): string[] {
     .map((l) => (looksLikeSecret(l) ? "[line hidden: looks like a secret]" : l.length > DEV_OUTPUT_MAX_CHARS ? `${l.slice(0, DEV_OUTPUT_MAX_CHARS)}…` : l));
 }
 
+/**
+ * SAF (prompt 133, deneme 106): gerçek uygulama doğrulaması düşünce düşüş ayrıntısına girecek ARKA UÇ çıktısının son satırları.
+ * Birleşik geliştirme komutu satırları `[ad]` önekiyle ayırır (ör. `[dev:frontend]`, `[dev:backend]`); ön yüz önekli satırlar
+ * (front/client/web/ui/vite) atılır — 106'da ayrıntı yalnız ön yüzün "http proxy error … ECONNREFUSED" satırlarını taşıyordu,
+ * arka ucun neden ayakta olmadığı yoktu. Önek yoksa (tek süreç) bütün çıktının kuyruğu. Satır kırpma ve sır gizleme
+ * `devOutputTail` ile aynı. Stack bağımsız (yalnız önek biçimine bakar).
+ */
+export function backendOutputTail(output: string, maxLines = 12): string[] {
+  const lines = output.split("\n");
+  const tagOf = (l: string): string | null => /^\s*\[([^\]]+)\]/.exec(l)?.[1] ?? null;
+  // Önek sözcüklere bölünür (`dev:frontend` → dev, frontend); tam sözcük eşleşmesi ("build" içindeki "ui" ön yüz sayılmaz).
+  const FRONTEND_WORDS = new Set(["frontend", "front", "client", "web", "ui", "vite", "fe"]);
+  const isFrontend = (t: string): boolean => t.toLowerCase().split(/[^a-z0-9]+/).some((w) => FRONTEND_WORDS.has(w));
+  const tagged = lines.some((l) => tagOf(l) !== null);
+  const kept = tagged ? lines.filter((l) => { const t = tagOf(l); return t === null || !isFrontend(t); }) : lines;
+  return devOutputTail(kept).slice(-maxLines);
+}
+
 /** SAF (prompt 52): sohbet iletisindeki süreç çıktısı bloğu (yoksa boş). */
 export function devOutputChatBlock(devOutput: readonly string[]): string {
   return devOutput.length > 0 ? `\nGeliştirme sürecinin son ${devOutput.length} satırı:\n\`\`\`\n${devOutput.join("\n")}\n\`\`\`` : "";

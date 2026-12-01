@@ -128,7 +128,7 @@ import {
   phaseScopeDecision,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion } from "./task-completion.js";
+import { decideTaskCompletion, lateFixRecheckStep } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   beginPhaseCost,
@@ -261,7 +261,8 @@ import {
   type PlanProposal,
 } from "./plan-mode.js";
 import { Phase7Controller } from "./phase-7.js";
-import { Phase8Controller } from "./phase-8.js";
+import { Phase8Controller, backendOutputTail } from "./phase-8.js";
+import { stripAnsi } from "./strip-ansi.js";
 import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
 import { getSpecSectionMarkdown } from "./relevance/injectors.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
@@ -379,7 +380,7 @@ import {
 import { runBlindspotLens, formatLensFindings, type LensResult } from "./pre-commit-lens.js";
 import { setPaused } from "./pause.js";
 import { loadProfile } from "./profile-loader.js";
-import { isProcessAlive, isProcessAliveSync } from "./process-utils.js";
+import { isProcessAlive, isProcessAliveSync, managedAppRecentOutput } from "./process-utils.js";
 import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { loadI18n, t } from "./i18n.js";
 import { log } from "./logger.js";
@@ -6955,12 +6956,20 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
 
   if (result.outcome === "fail") {
     const runtimeNote = realAppRuntimeNote(runtimeLinesSince(verifyWindowStart));
+    // Prompt 133 (deneme 106): ayrıntı yalnız ön yüzün "proxy error … ECONNREFUSED" satırlarını taşıyordu; arka ucun neden
+    // ayakta olmadığı kayıtta yoktu → arka uç çıktısının son satırları da eklenir; uzun çıktının tamamı iz kaydına.
+    const backendTail = backendOutputTail(stripAnsi(managedAppRecentOutput()));
+    if (backendTail.length > 0) {
+      log.warn("orchestrator", "realapp-verify-fail — arka uç çıktısı", { lines: backendTail, failSnippet: result.failSnippet });
+    }
     await appendAuditModule(state.project_root, {
       ts: nowTs,
       phase: 16 as PhaseId,
       event: "realapp-verify-fail",
       caller: "mycl-orchestrator",
-      detail: `${result.failSnippet.slice(0, 200)}${runtimeNote ? ` | ${runtimeNote.slice(0, 300)}` : ""}`,
+      detail:
+        `${result.failSnippet.slice(0, 200)}${runtimeNote ? ` | ${runtimeNote.slice(0, 300)}` : ""}` +
+        (backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : ""),
     });
     emitChatMessage(
       "system",
@@ -8697,8 +8706,18 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
             } else {
               await restartAppAfterInPhaseFix(state, 13, [...sec13Edited], false);
-              cur = 13;
-              continue;
+              // Prompt 133: Faz 13'ün düzeltmesi ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşar (bir kez).
+              const late13 = await lateFixRecheck(state, 13, [...sec13Edited]);
+              if (late13.kind === "recheck") {
+                state = late13.state;
+                cur = 9 as PhaseId;
+                continue;
+              }
+              if (late13.kind === "none") {
+                cur = 13;
+                continue;
+              }
+              outcome = { kind: "fail", rescans: 0, stderr: late13.reason };
             }
           }
         }
@@ -9080,8 +9099,23 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               } else {
                 await reportCourtFix(true, "gate-pass");
                 await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);
-                cur = next;
-                continue;
+                // Prompt 133: geç düzeltme ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşar (bir kez).
+                const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);
+                if (late.kind === "recheck") {
+                  state = late.state;
+                  cur = 9 as PhaseId; // PHASE_TRANSITIONS[9] = 10 → Faz 10'dan bu faza kesin kapılar yeniden
+                  continue;
+                }
+                if (late.kind === "none") {
+                  cur = next;
+                  continue;
+                }
+                // refuse → kapı içi kabul yok; aşağıdaki normal hata yolu (failPhase → analiz → düzeltme dönüşü).
+                outcome = { kind: "fail", rescans: 0, stderr: late.reason };
+                // İnceleme bulgusu: mahkeme yönlendirmeli düzeltmede eski "escalate" hükmü ÖZGÜN bulguya aitti (düzeltme onu
+                // çözdü); failPhase onu yeniden kullanırsa (4c) Faz 11/12'de kabul edip ilerler ve önceki kapılar yeniden
+                // koşmaz. Hüküm düşer → failPhase reddetme nedenini taze inceler.
+                gateLoopEscalateRuling = undefined;
               }
             } else {
               await reportCourtFix(true, "gate-pass");
@@ -9307,6 +9341,59 @@ async function enqueueSystemFixTask(
  * düşerse görünür yazılır, akış sürer (sonraki gerçek uygulama doğrulaması hükmü verir). Sonuç denetim kaydına bir satır
  * (`app-restart-after-fix`; `-fail` soneki bilerek yok — faz kapısının sonucu değil).
  */
+/**
+ * Prompt 133: geç (Faz 11+) kapı içi düzeltme geçti ve gerileme koruması yeşil → ürün dosyasına dokunduysa önceki kesin
+ * kapılar yeniden koşsun (yinelemede bir kez; ikincisinde kapı içi kabul yok, normal hata yolu). Karar saf
+ * `lateFixRecheckStep`'te; burada görünür satır, denetim olayı ve yineleme damgası. Döner: "none" (bugünkü gibi ilerle),
+ * "recheck" (çağıran Faz 10'dan sürer), ya da "refuse" + çağıranın düşüş nedenine koyacağı metin.
+ */
+async function lateFixRecheck(
+  state: State,
+  phase: PhaseId,
+  editedFiles: readonly string[],
+): Promise<{ kind: "none" } | { kind: "recheck"; state: State } | { kind: "refuse"; reason: string }> {
+  const iter = state.iteration_started_at;
+  const step = lateFixRecheckStep({
+    phase,
+    projectRoot: state.project_root,
+    editedFiles,
+    alreadyRechecked: iter !== undefined && state.late_fix_recheck_iter === iter,
+  });
+  if (step.kind === "none") return step;
+  const files = step.productFiles.slice(0, 5).join(", ") + (step.productFiles.length > 5 ? ` (+${step.productFiles.length - 5})` : "");
+  if (step.kind === "recheck") {
+    const next: State = { ...state, late_fix_recheck_iter: iter, updated_at: Date.now() };
+    runtime.state = next;
+    await saveState(next);
+    await appendAuditModule(state.project_root, {
+      ts: Date.now(),
+      phase,
+      event: "late-fix-recheck",
+      caller: "mycl-orchestrator",
+      detail: `phase=${phase} files=${step.productFiles.join(",").slice(0, 300)}`,
+    }).catch(() => {});
+    emitChatMessage("system", `🔁 Faz ${phase}'in düzeltmesi ürün dosyasına dokundu (${files}) — önceki kesin kapılar Faz 10'dan yeniden koşuyor.`);
+    return { kind: "recheck", state: next };
+  }
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase,
+    event: "late-fix-recheck-refused",
+    caller: "mycl-orchestrator",
+    detail: `phase=${phase} files=${step.productFiles.join(",").slice(0, 300)}`,
+  }).catch(() => {});
+  emitChatMessage(
+    "system",
+    `⚠️ Faz ${phase}'in düzeltmesi yine ürün dosyasına dokundu (${files}); bu yinelemede kapılar zaten bir kez yeniden koşturuldu — düzeltme kapı içinde kabul edilmiyor, normal hata yoluna geçiyorum.`,
+  );
+  return {
+    kind: "refuse",
+    reason:
+      `late in-phase fix touched product files again after the one allowed re-check of earlier gates (${files}); ` +
+      "not accepted in-phase — earlier gates must re-verify through the normal fix path",
+  };
+}
+
 async function restartAppAfterInPhaseFix(
   state: State,
   phase: PhaseId,

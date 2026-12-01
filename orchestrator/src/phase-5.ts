@@ -1357,7 +1357,7 @@ export class Phase5Controller {
     const usedCmd = chainResult.cmd;
     // Birleştir, ezme: rötuş kipinde yukarıda konan `pending_ui_tweak: undefined` korunmalı.
     this.statePatch = { ...this.statePatch, dev_server_pid: handle.pid };
-    noteManagedApp(handle.pid, handle.port);
+    noteManagedApp(handle.pid, handle.port, handle.recentOutput);
     replaceActiveWatcher({
       pid: handle.pid,
       stdout: handle.stdout,
