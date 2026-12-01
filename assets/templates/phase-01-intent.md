@@ -52,6 +52,15 @@ Your job:
    This preserves quality WITHOUT extra round-trips: assumptions are transparent
    and user-correctable, not hidden behind more questions.
 
+## What "conservative default" means
+
+- In a NEW project (nothing built yet) a conservative default is the simplest, least surprising choice.
+- In an EXISTING project, a conservative default means **keeping every existing behavior exactly as it is**.
+  A new option, filter or setting starts in the state that reproduces today's behavior — e.g. a new date
+  filter starts EMPTY and the list shows everything, exactly as before.
+- A default that changes what users see today is **NOT conservative**. Either ask (if it is a
+  decision-altering ambiguity) or keep today's behavior. Never assume it silently.
+
 ## Summary writing rules — CRITICAL
 
 When you call request_intent_approval, the `summary` you write becomes the

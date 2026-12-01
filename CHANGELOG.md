@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(Faz 1 ve Faz 4 şablonları): var olan projede "tutucu varsayılan" var olan davranışı korumak demek olsun; istenmeyen bir
+  varsayılan eski davranışı değiştirmesin (prompt 127).** Deneme 102'de var olan veteriner projesine "randevu listesine tarihe
+  göre filtre ekle" istendi. Faz 1 niyet özeti kullanıcının istemediği bir varsayılan yazdı ("The filter defaults to today's
+  date on load"): liste o güne kadar bütün randevuları gösteriyordu, artık açılışta yalnız bugününkileri gösterdi. İlk
+  yinelemenin uçtan uca testi bu değişen eski davranışa çarptı (Faz 16 `e2e-fail`); hata analizi ürünü yine değiştirdi ve
+  zincir ~45 dk sürüp önerisiz bir soruda takıldı. Şablonlar "conservative default" diyor ama tanımlamıyordu; Faz 4'ün kapsam
+  kayması kuralı "var olan davranışı değiştiren varsayım"ı açıkça anmıyordu.
+  - `phase-01-intent.md`: "What conservative default means" bölümü (stack bağımsız). Yeni projede en basit, en az şaşırtan
+    seçim (bugünkü kural); var olan projede var olan her davranışı olduğu gibi korumak — yeni seçenek, filtre ya da ayar
+    bugünkü davranışı aynen üreten durumda başlar (ör. yeni tarih filtresi boş başlar, liste eskisi gibi her şeyi gösterir);
+    kullanıcıların bugün gördüğünü değiştiren varsayılan tutucu değildir: ya sorulur (karar değiştiren belirsizlikse) ya da
+    bugünkü davranış korunur.
+  - `phase-04-spec.md` (kapsam disiplini): kullanıcının istemediği hâlde var olan davranışı değiştiren ölçüt ya da varsayım
+    kapsam kaymasıdır, eklenmez; istek eski bir davranışı kaçınılmaz olarak değiştiriyorsa bu, eski davranışı anan açık bir
+    ölçüt olarak yazılır ve onaylanan spec'te görünür; önceki bir ölçütü yeniden yazıyorsa davranış onayı kapısı (prompt
+    121) da sorar. İnceleme bulgusu: brifteki "böylece onay kapısı görür" her durumda doğru değildi — kapı yalnız önceki
+    yinelemenin bir ölçütüyle eşleşip değişen ölçütü sorar, eşleşmeyen yeni ölçüt sorulmaz; şablon ve README buna göre yazıldı.
+  - Davranış değişimi (kural 14): yalnız model talimatı değişti. Yeni projede (var olan davranış yokken) tutucu varsayılan
+    kuralı ve soru sınırı aynen. README'nin Faz 4 satırı bunu söyler. Ayrıca prompt 126 girdisindeki bayat "tek dosyayı aynı
+    komutun ön ekiyle hedefleme" cümlesi düzeltildi. Yeni modül yok.
 - **fix(düşman testi): ajana MyCL'in kullandığı test komutu verilsin; ajan test aracını bulmak için diskte ve kullanıcının ev
   klasöründe arama yapmasın (prompt 126).** Sistem istemi "RUN them with the project's test command via Bash" diyordu ama
   komutu hiçbir yerde vermiyordu; Python projesinde araç `.venv/bin/` altında olduğu için ajan onu aradı (MyCL'in "proje dışı
@@ -8,8 +28,8 @@
   kendisi koşuyor.
   - `runAdversarialTester(state, config, suiteCmd)`; `runIndependentAdversarialTest` aynı komutu geçirir. Saf
     `adversarialUserMessage(spec, suiteCmd)`: komut verilirse iletiye "The project's test command — run tests exactly with
-    this; do not search the filesystem for test tools: `<suiteCmd>`" ve tek dosyayı aynı komutun ön ekiyle hedefleme cümlesi
-    eklenir; null ya da boşsa bugünkü ileti birebir. İnceleme bulguları:
+    this; do not search the filesystem for test tools: `<suiteCmd>`", alt küme cümlesi ve ortam kurulumu cümlesi (aşağıdaki
+    inceleme bulguları) eklenir; null ya da boşsa bugünkü ileti birebir. İnceleme bulguları:
     (1) tek dosyayı "komutun sonuna yolunu ekleyerek" hedefleme önerisi go, cargo, mvn ve gradle komutlarında yanlıştı
     (cargo yolu test adı süzgeci sayıp 0 test koşar ve geçer — sahte yeşil); yerine stack bağımsız ifade: "To run a subset,
     use this runner's own file or test selection syntax; before you finish, run the full command above unchanged." (2)

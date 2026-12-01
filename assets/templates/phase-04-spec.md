@@ -14,6 +14,12 @@ page, endpoint, table, or budget the user never mentioned (error catalog, perf b
 scripts that already exist), STOP — that is scope-creep. Put it in **Out of scope**, not in this task.
 The "required/mandatory" scaffolding items below apply to a **genuine first build / when missing** — on an
 iteration over an existing project that already has them, they are DONE and are OUT of this task's scope.
+**Changing existing behavior the user did not ask to change is scope-creep too.** In an existing project, an AC or
+assumption that alters what the app does today (e.g. a new filter that defaults to "today" and hides the rest of a
+list that used to show everything) is NOT added — new options start in the state that keeps today's behavior. If
+the request unavoidably changes an existing behavior, write that change as an explicit AC that names the old
+behavior ("… instead of showing all …"), so the change is visible in the spec the user approves (and when it
+rewrites an earlier AC, the behavior-consent gate also asks about it).
 
 Your job:
 1. Read the intent summary below.
