@@ -28,7 +28,9 @@ vi.mock("../../src/translator.js", () => ({
 }));
 
 // Phase 2 classifyProjectType ayrı SDK çağrısı yapar → sabit sonuç döndür.
-vi.mock("../../src/project-type-classifier.js", () => ({
+// Prompt 125: özgün modül geçirilir (saf mergeProjectFacts vb. yeni dışa aktarımlar eksik kalmasın); yalnız sınıflandırıcı sahte.
+vi.mock("../../src/project-type-classifier.js", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
   classifyProjectType: vi.fn(async () => ({
     project_type: "web",
     confidence: "high",

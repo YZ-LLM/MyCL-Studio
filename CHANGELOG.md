@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **test(uçtan uca): `project-type-classifier` sahtesi özgün modülü geçirsin; 122'nin `mergeProjectFacts`'i eksik kalıp Faz 2'yi
+  düşürüyordu (prompt 125).** CI 46661576086 (`68a9717`): `test/integration/pipeline-e2e.test.ts`'in iki testi ("spine: 2→17
+  tam geçiş…", "codegen-dahil: Faz 5 (UI) + Faz 8 (TDD)…") `phase-3-complete bekleniyor` ile düştü; gerçek hata
+  `[vitest] No "mergeProjectFacts" export is defined on the "../../src/project-type-classifier.js" mock`
+  (`Phase2Controller.run`). Sahte fabrika yalnız `classifyProjectType` ve `shouldSkipUiPhases`'i tanımlıyordu.
+  - Sahte artık özgün modülü geçirir (`async (orig) => ({ ...(await orig()), … })`); yalnız sınıflandırıcı ve
+    `shouldSkipUiPhases` sahte. Testin beklentileri değişmedi: ilk geçişte tamamlanmış akış yok → gerçek
+    `mergeProjectFacts` sınıflandırmayı aynen döndürür (`wasPipelineCompleted` gerçek; kod haritası yerleştirmesi de aynen).
+  - Bu oturumda dışa aktarım eklenen ya da yeni tüketiciye bağlanan öteki modülleri sahteleyen testler tarandı
+    (`dast-runner`, `smoke-test`, `claude-api`, `audit`): hepsi ya özgünü geçiriyor ya da test edilen kod yeni işlevlere
+    erişmiyor (`sdk-read-loop`, `codegen-escalation`, `production-schema-cli-backend`). Kaynak kod değişmedi.
 - **fix(iş tamamlanma): kör nokta merceğinin doğrulama işi akışı bitirip "değişiklik gerekmedi" sonucuna vardığında kuyruğa
   geri konmasın; görünür notla tamamlansın (prompt 124).** Deneme 97'de mercek işi "Spec, AC3'te eşik tarihini sabit değer
   olarak yazıyor…" yineleme 5'te koştu: Faz 2 ajanı "This was a verification task, not a code change" dedi, Faz 3 kapsamı
