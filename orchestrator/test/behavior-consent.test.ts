@@ -133,11 +133,43 @@ describe("diffBehaviors — sınıflandırma", () => {
     expect(ch[0].kind).toBe("changed");
   });
 
-  it("kaldırılan AC (benzeri güncelde yok) → 1 removed", () => {
+  // BİLEREK DEĞİŞTİ (prompt 121, deneme 96): eskiden "1 removed" bekleniyordu. Yineleme spec'i bir fark spec'idir; anılmayan
+  // önceki ölçüt değişiklik değildir (kaldırma sorusu ve "REMOVE" talimatı yanlıştı).
+  it("güncelde anılmayan önceki AC → değişiklik yok (removed üretilmez)", () => {
     const cur: AcRecord[] = [{ id: "AC1", statement: "User can log in", then: "session cookie set" }];
-    const ch = diffBehaviors(base, cur);
+    expect(diffBehaviors(base, cur)).toEqual([]);
+  });
+
+  it("(a) deneme 96: önceki 6 ölçüt, güncel 5 yeni (tahmini teslim tarihi) ölçüt → değişiklik kümesi boş", () => {
+    const prior: AcRecord[] = [
+      { id: "AC1", statement: "Creating a shipment persists recipient name, address and weight", given: "valid shipment data", when: "the client posts to /shipments", then: "201 with the stored shipment" },
+      { id: "AC2", statement: "A status update is appended to the shipment", given: "an existing shipment", when: "the client posts a new status", then: "the status is recorded" },
+      { id: "AC3", statement: "The status history lists every update in order", given: "a shipment with updates", when: "the client requests its history", then: "updates are returned oldest first" },
+      { id: "AC4", statement: "Undelivered shipments can be listed", given: "several shipments", when: "the client requests the undelivered list", then: "only undelivered shipments are returned" },
+      { id: "AC5", statement: "Deleting a shipment removes it and its status history", given: "an existing shipment", when: "the client sends DELETE /shipments/{id}", then: "the shipment and its history are removed" },
+      { id: "AC6", statement: "Unknown shipment ids return 404", given: "no such shipment", when: "the client requests it", then: "404 with a JSON error" },
+    ];
+    const cur: AcRecord[] = [
+      { id: "AC1", statement: "An optional estimated delivery date can be set", given: "a date in ISO format", when: "provided at creation", then: "the date is saved" },
+      { id: "AC2", statement: "The estimated delivery date is optional", given: "no date", when: "omitted at creation", then: "the field is null" },
+      { id: "AC3", statement: "An invalid estimated delivery date is rejected", given: "a malformed date", when: "provided at creation", then: "the malformed value is refused" },
+      { id: "AC4", statement: "A past estimated delivery date is rejected", given: "a date before today", when: "provided at creation", then: "the earlier value is refused" },
+      { id: "AC5", statement: "The estimated delivery date appears in responses", given: "a saved date", when: "the record is read", then: "the date is included" },
+    ];
+    expect(diffBehaviors(prior, cur)).toEqual([]);
+  });
+
+  it("(b) kullanıcı kaldırmayı isterse Faz 4 yeni hâliyle yazar → changed olarak sorulur", () => {
+    const prior: AcRecord[] = [
+      { id: "AC5", statement: "Deleting a shipment removes it and its status history", given: "an existing shipment", when: "the client sends DELETE /shipments/{id}", then: "the shipment and its history are removed" },
+    ];
+    const cur: AcRecord[] = [
+      { id: "AC1", statement: "Deleting a shipment is no longer supported", given: "an existing shipment", when: "the client sends DELETE /shipments/{id}", then: "405 is returned and the shipment is kept" },
+    ];
+    const ch = diffBehaviors(prior, cur);
     expect(ch).toHaveLength(1);
-    expect(ch[0].kind).toBe("removed");
+    expect(ch[0]).toMatchObject({ kind: "changed", currentAcId: "AC1" });
+    expect(ch[0].newStatement).toContain("no longer supported");
   });
 
   it("CARDINAL SIN (mahkeme #3): yüksek-then YENİ AC, değişen AC'den ÖNCE gelse bile prior'ı çalmaz", () => {

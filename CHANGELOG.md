@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **fix(davranış onayı): yineleme spec'inde yeniden yazılmayan eski ölçüt "kaldırılıyor" sayılmasın; yalnız yeniden
+  yazılıp değişen davranış sorulsun (prompt 121).** Deneme 96'da (var olan kargo API'sine isteğe bağlı tahmini teslim
+  tarihi) akış Faz 8'den önce "Var olan bir davranışı **kaldırmak** üzereyim: • Bir kargo kaydı oluşturmak … Bu davranışı
+  kaldırayım mı?" sorusunda durdu; davranış genişliyordu. `diffBehaviors` önceki 6 ölçütün 6'sını `removed` saydı
+  (kullanıcı art arda 6 soru görecekti); hiçbir şey sorma kipinde bunlar sorulmadan onaylanıp Faz 8 ajanına her biri için
+  "REMOVE this behavior: …" yazılacaktı. Kök: Faz 4'ün yineleme spec'i bir fark spec'idir, eski ölçütleri yeniden yazmaz.
+  - `diffBehaviors`: güncel spec'te karşılığı olmayan önceki ölçüt değişiklik değildir; `removed` üretilmez. Eşleşip
+    farklılaşan ölçüt bugünkü gibi `changed` olur ve sorulur. Kullanıcı bir davranışın kaldırılmasını isterse istek spec'te bir
+    ölçüt olarak yer alır ("… is no longer supported"): ifadesi eski ölçütle eşleşirse `changed` olarak sorulur,
+    eşleşmezse yeni ölçüt sayılır ve sorulmaz (istek zaten kullanıcıdandır; Faz 4'e ayrıca talimat eklenmedi). Anılmayan davranışı var olan testler korur (Faz 8 son koşusu, Faz 13 regresyon koruması, Faz 14).
+  - `removed`'ı başka üreten yer yoktu; dalları silindi: `BehaviorChange.kind` yalnız `"changed"`, kapıdaki
+    `REMOVE_YES` ve kaldırma sorusu, onay notundaki "REMOVE" satırı. Tekrar sorusunun etiketi "değiştir/kaldır" yerine
+    "değiştir". `diffBehaviors` üstündeki bayat `REMOVE_SUPPRESS` cümlesi düzeltildi.
+  - Davranış değişimi (kural 14): yalnız güncel spec'te anılmayan önceki ölçüt artık sorulmaz ve onay notuna girmez.
+    Yeniden yazılıp değişen ölçüt bugünkü gibi "Şu an / Olacak" sorusuyla sorulur; aynen yazılan sorulmaz; yabancı proje
+    erken dönüşü, devre kesici (`MAX_CONSENT_ASKS` üstü) ve `behavior-consent.jsonl` kayıtları aynen. README'nin Faz 8
+    satırı ve "Onay kapıları" paragrafı bunu söyler (paragraftaki "Evet, kaldır" anlatımı inceleme bulgusuyla düzeltildi). Yeni modül yok.
 - **test(Faz 9 düşman testi bulguları): sahte CLI'nın kurulumu düzeltildi; 119'un 8 testi CI'da düşüyordu (prompt 120).**
   CI koşuları 46644533714 (`077c9c3`) ve 46644604982 (`3f8760a`): `test/phase-9-adversarial-findings.test.ts`'in
   `runDebateReview` gruplarındaki 8 testin 8'i `TypeError: Cannot read properties of undefined (reading 'systemPrompt')`

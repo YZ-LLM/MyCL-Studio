@@ -36,7 +36,6 @@ import {
 
 // Sabit askq etiketleri (handleAskqAnswer id-öneki ile eşler, etiketle DEĞİL → yeniden-ifade güvenli).
 const CHANGE_YES = "Evet, değiştir";
-const REMOVE_YES = "Evet, kaldır";
 const CONSENT_NO = "Hayır, dokunma";
 const REUSE_YES = "Evet, aynısı";
 const REUSE_NO = "Hayır, yeniden karar ver";
@@ -96,7 +95,7 @@ async function askOneBehavior(
   // Kademe 2: aynı davranış değişikliği FARKLI bir iterasyonda daha önce de sorulmuş → hafif onay.
   // (Nadir — imza değiştikçe eşleşmez; ama birebir tekrarda kullanıcıyı yormamak için.) Asla sessiz-oto değil.
   if (recall) {
-    const label = recall.decision === "yes" ? "değiştir/kaldır" : "dokunma";
+    const label = recall.decision === "yes" ? "değiştir" : "dokunma";
     emitChatMessage(
       "assistant",
       `Bu davranış daha önce de değişmişti — geçen sefer **${label}** demiştin: ${priorTr}`,
@@ -107,10 +106,6 @@ async function askOneBehavior(
   }
 
   // Kademe 1: taze soru.
-  if (ch.kind === "removed") {
-    const q = `Var olan bir davranışı **kaldırmak** üzereyim:\n\n• ${priorTr}\n\nBu davranışı kaldırayım mı?`;
-    return (await emitConsentAskq(q, [REMOVE_YES, CONSENT_NO])) === REMOVE_YES ? "yes" : "no";
-  }
   const newTr = await trText(config, ch.newStatement ?? "");
   const q =
     "Var olan bir davranışı **değiştirmek** üzereyim:\n\n" +
@@ -127,10 +122,7 @@ function buildConsentNote(yes: BehaviorChange[], no: BehaviorChange[]): string {
       "For EACH item below, update its `.feature` scenario, its test AND the code TOGETHER in this " +
       "iteration — leave NO stale artifact (no lying doc/test):\n";
     for (const c of yes) {
-      s +=
-        c.kind === "removed"
-          ? `- REMOVE this behavior: ${c.priorStatement}\n`
-          : `- CHANGE — from: ${c.priorStatement} — to: ${c.newStatement ?? "(see spec)"}\n`;
+      s += `- CHANGE — from: ${c.priorStatement} — to: ${c.newStatement ?? "(see spec)"}\n`;
     }
   }
   if (no.length > 0) {

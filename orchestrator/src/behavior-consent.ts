@@ -41,14 +41,18 @@ export interface AcRecord {
 }
 
 export interface BehaviorChange {
-  /** Kararlı davranış imzası (CHANGED→güncel, REMOVED→önceki normalize imzası). answer-memory key'i. */
+  /** Kararlı davranış imzası (güncel AC'nin normalize imzası). answer-memory key'i. */
   sig: string;
-  kind: "changed" | "removed";
-  /** Güncel spec'teki AC id (CHANGED için; ajana "bu AC" demek için). REMOVED'da yok. */
+  /**
+   * Prompt 121: yalnız "changed". Yineleme spec'i bir fark spec'idir; anılmayan eski ölçüt "kaldırılıyor" sayılmaz (deneme
+   * 96'da yanlış "kaldırayım mı?" sorusu ve hiçbir şey sorma kipinde Faz 8'e "REMOVE" talimatı üretiyordu).
+   */
+  kind: "changed";
+  /** Güncel spec'teki AC id (ajana "bu AC" demek için). */
   currentAcId?: string;
   /** İnsan-okur "bugün ne yapıyor" (İngilizce spec içeriği; kapı soruyu kurup translate eder). */
   priorStatement: string;
-  /** İnsan-okur "ne olacak" (CHANGED için; REMOVED'da undefined). */
+  /** İnsan-okur "ne olacak". */
   newStatement?: string;
   /** Çözülen var olan `.feature` yolları (belirsizse boş — asla uydurma). */
   featureFiles: string[];
@@ -166,7 +170,11 @@ function priorPhrase(ac: AcRecord): string {
  * SAF: önceki ve güncel AC kümelerini karşılaştırıp DAVRANIŞ DEĞİŞİKLİKLERİNİ çıkarır.
  * - NEW (güncel eşi yok)         → asla sorulmaz (yeni davranış, korunacak var olan yok).
  * - CHANGED (eşleşti + farklı)   → sorulur.
- * - REMOVED (önceki eşi yok)     → sorulur (ama olası yeniden-ifade REMOVE_SUPPRESS ile bastırılır).
+ * - Güncel eşi olmayan ÖNCEKİ ölçüt → değişiklik DEĞİL (prompt 121, deneme 96). Faz 4'ün yineleme spec'i bir fark spec'idir;
+ *   eski ölçütleri yeniden yazmaz → anılmayan davranışa dokunulmaz, onu var olan testler korur (Faz 8 son koşusu, Faz 13
+ *   regresyon koruması, Faz 14). Kullanıcı bir davranışın kaldırılmasını isterse o istek spec'te bir ölçüt olarak yer alır
+ *   (ör. "… is no longer supported"): ifadesi eski ölçütle eşleşirse CHANGED olarak sorulur; eşleşmezse yeni ölçüt sayılır
+ *   ve sorulmaz — istek kullanıcının kendisinden geldiği için ayrıca onay gerekmez.
  * featureFiles/testFiles BOŞ döner; çözüm I/O (resolveBehaviorArtifacts) ayrı adımdır.
  */
 export function diffBehaviors(prior: AcRecord[], current: AcRecord[]): BehaviorChange[] {
@@ -224,19 +232,6 @@ export function diffBehaviors(prior: AcRecord[], current: AcRecord[]): BehaviorC
       currentAcId: c.ac.id,
       priorStatement: priorPhrase(p.ac),
       newStatement: priorPhrase(c.ac),
-      featureFiles: [],
-      testFiles: [],
-    });
-  });
-
-  // REMOVED: hiçbir güncel AC'nin eşleşmediği önceki davranışlar. Yeniden-ifade edilmiş bir davranış
-  // senaryo/then eşleşmesiyle yukarıda "changed" olarak tüketilir, buraya düşmez.
-  priorTok.forEach((p, pi) => {
-    if (usedP.has(pi)) return;
-    changes.push({
-      sig: p.sig,
-      kind: "removed",
-      priorStatement: priorPhrase(p.ac),
       featureFiles: [],
       testFiles: [],
     });

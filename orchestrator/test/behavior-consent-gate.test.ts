@@ -15,6 +15,7 @@ vi.mock("../src/translator.js", () => ({ translate: translateMock }));
 // saveState no-op: kapı best-effort persist eder; testte diske state yazmaya gerek yok.
 vi.mock("../src/state.js", () => ({ save: vi.fn().mockResolvedValue(undefined), loadOrInit: vi.fn() }));
 
+import { setNeverAsk } from "../src/auto-answer.js";
 import {
   runBehaviorConsentGate,
   resolveConsentAnswer,
@@ -103,7 +104,7 @@ async function driveGate(
   }
 }
 
-const YES = (o: string[]): string => o[0]; // ilk seçenek = "Evet, değiştir/kaldır"
+const YES = (o: string[]): string => o[0]; // ilk seçenek = "Evet, değiştir" (devre kesicide "Hepsini onayla")
 const NO = (o: string[]): string => o[1]; // ikinci = "Hayır, dokunma"
 
 beforeEach(() => {
@@ -171,6 +172,82 @@ describe("runBehaviorConsentGate — değişen davranış onayı", () => {
     const second = await driveGate(state, YES); // aynı iterasyon → recall
     expect(second.askCount).toBe(0);
     expect(state.pending_behavior_consent_note).toContain("APPROVED"); // not yine üretildi
+  });
+});
+
+// Prompt 121 (deneme 96): anılmayan eski ölçüt "kaldırılıyor" sayılmaz; yalnız yeniden yazılıp değişen davranış sorulur.
+describe("runBehaviorConsentGate — fark spec'i (prompt 121)", () => {
+  const PRIOR6: AcRecord[] = [
+    { id: "AC1", statement: "Creating a shipment persists recipient name, address and weight", then: "201 with the stored shipment" },
+    { id: "AC2", statement: "A status update is appended to the shipment", then: "the status is recorded" },
+    { id: "AC3", statement: "The status history lists every update in order", then: "updates are returned oldest first" },
+    { id: "AC4", statement: "Undelivered shipments can be listed", then: "only undelivered shipments are returned" },
+    { id: "AC5", statement: "Deleting a shipment removes it and its status history", then: "the shipment and its history are removed" },
+    { id: "AC6", statement: "Unknown shipment ids return 404", then: "404 with a JSON error" },
+  ];
+  const CUR5: AcRecord[] = [
+    { id: "AC1", statement: "An optional estimated delivery date can be set", then: "the date is saved" },
+    { id: "AC2", statement: "The estimated delivery date is optional", then: "the field is null" },
+    { id: "AC3", statement: "An invalid estimated delivery date is rejected", then: "the malformed value is refused" },
+    { id: "AC4", statement: "A past estimated delivery date is rejected", then: "the earlier value is refused" },
+    { id: "AC5", statement: "The estimated delivery date appears in responses", then: "the date is included" },
+  ];
+
+  it("(a) önceki 6, güncel 5 yeni ölçüt → soru yok, not yok", async () => {
+    const root = await setupProject(CUR5, PRIOR6);
+    const state = makeState(root);
+    const { proceed, askCount } = await driveGate(state, YES);
+    expect(proceed).toBe(true);
+    expect(askCount).toBe(0);
+    expect(state.pending_behavior_consent_note).toBeUndefined();
+  });
+
+  it("(c) hiçbir şey sorma kipinde (a) dizisi → onay notunda REMOVE yok", async () => {
+    setNeverAsk(true);
+    try {
+      const root = await setupProject(CUR5, PRIOR6);
+      const state = makeState(root);
+      const { askCount } = await driveGate(state, YES);
+      expect(askCount).toBe(0);
+      expect(state.pending_behavior_consent_note ?? "").not.toContain("REMOVE");
+    } finally {
+      setNeverAsk(false);
+    }
+  });
+
+  it("(d) eşleşip değişen tek ölçüt → bugünkü gibi tek soru ve CHANGE notu", async () => {
+    const prior: AcRecord[] = [...PRIOR6];
+    const cur: AcRecord[] = [{ id: "AC1", statement: "Deleting a shipment removes it and its status history", then: "204 and an audit entry is written" }];
+    const root = await setupProject(cur, prior);
+    const state = makeState(root);
+    const { askCount } = await driveGate(state, YES);
+    expect(askCount).toBe(1);
+    expect(state.pending_behavior_consent_note).toContain("- CHANGE — from:");
+    expect(state.pending_behavior_consent_note).not.toContain("REMOVE");
+    expect((await readBehaviorConsent(root)).at(-1)?.decision).toBe("yes");
+  });
+
+  it("aynen yeniden yazılan ölçüt sorulmaz", async () => {
+    const root = await setupProject([PRIOR6[0], ...CUR5], PRIOR6);
+    expect((await driveGate(makeState(root), YES)).askCount).toBe(0);
+  });
+
+  it("yabancı proje erken dönüşü aynen", async () => {
+    const root = await setupProject([{ id: "AC1", statement: "Deleting a shipment removes it and its status history", then: "x" }], PRIOR6);
+    const state = { ...makeState(root), origin: "foreign" } as State;
+    expect((await driveGate(state, YES)).askCount).toBe(0);
+  });
+
+  it("devre kesici (MAX_CONSENT_ASKS üstü değişen ölçüt) aynen: tek soru", async () => {
+    const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike"];
+    const prior = words.map((w, i) => ({ id: `AC${i + 1}`, statement: `Feature ${w} works`, then: `old ${w} result` }));
+    const cur = words.map((w, i) => ({ id: `AC${i + 1}`, statement: `Feature ${w} works`, then: `new ${w} result` }));
+    const root = await setupProject(cur, prior);
+    const state = makeState(root);
+    const { proceed, askCount } = await driveGate(state, YES);
+    expect(askCount).toBe(1);
+    expect(proceed).toBe(true);
+    expect((state.pending_behavior_consent_note ?? "").split("- CHANGE — from:").length - 1).toBe(13);
   });
 });
 
