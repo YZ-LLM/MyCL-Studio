@@ -176,19 +176,20 @@ export function decideBootQueueAction(
   tasks: { id: string; status?: string }[],
   audit: AuditEvent[],
 ): BootQueueAction {
+  const orphan = tasks.find((t) => (t.status ?? "pending") === "running");
+  // Prompt 114: işletim sistemi engeli parkı açılışta da sürer — iş kendiliğinden yeniden denenmez (kuyruk sürülmez,
+  // yarım iş yeniden başlatılmaz); kullanıcı izin verip `devam` yazınca aynı iş kaldığı fazdan sürer.
+  // Proje değiştiyse parktaki iş "pending"e dönmüştür (releaseTaskOfOtherProject) → bayraktaki kimlikle yeniden bağlanır.
+  // Prompt 116: kuyruğun içeriğinden BAĞIMSIZ (iş yoksa da) — park "iş yok" erken dönüşünden önce gelir; iş yoksa taskId null.
+  if (state.pending_env_block) {
+    const parked = tasks.find((t) => t.id === state.pending_env_block?.task_id && (t.status ?? "pending") === "pending");
+    return { kind: "env-parked", taskId: orphan?.id ?? parked?.id ?? null };
+  }
   const hasWork = tasks.some((t) => {
     const s = t.status ?? "pending";
     return s === "pending" || s === "running";
   });
   if (!hasWork) return { kind: "none" };
-  const orphan = tasks.find((t) => (t.status ?? "pending") === "running");
-  // Prompt 114: işletim sistemi engeli parkı açılışta da sürer — iş kendiliğinden yeniden denenmez (kuyruk sürülmez,
-  // yarım iş yeniden başlatılmaz); kullanıcı izin verip `devam` yazınca aynı iş kaldığı fazdan sürer.
-  // Proje değiştiyse parktaki iş "pending"e dönmüştür (releaseTaskOfOtherProject) → bayraktaki kimlikle yeniden bağlanır.
-  if (state.pending_env_block) {
-    const parked = tasks.find((t) => t.id === state.pending_env_block?.task_id && (t.status ?? "pending") === "pending");
-    return { kind: "env-parked", taskId: orphan?.id ?? parked?.id ?? null };
-  }
   // FAZ 6 PARKI kesinti tespitinden BAĞIMSIZ sürdürülür: `pending_ui_review` "inceleme bekleniyor"un
   // kendi işaretidir. Aynı iterasyonda daha önce onaylanmış bir Faz 6 varsa (onaydan sonra arayüz
   // düzeltmesi Faz 5'e dönüp Faz 6'yı yeniden park ettiyse) bayat `phase-6-complete` tespiti `null`

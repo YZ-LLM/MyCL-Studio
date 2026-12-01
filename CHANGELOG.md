@@ -1,5 +1,15 @@
 ## 2026-11-28
 
+- **fix(işletim sistemi engeli, açılış): park kuyrukta iş olup olmamasından bağımsız sürsün (prompt 116).** 114'ün CI
+  koşusu (46622796047) kırmızıydı: `test/env-block-park.test.ts`, kuyrukta yalnız biten iş varken `env-parked` (taskId
+  null) bekliyordu, `decideBootQueueAction` `none` döndü — "iş yok" erken dönüşü park denetiminden önce geliyordu. Saf
+  işlev; kırmızı her ortamda aynı (115'in commit'i de aynı testi taşıyor).
+  - `decideBootQueueAction`: `pending_env_block` denetimi "iş yok" erken dönüşünün önüne alındı; park varken sonuç
+    kuyruğun içeriğinden bağımsız olarak her zaman `env-parked` (iş yoksa `taskId: null`). Test aynen.
+  - Davranış (kural 14): açılışta `env-parked` ve `taskId: null` gelirse dal yalnız kuyruğu gösterir ve döner; önceki
+    `none` yolu da kuyruğu gösterip yalnız bekleyen iş varsa (yoktu) sürücüyü tetikliyordu — görünür sonuç aynı. Park
+    yokken öteki dallar aynen. Bu kez 114-116'da yazılan ya da dokunulan her testin beklentisi kodun gerçek dalıyla
+    tek tek, koşturmadan okunarak eşleştirildi. Yeni modül yok.
 - **fix(Faz 8 uygulama ölçümü): hata kataloğu klasörü uygulamanın kendisince kurulsun; düzeltmeden sonraki test denetimi
   düşman testinin zaten kırık testlerini düzeltmeye yüklemesin (prompt 115).** Koşu 87'de (Python API, PASS) düşman
   testinin yazdığı testler kırmızıydı (`adversarial-test-fail`, Faz 9'a doğru gidiyor). Uygulama ölçümü düştü:
