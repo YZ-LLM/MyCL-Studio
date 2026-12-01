@@ -336,3 +336,68 @@ export function shouldSkipUiPhases(projectType: ProjectType): boolean {
     projectType === "game"
   );
 }
+
+export interface ProjectFacts {
+  project_type: ProjectType;
+  has_database?: boolean;
+  skip_ui_phases: boolean;
+}
+
+/**
+ * SAF (prompt 122; deneme 97, koşu 88): Faz 2'nin proje bilgisi yaması. Proje türü, veritabanı ve arayüz fazları
+ * yinelemenin değil PROJENİN özellikleridir; yinelemenin metni ("bu iddiayı doğrula") onlar hakkında bilgi taşımaz.
+ * Deneme 97'de bir mercek işinin sınıflandırması `unknown` dedi → arayüzsüz API'de Faz 6 açıldı (404 sayfası onaya geldi);
+ * koşu 88'de arayüzlü projede bir izleme işi `api` dedi → Faz 6 atlandı (kural 9 ihlali).
+ * `prior` yalnız daha önce bir yineleme TAMAMLANMIŞSA verilir; null → sınıflandırma aynen (bugünkü davranış).
+ * - project_type: yeni `unknown` ise önceki bilinen değer kalır; bilinen değer başka bilinen değerle değişebilir — arayüzlü
+ *   projenin türü arayüzsüz bir türle değişmez (kaydedilen tür ve arayüz bilgisi tutarlı kalır).
+ * - has_database: bir kez true ise true kalır; false/bilinmiyordan true'ya geçebilir; yeni değer yoksa önceki kalır.
+ * - skip_ui_phases: proje arayüzlüyse (önceki false VE önceki tür bilinen, arayüz sunan bir tür) false kalır (kural 9).
+ *   Önceki true ise yalnız yeni tür bilinen ve arayüz sunan bir türse false olur; `unknown` değiştiremez. Öteki durumlarda
+ *   (önceki değer yok, ya da önceki false yalnız `unknown`'un varsayılanıysa — inceleme bulgusu: aksi hâlde ilk yinelemesi
+ *   `unknown` sınıflanan API'nin arayüz fazları kalıcı açık kalırdı) birleşen türden hesaplanır.
+ * `kept`: korunan her değer için kullanıcıya gösterilecek satır (sessiz koruma yok — kural 4).
+ */
+export function mergeProjectFacts(
+  prior: Partial<ProjectFacts> | null,
+  next: ProjectFacts,
+): ProjectFacts & { kept: string[] } {
+  if (!prior) return { ...next, kept: [] };
+  const kept: string[] = [];
+  const priorType = prior.project_type;
+  const priorHasUi =
+    prior.skip_ui_phases === false && !!priorType && priorType !== "unknown" && !shouldSkipUiPhases(priorType);
+  // Arayüzlü projenin türü arayüzsüz bir türle DEĞİŞMEZ (doğrulama bulgusu): aksi hâlde kaydedilen çift {api, false}
+  // olur ve bir sonraki yinelemede arayüz fazları sessizce kapanırdı (kural 9 iki yineleme sonra bozulurdu).
+  const keepPriorType =
+    !!priorType &&
+    priorType !== "unknown" &&
+    (next.project_type === "unknown" || (priorHasUi && shouldSkipUiPhases(next.project_type)));
+  const project_type: ProjectType = keepPriorType ? (priorType as ProjectType) : next.project_type;
+  if (project_type !== next.project_type) {
+    kept.push(`proje türü korundu: ${project_type} (bu yinelemenin sınıflandırması ${next.project_type})`);
+  }
+  let has_database = next.has_database;
+  if (prior.has_database === true && next.has_database !== true) {
+    has_database = true;
+    kept.push(`veritabanı bilgisi korundu: var (bu yinelemenin sınıflandırması ${next.has_database === false ? "yok" : "belirsiz"})`);
+  } else if (next.has_database === undefined && prior.has_database !== undefined) {
+    has_database = prior.has_database;
+    kept.push("veritabanı bilgisi korundu: yok (bu yinelemenin sınıflandırması belirsiz)");
+  }
+  let skip_ui_phases: boolean;
+  if (priorHasUi) {
+    skip_ui_phases = false;
+    if (next.skip_ui_phases) {
+      kept.push(`arayüz fazları açık kaldı: proje arayüzlü (bu yinelemenin sınıflandırması ${next.project_type})`);
+    }
+  } else if (prior.skip_ui_phases === true) {
+    skip_ui_phases = !(next.project_type !== "unknown" && !shouldSkipUiPhases(next.project_type));
+    if (skip_ui_phases && !next.skip_ui_phases) {
+      kept.push(`arayüz fazları kapalı kaldı: proje arayüzsüz (bu yinelemenin sınıflandırması ${next.project_type})`);
+    }
+  } else {
+    skip_ui_phases = shouldSkipUiPhases(project_type);
+  }
+  return { project_type, ...(has_database !== undefined ? { has_database } : {}), skip_ui_phases, kept };
+}

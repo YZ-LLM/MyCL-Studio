@@ -6,7 +6,7 @@
 
 import { escalatedModelEffort } from "./escalation.js";
 import { readFile } from "node:fs/promises";
-import { appendAudit } from "./audit.js";
+import { appendAudit, wasPipelineCompleted } from "./audit.js";
 import type { QaAskqBackend } from "./base/qa-askq-controller.js";
 import { createQaAskqBackend } from "./base/qa-askq-cli-backend.js";
 import type { ToolDef } from "./claude-api.js";
@@ -15,6 +15,7 @@ import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
 import {
   classifyProjectType,
+  mergeProjectFacts,
   shouldSkipUiPhases,
 } from "./project-type-classifier.js";
 import {
@@ -305,11 +306,47 @@ export class Phase2Controller {
     // kullanıcı sonraki fazlarda fark edip sidebar üzerinden müdahale eder.
     // Prompt 98: kullanıcının kendi metni de verilir — istenen dil özette düşse bile kaynakta duruyor.
     const classification = await classifyProjectType(this.config, enriched, this.userRequestText);
-    const projectType = classification.project_type;
     const requestedLanguage = classification.requested_language ?? "unspecified";
-    const hasDatabase = classification.has_database;
     const uiComplexity = classification.ui_complexity;
-    const skipUi = shouldSkipUiPhases(projectType);
+    // Prompt 122: proje türü, veritabanı ve arayüz fazları PROJENİN özellikleridir — daha önce bir yineleme tamamlandıysa
+    // bilinen bilgiyi yalnız daha kesin bir sınıflandırma değiştirir; arayüzlü projede arayüz fazları kapanmaz (kural 9).
+    // İlk yinelemede (tamamlanmış yineleme yok) sınıflandırma aynen. requested_language ve ui_complexity her yinelemede yenilenir.
+    // Okuma hatası sessiz kalmaz (kural 4): görünür yazılır, sınıflandırma bugünkü gibi aynen uygulanır.
+    const priorDone = await wasPipelineCompleted(this.state.project_root).catch((e: unknown) => {
+      log.warn("phase-2", "önceki yineleme bilgisi okunamadı", { error: String(e) });
+      emitChatMessage(
+        "system",
+        "⚠️ Denetim kaydı okunamadı — var olan projenin önceki bilgisi korunamadı; bu yinelemenin sınıflandırması aynen uygulanıyor.",
+      );
+      return false;
+    });
+    const facts = mergeProjectFacts(
+      priorDone
+        ? {
+            ...(this.state.project_type !== undefined ? { project_type: this.state.project_type } : {}),
+            ...(this.state.has_database !== undefined ? { has_database: this.state.has_database } : {}),
+            ...(this.state.skip_ui_phases !== undefined ? { skip_ui_phases: this.state.skip_ui_phases } : {}),
+          }
+        : null,
+      {
+        project_type: classification.project_type,
+        ...(classification.has_database !== undefined ? { has_database: classification.has_database } : {}),
+        skip_ui_phases: shouldSkipUiPhases(classification.project_type),
+      },
+    );
+    const projectType = facts.project_type;
+    const hasDatabase = facts.has_database;
+    const skipUi = facts.skip_ui_phases;
+    if (facts.kept.length > 0) {
+      emitChatMessage("system", `ℹ️ Var olan projenin bilgisi korundu: ${facts.kept.join("; ")}.`);
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 2,
+        event: "project-facts-kept",
+        caller: "mycl-orchestrator",
+        detail: facts.kept.join("; ").slice(0, 300),
+      }).catch(() => {});
+    }
     // QC C: "unknown" durumunda kullanıcı sessiz miscategorization fark
     // etmesin — net uyarı mesajı. Diğer tipler için tespit + skip kararı bildir.
     if (projectType === "unknown") {

@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **fix(Faz 2): var olan projede proje türü, veritabanı bilgisi ve arayüz fazları her yinelemenin metninden yeniden
+  belirlenmesin; arayüzlü projede Faz 6 atlanmasın (prompt 122).** Deneme 97'de aynı API projesinin dört yinelemesinden
+  biri (mercek doğrulama işi: "örnek tarih sabit mi?") `project_type: unknown, has_database: false` sınıflandı →
+  `skip_ui_phases: false`; arayüzü olmayan projede Faz 6 açıldı ve kullanıcıdan 404 sayfasını onaylaması istendi.
+  Koşu 88'de arayüzlü veteriner projesinde bir izleme işi `api` sınıflandı → `phase-6-skipped classifier_skip` (kural 9
+  ihlali). Faz 2 sınıflandırıcının çıktısını her yinelemede durumun üzerine yazıyordu; bu üçü yinelemenin değil projenin
+  özellikleridir.
+  - Saf `mergeProjectFacts(prior, next)` (`project-type-classifier.ts`): `project_type` yeni `unknown` ise önceki bilinen
+    değer kalır (bilinen → bilinen değişebilir; ama arayüzlü projenin türü arayüzsüz bir türle değişmez — üçüncü inceleme
+    bulgusu: aksi hâlde kaydedilen çift {api, arayüz açık} olur ve sonraki yinelemede arayüz fazları sessizce kapanırdı); `has_database` bir kez `true` ise `true` kalır, `false`'tan `true`'ya
+    geçebilir, yeni değer yoksa önceki kalır; `skip_ui_phases` proje arayüzlüyse (önceki `false` VE önceki tür bilinen, arayüz sunan bir tür) `false` kalır (kural 9;
+    inceleme bulgusu: `false` aynı zamanda `unknown`'un ve başlangıç durumunun varsayılanıdır — yalnız ona güvenmek, ilk
+    yinelemesi `unknown` sınıflanan API'nin arayüz fazlarını kalıcı açık bırakırdı),
+    önceki `true` ise yalnız yeni tür bilinen ve arayüz sunan bir türse (web, mobile, desktop) `false` olur, `unknown`
+    değiştiremez. Korunan her değer için bir satır döner (veritabanı "yok" bilgisi de; dördüncü inceleme bulgusu: sessizce
+    korunuyordu).
+  - Faz 2: önceki değerler yalnız daha önce bir yineleme tamamlandıysa (`wasPipelineCompleted`) verilir; sonuç
+    birleştirmeden geçerek yazılır. Korunan değer sohbette ("ℹ️ Var olan projenin bilgisi korundu: proje türü korundu:
+    api (bu yinelemenin sınıflandırması unknown); …") ve `project-facts-kept` denetim olayıyla söylenir (sessiz koruma
+    yok). Sohbetteki proje türü satırı birleşen değerleri gösterir. Denetim kaydı okunamazsa bu görünür yazılır ve
+    sınıflandırma aynen uygulanır (ikinci inceleme bulgusu: sessizce yutuluyordu).
+  - Davranış değişimi (kural 14): yalnız tamamlanmış bir yinelemesi olan projede, bilinen değeri silecek ya da arayüzlü
+    projede arayüz fazlarını kapatacak sınıflandırma artık uygulanmaz. İlk yineleme (tamamlanmış yineleme yok) bugünkü
+    gibi; API projesine "arayüz ekle" (`web`) arayüz fazlarını açar; `requested_language` ve `ui_complexity` her
+    yinelemede yenilenir. Bilinen sınır (hipotez, danışmanın 114 kanıtına dayanır): koşu 88'de ana iş Faz 5'te engellendiği
+    için o anda tamamlanmış yineleme yoktu; o koşunun kendisi bu kuralla kapanmaz — kural tamamlanmış bir yinelemeden sonra
+    geçerlidir (brifin kararı). README'nin Faz 2 satırı ve atlama kararları paragrafı bunu söyler. Yeni modül yok.
 - **fix(davranış onayı): yineleme spec'inde yeniden yazılmayan eski ölçüt "kaldırılıyor" sayılmasın; yalnız yeniden
   yazılıp değişen davranış sorulsun (prompt 121).** Deneme 96'da (var olan kargo API'sine isteğe bağlı tahmini teslim
   tarihi) akış Faz 8'den önce "Var olan bir davranışı **kaldırmak** üzereyim: • Bir kargo kaydı oluşturmak … Bu davranışı
