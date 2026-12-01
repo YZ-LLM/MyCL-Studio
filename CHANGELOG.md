@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **test(Faz 9 düşman testi bulguları): sahte CLI'nın kurulumu düzeltildi; 119'un 8 testi CI'da düşüyordu (prompt 120).**
+  CI koşuları 46644533714 (`077c9c3`) ve 46644604982 (`3f8760a`): `test/phase-9-adversarial-findings.test.ts`'in
+  `runDebateReview` gruplarındaki 8 testin 8'i `TypeError: Cannot read properties of undefined (reading 'systemPrompt')`
+  ile düştü; dönüştürücü testleri geçti. Neden kodda değil testin kurulumundaydı:
+  `beforeEach(() => runCliMock.mockReset())` ok fonksiyonu `mockReset()`'in dönüşünü, yani sahtenin kendisini döndürür;
+  Vitest `beforeEach`'in döndürdüğü fonksiyonu test sonrası temizlik kancası sayıp ARGÜMANSIZ çağırır. O anda sahtede
+  `wire()`'ın kurduğu uygulama durduğundan `p.systemPrompt` tanımsızda patladı. Uygulama kurmayan dönüştürücü testlerinde
+  çağrı zararsızdı (`undefined` döner); aynı kalıbı taşıyan öteki dört test dosyasında da sahteler argümana dokunmadığı
+  için zararsız. `src` içinde argümansız `runClaudeCli()` çağrısı yok.
+  - Kurulum gövdeli bloğa alındı (`beforeEach(() => { runCliMock.mockReset(); })`); hiçbir beklenti değişmedi — (a),
+    (b), (c) ve davranış regresyonu testleri aynı şeyi kanıtlar. Kaynak kod değişmedi.
 - **fix(Faz 9): Faz 8 düşman testinin bulguları Faz 9'da kaybolmasın; bulucu mercekleri atlanarak doğrudan çürütücülere
   gitsin (prompt 119).** Deneme 94'te (Python API) düşman testi gerçek bir spec ihlali buldu ("AC1: a newly created
   shipment is not persisted with an initial status …", test kırmızı). Faz 9'un iki düzeltmesi başka konulardaydı; AC1

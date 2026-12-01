@@ -54,7 +54,11 @@ function wire(opts: { finderRisks?: string[]; verdicts?: Record<string, Verdict>
   return validated;
 }
 
-beforeEach(() => runCliMock.mockReset());
+// Prompt 120: gövdeli blok şart. `() => runCliMock.mockReset()` sahtenin kendisini döndürür; Vitest, beforeEach'in döndürdüğü
+// fonksiyonu test sonrası temizlik kancası sayıp ARGÜMANSIZ çağırır → wire()'ın kurduğu uygulama `p` tanımsızken koşup düşer.
+beforeEach(() => {
+  runCliMock.mockReset();
+});
 
 describe("adversarialDebateFindings — dönüştürücü", () => {
   it("bu yinelemenin faz 8 olayları; ilk cümle (≤120) risk, ayrıntı aynen; fix/code/high", () => {
