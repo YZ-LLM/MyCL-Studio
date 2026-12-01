@@ -17,7 +17,7 @@ import { escalatedModelEffort } from "./escalation.js";
 import { modelChoiceLineIfChanged } from "./model-catalog.js";
 import { blindspotLensDecision, specIsConsequential } from "./pre-commit-lens-gate.js";
 import { withDevsPath } from "./devs-paths.js";
-import { runBlindspotLens, lensActions, type Blindspot } from "./pre-commit-lens.js";
+import { runBlindspotLens, lensActions, lensHighAuditDetail } from "./pre-commit-lens.js";
 import { buildRelevantEngineeringBrief } from "./relevance/injectors.js";
 import { substitute } from "./template-engine.js";
 import {
@@ -184,9 +184,6 @@ ${assumptions}`;
 }
 
 export class Phase4Controller {
-  /** Merceğin `high` görüşleri — çağıran bunları araştırma işine çevirir (iddia değil, doğrulama). */
-  public lensQueue: Blindspot[] = [];
-
   private base: ProductionBackend | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
   public lastFailReason?: string;
@@ -331,8 +328,8 @@ export class Phase4Controller {
           this.state.intent_summary,
         );
         // Mercek artık İZ BIRAKIYOR (2026-09-18): eskiden çıktı yalnız sohbete basılıyordu, yani
-        // merceğin koşup koşmadığı ve ne bulduğu sonradan ölçülemiyordu. `high` görüşler ayrıca
-        // araştırma işi açar — iddia değil, doğrulama talebi (mercek çıktısı ölçüm değil görüştür).
+        // merceğin koşup koşmadığı ve ne bulduğu sonradan ölçülemiyordu. Prompt 130: `high` görüşler iş AÇMAZ;
+        // her biri bir denetim olayı olur ve aynı yinelemenin Faz 9'u onu kod kurulduktan sonra çürütücüyle doğrular.
         const acts = lensActions(lens);
         if (!lens.clean && acts.chat) emitChatMessage("system", acts.chat);
         if (acts.auditDetail) {
@@ -344,7 +341,15 @@ export class Phase4Controller {
             detail: acts.auditDetail,
           }).catch(() => {});
         }
-        this.lensQueue = acts.queue;
+        for (const b of acts.high) {
+          await appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 4,
+            event: "blindspot-lens-high",
+            caller: "mycl-orchestrator",
+            detail: lensHighAuditDetail(b),
+          }).catch(() => {});
+        }
       },
     });
 

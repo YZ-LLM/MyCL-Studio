@@ -1,5 +1,37 @@
 ## 2026-11-28
 
+- **fix(kör nokta merceği): `high` görüşler ayrı iş açmasın; aynı yinelemede Faz 9'un çürütücüsüne gitsin. Mercek işi üreten yol
+  silindi (prompt 130).** Her mercek işi Faz 1'den tam bir akıştı ve ana akış PASS dedikten SONRA koşuyordu (hüküm görüşü
+  yansıtmıyordu): deneme 97'de "eşik tarihi sabit mi?" işi Faz 1 ajanı 40 sn'de "iddia geçersiz" dediği hâlde Faz 17'ye kadar
+  gitti, reddedilip 17 dk yeniden koştu, ikinci mercek işi 15 dk; deneme 100'de 11 dk ("No application code or behavior is
+  modified"); deneme 103'te 23 dk (kılavuz cümleleri ve onları sabitleyen belge testleri) ve deneme 104'te o belge testleri
+  belgeler tazelenince kırılıp 11 dk hata analizi. Görüş spec üzerine yazılır, doğrulaması kod kurulduktan sonra anlam kazanır
+  (deneme 88'de mercek henüz kurulmamış arka uç için "depoda yok" demişti). Ayrıca deneme 103'te aynı düşman testi bulgusu
+  Faz 9'da iki kez karar oldu (bulucu bağlam bölümünden farklı sözcüklerle + 119'un doğrudan yolu; tekilleştirme metin birebir).
+  - SİLİNEN YOL: Faz 4 sonundaki mercek işi açma döngüsü (`index.ts`, `enqueueSystemFixTask(…, "maintenance", {kind:
+    "blindspot"})`), 118'in zincir durdurma dalı ve `blindspot-lens-chain-stop` olayı, `lensTaskText`, `Phase4Controller.lensQueue`.
+    `lensActions.queue` → `high`.
+  - Faz 4: her `high` görüş `blindspot-lens-high` denetim olayı olur (ayrıntı JSON {note, recommendation}; saf
+    `lensHighAuditDetail`). Sohbetteki görünürlük ve `blindspot-lens` sayım olayı aynen.
+  - Faz 9: saf `lensDebateFindings` (bu yinelemenin Faz 4 olayları, en çok 5; `axis: "blindspot-lens"`, `fix`/`code`/`high`;
+    ayrıntı "LLM opinion, NOT a measurement" der) düşman testi bulgularıyla birlikte `runDebateReview`'a gider; alanın adı
+    `adversarialFindings` → `externalFindings`. Doğrulanan görüş var olan risk düzeltme dağıtımıyla düzeltilir. `runDebateReview`
+    çürütülen (ya da çürütücüsü düşen) dış bulguları gerekçesiyle `refutedExternal` olarak döner; Faz 9 her çürütülen mercek
+    görüşü için `blindspot-lens-refuted` olayı ve sohbete tek sayım satırı yazar (sessiz düşüş yok). İnceleme bulgusu: mercek her spec taslağının
+    onayında koşar; olaylar birikince reddedilen taslağın görüşleri de Faz 9'a gidecekti (eskiden `lensQueue` her koşuda üzerine
+    yazılırdı). Faz 9 yalnız SON mercek koşusunun görüşlerini alır (kesim noktası son `blindspot-lens` sayım olayı, kayıt sırası).
+  - Çift yol kapandı: çok ajanlı modda bulucuların bağlamına dış bulgu bölümü eklenmez (yalnız doğrudan yol). API yedeğinde
+    (çürütücüsüz tek ajan) `PHASE_9_AUDIT` düşman testi bölümünü ve yeni mercek bölümünü (`lensFindingsSection`) taşır —
+    orada mercek görüşleri eskiden iş açıyordu, artık tek ajanın bağlamına girer.
+  - Kuyruklarda kalmış eski mercek işleri bugünkü gibi koşup bitebilir: 124'ün tamamlanma kuralı (R3b) ve iş tanıma yardımcısı
+    duruyor; yardımcının adı yaptığı işe göre `lensChainStops` → `allBlindspotLensTasks`. `blindspot` iş türü eski kayıtlar için
+    tipte kalır.
+  - Davranış değişimi (kural 14): mercek koşmayan ya da `high` üretmeyen yinelemede her şey aynen; düşman testi bulgularının
+    çürütücü yolu aynen (bulucular artık onları bağlamda görmüyor); Dalga 1 fail-closed ve kapsam çelişkisinde `rule` aynen.
+    `test/lens-chain-stop.test.ts` → `test/blindspot-lens-route.test.ts` (yeni yolu sınar). README'nin mercek satırı ve Faz 9
+    satırı bunu söyler. Bilinen sınır: bir mercek görüşünün risk metni bir bulucu ya da düşman testi
+    bulgusununkiyle birebir aynıysa tekilleştirme onu öteki kopyaya katar; aynı risk yine doğrulanır, yalnız görüşe özel
+    çürütme kaydı yazılmaz. Yeni modül yok (net silme).
 - **fix(çalışma zamanı hata eklentisi): MyCL'in Vite geliştirme eklentisi sayfaya satır içi betik koymasın; uygulamanın CSP'sine
   dokunmadan aynı kökenden çalışsın (prompt 129).** `mycl-runtime-error-plugin.cjs`'in `transformIndexHtml`'i sayfaya satır
   içi `<script>` ekliyor ve hataları başka bir kökene (`http://localhost:<port>/__mycl/runtime-error`) POST ediyordu. MyCL'in

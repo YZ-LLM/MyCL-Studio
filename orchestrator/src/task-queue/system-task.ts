@@ -62,12 +62,12 @@ export function systemTaskKey(p: {
 }
 
 /**
- * SAF (prompt 118, koşu 88): bu yinelemeyi başlatan kuyruk iş(ler)i kör nokta merceği işi mi? Evetse Faz 4 sonunda merceğin
- * `high` görüşleri yeni iş AÇMAZ — her mercek işinin kendi Faz 4'ü yeni mercek işi açıyordu (5 işte 5), zincirin sınırı
- * yoktu. Zincir bir adımda biter. İş yoksa (doğrudan mesaj) ya da işlerden biri mercek işi değilse (kullanıcı işi, güvenlik,
- * tam test) → hayır (bugünkü davranış: `high` görüş iş açar). Önek anahtar kurucunun kendisinden türetilir.
+ * SAF: verilen kuyruk işlerinin HEPSİ kör nokta merceği işi mi (tekrar anahtarı `maintenance:blindspot:` ile başlar; önek
+ * anahtar kurucunun kendisinden türetilir)? Boş liste → hayır.
+ * Prompt 130: mercek artık iş açmıyor (görüşler aynı yinelemenin Faz 9 çürütücüsüne gider); 118'in zincir durdurma dalı
+ * silindi. Kuyruklarda kalmış ESKİ mercek işleri koşup bitebilsin diye bu tanıma, 124'ün tamamlanma kuralında (R3b) kullanılır.
  */
-export function lensChainStops(tasks: ReadonlyArray<{ dedup_key?: string }>): boolean {
+export function allBlindspotLensTasks(tasks: ReadonlyArray<{ dedup_key?: string }>): boolean {
   const prefix = systemTaskKey({ source: "maintenance", kind: "blindspot", subject: "" });
   return tasks.length > 0 && tasks.every((t) => typeof t.dedup_key === "string" && t.dedup_key.startsWith(prefix));
 }

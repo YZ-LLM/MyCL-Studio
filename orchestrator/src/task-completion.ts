@@ -17,7 +17,7 @@
 //
 // harness-verdict.ts'in kardeşi: aynı audit olay girdisi, aynı "yalnız bu iterasyon" pencere sözleşmesi.
 
-import { lensChainStops } from "./task-queue/system-task.js";
+import { allBlindspotLensTasks } from "./task-queue/system-task.js";
 import { lastOutcomeByPhase } from "./harness-verdict.js";
 import type { AuditEvent } from "./types.js";
 
@@ -147,14 +147,15 @@ export function decideTaskCompletion(inp: CompletionInput): CompletionDecision {
     }
   }
   // R3b (prompt 124, deneme 97) — kör nokta merceğinin DOĞRULAMA işi: metni ajana "geçerliyse düzelt; değilse neden geçersiz
-  // olduğunu yaz ve devam et" der (lensTaskText) → değişiklik gerektirmeyen sonuç meşrudur. Akış bütün kapılardan geçip bittiyse
+  // olduğunu yaz ve devam et" derdi → değişiklik gerektirmeyen sonuç meşrudur. (Prompt 130: mercek artık iş açmıyor; kural
+  // kuyruklarda kalmış ESKİ mercek işleri bitebilsin diye durur.) Akış bütün kapılardan geçip bittiyse
   // (penceresinde phase-17-complete) ve dosya kanıtı yoksa iş tamamlanır; yoksa R4 onu kuyruğa döndürüp bütünüyle yeniden
   // koşturuyordu (17 dk, değer yok). Kullanıcı işleri ve öteki sistem işleri için R4 aynen.
   // İnceleme bulgusu: phase-17-complete yalnız akışın BİTTİĞİNİ söyler (KISMİ akışta da yazılır). Kapıların geçtiğinin kanıtı
   // hükümle aynı hesaptır: bu pencerede çözülmemiş kapı düşüşü yok (kabul / yumuşak tamamlanma düşüş sayılır) ve müfettişin
   // "çözemedim, devam" kararı yok (yukarıdaki başlık: kanıt değildir). Aksi hâlde R4 aynen.
   if (
-    lensChainStops([{ dedup_key: inp.dedupKey }]) &&
+    allBlindspotLensTasks([{ dedup_key: inp.dedupKey }]) &&
     inp.events.some((e) => e.event === "phase-17-complete") &&
     !inp.events.some((e) => e.event === "mahkeme-escalate-accept-continue") &&
     lastOutcomeByPhase(inp.events.map((e) => ({ ts: e.ts ?? 0, phase: e.phase ?? -1, event: e.event ?? "", caller: "mycl-orchestrator", detail: e.detail }) as AuditEvent))

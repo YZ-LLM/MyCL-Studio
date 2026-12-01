@@ -14,7 +14,9 @@ vi.mock("../src/ipc.js", async (orig) => ({
 }));
 
 import { runDebateReview, WAVE1_AXES, type DebateFinding, type DebateReviewContext } from "../src/phase-9-debate-review.js";
-import { adversarialDebateFindings, adversarialFindingsSection } from "../src/phase-9.js";
+import { readFileSync } from "node:fs";
+import { adversarialDebateFindings, adversarialFindingsSection, lensDebateFindings, lensFindingsSection } from "../src/phase-9.js";
+import { lensHighAuditDetail } from "../src/pre-commit-lens.js";
 
 const AC1 =
   "AC1: a newly created shipment is not persisted with an initial status — app/db.py create_shipment() inserts only the " +
@@ -23,12 +25,13 @@ const EVENTS = [{ phase: 8, event: "adversarial-test-fail", ts: 200, detail: AC1
 const OTHER1 = "Error endpoint leaks stack trace";
 const OTHER2 = "Non-numeric shipment id returns 500";
 
-const ctx = (adversarialFindings?: DebateFinding[]): DebateReviewContext => ({
+// Prompt 130: alan dış bulguların ikisini de (düşman testi, kör nokta merceği) kapsar: externalFindings.
+const ctx = (externalFindings?: DebateFinding[]): DebateReviewContext => ({
   specRisks: "-",
   phase9Audit: "-",
   techDebtFindings: "-",
   changedFiles: "-",
-  ...(adversarialFindings ? { adversarialFindings } : {}),
+  ...(externalFindings ? { externalFindings } : {}),
 });
 
 type Verdict = { is_real: boolean; conflicts_with_spec?: boolean; conflict?: string };
@@ -152,5 +155,101 @@ describe("davranış regresyonu (kural 14)", () => {
     expect(validated).toHaveLength(1);
     expect(r.findings).toHaveLength(1);
     expect(r.findings[0].severity).toBe("high"); // yüksek önem korunur
+  });
+});
+
+// Prompt 130: kör nokta merceğinin 'high' görüşleri ayrı iş açmaz; aynı yinelemenin Faz 9 çürütücüsüne gider.
+describe("kör nokta merceği görüşleri Faz 9 çürütücüsüne (prompt 130)", () => {
+  const NOTE = "Spec assumes the overdue threshold is fixed; the code may compute it from the live clock.";
+  // Kayıt sırası: her mercek koşusu önce sayım olayını (blindspot-lens), sonra 'high' görüşlerini yazar.
+  const LENS = [
+    { phase: 4, event: "blindspot-lens", ts: 49, detail: "clean=false high=1 med=0 low=0" },
+    { phase: 4, event: "blindspot-lens-high", ts: 50, detail: lensHighAuditDetail({ severity: "high", note: "eski tur.", recommendation: "" }) },
+    { phase: 4, event: "blindspot-lens", ts: 199, detail: "clean=false high=1 med=0 low=0" },
+    { phase: 4, event: "blindspot-lens-high", ts: 200, detail: lensHighAuditDetail({ severity: "high", note: NOTE, recommendation: "Derive it from the clock." }) },
+    { phase: 9, event: "blindspot-lens-high", ts: 220, detail: lensHighAuditDetail({ severity: "high", note: "yanlış faz.", recommendation: "" }) },
+  ];
+
+  it("(b) dönüştürücü yalnız bu yinelemenin Faz 4 'high' olaylarını alır; fix/code/high, eksen blindspot-lens", () => {
+    const out = lensDebateFindings(LENS, 100);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ decision: "fix", fix_phase: "code", severity: "high", axis: "blindspot-lens" });
+    expect(out[0].risk).toBe("Spec assumes the overdue threshold is fixed; the code may compute it from the live clock.");
+    expect(out[0].detail).toContain("NOT a measurement");
+    expect(out[0].detail).toContain("suggested: Derive it from the clock.");
+    expect(lensDebateFindings([], 0)).toEqual([]);
+    // API yedeği için bağlam bölümü (çürütücüsüz tek ajan).
+    expect(lensFindingsSection(LENS, 100)).toContain("## Phase 4 blindspot lens HIGH concerns (THIS iteration)");
+    expect(lensFindingsSection([], 0)).toBe("");
+  });
+
+  it("inceleme bulgusu: yalnız SON mercek koşusunun görüşleri (reddedilen taslağınkiler gitmez; son koşu temizse hiç)", () => {
+    const draft1 = lensHighAuditDetail({ severity: "high", note: "Draft one concern.", recommendation: "" });
+    const draft2 = lensHighAuditDetail({ severity: "high", note: "Draft two concern.", recommendation: "" });
+    const runs = [
+      { phase: 4, event: "blindspot-lens", ts: 300, detail: "clean=false high=1 med=0 low=0" },
+      { phase: 4, event: "blindspot-lens-high", ts: 300, detail: draft1 },
+      { phase: 4, event: "blindspot-lens", ts: 300, detail: "clean=false high=1 med=0 low=0" },
+      { phase: 4, event: "blindspot-lens-high", ts: 300, detail: draft2 },
+    ];
+    expect(lensDebateFindings(runs, 100).map((f) => f.risk)).toEqual(["Draft two concern."]);
+    const thenClean = [...runs, { phase: 4, event: "blindspot-lens", ts: 301, detail: "clean=true high=0 med=0 low=0" }];
+    expect(lensDebateFindings(thenClean, 100)).toEqual([]);
+  });
+
+  it("(c) görüş çürütücüye ulaşır; doğrulanırsa fix/code kararı olur", async () => {
+    const validated = wire({ finderRisks: [OTHER1] });
+    const r = await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)));
+    expect(validated).toContain(NOTE);
+    expect(r.findings.find((f) => f.axis === "blindspot-lens")).toMatchObject({ decision: "fix", fix_phase: "code" });
+    expect(r.refutedExternal).toEqual([]);
+  });
+
+  it("(c) çürütülürse karar olmaz; gerekçesiyle refutedExternal'a girer ve Faz 9 olay ile sayım satırı yazar", async () => {
+    wire({ verdicts: { "Spec assumes": { is_real: false } } });
+    const r = await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)));
+    expect(r.findings).toEqual([]);
+    expect(r.refutedExternal).toEqual([{ axis: "blindspot-lens", risk: NOTE, reason: "is_real!=true" }]);
+    const p9 = readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8");
+    expect(p9).toContain('event: "blindspot-lens-refuted",');
+    expect(p9).toContain("Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi");
+  });
+
+  it("çürütücü koşamazsa da kuşkuda düşer ve görünür kayda girer", async () => {
+    runCliMock.mockImplementation(async (p: { systemPrompt: string }) =>
+      p.systemPrompt.includes("adversarial VERIFIER")
+        ? { ok: false, error: "boom", text: "" }
+        : { ok: true, text: JSON.stringify({ kind: "findings", findings: [] }) },
+    );
+    const r = await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)));
+    expect(r.findings).toEqual([]);
+    expect(r.refutedExternal?.[0]).toMatchObject({ axis: "blindspot-lens", reason: "çürütücü koşamadı — kuşkuda düşürüldü" });
+  });
+
+  it("kapsam çelişkisi olan mercek görüşü öteki bulgular gibi rule olur; Dalga 1 fail-closed aynen", async () => {
+    wire({ verdicts: { "Spec assumes": { is_real: true, conflicts_with_spec: true, conflict: "out of scope" } } });
+    const r = await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)));
+    expect(r.findings[0]).toMatchObject({ decision: "rule", fix_phase: "none", axis: "blindspot-lens" });
+    wire({ wave1Fails: true });
+    expect((await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)))).ok).toBe(false);
+  });
+
+  it("(d) çok ajanlı modda bulucu bağlamında dış bulgu bölümü yok; API yedeğinde var", () => {
+    const p9 = readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8");
+    expect(p9).toContain("          phase9Audit: phase9AuditRelevant,");
+    expect(p9).toContain("          externalFindings,");
+    expect(p9).toContain(
+      "phase9AuditRelevant + adversarialFindingsSection(iterAudit, iterSince) + lensFindingsSection(iterAudit, iterSince);",
+    );
+    expect(p9).toContain("        PHASE_9_AUDIT: phase9AuditForApi,");
+  });
+
+  it("(e) deneme 103: düşman testi bulgusu tek karar üretir (bulucu bağlamında bölüm yok, yalnız doğrudan yol)", async () => {
+    const validated = wire({ finderRisks: [] });
+    const r = await runDebateReview("/p", "m", undefined, ctx(adversarialDebateFindings(EVENTS, 100)));
+    expect(validated).toHaveLength(1);
+    expect(r.findings.filter((f) => f.axis === "adversarial-test")).toHaveLength(1);
+    // Mercek koşmayan / 'high' üretmeyen yineleme: dış bulgu listesi bugünkü (yalnız düşman testi).
+    expect(lensDebateFindings([{ phase: 4, event: "blindspot-lens", ts: 200, detail: "clean=true high=0 med=0 low=0" }], 100)).toEqual([]);
   });
 });

@@ -79,10 +79,11 @@ export interface DebateReviewContext {
   /** EDD (foreign, Faz 3): mevcut davranışın kompakt zemini (yoksa ""/undefined). Bulucular değişikliği buna karşı tartar. */
   eddGrounding?: string;
   /**
-   * Prompt 119: Faz 8 düşman testinin bu yinelemedeki bulguları (`adversarialDebateFindings`). Bulucular atlanır; bu
-   * bulgular ham listeye girip aynı tekilleştirme, kapsam denetimi ve çürütücüden geçer. Yoksa bugünkü davranış.
+   * Bulucuların DIŞINDAN gelen bulgular: Faz 8 düşman testinin bulguları (prompt 119, `adversarialDebateFindings`) ve Faz 4
+   * kör nokta merceğinin `high` görüşleri (prompt 130, `lensDebateFindings`). Bulucular atlanır; bu bulgular ham listeye
+   * girip aynı tekilleştirme, kapsam denetimi ve çürütücüden geçer. Yoksa bugünkü davranış.
    */
-  adversarialFindings?: DebateFinding[];
+  externalFindings?: DebateFinding[];
 }
 
 export interface DebateReviewResult {
@@ -95,6 +96,11 @@ export interface DebateReviewResult {
   confirmedCount: number;
   /** Doğrulanan ama şartnameyle çeliştiği için kod değişikliğine dönmeyen (`rule` + "Out of scope:") bulgu sayısı (prompt 53). */
   scopeBlockedCount: number;
+  /**
+   * Prompt 130: çürütülen (ya da çürütücüsü düşen) DIŞ bulgular — ekseniyle ve gerekçesiyle. Faz 9 mercek görüşleri için
+   * denetim olayı ve sayım satırı yazar (sessiz düşüş yok). Yoksa boş.
+   */
+  refutedExternal?: Array<{ axis: string; risk: string; reason: string }>;
   reason?: string;
 }
 
@@ -344,8 +350,11 @@ export async function runDebateReview(
     projectRoot,
     effort,
   );
-  // Prompt 119: düşman testinin bulguları buluculardan bağımsız olarak çürütücüye gider (fail-closed kuralı aşağıda aynen).
-  const raw = [...wave1.findings, ...wave2.findings, ...(ctx.adversarialFindings ?? [])];
+  // Prompt 119/130: dış bulgular (düşman testi, kör nokta merceği) buluculardan bağımsız olarak çürütücüye gider (fail-closed
+  // kuralı aşağıda aynen).
+  const raw = [...wave1.findings, ...wave2.findings, ...(ctx.externalFindings ?? [])];
+  const externalAxes = new Set((ctx.externalFindings ?? []).map((f) => f.axis));
+  const refutedExternal: Array<{ axis: string; risk: string; reason: string }> = [];
   const axisOk = wave1.axisOk + wave2.axisOk;
 
   // FAIL-CLOSED (mahkeme, sahte-yeşil yasağı): Dalga 1 (temel eksenler) TÜMÜ patladıysa — ya da hiçbir eksen
@@ -417,6 +426,9 @@ export async function runDebateReview(
         axis: f.axis,
         risk: f.risk.slice(0, 60),
       });
+      if (externalAxes.has(f.axis)) {
+        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "çürütücü koşamadı — kuşkuda düşürüldü" });
+      }
       return;
     }
     const verdict = extractKindBlock(r.value.text, ["verdict"]);
@@ -427,11 +439,13 @@ export async function runDebateReview(
       }
       confirmed.push(applied);
     } else {
+      const why = typeof verdict?.reason === "string" ? verdict.reason.slice(0, 300) : "is_real!=true";
       log.info("phase-9-debate", "yanlış-pozitif elendi", {
         axis: f.axis,
         risk: f.risk.slice(0, 60),
-        reason: typeof verdict?.reason === "string" ? verdict.reason.slice(0, 100) : "is_real!=true",
+        reason: why.slice(0, 100),
       });
+      if (externalAxes.has(f.axis)) refutedExternal.push({ axis: f.axis, risk: f.risk, reason: why });
     }
   });
 
@@ -443,5 +457,6 @@ export async function runDebateReview(
     rawCount: deduped.length,
     confirmedCount: confirmed.length,
     scopeBlockedCount: confirmed.filter(isScopeBlockedRisk).length,
+    refutedExternal,
   };
 }

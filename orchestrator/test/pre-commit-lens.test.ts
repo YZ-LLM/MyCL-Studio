@@ -11,7 +11,7 @@ vi.mock("../src/logger.js", () => ({
 
 import {
   lensActions,
-  lensTaskText,
+  lensHighAuditDetail,
   parseBlindspots,
   isLensClean,
   formatLensFindings,
@@ -124,48 +124,51 @@ describe("runBlindspotLens (fail-safe; mock turn)", () => {
 // bulgular bile hiçbir yere yazılmıyor, hiçbir karara girmiyordu — mercek koştu mu, ne buldu,
 // bulduğuna ne oldu, sonradan ÖLÇÜLEMİYORDU. Canlı kanıt: mercek "hiç çalışmamış bir faz
 // tamamlanmış sayılır ve final rapor sahte yeşil çıkar" diye tam isabet uyardı; hiçbir etkisi olmadı.
-describe("lensActions — mercek iz bırakır ve 'high' görüş araştırmaya döner", () => {
+describe("lensActions — mercek iz bırakır; 'high' görüş Faz 9 çürütücüsüne gider (prompt 130)", () => {
   const bs = (severity: "low" | "medium" | "high", note = "not") => ({
     severity,
     note,
     recommendation: "öneri",
   });
 
-  it("temiz koşuda iş açılmaz ama ÖLÇÜM yazılır (mercek koştu, bir şey bulmadı)", () => {
+  it("temiz koşuda görüş yok ama ÖLÇÜM yazılır (mercek koştu, bir şey bulmadı)", () => {
     const a = lensActions({ ran: true, clean: true, blindspots: [] });
-    expect(a.queue).toEqual([]);
+    expect(a.high).toEqual([]);
     expect(a.auditDetail).toContain("clean=true");
   });
 
-  it("yalnız 'high' görüşler iş açar; orta/düşük sohbette kalır", () => {
+  it("yalnız 'high' görüşler çürütücüye gider; orta/düşük sohbette kalır", () => {
     const a = lensActions({
       ran: true,
       clean: false,
       blindspots: [bs("high", "A"), bs("medium", "B"), bs("low", "C")],
     });
-    expect(a.queue).toHaveLength(1);
-    expect(a.queue[0]!.note).toBe("A");
+    expect(a.high).toHaveLength(1);
+    expect(a.high[0]!.note).toBe("A");
     expect(a.auditDetail).toContain("high=1");
     expect(a.auditDetail).toContain("med=1");
   });
 
-  it("mercek hiç koşmadıysa ölçüm de iş de yok", () => {
+  it("mercek hiç koşmadıysa ölçüm de görüş de yok", () => {
     const a = lensActions({ ran: false, clean: false, blindspots: [] });
     expect(a.auditDetail).toBeNull();
-    expect(a.queue).toEqual([]);
+    expect(a.high).toEqual([]);
   });
 
-  it("mercek hata verdiyse iş açılmaz ama hata ÖLÇÜLÜR (sessiz kaybolmaz)", () => {
+  it("mercek hata verdiyse görüş gitmez ama hata ÖLÇÜLÜR (sessiz kaybolmaz)", () => {
     const a = lensActions({ ran: true, clean: false, blindspots: [bs("high")], error: "zaman aşımı" });
-    expect(a.queue).toEqual([]);
+    expect(a.high).toEqual([]);
     expect(a.auditDetail).toContain("error=");
   });
 
-  it("YANLIŞ ALARM YASAĞI: iş metni İDDİA değil, doğrulama talebidir", () => {
-    const t = lensTaskText(bs("high", "X varsayımı doğrulanmamış"));
-    expect(t).toContain('"X varsayımı doğrulanmamış"'); // merceğin cümlesi TIRNAK içinde
-    expect(t).toContain("LLM görüşüdür");
-    expect(t).toContain("doğrulanmış bir bulgu DEĞİLDİR");
-    expect(t).toContain("kontrol et");
+  // BİLEREK DEĞİŞTİ (prompt 130): eskiden 'high' görüş için bir araştırma işi metni üretiliyordu (lensTaskText); mercek artık
+  // iş açmaz, görüş denetim kaydına yazılır ve Faz 9 çürütücüsüne gider.
+  it("'high' görüşün denetim ayrıntısı not ve öneriyi JSON olarak taşır (Faz 9 okur)", () => {
+    const d = lensHighAuditDetail(bs("high", "X varsayımı doğrulanmamış"));
+    expect(JSON.parse(d)).toEqual({ note: "X varsayımı doğrulanmamış", recommendation: "öneri" });
+    expect(JSON.parse(lensHighAuditDetail({ severity: "high", note: "n".repeat(500), recommendation: "r".repeat(400) }))).toEqual({
+      note: "n".repeat(400),
+      recommendation: "r".repeat(300),
+    });
   });
 });

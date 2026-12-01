@@ -175,6 +175,66 @@ export function adversarialFindingsSection(events: ReadonlyArray<AuditLike>, sin
   );
 }
 
+/**
+ * SAF (prompt 130): bu yinelemenin Faz 4 kör nokta merceği `high` görüşleri (en çok 5); ayrıntı JSON {note, recommendation}.
+ * Yalnız SON mercek koşusununkiler (inceleme bulgusu): mercek her spec taslağının onayında koşar; kullanıcının reddettiği
+ * taslağın görüşleri Faz 9'a gitmemeli (eski davranış: `lensQueue` her koşuda üzerine yazılırdı). Her koşu önce
+ * `blindspot-lens` sayım olayını, sonra görüşlerini yazar → kesim noktası son sayım olayıdır (kayıt sırası; aynı ms olabilir).
+ */
+function lensHighEvents(events: ReadonlyArray<AuditLike>, sinceTs: number): Array<{ note: string; recommendation: string }> {
+  const iter = events.filter((e) => e.phase === 4 && (e.ts ?? 0) >= sinceTs);
+  let lastRun = -1;
+  iter.forEach((e, i) => {
+    if (e.event === "blindspot-lens") lastRun = i;
+  });
+  return iter
+    .slice(lastRun + 1)
+    .filter((e) => e.event === "blindspot-lens-high")
+    .slice(-5)
+    .map((e) => {
+      try {
+        const o = JSON.parse(String(e.detail ?? "")) as { note?: unknown; recommendation?: unknown };
+        return { note: typeof o.note === "string" ? o.note : "", recommendation: typeof o.recommendation === "string" ? o.recommendation : "" };
+      } catch {
+        return { note: String(e.detail ?? ""), recommendation: "" };
+      }
+    })
+    .filter((x) => x.note.trim() !== "");
+}
+
+/**
+ * SAF (prompt 130): kör nokta merceğinin bu yinelemedeki `high` görüşlerini çürütücüye giden bulgu listesine çevir
+ * (`adversarialDebateFindings` kalıbı). Eskiden her görüş ayrı bir iş açıyordu (her biri Faz 1'den tam bir akış, ana akış PASS
+ * dedikten sonra); görüş spec üzerine yazılır, doğrulaması kod kurulduktan sonra anlam kazanır → aynı yinelemenin Faz 9'unda.
+ * Görüş bir LLM görüşüdür, ölçüm değil: çürütücü kodla doğrulamazsa düşer.
+ */
+export function lensDebateFindings(events: ReadonlyArray<AuditLike>, sinceTs: number): DebateFinding[] {
+  return lensHighEvents(events, sinceTs).map((x) => {
+    const note = x.note.trim();
+    const first = (note.split(/(?<=[.!?])\s/)[0] ?? "").trim();
+    return {
+      risk: (first || note).slice(0, 120),
+      decision: "fix" as const,
+      detail: `Blindspot lens (an LLM opinion on the spec, NOT a measurement): ${note}${x.recommendation ? ` — suggested: ${x.recommendation}` : ""}`,
+      fix_phase: "code" as const,
+      severity: "high" as const,
+      axis: "blindspot-lens",
+    };
+  });
+}
+
+/** SAF (prompt 130): API yedeğinin (çürütücüsüz tek ajan) bağlam bölümü — mercek görüşleri orada bu yolla değerlendirilir. */
+export function lensFindingsSection(events: ReadonlyArray<AuditLike>, sinceTs: number): string {
+  const found = lensHighEvents(events, sinceTs);
+  if (found.length === 0) return "";
+  const lines = found.map((x) => `- ${x.note.slice(0, 300)}${x.recommendation ? ` (suggested: ${x.recommendation.slice(0, 200)})` : ""}`);
+  return (
+    "\n\n## Phase 4 blindspot lens HIGH concerns (THIS iteration)\n" +
+    "These are LLM opinions written on the spec, NOT measurements — check each against the built code; decide fix only if the code really has the problem:\n" +
+    lines.join("\n")
+  );
+}
+
 export class Phase9Controller {
   private base: QaAskqBackend | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
@@ -242,10 +302,14 @@ export class Phase9Controller {
     // koşusunda gördüğü kırmızı) Faz 9'a hiç ulaşmıyordu — ilgililik süzgeci yalnız Faz 9 olaylarını alıyor. İleti "Faz 9 ele
     // alacak" diyordu; bu yinelemenin bulguları bağlama açıkça eklenir.
     const iterAudit = await readAuditLog(this.state.project_root).catch(() => []);
-    const phase9Audit =
-      phase9AuditRelevant + adversarialFindingsSection(iterAudit, this.state.iteration_started_at ?? 0);
-    // Prompt 119: aynı bulgular bulucu merceklerinden bağımsız olarak doğrudan çürütücüye gider.
-    const adversarialFindings = adversarialDebateFindings(iterAudit, this.state.iteration_started_at ?? 0);
+    const iterSince = this.state.iteration_started_at ?? 0;
+    // Prompt 130 (deneme 103): dış bulgular (düşman testi, kör nokta merceği) çok ajanlı modda YALNIZ doğrudan yoldan
+    // çürütücüye gider; bulucuların bağlamına eklenmez — eklenince aynı bulgu bir de bulucudan farklı sözcüklerle geliyor,
+    // metin birebir tekilleştirmesini geçip iki karar ve iki düzeltme üretiyordu. API yedeğinde (çürütücüsüz tek ajan) bağlam
+    // bölümleri kalır.
+    const phase9AuditForApi =
+      phase9AuditRelevant + adversarialFindingsSection(iterAudit, iterSince) + lensFindingsSection(iterAudit, iterSince);
+    const externalFindings = [...adversarialDebateFindings(iterAudit, iterSince), ...lensDebateFindings(iterAudit, iterSince)];
 
     await appendAudit(this.state.project_root, {
       ts: Date.now(),
@@ -300,17 +364,31 @@ export class Phase9Controller {
           specScope,
           specOutOfScope,
           intentSummary: this.state.intent_summary,
-          phase9Audit,
+          phase9Audit: phase9AuditRelevant,
           techDebtFindings: renderTechDebtFindings(techDebt),
           changedFiles: renderChangedFilesList(techDebt),
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
-          adversarialFindings,
+          externalFindings,
         },
       );
       if (!review.ok) {
         this.lastFailReason = review.reason ?? "debate review başarısız";
         emitError("Faz 9 inceleme tartışması başarısız", review.reason ?? null);
         return "fail";
+      }
+      // Prompt 130: çürütülen mercek görüşü sessiz düşmez — her biri için denetim olayı (gerekçeyle) ve tek sayım satırı.
+      const refutedLens = (review.refutedExternal ?? []).filter((r) => r.axis === "blindspot-lens");
+      for (const r of refutedLens) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 9,
+          event: "blindspot-lens-refuted",
+          caller: "mycl-orchestrator",
+          detail: `risk=${r.risk.slice(0, 120)} reason=${r.reason.slice(0, 300)}`,
+        }).catch(() => {});
+      }
+      if (refutedLens.length > 0) {
+        emitChatMessage("system", `🔎 Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi (gerekçeler denetim kaydında).`);
       }
       const decisions: RiskDecision[] = review.findings.map((f) => ({
         risk: f.risk,
@@ -372,7 +450,7 @@ export class Phase9Controller {
         SPEC_OUT_OF_SCOPE: specOutOfScope,
         INTENT_SUMMARY: this.state.intent_summary ?? "(not provided)",
         OUT_OF_SCOPE_PREFIX,
-        PHASE_9_AUDIT: phase9Audit,
+        PHASE_9_AUDIT: phase9AuditForApi,
         TECH_DEBT_FINDINGS: renderTechDebtFindings(techDebt),
         TECH_DEBT_FILES: renderChangedFilesList(techDebt),
         CONVERSATION_CONTEXT: convSection,
