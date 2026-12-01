@@ -645,6 +645,34 @@ export function firstStepSection(freshStack: string, isFixMode: boolean, languag
 }
 
 /**
+ * SAF (prompt 110, prompt 112): Faz 15'in entegrasyon testlerini aradığı komut — profilin `integration` çekirdeği (hazırlık
+ * ön eki ve ilk `;` sonrası çıkış kodu işleyişi atılır). Koşu 79 ve 82'de testler ajanın bilmediği yerdeydi; koşu 85'te
+ * kod haritası `requirements.txt` yerleştirince stack bilinir oldu, sözleşme bölümü (yalnız stack `unknown`) eklenmedi ve
+ * içindeki bu cümle ajana hiç gitmedi. Artık sözleşmeden ayrı. Profil yoksa ya da komut yoksa "".
+ */
+export function integrationTestsLine(profile: Pick<StackProfile, "commands"> | null): string {
+  const raw = profile ? resolveCommand(profile as StackProfile, "integration") : null;
+  const integ = raw ? profileCoreCommand(raw).split(";")[0].trim() : "";
+  return integ
+    ? `\n\nMyCL runs the integration tests with \`${integ}\` in Phase 15 — put the end-to-end tests (for an HTTP project: ` +
+        "request → response → database state) where that command finds them; without them Phase 15 is skipped."
+    : "";
+}
+
+/**
+ * SAF (prompt 112): Faz 8 mesajının proje bölümleri — ilk adım (prompt 85/100 koşulu aynen) ve düzeltme kipi dışında
+ * entegrasyon testi satırı (bir kez; sözleşme bölümü artık taşımaz).
+ */
+export function phase8ProjectSections(p: {
+  freshStack: string;
+  isFixMode: boolean;
+  languageContract: string;
+  integrationLine: string;
+}): string {
+  return firstStepSection(p.freshStack, p.isFixMode, p.languageContract) + (p.isFixMode ? "" : p.integrationLine);
+}
+
+/**
  * SAF (prompt 100; koşu 76): bildirim dosyası yokken (stack bilinmiyor) ama istenen dil biliniyorsa genel bölümün YERİNE
  * o dilin varsayılan profilinden kurulan sözleşme — bağımlılıkların yazılacağı dosya, MyCL'in kurulum, test, lint ve (HTTP
  * projesiyse) başlatma komutları. Koşu 76'da ajan bağımlılığı bildirmedi, elle kurdu; MyCL'in neyi nereden okuyacağını
@@ -686,16 +714,9 @@ export function projectContractSection(p: {
     clauses.length === 0
       ? ""
       : ` MyCL ${clauses.length === 1 ? clauses[0] : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`}.`;
-  // Prompt 110 (koşu 79, 82): Faz 15 entegrasyon testleri ajanın bilmediği yerde aranıyordu → Python API projelerinde atlandı.
-  // Komutun çekirdeği (hazırlık ön eki ve ilk `;` sonrası çıkış kodu işleyişi atılır) ajana yer olarak söylenir.
-  const integ = cmd("integration")?.split(";")[0].trim();
-  const integration = integ
-    ? ` MyCL runs the integration tests with \`${integ}\` in Phase 15 — put the end-to-end tests (for an HTTP project: ` +
-      "request → response → database state) where that command finds them; without them Phase 15 is skipped."
-    : "";
   return (
     `\n\n## PROJECT CONTRACT — FIRST STEP (this project is ${p.language}; MyCL uses the ${p.stackId} profile): create ` +
-    `${manifestRef} at the project root BEFORE any source file and declare EVERY runtime dependency there.${commands}${integration} ` +
+    `${manifestRef} at the project root BEFORE any source file and declare EVERY runtime dependency there.${commands} ` +
     "Declare every runtime dependency there BEFORE you install it" +
     (installSummary
       ? `; to run your tests you may install the declared dependencies with MyCL's install command (${installSummary}). `
@@ -1571,6 +1592,14 @@ export class Phase8Controller {
     return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
   }
 
+  /** Prompt 112: entegrasyon testi satırı için profil — tespit edilen stack, bilinmiyorsa istenen dilin varsayılanı. */
+  private async integrationTestsLineFor(freshStack: string): Promise<string> {
+    const stackId = devCommandStack(freshStack, this.state.requested_language);
+    if (stackId === "unknown") return "";
+    const profile = await loadProfile(stackId as StackId).catch(() => null);
+    return integrationTestsLine(profile);
+  }
+
   /** Prompt 100: istenen dilin varsayılan profilinden sözleşme bölümü; dil yoksa ya da profil okunamazsa "". */
   private async languageContractSection(): Promise<string> {
     const lang = this.state.requested_language;
@@ -1986,11 +2015,15 @@ export class Phase8Controller {
     initialMessage += languageRequirementLine(this.state.requested_language, this.isFixMode);
     // Prompt 85: bildirim dosyası yoksa (taze tespit `unknown`) ajan İLK iş olarak onu yazar; düzeltme kipinde eklenmez.
     // Prompt 100: istenen dil biliniyorsa genel bölümün yerine o dilin varsayılan profilinin sözleşmesi.
-    initialMessage += firstStepSection(
-      String(detectStack(this.state.project_root)),
-      this.isFixMode,
-      await this.languageContractSection(),
-    );
+    // Prompt 112: entegrasyon testi satırı düzeltme kipi dışındaki her geçişte; profil haritanın yerleştirdiği dosyalardan
+    // SONRA tespit edilen stack'ten, bilinmiyorsa istenen dilin varsayılan stack'inden.
+    const freshStack = String(detectStack(this.state.project_root));
+    initialMessage += phase8ProjectSections({
+      freshStack,
+      isFixMode: this.isFixMode,
+      languageContract: await this.languageContractSection(),
+      integrationLine: this.isFixMode ? "" : await this.integrationTestsLineFor(freshStack),
+    });
 
     // YZLLM 2026-06-10: "silme kararı → önce yedek." TDD codegen ajanı dosya silebilir/üstüne yazabilir. Fix modu
     // zaten debug-fix yolunda snapshot'landı; normal TDD'de burada snapshot al → silinen geri alınabilir.

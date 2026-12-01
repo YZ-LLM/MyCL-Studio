@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(Faz 8 mesajı): entegrasyon testlerinin yerini söyleyen cümle sözleşme bölümüne bağlı olmasın; düzeltme kipi
+  dışındaki her geçişte bilinen profilden gelsin (prompt 112).** Prompt 110'un cümlesi `projectContractSection`
+  içindeydi; o bölüm yalnız taze tespit `unknown` iken eklenir. Koşu 85'te kod haritası `requirements.txt` ve `Procfile`
+  dahil 9 dosya yerleştirdi, stack `python-pip` göründü, sözleşme ve cümle hiç eklenmedi. Ajan testleri `tests/` altına
+  yazdı ve Faz 15 "tests/integration yok" ile atlandı (hüküm 110'un kuralıyla PARTIAL). Koşu 84'te harita bildirim
+  dosyası yerleştirmemişti ve Faz 15 geçmişti.
+  - Saf `integrationTestsLine(profile)`: aynı metin (profilin `integration` çekirdeği, ilk `;` öncesi); komut ya da
+    profil yoksa "". Sözleşme bölümü artık bu cümleyi taşımaz (iki kez yazılmaz).
+  - Saf `phase8ProjectSections`: ilk adım bölümü (prompt 85/100 koşulu aynen) + düzeltme kipi dışında bu satır. Profil,
+    harita yerleştirmesinden SONRA tespit edilen stack'ten; stack bilinmiyorsa istenen dilin varsayılan stack'inden
+    (`devCommandStack`, şablonun başlatma komutuyla aynı seçim); ikisi de yoksa satır yok.
+  - Davranış değişimi (kural 14): stack bilinen ve düzeltme kipi olmayan Faz 8 geçişlerinde ajan bu satırı da görür
+    (eskiden görmüyordu). Stack bilinmiyorken satır sözleşmenin içinden çıkıp hemen arkasına geçti. Sözleşmenin koşulu,
+    dil şartı, harita bölümü ve düzeltme kipi aynen. Yeni modül yok.
+
 - **fix(kapı düşüş metni): aracın iki çıktı akışı da düzeltene ulaşsın; pip-audit bulgu sayısı yakınsama sayacına
   girsin (prompt 111).** Koşu 83'te Faz 13 üç kez `stdout_len:158, stderr_len:43` ile düştü: 43 karakter pip-audit
   özeti ("Found 2 known vulnerabilities in 1 package"), 158 karakter tablo (paket, sürüm, kimlik, düzeltilen sürüm).
