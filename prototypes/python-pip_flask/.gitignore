@@ -1,7 +1,0 @@
-node_modules/
-.mycl/
-error_folder/
-.env
-.env.*
-.DS_Store
-.venv/
