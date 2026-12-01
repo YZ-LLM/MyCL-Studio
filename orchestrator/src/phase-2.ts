@@ -330,7 +330,7 @@ export class Phase2Controller {
         "system",
         `🧭 Proje tipi: **${PROJECT_TYPE_TR[projectType]}** (${projectType}). ` +
           (skipUi
-            ? `UI fazları (6/7) atlanacak.`
+            ? `Arayüz fazları (5 ve 6) atlanacak.`
             : `UI fazları çalıştırılacak.`) +
           dbNote +
           requestedLanguageNote(requestedLanguage),

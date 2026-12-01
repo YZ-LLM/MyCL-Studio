@@ -57,6 +57,35 @@ export function isHttpProjectType(projectType: string | undefined): boolean {
 }
 
 /**
+ * Prompt 107: arayüz sunmayan proje türleri — `phase-08-tdd.md` "CLI / library / api-only / ml … Phase 16 (E2E) tamamen
+ * atlanır" listesiyle aynı. `game` bilerek dışarıda (oyunun arayüzü var).
+ */
+const NON_UI_PROJECT_TYPES: ReadonlySet<string> = new Set(["api", "cli", "library", "ml"]);
+
+/** SAF (prompt 107): proje türü arayüz sunmuyor mu (`api`, `cli`, `library`, `ml`). Tanımsız → false (bugünkü karar). */
+export function isNonUiProjectType(projectType: string | undefined): boolean {
+  return projectType !== undefined && NON_UI_PROJECT_TYPES.has(projectType);
+}
+
+/**
+ * SAF (prompt 107): koşullu mekanik faz atlandığında denetim ayrıntısı ve görünür ileti. Ayrıntı her zaman
+ * `skip_unless=` ile başlar (hükümde nötr); arayüz sunmayan türde `has_ui` atlamasına tür eklenir ve ileti nedeni söyler.
+ */
+export function mechanicalSkipText(
+  phase: number,
+  skipUnless: SkipUnless | undefined,
+  projectType: string | undefined,
+): { detail: string; message: string } {
+  if (skipUnless === "has_ui" && isNonUiProjectType(projectType)) {
+    return {
+      detail: `skip_unless=has_ui project_type=${projectType}`,
+      message: `⏭ Faz ${phase} atlandı — proje türü arayüz sunmuyor (${projectType}); tarayıcıda uçtan uca test bu türde yok.`,
+    };
+  }
+  return { detail: `skip_unless=${skipUnless}`, message: `⏭ Faz ${phase} atlandı — bu proje için gerekli koşul sağlanmadı.` };
+}
+
+/**
  * SAF (prompt 92; koşu 73): gerçek uygulama gerektiren adım (Faz 12 sayfa ölçümü, Faz 17 sızma testi) için MyCL uygulamayı
  * açmayı denesin mi. Eskiden yalnız arayüzü boru hattı kurduysa; arayüzsüz API projesinde sunucu hiç başlatılmıyor, Faz 17
  * "no_dev_server" ile nötr atlanıyordu — oysa Faz 17'nin kendi koşulu (`has_web_target`) HTTP sunan her projeyi kapsar.
@@ -84,6 +113,9 @@ export function mechanicalGateShouldRun(input: {
   uiBuiltByPipeline: boolean;
   projectType?: string;
 }): boolean {
+  // Prompt 107 (koşu 73, 77, 79): arayüz sunmayan proje türünde şartname sözcükleri `has_ui` kapısını koşturmaz — "No UI"
+  // gibi olumsuz cümle de `\bui\b` ile eşleşip Faz 16'yı (E2E) zorluyordu; araç yoktu, faz atlanıp hüküm KISMİ çıkıyordu.
+  if (input.skipUnless === "has_ui" && isNonUiProjectType(input.projectType)) return false;
   if (input.specSignal) return true;
   if (input.skipUnless === "has_ui") return input.uiBuiltByPipeline;
   if (input.skipUnless === "has_web_target") {

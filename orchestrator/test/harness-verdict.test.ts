@@ -356,6 +356,9 @@ describe("Faz 16 atlaması hükme yansır (yalnız gerçek boşlukta)", () => {
   it("NÖTR kalanlar: kullanıcı ayarı, proje UI sunmuyor, stack desteklemiyor, controller yok", () => {
     expect(kos("playwright_disabled (Settings)").verdict).toBe("PASS");
     expect(kos("skip_unless=has_ui").verdict).toBe("PASS");
+    // Prompt 107: arayüz sunmayan türün atlaması da nötr (e2eSkipped'a girmez).
+    expect(kos("skip_unless=has_ui project_type=api").verdict).toBe("PASS");
+    expect(kos("skip_unless=has_ui project_type=api").e2eSkipped).toEqual([]);
     expect(kos("precheck_fail reason=unsupported_stack").verdict).toBe("PASS");
     expect(kos("no_controller").verdict).toBe("PASS");
   });

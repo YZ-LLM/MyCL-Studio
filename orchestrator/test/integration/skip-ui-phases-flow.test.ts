@@ -103,7 +103,10 @@ describe("has_database state flow (v15.2.3 C-3)", () => {
 
 // PROMPT 45 (koşu 47): web projesinin şartnamesi "web/server/api/http" demediği için Faz 17 (sızma testi) atlandı;
 // atlama hükümde nötr sayılıyordu. "HTTP sunuyor mu" kararı artık durumdan da gelir.
-import { mechanicalGateShouldRun, specSignalMatches } from "../../src/mechanical-skip-signal.js";
+import { mechanicalGateShouldRun, mechanicalSkipText, specSignalMatches } from "../../src/mechanical-skip-signal.js";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 describe("mechanicalGateShouldRun — durum kanıtı + şartname sözcükleri", () => {
   const spec47 = "a browser app that stores answers in sqlite and keeps a cookie session".toLowerCase();
@@ -133,5 +136,40 @@ describe("mechanicalGateShouldRun — durum kanıtı + şartname sözcükleri", 
     expect(run({ skip: "has_nfr", projectType: "web", ui: true, spec: "a cli tool" })).toBe(false);
     expect(run({ skip: "has_database", projectType: "api", ui: true, spec: "stores rows in postgres" })).toBe(true);
     expect(run({ skip: "has_database", projectType: "api", ui: true, spec: "a calculator" })).toBe(false);
+  });
+
+  // Prompt 107 (koşu 73, 77, 79): "No UI" cümlesi `\bui\b` ile eşleşip API projesinde Faz 16'yı zorluyordu.
+  const NO_UI_SPEC = "# Flask Course Registration JSON API (No Auth, No UI)\n## Out of Scope\n- UI of any kind";
+  it("has_ui + arayüz sunmayan tür (api, cli, library, ml) + şartname işareti → koşmaz", () => {
+    expect(specSignalMatches(NO_UI_SPEC.toLowerCase(), "has_ui")).toBe(true); // önkoşul: sözcük eşleşiyor
+    for (const t of ["api", "cli", "library", "ml"]) {
+      expect(run({ skip: "has_ui", projectType: t, spec: NO_UI_SPEC }), t).toBe(false);
+      expect(run({ skip: "has_ui", projectType: t, spec: "a react dashboard", ui: true }), t).toBe(false);
+    }
+  });
+  it("has_ui + game ya da web + işaret → koşar (aynen); tür tanımsız → bugünkü sonuç", () => {
+    expect(run({ skip: "has_ui", projectType: "game", spec: NO_UI_SPEC })).toBe(true);
+    expect(run({ skip: "has_ui", projectType: "web", spec: "a react dashboard" })).toBe(true);
+    expect(run({ skip: "has_ui", spec: NO_UI_SPEC })).toBe(true);
+    expect(run({ skip: "has_ui", projectType: "unknown", spec: "a calculator" })).toBe(false);
+  });
+  it("has_web_target + api → koşar (Faz 17 aynen)", () => {
+    expect(run({ skip: "has_web_target", projectType: "api", spec: NO_UI_SPEC })).toBe(true);
+  });
+  it("atlama ayrıntısı skip_unless= ile başlar; arayüz sunmayan türde tür ve neden iletide", () => {
+    expect(mechanicalSkipText(16, "has_ui", "api")).toEqual({
+      detail: "skip_unless=has_ui project_type=api",
+      message: "⏭ Faz 16 atlandı — proje türü arayüz sunmuyor (api); tarayıcıda uçtan uca test bu türde yok.",
+    });
+    expect(mechanicalSkipText(16, "has_ui", "web")).toEqual({
+      detail: "skip_unless=has_ui",
+      message: "⏭ Faz 16 atlandı — bu proje için gerekli koşul sağlanmadı.",
+    });
+    expect(mechanicalSkipText(17, "has_web_target", "cli").detail).toBe("skip_unless=has_web_target");
+  });
+  it("Faz 2 iletisi: arayüz fazları 5 ve 6 (Faz 7 veritabanı fazıdır)", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "phase-2.ts"), "utf-8");
+    expect(src).not.toContain("6/7");
+    expect(src).toContain("Arayüz fazları (5 ve 6) atlanacak.");
   });
 });

@@ -224,7 +224,7 @@ import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
 import { runLayerCostReport } from "./layer-cost-report.js";
-import { mechanicalGateShouldRun, realAppStepEligible, specSignalMatches } from "./mechanical-skip-signal.js";
+import { mechanicalGateShouldRun, mechanicalSkipText, realAppStepEligible, specSignalMatches } from "./mechanical-skip-signal.js";
 import { generateGuideShots } from "./guide-shots.js";
 import { promoteVisualBaseline } from "./visual-regression.js";
 import {
@@ -8294,12 +8294,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         const skipEvent =
           spec.required_audits.find((e) => e.endsWith("-skipped")) ??
           `phase-${next}-skipped`;
+        const skipText = mechanicalSkipText(next, skipUnless, state.project_type);
         await appendAuditModule(state.project_root, {
           ts: Date.now(),
           phase: next,
           event: skipEvent,
           caller: "mycl-orchestrator",
-          detail: `skip_unless=${spec.mechanical_config.skip_unless}`,
+          detail: skipText.detail,
         });
         await appendAuditModule(state.project_root, {
           ts: Date.now(),
@@ -8307,10 +8308,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           event: `phase-${next}-complete`,
           caller: "mycl-orchestrator",
         });
-        emitChatMessage(
-          "system",
-          `⏭ Faz ${next} atlandı — bu proje için gerekli koşul sağlanmadı.`,
-        );
+        emitChatMessage("system", skipText.message);
         cur = next;
         continue;
       }

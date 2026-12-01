@@ -1,5 +1,23 @@
 ## 2026-11-28
 
+- **fix(Faz 16 kapısı): arayüz sunmayan proje türünde (api, cli, library, ml) şartnamedeki "No UI" sözcüğü Faz 16'yı
+  koşturmasın (prompt 107).** Koşu 73, 77 ve 79'da (üçü de Python API) `phase-16-skipped missing_command cmd="hurl …"`
+  yazıldı ve hüküm KISMİ çıktı. Neden: `RE_HAS_UI` `\bui\b` ile "(No Auth, No UI)" ve "UI of any kind" (kapsam dışı)
+  satırlarını eşleştiriyordu. Durum ise arayüz olmadığını biliyordu (`project_type: api`), ve şablon "api-only … Phase 16
+  tamamen atlanır" diyor. 19 profilde bu türlerin E2E komutu ya yok ya da kimsenin yazmadığı dosyaları koşuyor; bu yüzden
+  gerçek bir test kapsamı kaldırılmadı.
+
+  Artık:
+  - `mechanicalGateShouldRun`, `has_ui` + `isNonUiProjectType` (api, cli, library, ml) durumunda şartnameye bakmadan `false`
+    döner. `game` bilerek dışarıda.
+  - Atlama ayrıntısı `skip_unless=has_ui project_type=<tür>` olur ve hükümde nötr kalır. İleti nedeni söyler
+    (`mechanicalSkipText`).
+  - Faz 2 iletisi "UI fazları (6/7)" yerine "Arayüz fazları (5 ve 6) atlanacak." diyor.
+
+  Değişmeyen davranış: `has_web_target` (Faz 17 API'de koşar); web, desktop, mobile, game, unknown ve tanımsız tür; öteki
+  atlama iletileri. Bilerek değişen davranış: bu dört türde boru hattı arayüz kurmuş olsa da Faz 16 atlanır, çünkü bu
+  türlerin E2E komutu arayüzü sınamaz. Faz 16 bu koşulu kullanan tek fazdır. Yeni modül yok.
+
 - **fix(kod haritası): kapısı geçmemiş senaryo yeni projeye yerleştirilmesin; Faz 8 kapı iletisinde sabit "(npm test)"
   kalksın (prompt 106).** Koşu 71 ve 79'da harita kapısı geçmemiş senaryoyu yerleştirdi. Koşu 79'da bir stok koruması kurs
   kayıt API'sine dosya getirdi, Faz 8 iki kez düştü. `rankHits` kapısı geçeni yalnız öne alıyordu, eşiği aşan geçmemiş
