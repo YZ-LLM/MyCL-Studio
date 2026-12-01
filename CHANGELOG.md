@@ -1,5 +1,21 @@
 ## 2026-11-28
 
+- **fix(kod haritası): kapısı geçmemiş senaryo yeni projeye yerleştirilmesin; Faz 8 kapı iletisinde sabit "(npm test)"
+  kalksın (prompt 106).** Koşu 71 ve 79'da harita kapısı geçmemiş senaryoyu yerleştirdi. Koşu 79'da bir stok koruması kurs
+  kayıt API'sine dosya getirdi, Faz 8 iki kez düştü. `rankHits` kapısı geçeni yalnız öne alıyordu, eşiği aşan geçmemiş
+  senaryo yine yerleşiyordu. Bu, "kodu kaydedeceğiz sadece, projeyi etkilemeyecek" sözüyle çelişiyordu.
+
+  Artık:
+  - `prepareFromCodeMap` adayları puanlamadan önce `placeableScenarios` ile süzer: `gate_passed === false` dışarıda kalır,
+    alanı olmayan eski kayıt geçmiş sayılır.
+  - Aday kalmazsa bugünkü "isabet yok — haritasız devam" yolu izlenir.
+  - İletilerdeki sayı süzgeç sonrasıdır; süzülen varsa "(kapısı geçmemiş M senaryo yerleştirme dışı)" eki gelir.
+  - Kayıt alma, tazeleme ve `rankHits` değişmedi.
+  - Faz 8 kapı nedeni "son doğrulama (npm test)" yerine stack'ten bağımsız "MyCL'in kendi son test koşusu geçmedi" diyor
+    (kural 1).
+
+  Yeni modül yok.
+
 - **fix(şema denetimi): tablo düzeyi `FOREIGN KEY (col) REFERENCES …` sütunu doğru okunsun; bulgu yolu `.` kökünde
   kırpılmasın; Faz 7 şablonu yabancı anahtar dizinini baştan istesin (prompt 105).** Koşu 79'da Faz 12
   `fk_without_index … ycl/migrations/002-…: "registrations.foreign"` ile düştü, ama dizin 003 ve 004'te vardı. İki kök vardı:

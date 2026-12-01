@@ -1016,6 +1016,15 @@ export async function countCodeMapUse(state: State, phase: number, scenarioId: s
 }
 
 /**
+ * SAF (prompt 106): yeni projeye yerleştirilebilecek senaryolar — kapısı geçmemiş (`gate_passed === false`) olanlar dışarıda.
+ * Alanı olmayan eski kayıt geçti sayılır (o zaman yalnız kapı geçince kayıt alınıyordu). Kayıt silinmez; yalnız yerleştirme
+ * adayı değildir ("kodu kaydedeceğiz sadece, projeyi etkilemeyecek").
+ */
+export function placeableScenarios(scenarios: readonly ScenarioRecord[]): ScenarioRecord[] {
+  return scenarios.filter((r) => r.provenance.gate_passed !== false);
+}
+
+/**
  * SAF: isabetler arasında seçim — önce ilgililik puanı; eşitlikte kapısı geçmiş olan, sonra kullanım sayısı yüksek olan,
  * sonra tarihi yeni olan.
  */
@@ -1302,14 +1311,23 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
     // Aynı stack (boş projede bütün stack'ler; Faz 8'de istenen dil varsa yalnız o dilin stack'leri) + AYNI FAZ (Faz 5
     // arayüz, Faz 8 arka uç/test) + başka projeler.
     const rootSha = sha256(state.project_root).slice(0, 16);
-    const scenarios = latestScenarios(all).filter(
+    const found = latestScenarios(all).filter(
       (r) =>
         (allStacks ? lang === null || stackLanguage(r.stack) === lang : r.stack === stack) &&
         r.provenance.phase === phase &&
         r.provenance.project_root_sha !== rootSha,
     );
-    if (scenarios.length === 0) {
+    if (found.length === 0) {
       await visible(state, phase, "code-map-search", `🗺️ Kod haritası (${where}): Faz ${phase} için başka projeden senaryo kaydı yok — haritasız devam (bugünkü akış).`);
+      return none;
+    }
+    // Prompt 106 (koşu 71, 79): kapısı geçmemiş senaryo YERLEŞTİRİLMEZ (kayıt kalır; kayıt, tazeleme ve sıralama değişmez).
+    // Puanlamadan ÖNCE süzülür (boşuna puanlanmasın). Alanı olmayan eski kayıt geçti sayılır.
+    const scenarios = placeableScenarios(found);
+    const excluded = found.length - scenarios.length;
+    const excludedNote = excluded > 0 ? ` (kapısı geçmemiş ${excluded} senaryo yerleştirme dışı)` : "";
+    if (scenarios.length === 0) {
+      await visible(state, phase, "code-map-search", `🗺️ Kod haritası (${where}): 0 senaryo kaydı arandı${excludedNote}, isabet yok — haritasız devam (bugünkü akış).`);
       return none;
     }
     const candidates = keywordPreFilter(intent, scenarioChunks(scenarios, allStacks), 20);
@@ -1329,7 +1347,7 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       return none;
     }
     if (!best) {
-      await visible(state, phase, "code-map-search", `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo kaydı arandı, isabet yok — haritasız devam (bugünkü akış).`);
+      await visible(state, phase, "code-map-search", `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo kaydı arandı${excludedNote}, isabet yok — haritasız devam (bugünkü akış).`);
       return none;
     }
     const scenario = byId.get(best.id) as ScenarioRecord;
@@ -1364,7 +1382,7 @@ export async function prepareFromCodeMap(state: State, config: MyclConfig, phase
       state,
       phase,
       "code-map-placed",
-      `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo arandı, '${scenario.name}' bulundu (stack ${scenario.stack}, puan ${best.score}, kayıt tarihi ${new Date(scenario.provenance.created_at).toISOString().slice(0, 10)}, kapı ${scenario.provenance.gate_passed === false ? "geçmemişti" : "geçmişti"}, ${best.uses} kez kullanıldı). ${res.placed.length} dosya yerleştirildi${res.placed.length ? `: ${res.placed.map((p) => p.path).join(", ")}` : ""}${res.present.length ? `; ${res.present.length} dosya aynı içerikle zaten vardı` : ""}.${lockedNote}${skipped}`,
+      `🗺️ Kod haritası (${where}): ${scenarios.length} senaryo arandı${excludedNote}, '${scenario.name}' bulundu (stack ${scenario.stack}, puan ${best.score}, kayıt tarihi ${new Date(scenario.provenance.created_at).toISOString().slice(0, 10)}, kapı ${scenario.provenance.gate_passed === false ? "geçmemişti" : "geçmişti"}, ${best.uses} kez kullanıldı). ${res.placed.length} dosya yerleştirildi${res.placed.length ? `: ${res.placed.map((p) => p.path).join(", ")}` : ""}${res.present.length ? `; ${res.present.length} dosya aynı içerikle zaten vardı` : ""}.${lockedNote}${skipped}`,
     );
     if (res.placed.length === 0 && res.present.length === 0) return none;
     const promptAddition = [

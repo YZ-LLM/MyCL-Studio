@@ -438,7 +438,7 @@ export function decideTddGate(i: TddGateInput): TddGateDecision {
         // Prompt 56: yalnız SON sonuç kırmızıysa "KIRMIZI" — ana geçişte artık gözlenen kırmızılar da olur (`reds > 0`
         // tek başına seçmez); MyCL'in kendi koşusu yapılamadıysa doğru metin "doğrulaması yapılamadı".
         i.lastEvent === "tdd-red"
-          ? "final tam-suite KIRMIZI — son doğrulama (npm test) geçmedi"
+          ? "final tam-suite KIRMIZI — MyCL'in kendi son test koşusu geçmedi"
           : "final tam-suite doğrulaması yapılamadı (yeşil sonuç yok)",
       );
     }

@@ -52,6 +52,7 @@ import {
   rankHits,
   usageCount,
   placeScenarioFiles,
+  placeableScenarios,
   prepareFromCodeMap,
   recordCodeMapAfterGate,
   renderTemplate,
@@ -972,5 +973,51 @@ describe("kullanım sayacı — bütün dosyaları kaldırılan senaryo sayılma
     const id = scenarioIdAfterRemoval("scenario-y", placed, removed);
     expect(await countCodeMapUse(state(), 8, id, true)).toBe(true);
     expect(await usageCount("scenario-y")).toBe(1);
+  });
+});
+
+// Prompt 106 (koşu 71, 79): kapısı geçmemiş senaryo yeni projeye yerleştirilmez; kayıt kalır.
+describe("yerleştirme yalnız kapısı geçmiş senaryolardan (prompt 106)", () => {
+  const seedFailed = async (name: string) => {
+    const a = await mkdtemp(join(tmpdir(), "mycl-codemap-F-"));
+    try {
+      await seedFiles(a);
+      await recordCodeMapAfterGate({
+        state: state(a),
+        phase: 5,
+        gatePassed: false,
+        gatesPassed: [],
+        agentText: agentText({ frameworks: ["react"], scenarios: [{ ...SCENARIO, name }] }),
+      });
+    } finally {
+      await rm(a, { recursive: true, force: true });
+    }
+  };
+
+  it("SAF: geçmemiş dışarıda; geçen ve alanı olmayan eski kayıt içeride", () => {
+    const rec = (id: string, gate_passed?: boolean) =>
+      ({ id, provenance: gate_passed === undefined ? {} : { gate_passed } }) as unknown as ScenarioRecord;
+    expect(placeableScenarios([rec("a", false), rec("b", true), rec("c")]).map((r) => r.id)).toEqual(["b", "c"]);
+  });
+
+  it("geçmemiş senaryo puanlanan adaylarda yok; ileti süzüleni sayar", async () => {
+    await seedMapFromProjectA(5, "node-npm", "Passed store");
+    await seedFailed("Failed store");
+    scoreCliMock.mockImplementation(miss);
+    await prepareFromCodeMap(state(), config, 5, "store");
+    const texts = (scoreCliMock.mock.calls[0]![2] as Array<{ text: string }>).map((c) => c.text);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Passed store");
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("1 senaryo kaydı arandı (kapısı geçmemiş 1 senaryo yerleştirme dışı), isabet yok"))).toBe(true);
+  });
+
+  it("hepsi geçmemişse puanlama ve yerleştirme yok, ileti nedenli", async () => {
+    await seedFailed("Failed store");
+    scoreCliMock.mockImplementation(miss);
+    const out = await prepareFromCodeMap(state(), config, 5, "store");
+    expect(scoreCliMock).not.toHaveBeenCalled();
+    expect(out.placed).toEqual([]);
+    expect(out.promptAddition).toBe("");
+    expect(chatMock.mock.calls.some((c) => String(c[1]).includes("0 senaryo kaydı arandı (kapısı geçmemiş 1 senaryo yerleştirme dışı), isabet yok"))).toBe(true);
   });
 });

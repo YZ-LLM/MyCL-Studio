@@ -138,7 +138,9 @@ describe("decideTddGate — yeşil ölçüsü", () => {
   it("REGRESYON: son tam koşu kırmızı / teknik borç / son olay yeşil değil → kapsama tam olsa da düşer", () => {
     const kirmizi = decideTddGate(kosu18({ lastEvent: "tdd-red", reds: 1 }));
     expect(kirmizi.pass).toBe(false);
-    expect(kirmizi.reasons).toContain("final tam-suite KIRMIZI — son doğrulama (npm test) geçmedi");
+    expect(kirmizi.reasons).toContain("final tam-suite KIRMIZI — MyCL'in kendi son test koşusu geçmedi");
+    // Prompt 106 (koşu 79): Python projesinde "(npm test)" yazıyordu — kapı iletisi stack'ten bağımsız.
+    expect(kirmizi.reasons.join(" ")).not.toContain("npm test");
     expect(kirmizi.codeQualityFail).toBe(true);
     const borc = decideTddGate(
       kosu18({
