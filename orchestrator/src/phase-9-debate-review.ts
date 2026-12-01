@@ -78,6 +78,11 @@ export interface DebateReviewContext {
   changedFiles: string;
   /** EDD (foreign, Faz 3): mevcut davranışın kompakt zemini (yoksa ""/undefined). Bulucular değişikliği buna karşı tartar. */
   eddGrounding?: string;
+  /**
+   * Prompt 119: Faz 8 düşman testinin bu yinelemedeki bulguları (`adversarialDebateFindings`). Bulucular atlanır; bu
+   * bulgular ham listeye girip aynı tekilleştirme, kapsam denetimi ve çürütücüden geçer. Yoksa bugünkü davranış.
+   */
+  adversarialFindings?: DebateFinding[];
 }
 
 export interface DebateReviewResult {
@@ -339,7 +344,8 @@ export async function runDebateReview(
     projectRoot,
     effort,
   );
-  const raw = [...wave1.findings, ...wave2.findings];
+  // Prompt 119: düşman testinin bulguları buluculardan bağımsız olarak çürütücüye gider (fail-closed kuralı aşağıda aynen).
+  const raw = [...wave1.findings, ...wave2.findings, ...(ctx.adversarialFindings ?? [])];
   const axisOk = wave1.axisOk + wave2.axisOk;
 
   // FAIL-CLOSED (mahkeme, sahte-yeşil yasağı): Dalga 1 (temel eksenler) TÜMÜ patladıysa — ya da hiçbir eksen

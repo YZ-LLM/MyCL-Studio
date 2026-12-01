@@ -1,0 +1,14 @@
+# MyCL Studio tarafından üretildi — üçüncü-taraf / minified / bundle kodu semgrep taramasından muaf
+# (Faz 10 Lint + Faz 13 Güvenlik sahte-pozitif vermesin). KENDİ kodunuz yanlışlıkla eleniyorsa ilgili
+# satırı silin; MyCL var olan .semgrepignore'a DOKUNMAZ. Bu bir hariç-tutma listesidir (gitignore söz dizimi).
+*.min*.js
+*.min*.css
+*.bundle.js
+*.chunk.js
+*.vendor.js
+**/bundles/**
+**/bower_components/**
+**/jspm_packages/**
+# MyCL'in kendi metadata dizini — proje sırlarını (secret/parola/anahtar) analiz notlarında birebir
+# alıntılar; taranırsa self-scan sahte-pozitif üretir (gerçek secret zaten kaynak dosyada raporlu).
+.mycl/

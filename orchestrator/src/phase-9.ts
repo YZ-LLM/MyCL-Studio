@@ -21,7 +21,7 @@ import {
 } from "./phase-9-tech-debt.js";
 import { type ToolDef } from "./claude-api.js";
 import { backendForRole, type MyclConfig } from "./config.js";
-import { runDebateReview, DEBATE_AXES, isScopeBlockedRisk, OUT_OF_SCOPE_PREFIX } from "./phase-9-debate-review.js";
+import { runDebateReview, DEBATE_AXES, isScopeBlockedRisk, OUT_OF_SCOPE_PREFIX, type DebateFinding } from "./phase-9-debate-review.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
@@ -134,15 +134,40 @@ export function riskFixScopeBoundary(outOfScope: string): string {
  * SAF (prompt 68): bu yinelemede Faz 8'in düşman testinin bulguları (`adversarial-test-fail`; ajanın bildirdiği ya da MyCL'in
  * gözlediği kırmızı testler) Faz 9 bağlamına giden bölüm. Yoksa boş.
  */
-export function adversarialFindingsSection(
-  events: ReadonlyArray<{ phase?: number; event?: string; ts?: number; detail?: unknown }>,
-  sinceTs: number,
-): string {
-  const found = events.filter(
-    (e) => e.phase === 8 && e.event === "adversarial-test-fail" && (e.ts ?? 0) >= sinceTs,
-  );
+type AuditLike = { phase?: number; event?: string; ts?: number; detail?: unknown };
+
+/** SAF (prompt 119): bu yinelemenin Faz 8 düşman testi olayları — bağlam bölümü ve çürütücü listesi aynı süzgeç ve sınırı kullanır. */
+function adversarialFailEvents(events: ReadonlyArray<AuditLike>, sinceTs: number): AuditLike[] {
+  return events
+    .filter((e) => e.phase === 8 && e.event === "adversarial-test-fail" && (e.ts ?? 0) >= sinceTs)
+    .slice(-5);
+}
+
+/**
+ * SAF (prompt 119, deneme 94): düşman testi bulgularını çürütücüye giden bulgu listesine çevir. Bağlam bölümü tek başına
+ * yetmiyordu: her bulucu "Hunt ONLY this class of issue" ile kendi merceğine kilitli, "testle kanıtlanmış spec ihlali"
+ * hiçbir merceğin sınıfı değil → bulgu hiç bildirilmedi, çürütücüye ulaşmadı, Faz 14'te düştü. Bulucular atlanır;
+ * bulgu doğrudan aynı tekilleştirme ve çürütücüden geçer.
+ */
+export function adversarialDebateFindings(events: ReadonlyArray<AuditLike>, sinceTs: number): DebateFinding[] {
+  return adversarialFailEvents(events, sinceTs).map((e) => {
+    const detail = String(e.detail ?? "").trim();
+    const first = (detail.split(/(?<=[.!?])\s/)[0] ?? "").trim();
+    return {
+      risk: (first || "Phase 8 adversarial test failed").slice(0, 120),
+      decision: "fix" as const,
+      detail: detail || undefined,
+      fix_phase: "code" as const,
+      severity: "high" as const,
+      axis: "adversarial-test",
+    };
+  });
+}
+
+export function adversarialFindingsSection(events: ReadonlyArray<AuditLike>, sinceTs: number): string {
+  const found = adversarialFailEvents(events, sinceTs);
   if (found.length === 0) return "";
-  const lines = found.slice(-5).map((e) => `- ${String(e.detail ?? "").slice(0, 300)}`);
+  const lines = found.map((e) => `- ${String(e.detail ?? "").slice(0, 300)}`);
   return (
     "\n\n## Phase 8 independent adversarial tester findings (THIS iteration)\n" +
     "These are AC-violation findings (or red adversarial tests MyCL observed) — NOT pre-existing breakage; judge them as real risks:\n" +
@@ -216,12 +241,11 @@ export class Phase9Controller {
     // Prompt 68 inceleme bulgusu: Faz 8'in düşman testi bulguları (ajanın bildirdiği ya da MyCL'in ondan sonraki takım
     // koşusunda gördüğü kırmızı) Faz 9'a hiç ulaşmıyordu — ilgililik süzgeci yalnız Faz 9 olaylarını alıyor. İleti "Faz 9 ele
     // alacak" diyordu; bu yinelemenin bulguları bağlama açıkça eklenir.
+    const iterAudit = await readAuditLog(this.state.project_root).catch(() => []);
     const phase9Audit =
-      phase9AuditRelevant +
-      adversarialFindingsSection(
-        await readAuditLog(this.state.project_root).catch(() => []),
-        this.state.iteration_started_at ?? 0,
-      );
+      phase9AuditRelevant + adversarialFindingsSection(iterAudit, this.state.iteration_started_at ?? 0);
+    // Prompt 119: aynı bulgular bulucu merceklerinden bağımsız olarak doğrudan çürütücüye gider.
+    const adversarialFindings = adversarialDebateFindings(iterAudit, this.state.iteration_started_at ?? 0);
 
     await appendAudit(this.state.project_root, {
       ts: Date.now(),
@@ -280,6 +304,7 @@ export class Phase9Controller {
           techDebtFindings: renderTechDebtFindings(techDebt),
           changedFiles: renderChangedFilesList(techDebt),
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
+          adversarialFindings,
         },
       );
       if (!review.ok) {

@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **fix(Faz 9): Faz 8 düşman testinin bulguları Faz 9'da kaybolmasın; bulucu mercekleri atlanarak doğrudan çürütücülere
+  gitsin (prompt 119).** Deneme 94'te (Python API) düşman testi gerçek bir spec ihlali buldu ("AC1: a newly created
+  shipment is not persisted with an initial status …", test kırmızı). Faz 9'un iki düzeltmesi başka konulardaydı; AC1
+  karar listesine girmedi. Düzeltme geçişleri kırmızı testi "önceden kırık" saydı, Faz 14 aynı testte düştü; mahkeme,
+  hata analizi ve Faz 8-17 yeniden koşusu ~13 dk ekledi. Kök: `adversarialFindingsSection` bulguları yalnız bulucuların
+  ortak bağlam metnine ekliyor; her bulucu "Hunt ONLY this class of issue" ile kendi merceğine kilitli ve "testle
+  kanıtlanmış spec ihlali" hiçbir merceğin sınıfı değil → bulgu `raw` listesine hiç girmedi (prompt 68'in "Faz 9 ele
+  alır" yolu tutmamıştı).
+  - Saf `adversarialDebateFindings(events, sinceTs)` (`phase-9.ts`): bağlam bölümüyle aynı süzgeç ve en çok 5 sınırı
+    (ortak `adversarialFailEvents`) → `DebateFinding` (`axis: "adversarial-test"`, `fix`/`code`/`high`, risk = ayrıntının
+    ilk cümlesi en çok 120 karakter, ayrıntı aynen).
+  - `runDebateReview`: bağlamda isteğe bağlı `adversarialFindings`; bulgular iki bulucu dalgasının bulgularıyla birlikte
+    `raw`'a girer ve aynı tekilleştirme, kapsam denetimi ve çürütücüden geçer. Doğrulanan bulgu var olan risk düzeltme
+    dağıtımıyla Faz 8'e gider. Bağlam metnindeki bölüm aynen.
+  - Davranış değişimi (kural 14): yalnız düşman testi bulgusu olan yinelemede (çok ajanlı mod) çürütücü listesi bu
+    bulguları da taşır; bulucular hiçbir şey bulmasa da bu durumda erken dönüş olmaz. Bulgu yoksa liste bugünküyle aynı;
+    çürütme ve kuşkuda düşürme, spec çelişkisinde `rule`, Dalga 1 fail-closed kuralı ve metin birebir tekilleştirme
+    aynen. API modundaki tek ajan yolu değişmedi (bulgular orada bugünkü gibi bağlam bölümüyle gider). README'nin Faz 9
+    satırı bunu söyler. Yeni modül yok.
 - **fix(kör nokta merceği): mercek işinin kendi Faz 4'ü yeni mercek işi açmasın; zincir bir adımda bitsin (prompt 118).**
   Koşu 88 kuyruğunda her mercek işinin kendi Faz 4'ü yeni bir mercek işi açtı (5 işte 5). Faz 4 sonu her `high` görüşü
   `enqueueSystemFixTask(..., "maintenance", {kind: "blindspot"})` ile kuyruğa yazıyordu; `nextPendingTask` kaynağa
