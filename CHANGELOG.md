@@ -1,5 +1,47 @@
 ## 2026-11-28
 
+- **fix(işletim sistemi engeli): program engellenince akış park etsin; kuyruktaki öteki işler de kendiliğinden
+  başlamasın, `devam` aynı işi kaldığı fazdan sürdürsün (prompt 114).** Koşu 88'de (Node web, derleme `57556fa`) 113
+  engeli doğru tanıyıp görünür durdu (`os_blocked … evidence=dump`), ama aynı anda uzlaştırma niyeti ve spec onayını sildi;
+  canlılık bekçisi 07:53'te Faz 4 kör nokta merceğinin kuyruğa koyduğu işi başlattı. O iş Faz 1-4'ü yeniden üretip
+  uygulamayı açarken aynı engele çarptı, bekçi sıradakini başlattı; her yeni Faz 4 kuyruğa iş ekledi (toplam 6) ve koşu
+  120 dakikalık sınıra kadar sürdü (1 sa 53 dk boşa). `_pendingStopHold` yalnız durdurulan işi tutuyordu; bekçi işletim
+  sistemi engelini bilmiyordu. 113'ün iletisi "'Çalıştır' ile devam et" diyordu, oysa ▶ Çalıştır uygulamayı başlatır,
+  işi sürdürmez.
+  - Engel artık işin başarısızlığı değil, kullanıcıyı bekleyen bir park (yeni mekanizma yok, var olan park düzeni):
+    failPhase'in ortam durması `[ENV] blocked by OS` işaretinde (`osBlockOf`, `claude-api.ts`) durumda
+    `pending_env_block: { program, signal, phase }` kurar, kaydeder ve `env-block-park` denetim kaydı yazar.
+    `isPipelineParked()` durumdaki parkları saf `stateHeldPark` ile okur (rötuş, Faz 0 sorusu, Faz 6 incelemesi ve bu
+    park): iş düşürülmez, deneme sayılmaz, niyet ve spec silinmez; bekçi, uzlaştırma ve kuyruk sürücüsü hiçbir iş
+    başlatmaz. Kuyruğa bağlı olmayan akışta tek akış kuralı bu parkı da tanır (uzlaştırma bekleyen iş varsa bir kez
+    söyler, `driveWorkQueue` yeni işi yalnız kuyruğa ekler; ileti `queuedBehindParkedMessage` "env-block" ile engeli ve
+    `devam`ı söyler).
+  - `_pendingStopHold`, `returnTaskToPending`'in `hold` seçeneği, küme dalındaki deneme tavanı ve
+    `envStopShouldRequeue` silindi (park onların yerini aldı; ortam durmasının yeniden kuyruğa almama kararı
+    `osBlockOf`'ta).
+  - Devam: `resume_pipeline` bayrağı temizler, fazı bayraktaki faza kurar ve AYNI işi oradan sürdürür
+    (`resumeEntryPoint`; Faz 5 için Faz 4'ten ilerleme, Faz 1-4 yeniden üretilmez); `env-block-resume` denetim kaydı. İş
+    bitince kuyrukta tamamlandı olur. Program hâlâ engelliyse aynı görünür durma ve park yeniden kurulur; deneme sayılmaz.
+    `iptal`, yeni iterasyon sıfırlaması ve `advanceToNextPhase` (faz yönlendirmesi dahil) bayrağı temizler. Orkestratör
+    ajanının bağlamı parkı ve "devam = resume_pipeline"ı görür (`context-builder.ts`).
+  - Açılış: park durumda kalır. `decideBootQueueAction` "env-parked" döner; kuyruk sürülmez, yarım iş "running" kalıp
+    yeniden bağlanır (`devam` aynı işi sürdürüp tamamlandı damgalar); açılıştaki kendiliğinden sürdürme atlanır, ileti
+    (`envBlockParkedNotice`) bir kez gösterilir.
+    İnceleme bulgusu: park sürerken başka proje açılırsa `releaseTaskOfOtherProject` parktaki işi "pending"e döndürür;
+    yeniden açılışta hiçbir şey bağlanmaz, `devam` sonrası iş tamamlandı damgalanmaz ve kuyruk onu Faz 1'den ikinci kez
+    koşardı. Bayrak işin kimliğini (`task_id`) taşır; açılış bu kimlikteki bekleyen işi yeniden "running" yapıp bağlar.
+  - İleti: "Programa izin ver, sonra sohbete `devam` yaz; akış Faz N'den sürer." (`osBlockedNextStep`, faz eki ünlü ve
+    ünsüz uyumuyla). Kurulumun ortak iletisi (`osBlockedInstallText`) yalnız "Programa izin vermen gerekiyor." der (Full Test, bakım ve
+    düzeltme sonrası yeniden başlatma da bu iletiyi gösterir; ikinci inceleme bulgusu: yönerge tamamen düşünce oralarda
+    adım kalmıyordu); akışta `devam` yönergesini failPhase'in iletisi ekler; "projeyi çalıştır" komutu ▶
+    Çalıştır ile yeniden denemeyi söyler (orada doğru adım odur).
+  - Davranış değişimi (kural 14): yalnız işletim sistemi engelinde iş artık bekleyen olarak kuyruğa dönmez, deneme
+    tavanına çekilmez ve iterasyon durumu silinmez; kuyruk sürücüsü kapanmaz, park bitince kalan işler sırayla sürer.
+    Öteki ortam durmaları (port, ENOSPC, E2BIG, eksik komut, zaman aşımı) bugünkü kuyruk merdiveniyle, LLM kesintisi
+    beklemesi ve Faz 6 inceleme parkı aynen sürer. Bilinen sınır: paralel kümenin parkı aynı oturumda doğru biter (küme
+    bellekte), ama uygulama yeniden açılırsa ya da proje değişirse küme bellekten düşer; açılış yalnız bir işi bağlar ve
+    öteki üyeler sonra Faz 1'den yeniden koşabilir (yeniden açılışta yarıda kalan her kümenin bugünkü davranışı). Kuyruk
+    yeniden bağlama ve devam yolları birim testinde kaynak denetimiyle sınandı, uçtan uca değil. Yeni modül yok.
 - **fix(Faz 5 kurulumu): işletim sistemi kurulum sırasında bir programı başlar başlamaz öldürünce MyCL bunu bildirim
   dosyası hatası sanmasın; programın adını söyleyip dursun (prompt 113).** Koşu 86'da (Node web) `npm install` çıkış 1:
   esbuild'in kurulum betiği `…/node_modules/esbuild/bin/esbuild --version` çalıştırdı, Santa (Lockdown) ikiliyi başlar

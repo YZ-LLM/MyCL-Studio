@@ -16,6 +16,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { type AgentRole, type MyclConfig } from "./config.js";
 import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
+import { osBlockedNextStep } from "./resume-decision.js";
 
 // NOT (2026-07-16): z.ai (GLM) sağlayıcısı KALDIRILDI (YZLLM: "sadece claude abonelik ve
 // claude API kalsın") — glmModelFor / zaiCliEnv / resolveCliProvider / z.ai auto-fallback söküldü.
@@ -124,16 +125,6 @@ export function isEnvironmentError(text: string): boolean {
   return HARD_ENV_RE.test(text) || TIMEOUT_HANG_RE.test(text);
 }
 
-/**
- * SAF (prompt 113): ortam durmasından sonra iş otonom kipte yeniden kuyruğa alınsın mı. İşletim sisteminin engellediği
- * programda HAYIR: engeli yalnız kullanıcı kaldırabilir; "engeli farklı yoldan aş" yönergesi bir güvenlik engelinin
- * çevresinden dolanmayı (`--ignore-scripts`, başka paket, başka ikili) isterdi ve her deneme Faz 1-5'i boşuna koşardı.
- * Öteki ortam hataları (port, ENOSPC…) bugünkü gibi kuyruğa alınır.
- */
-export function envStopShouldRequeue(text: string): boolean {
-  return !/\[ENV\] blocked by OS/.test(text);
-}
-
 /** SAF: bu metin bir gate-komutu TIMEOUT/asılma imzası mı? ([ENV] command timed out / process killed). */
 export function isTimeoutHang(text: string): boolean {
   return TIMEOUT_HANG_RE.test(text);
@@ -149,13 +140,24 @@ export function isTimeoutHangOnly(text: string): boolean {
   return TIMEOUT_HANG_RE.test(text) && !HARD_ENV_RE.test(text);
 }
 
+/**
+ * SAF (prompt 114): sert ortam işaretinden engellenen program ve sinyal; işaret yoksa null. Varsa ortam durması yeniden
+ * kuyruğa ALINMAZ (prompt 113): engeli yalnız kullanıcı kaldırabilir; "engeli farklı yoldan aş" yönergesi bir güvenlik
+ * engelinin çevresinden dolanmayı isterdi. Akış park eder (`pending_env_block` bunu taşır). Öteki ortam hataları
+ * (port, ENOSPC…) bugünkü gibi kuyruğa alınır.
+ */
+export function osBlockOf(text: string): { program: string; signal: string } | null {
+  const m = /\[ENV\] blocked by OS: (\S+) killed by (\S+)/.exec(text);
+  return m ? { program: m[1], signal: m[2] } : null;
+}
+
 /** Ortam hatasına özel Türkçe rehber (proje hatası değil — döngüye girmeden kullanıcıya ne yapacağını söyle). SAF. */
-export function environmentErrorAdvice(text: string): string {
+export function environmentErrorAdvice(text: string, phase?: number): string {
   // Prompt 113: işletim sisteminin engellediği program — başta, çünkü kurulum çıktısı "command not found" gibi öteki
   // imzaları da taşıyabilir.
-  const blocked = /\[ENV\] blocked by OS: (\S+) killed by (\S+)/.exec(text);
+  const blocked = osBlockOf(text);
   if (blocked) {
-    return `İşletim sistemi \`${blocked[1]}\` programını başlar başlamaz durdurdu (${blocked[2]}) — proje hatası DEĞİL; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Düzeltme ya da yeniden deneme YAPMADIM (engeli yalnız sen kaldırabilirsin). Programa izin verip 'Çalıştır' ile devam et.`;
+    return `İşletim sistemi \`${blocked.program}\` programını başlar başlamaz durdurdu (${blocked.signal}) — proje hatası DEĞİL; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Düzeltme ya da yeniden deneme YAPMADIM (engeli yalnız sen kaldırabilirsin). ${osBlockedNextStep(phase)}`;
   }
   if (/E2BIG|argument list too long/i.test(text)) {
     return "Ortam değişkenleri (env) çok büyük → işlem başlatılamadı (E2BIG). Bu bir PROJE hatası DEĞİL. MyCL'i yeni bir terminal/oturumda yeniden açın (env'i küçültür), sonra 'Çalıştır' ile devam edin.";

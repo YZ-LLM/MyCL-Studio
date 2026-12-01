@@ -114,6 +114,9 @@ import {
   fixReturnSkips,
   fixReturnStep,
   queuedBehindParkedMessage,
+  envBlockParkedNotice,
+  parkWaitingKind,
+  stateHeldPark,
   decideIterationStart,
   resumeEntryPoint,
   resumeWasStale,
@@ -206,7 +209,7 @@ import {
 import { runQualityAudit, DEFAULT_QUALITY_QUESTIONS } from "./quality-audit.js";
 import { captureRegressionBaseline, runRegressionGuard } from "./regression-guard.js";
 import { withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
-import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, envStopShouldRequeue, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
+import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, osBlockOf, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
 import { decideTimeoutDivert, runTimeoutMultiAngle, TIMEOUT_DIVERT_MAX } from "./timeout-diagnosis.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import {
@@ -1759,12 +1762,6 @@ async function ensureAutonomousContinuation(reason: string): Promise<void> {
 // Son terminal-dur nedeni (tek seferlik) — reconcile'ın jenerik orphan notu yerine SOMUT rehberlik
 // last_fail'e taşınsın (mahkeme MEDIUM 2026-07-18: 'farklı yaklaşım' notu tam gerektiği anda eziliyordu).
 let _pendingStopReason: string | null = null;
-/**
- * Prompt 113: sıradaki terminal geri dönüşte iş otomatik yeniden SEÇİLMESİN (deneme sayısı tavana). İşletim sisteminin
- * engellediği programda engeli yalnız kullanıcı kaldırabilir; yalnız `_drainActive = false` yetmez, canlılık bekçisi
- * 3 dk içinde aynı işi yeniden başlatırdı (inceleme bulgusu). Tek seferlik; reconcile tüketir.
- */
-let _pendingStopHold = false;
 
 /**
  * Prompt 64 (koşu 54): hata analizi Claude'a AĞ üzerinden ulaşamadı → var olan erişim beklemesi (kredi, limit, 529 ve müfettiş
@@ -2000,17 +1997,22 @@ async function failPhase(
         divertCount: timeoutRetried.get(n) ?? 0,
       });
       if (decision === "stop") {
-        emitChatMessage("system", `⛔ ${environmentErrorAdvice(envReason)}`);
-        // Prompt 113: işletim sisteminin engellediği programda yeniden kuyruğa alma yok — görünür durma, kullanıcı izni bekler.
-        // Kuyruk işinde de sıradaki iş başlamasın ve bu iş otomatik yeniden seçilmesin (kredi/limit dallarıyla aynı kalıp):
-        // iş bekleyen olarak nedeniyle kalır, kullanıcı izni verip 'Çalıştır' ile sürdürür (inceleme bulgusu).
-        if (!envStopShouldRequeue(envReason)) {
-          _drainActive = false;
-          if (runtime.currentTaskId || runtime.currentBatch) {
-            _pendingStopHold = true;
-            if (runtime.currentTaskId) {
-              _pendingStopReason = `işletim sistemi bir programı engelledi — izin verilince 'Çalıştır' ile sürdür (${envReason.slice(0, 120)})`;
-            }
+        emitChatMessage("system", `⛔ ${environmentErrorAdvice(envReason, n)}`);
+        // Prompt 114 (koşu 88): işletim sisteminin engellediği program işin başarısızlığı DEĞİL, kullanıcıyı bekleyen bir
+        // park. Durumdaki bayrak `isPipelineParked()`'a girer: iş düşürülmez, deneme sayılmaz, niyet ve spec silinmez;
+        // canlılık bekçisi ve kuyruk hiçbir işi başlatmaz. Kullanıcı izin verip `devam` yazınca aynı iş Faz n'den sürer.
+        const osBlock = osBlockOf(envReason);
+        if (osBlock) {
+          if (runtime.state) {
+            runtime.state = { ...runtime.state, pending_env_block: { ...osBlock, phase: n, ...(runtime.currentTaskId ? { task_id: runtime.currentTaskId } : {}) }, updated_at: Date.now() };
+            await saveState(runtime.state);
+            await appendAuditModule(runtime.state.project_root, {
+              ts: Date.now(),
+              phase: n,
+              event: "env-block-park",
+              caller: "mycl-orchestrator",
+              detail: `program="${osBlock.program}" signal=${osBlock.signal}`,
+            }).catch(() => {});
           }
           return;
         }
@@ -2799,7 +2801,6 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
   cancelLlmOutageWait(); // eski projenin bekle-ve-devam zamanlayıcısı yeni projede ateşlenemez
   _lastDevelopText = null; // MAHKEME CRITICAL (2026-07-18): eski projenin iş metni yeni projeye SIZAMAZ
   _pendingStopReason = null;
-  _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
   runtime.pendingDast = null;
   runtime.pendingFullTest = null;
   runtime.pendingMaintenance = null;
@@ -3091,8 +3092,16 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
     // boot'ta RESUME edilmeli — yoksa mid-pipeline gate'te açınca boot-check "sessiz geç" deyip PARKEDİYORDU
     // (kullanıcının gördüğü "öylece duruyor/sessizlik"). Faz ≤9'da eski davranış (deferred UI handler) korunur.
     const uiTweakHoldsResume = !!runtime.state.pending_ui_tweak && runtime.state.current_phase <= 9;
+    // Prompt 114: işletim sistemi engeli parkı açılışta da sürer — ileti bir kez yeniden gösterilir, akış kendiliğinden
+    // yeniden denenmez (kuyruk tarafı: decideBootQueueAction "env-parked").
+    const envBlockAtOpen = runtime.state.pending_env_block;
+    if (envBlockAtOpen) {
+      const pendingCount = _queueItems.filter((t) => (t.status ?? "pending") === "pending").length;
+      emitChatMessage("system", envBlockParkedNotice(envBlockAtOpen, pendingCount));
+      _openStatusHandledInline = true;
+    }
     // hasPendingQueueWork (yukarıda): bekleyen iş varsa boot-resume ATLA — iş-listesi sürer (duplicate önlenir).
-    if (interrupted29 && !uiTweakHoldsResume && !runtime.state.pending_diagnostic && !hasPendingQueueWork) {
+    if (interrupted29 && !uiTweakHoldsResume && !runtime.state.pending_diagnostic && !envBlockAtOpen && !hasPendingQueueWork) {
       // YZLLM 2026-07-03: resume gövdesi resumeInterruptedPhase'e ÇIKARILDI (kuyruk-güdümlü orphan resume ile
       // PAYLAŞIMLI). Bu (unbound) çağrı byte-eşdeğer: spec-yok→Faz 4 fallback + ensurePendingIterationDir +
       // advanceToNextPhase(phaseId-1) + aynı "📍 Faz N yarıda kalmıştı" mesajı helper içinde.
@@ -3634,6 +3643,24 @@ async function emitInitialTaskQueue(projectRoot: string): Promise<void> {
         taskId: action.taskId,
         message: `📍 Faz ${action.phaseId} yarıda kalmıştı — kaldığım yerden devam ediyorum (baştan sormuyorum).`,
       });
+      return;
+    }
+    if (action.kind === "env-parked") {
+      // Prompt 114: işletim sistemi engeli parkı — kuyruk sürülmez, yarım iş "running" kalır ve yeniden bağlanır; böylece
+      // `devam` AYNI işi sürdürür ve bitince onu tamamlandı damgalar (ikinci kez koşmaz). İleti açılış bloğunda bir kez.
+      emit("task_queue_loaded", { items });
+      if (action.taskId && runtime.state && runtime.state.project_root === projectRoot && !runtime.currentTaskId) {
+        // Proje değişiminde "pending"e dönmüş parktaki iş yeniden "running" olur (deneme sayılmaz; startNextPendingTask
+        // seçmesin ve `devam` bitince onu tamamlandı damgalasın).
+        if (items.some((t) => t.id === action.taskId && (t.status ?? "pending") === "pending")) {
+          await patchTask(projectRoot, action.taskId, { status: "running" });
+          await emitQueueChangedFor(projectRoot);
+        }
+        runtime.currentTaskId = action.taskId;
+        runtime.currentTaskRoot = projectRoot;
+        _drainTaskId = action.taskId;
+        _drainActive = true; // iş bitince kalan bekleyen işler sırayla sürer
+      }
       return;
     }
     // "drain"/"none": mevcut davranış — orphan "running" işleri "pending"e geri al, kuyruğu Faz 1'den sür.
@@ -5295,6 +5322,22 @@ async function executeDispatchedIntent(
 
   // outcome.handled === false → caller (bu fonksiyon) Phase 1/resume/debug çalıştırır
   if (outcome.action === "resume_pipeline") {
+    // Prompt 114: işletim sistemi engeli parkı → bayrak temizlenir ve AYNI iş engellenen fazdan sürer (Faz 1-4 yeniden
+    // üretilmez; iş kimliği ve deneme sayısı aynen). Program hâlâ engelliyse aynı görünür durma olur ve park yeniden kurulur.
+    const envBlock = runtime.state.pending_env_block;
+    if (envBlock) {
+      runtime.state = { ...runtime.state, pending_env_block: undefined, current_phase: envBlock.phase as PhaseId, updated_at: Date.now() };
+      await saveState(runtime.state);
+      await appendAuditModule(runtime.state.project_root, {
+        ts: Date.now(),
+        phase: envBlock.phase as PhaseId,
+        event: "env-block-resume",
+        caller: "user",
+        detail: `program="${envBlock.program}" task=${runtime.currentTaskId ?? "-"}`,
+      }).catch(() => {});
+      // Açılıştan sonra sürdürülüyorsa iterasyonun kapıları geri yüklenir (etkinse no-op).
+      if (!(await ensureOverlayForBootResume())) return;
+    }
     log.info("orchestrator", "user_message → resume pipeline (explicit)", {
       from: runtime.state.current_phase,
     });
@@ -5430,8 +5473,7 @@ async function executeDispatchedIntent(
     cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
     _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
     _pendingStopReason = null;
-    _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
-    // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
+      // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
     // pending_ui_tweak / pending_backend_fix orphan kalmasın. Aksi halde
     // sonraki user_message handleCommandDirect "askq cevabı bekliyor"
     // engeline takılır + kullanıcı askıda kalır.
@@ -5446,6 +5488,7 @@ async function executeDispatchedIntent(
         pending_diagnostic: undefined,
         pending_ui_tweak: undefined,
         pending_ui_review: undefined,
+        pending_env_block: undefined, // prompt 114: işletim sistemi engeli parkı iptalde düşer
         pending_backend_fix: undefined,
         fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) iptalde düşer
         pending_realapp_verify: undefined,
@@ -5967,6 +6010,7 @@ async function runDevelopIteration(
       // kalmış olabilir; defensive.
       pending_ui_tweak: undefined,
       pending_ui_review: undefined,
+      pending_env_block: undefined, // prompt 114: önceki iterasyonun işletim sistemi engeli parkı yeni iterasyona sızmaz
       ui_tweak_count: undefined,
       pending_backend_fix: undefined,
       fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) yeni iterasyona sızmaz
@@ -6164,9 +6208,9 @@ function isPipelineParked(): boolean {
     runtime.pendingMaintenance !== null ||
     runtime.pendingPlan !== null ||
     runtime.pendingPlanEdit !== null ||
-    Boolean(runtime.state?.pending_ui_tweak) ||
-    Boolean(runtime.state?.pending_diagnostic) ||
-    Boolean(runtime.state?.pending_ui_review) // Faz 6 deferred UI-incelemesi (askq'sız park)
+    // Durumdaki parklar: rötuş, Faz 0 sorusu, Faz 6 deferred UI-incelemesi (askq'sız park) ve prompt 114'ün işletim
+    // sistemi engeli (`pending_env_block`).
+    stateHeldPark(runtime.state)
   );
 }
 
@@ -6211,9 +6255,10 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   // TEK AKIŞ KURALI (2026-11-28): kuyruk işi kaydı olmadan süren bir akış (açılıştaki kendiliğinden sürdürme)
   // varken de yeni iş BAŞLATILMAZ — runDevelopIteration çalışan akışın durumunu sıfırlardı. Akış bitince
   // advanceToNextPhase'in finally'sindeki uzlaştırma kuyruğu çeker.
-  if (runtime.currentTaskId || flowRunningElsewhere()) {
+  // Prompt 114: işletim sistemi engeli parkı kuyruk işine bağlı olmasa da yeni işi başlatmaz (akış `devam` bekliyor).
+  if (runtime.currentTaskId || flowRunningElsewhere() || runtime.state.pending_env_block) {
     // 2026-11-28 (koşu 35): çalışan iş kullanıcının cevabını bekliyorsa ileti bunu ve hangi cevabın akışı sürdüreceğini söyler.
-    const waiting = runtime.state.pending_ui_review ? "ui-review" : getActiveAskq() !== null ? "question" : null;
+    const waiting = parkWaitingKind(runtime.state, getActiveAskq() !== null);
     emitChatMessage("system", queuedBehindParkedMessage(enqueued.length, waiting));
     return;
   }
@@ -6376,12 +6421,7 @@ async function tryStartTaskBatch(): Promise<boolean> {
  * talimatı verilir. Tavan (MAX_TASK_AUTO_RETRIES) dolunca otomatik seçim durur ama iş kuyrukta GÖRÜNÜR
  * bekler (kaybolmaz; sonsuz döngü/token yakımı da yok). 'dropped' YALNIZ kullanıcı iptalinde kalır.
  */
-async function returnTaskToPending(
-  projectRoot: string,
-  taskId: string,
-  failNote: string,
-  opts?: { hold?: boolean },
-): Promise<number> {
+async function returnTaskToPending(projectRoot: string, taskId: string, failNote: string): Promise<number> {
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
   // LLM KESİNTİSİ BEKLENİYORKEN deneme SAYILMAZ (YZLLM 2026-07-23 canlı log): iki kanal da kapalıyken
   // başarısız olan koşum İŞİN suçu değil — uzun pencerede (7 güne dek) saatlik yoklamalar 3 denemeyi eritip
@@ -6398,10 +6438,7 @@ async function returnTaskToPending(
     );
     return kept;
   }
-  // Prompt 113: `hold` → deneme tavana; iş otomatik yeniden seçilmez, görünür bekler (aşağıdaki ⏸️ iletisi).
-  const attempts = opts?.hold
-    ? Math.max(MAX_TASK_AUTO_RETRIES, (current?.attempts ?? 0) + 1)
-    : (current?.attempts ?? 0) + 1;
+  const attempts = (current?.attempts ?? 0) + 1;
   await patchTask(projectRoot, taskId, {
     status: "pending",
     attempts,
@@ -6984,7 +7021,6 @@ async function releaseTaskOfOtherProject(activeRoot: string): Promise<boolean> {
   runtime.currentTaskId = null;
   if (_drainTaskId === id) _drainTaskId = null;
   _pendingStopReason = null;
-  _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
   // Eski proje klasörü silinmişse yeniden yaratma (kuyruk yazımı klasörü kurar).
   if (existsSync(pathJoin(oldRoot, ".mycl"))) {
     await patchTask(oldRoot, id, {
@@ -7041,9 +7077,7 @@ async function reconcileAndDrainTasks(): Promise<void> {
         // Somut STOP nedeni varsa (ensureAutonomousContinuation bıraktı) onu taşı — jenerik not ezmesin.
         const stopReason = _pendingStopReason ?? "pipeline iş tamamlanmadan durdu (terminal hata/kesinti)";
         _pendingStopReason = null;
-        const hold = _pendingStopHold;
-        _pendingStopHold = false;
-        await returnTaskToPending(root, id, stopReason, { hold });
+        await returnTaskToPending(root, id, stopReason);
         // KESİNTİ AYRIMI (YZLLM kararı 2026-07-30): sağlayıcı kapalı olduğu için duraklamışsak ortada
         // TERMİNAL HATA YOK — iterasyon durumunu (faz/niyet/spec) SİLMEK 23 kez spec'i baştan ürettirdi.
         // Kesintide durumu koru + işe "hangi fazda kaldı" yaz; erişim dönünce oradan sürer.
@@ -7108,12 +7142,9 @@ async function reconcileAndDrainTasks(): Promise<void> {
         if (isPipelineParked()) break;
         const batch = runtime.currentBatch;
         runtime.currentBatch = null;
-        // Prompt 113: işletim sistemi engeli → kümedeki işler de otomatik yeniden seçilmesin (deneme tavana).
-        const hold = _pendingStopHold;
-        _pendingStopHold = false;
         for (const tid of batch.taskIds) {
           _batchFailedIds.add(tid);
-          await patchTask(root, tid, hold ? { status: "pending", attempts: MAX_TASK_AUTO_RETRIES } : { status: "pending" });
+          await patchTask(root, tid, { status: "pending" });
         }
         await emitQueueChangedFor(root);
         emitChatMessage(
@@ -7126,6 +7157,17 @@ async function reconcileAndDrainTasks(): Promise<void> {
       // sürdürme) Faz 6 incelemesinde parktaysa yeni işi onun üstüne başlatma — runDevelopIteration incelenecek
       // uygulamayı kapatıp durumu sıfırlardı (kural 9). Onay gelince advanceToNextPhase'in finally'si uzlaştırmayı
       // yeniden koşar. (Akış dışı Faz 1 sorusu beklerken denetleyici dolu → yukarıdaki guard zaten girişi keser.)
+      // Prompt 114: işletim sistemi engeli parkı da aynı kural — akış `devam` bekliyor, yeni iş onun üstüne başlamaz.
+      const envBlock = runtime.state.pending_env_block;
+      if (!runtime.currentTaskId && !runtime.currentBatch && envBlock) {
+        const parkKey = `${root}::env::${envBlock.phase}::${envBlock.program}`;
+        if (_uiReviewQueueNotice !== parkKey) {
+          _uiReviewQueueNotice = parkKey;
+          const pendingCount = (await readTasks(root).catch(() => [])).filter((t) => (t.status ?? "pending") === "pending").length;
+          if (pendingCount > 0) emitChatMessage("system", envBlockParkedNotice(envBlock, pendingCount));
+        }
+        break;
+      }
       if (!runtime.currentTaskId && runtime.state.pending_ui_review) {
         // Sessiz bekleme yok (KATI #4): her park için bir kez söyle (İş Ekle / açılış / plan onayı yolları da buraya düşer).
         const parkKey = `${root}::${runtime.state.iteration_started_at ?? 0}`;
@@ -7289,6 +7331,11 @@ export async function advanceToNextPhase(from: PhaseId): Promise<void> {
     // YENİ giriş bayrağı dispatch'in SONUNDA set eder → bu giriş-temizliğiyle çakışmaz.)
     if (runtime.state?.pending_ui_review) {
       runtime.state = { ...runtime.state, pending_ui_review: undefined, updated_at: Date.now() };
+      await saveState(runtime.state);
+    }
+    // Prompt 114: akış ilerliyorsa (devam, faz yönlendirmesi) işletim sistemi engeli parkı bitmiştir — aynı tek nokta.
+    if (runtime.state?.pending_env_block) {
+      runtime.state = { ...runtime.state, pending_env_block: undefined, updated_at: Date.now() };
       await saveState(runtime.state);
     }
     // Gövde akış işaretiyle koşar → iç içe çağrılar (failPhase → advance, risk düzeltmesi…) kendi akışı sayılır.

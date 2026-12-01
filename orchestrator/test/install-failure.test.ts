@@ -78,7 +78,7 @@ describe("parkta bekleyen işin arkasına eklenen istek için ileti", () => {
 // dosyası hatası sanıp ~20 dk döngüye girdi. Yoklama sahtelenir; gerçek program koşmaz.
 import { osBlockedInstallProgram, osBlockedInstallText, osKilledProgram } from "../src/service-provision.js";
 import { execErrorResult } from "../src/base/mechanical-runner.js";
-import { environmentErrorAdvice, envStopShouldRequeue, isEnvironmentError, isTimeoutHangOnly } from "../src/claude-api.js";
+import { environmentErrorAdvice, isEnvironmentError, isTimeoutHangOnly, osBlockOf } from "../src/claude-api.js";
 
 describe("kurulumda işletim sisteminin öldürdüğü program (prompt 113)", () => {
   const ESBUILD = "/p/node_modules/esbuild/bin/esbuild";
@@ -122,14 +122,14 @@ describe("kurulumda işletim sisteminin öldürdüğü program (prompt 113)", ()
     const t = osBlockedInstallText(b!);
     expect(t.message).toBe(
       `📦 Bağımlılık kurulumu, işletim sistemi bir programı başlar başlamaz durdurduğu için başarısız: \`${ESBUILD}\` (SIGKILL, çıktı yok). ` +
-        "Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Programa izin verip 'Çalıştır' ile devam et.",
+        "Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Programa izin vermen gerekiyor.",
     );
     expect(t.failReason).toBe(`[ENV] blocked by OS: ${ESBUILD} killed by SIGKILL at start`);
     expect(isEnvironmentError(t.failReason)).toBe(true);
     expect(isTimeoutHangOnly(t.failReason)).toBe(false);
     expect(environmentErrorAdvice(`${t.failReason}\nsh: vite: command not found`)).toContain(`\`${ESBUILD}\` programını başlar başlamaz durdurdu`);
-    expect(envStopShouldRequeue(t.failReason)).toBe(false);
-    expect(envStopShouldRequeue("Error: listen EADDRINUSE: address already in use :::3000")).toBe(true); // port: bugünkü gibi
+    expect(osBlockOf(t.failReason)).toEqual({ program: ESBUILD, signal: "SIGKILL" }); // failPhase: park, yeniden kuyruk yok
+    expect(osBlockOf("Error: listen EADDRINUSE: address already in use :::3000")).toBeNull(); // port: bugünkü gibi kuyruğa
   });
 
   it("npm kurulumu geri alıp ikiliyi sildiyse (yoklama 127): çıktısız döküm engel sayılır; çıktılı döküm sayılmaz", async () => {

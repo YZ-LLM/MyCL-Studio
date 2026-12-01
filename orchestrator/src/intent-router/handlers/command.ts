@@ -587,7 +587,7 @@ async function runDevServer(
       emitChatMessage(
         "error",
         blocked
-          ? osBlockedInstallText(blocked).message
+          ? `${osBlockedInstallText(blocked).message} Programa izin verip ▶ Çalıştır ile yeniden dene.`
           : `❌ Proje başlatılmadı: bağımlılık kurulumu (\`${installFailed.cmd}\`) başarısız. Asıl neden kurulum çıktısında (yukarıda); ` +
               `bağımlılık bildirimleri (sürümler, çakışan paketler) düzeltilmeli.`,
       );

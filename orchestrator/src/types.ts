@@ -596,6 +596,14 @@ export interface State {
    */
   pending_ui_review?: boolean;
   /**
+   * Prompt 114 (koşu 88): işletim sistemi bir programı başlar başlamaz öldürdü (`[ENV] blocked by OS`). Bu işin
+   * başarısızlığı değil, kullanıcıyı bekleyen bir park: `isPipelineParked()` okur → iş düşürülmez, deneme sayılmaz,
+   * niyet ve spec silinmez; canlılık bekçisi ve kuyruk hiçbir işi başlatmaz. Kullanıcı `devam` deyince temizlenir ve
+   * akış `phase`'den sürer; `iptal`, yeni iterasyon ve faz ilerlemesi de temizler. Açılışta korunur. `task_id`: parktaki
+   * kuyruk işi — proje değişince iş "pending"e döner; yeniden açılışta bu kimlikle yeniden bağlanır (iki kez koşmaz).
+   */
+  pending_env_block?: { program: string; signal: string; phase: number; task_id?: string };
+  /**
    * Faz 6 incelemesinde uygulamanın ekranı BOŞ göründü mü (görsel tarama `nearlyBlank`).
    * Onay kapısı bunu okur: boş bir ekran "gördüm ve beğendim" anlamına gelemez, bu yüzden çıplak
    * bir "tamam/devam et" onayı doğrudan kabul edilmez — bir kez açıkça sorulur.

@@ -87,6 +87,8 @@ export interface AgentContextSnapshot {
   pending_ui_tweak: string | null;
   /** Phase 0 D2_WAITING durumu — askq cevabı bekleniyor. */
   pending_diagnostic_phase: string | null;
+  /** Prompt 114: işletim sistemi engeli parkı (program + faz); kullanıcı izin verip "devam" derse akış o fazdan sürer. */
+  pending_env_block?: { program: string; phase: number } | null;
   /** Veritabanı kullanılıyor mu (Phase 2 classifier set). */
   has_database: boolean | null;
   /** UI fazları skip mi (library/cli/api/ml/game için true). */
@@ -283,6 +285,7 @@ export async function buildAgentContext(
     spec_approved: state.spec_approved ?? false,
     pending_ui_tweak: state.pending_ui_tweak ?? null,
     pending_diagnostic_phase: state.pending_diagnostic?.phase ?? null,
+    pending_env_block: state.pending_env_block ? { program: state.pending_env_block.program, phase: state.pending_env_block.phase } : null,
     has_database: state.has_database ?? null,
     skip_ui_phases: state.skip_ui_phases ?? false,
     dev_server_pid: state.dev_server_pid ?? null,
@@ -329,6 +332,12 @@ export function renderContextSection(ctx: AgentContextSnapshot): string {
   lines.push(`- **intent_summary**: ${ctx.intent_summary ? `"${ctx.intent_summary.slice(0, 200)}"` : "null"}`);
   lines.push(`- **pending_ui_tweak**: ${ctx.pending_ui_tweak ? `"${ctx.pending_ui_tweak.slice(0, 100)}"` : "null"}`);
   lines.push(`- **pending_diagnostic_phase**: ${ctx.pending_diagnostic_phase ?? "null"}`);
+  // Prompt 114: akış işletim sistemi engelinde park etti; "devam" (ve eşanlamlıları) = resume_pipeline → aynı iş o fazdan sürer.
+  if (ctx.pending_env_block) {
+    lines.push(
+      `- **pending_env_block**: Faz ${ctx.pending_env_block.phase}, program \`${ctx.pending_env_block.program}\` — akış kullanıcının iznini bekliyor (park). "devam/sürdür/izin verdim" = \`resume_pipeline\`; iptal = \`cancel_pipeline\`.`,
+    );
+  }
   lines.push(`- **has_database**: ${ctx.has_database === null ? "null" : ctx.has_database}`);
   lines.push(`- **skip_ui_phases**: ${ctx.skip_ui_phases}`);
   lines.push(`- **dev_server_pid**: ${ctx.dev_server_pid ?? "null"}`);

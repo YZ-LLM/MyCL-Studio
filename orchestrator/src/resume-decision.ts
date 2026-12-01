@@ -207,17 +207,75 @@ export function fixReturnStep(
 }
 
 /**
+ * SAF (prompt 114): işletim sistemi engelinden sonra kullanıcının adımı. Akış park eder; ▶ Çalıştır düğmesi uygulamayı
+ * başlatır, işi sürdürmez — işi sürdüren `devam`dır.
+ */
+export function osBlockedNextStep(phase?: number): string {
+  const where = typeof phase === "number" ? `Faz ${phase}'${phase % 10 === 0 || [6, 9].includes(phase % 10) ? "dan" : [3, 4, 5].includes(phase % 10) ? "ten" : "den"}` : "kaldığı fazdan";
+  return `Programa izin ver, sonra sohbete \`devam\` yaz; akış ${where} sürer.`;
+}
+
+/** Kuyruğa eklenen yeni işin arkasında beklediği park türü. */
+export type ParkWaiting = "ui-review" | "env-block" | "question" | null;
+
+/**
+ * SAF (prompt 114): durumun kendisinde tutulan parklar (açılışta da korunur). `isPipelineParked()` bunları ve bellekteki
+ * bekleyen soruları birlikte okur; canlılık bekçisi ve kuyruk uzlaştırması bu yüzden parkta iş başlatmaz ya da düşürmez.
+ */
+export function stateHeldPark(state: {
+  pending_ui_tweak?: string;
+  pending_diagnostic?: unknown;
+  pending_ui_review?: boolean;
+  pending_env_block?: { program: string; signal: string; phase: number };
+} | null | undefined): boolean {
+  return (
+    Boolean(state?.pending_ui_tweak) ||
+    Boolean(state?.pending_diagnostic) ||
+    Boolean(state?.pending_ui_review) ||
+    Boolean(state?.pending_env_block)
+  );
+}
+
+/** SAF (prompt 114): yeni iş kuyruğa eklendiğinde çalışan akış neyi bekliyor? */
+export function parkWaitingKind(
+  state: { pending_ui_review?: boolean; pending_env_block?: unknown } | null | undefined,
+  askqOpen: boolean,
+): ParkWaiting {
+  if (state?.pending_ui_review) return "ui-review";
+  if (state?.pending_env_block) return "env-block";
+  return askqOpen ? "question" : null;
+}
+
+/**
+ * SAF (prompt 114): işletim sistemi engeli parkı sürerken kullanıcıya bir kez söylenen ileti (açılışta ve kuyrukta bekleyen
+ * iş varken). Akış kendiliğinden yeniden denemez; `devam` sürdürür, `iptal` durdurur.
+ */
+export function envBlockParkedNotice(block: { program: string; phase: number }, pendingCount: number): string {
+  const queued = pendingCount > 0 ? ` Kuyrukta ${pendingCount} bekleyen iş var; bu engel kalkmadan başlatmıyorum.` : "";
+  return (
+    `⏸️ Akış bekliyor (Faz ${block.phase}): işletim sistemi \`${block.program}\` programını engelledi (proje hatası değil).` +
+    `${queued} ${osBlockedNextStep(block.phase)} İşi durdurmak için \`iptal\` yaz.`
+  );
+}
+
+/**
  * SAF (2026-11-28, ekransız deneme koşusu 35): yeni istek, parkta bekleyen işin arkasında kuyruğa eklendiğinde ileti.
  * KANIT: kullanıcı "Uygulama açılmıyor … Düzelt." yazdı; ileti yalnız "çalışan iş bitince" dedi. Çalışan iş kullanıcının
  * arayüz onayını bekliyordu; kullanıcı ne yapacağını bilmedi ve hiçbir şey olmadı. İleti neyin beklendiğini ve akışı
  * hangi cevabın sürdüreceğini söyler. Kuyruk sırası değişmez.
  */
-export function queuedBehindParkedMessage(count: number, waiting: "ui-review" | "question" | null): string {
+export function queuedBehindParkedMessage(count: number, waiting: ParkWaiting): string {
   const head = `📥 ${count} iş kuyruğa eklendi (öncelikle) — çalışan iş bitince sırayla, her biri Faz 1'den işlenecek.`;
   if (waiting === "ui-review") {
     return (
       `${head} Çalışan iş Faz 6 arayüz incelemesinde **senin onayını bekliyor**: uygulamayı inceleyip \`tamam\` ` +
       `yazarsan akış sürer ve sıra yeni işe gelir; değişiklik istiyorsan onu yaz, işi durdurmak için \`iptal\` yaz.`
+    );
+  }
+  if (waiting === "env-block") {
+    return (
+      `${head} Çalışan iş, işletim sisteminin engellediği bir program yüzünden **senin iznini bekliyor**: programa izin ` +
+      "verip `devam` yazarsan akış kaldığı fazdan sürer ve sıra yeni işe gelir; işi durdurmak için `iptal` yaz."
     );
   }
   if (waiting === "question") {

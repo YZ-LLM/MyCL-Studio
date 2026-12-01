@@ -438,7 +438,7 @@ export function osBlockedInstallText(b: Pick<OsBlocked, "program" | "signal">): 
     message:
       `📦 Bağımlılık kurulumu, işletim sistemi bir programı başlar başlamaz durdurduğu için başarısız: \`${b.program}\` ` +
       `(${b.signal}, çıktı yok). Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. ` +
-      `Programa izin verip 'Çalıştır' ile devam et.`,
+      `Programa izin vermen gerekiyor.`,
     failReason: `[ENV] blocked by OS: ${b.program} killed by ${b.signal} at start`,
   };
 }
