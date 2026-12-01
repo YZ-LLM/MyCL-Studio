@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(iş tamamlanma): kör nokta merceğinin doğrulama işi akışı bitirip "değişiklik gerekmedi" sonucuna vardığında kuyruğa
+  geri konmasın; görünür notla tamamlansın (prompt 124).** Deneme 97'de mercek işi "Spec, AC3'te eşik tarihini sabit değer
+  olarak yazıyor…" yineleme 5'te koştu: Faz 2 ajanı "This was a verification task, not a code change" dedi, Faz 3 kapsamı
+  Faz 8'i dışarıda bıraktı, akış `phase-17-complete` ile bitti, dosya yazılmadı. `task-completion.ts`'teki R4
+  ("değişiklik gerekmedi" kanıtı yalnız Faz 5, mahkeme ve gerçek uygulama olaylarından) işi reddetti
+  (`task-completion-refused`); iş yineleme 6'da bütünüyle yeniden koştu (17 dk), aynı sonuca vardı ve ancak Faz 11'de
+  mahkemenin ilgisiz bir `.gitignore` düzeltmesi "dosya değişti" sayıldığı için tamamlandı. İşin metni (`lensTaskText`)
+  ajana "geçerliyse düzelt; değilse neden geçersiz olduğunu yaz ve devam et" der — değişiklik gerektirmeyen sonuç meşrudur.
+  - `decideTaskCompletion`: isteğe bağlı `dedupKey`; R4'ten hemen önce yeni kural: iş bir mercek doğrulama işiyse
+    (`lensChainStops`, önek `systemTaskKey`'den türer), bu yinelemenin penceresinde `phase-17-complete` varsa, kapıları geçmişse ve dosya
+    kanıtı yoksa `done`, kanıt `verification-no-change`, not "🔎 Doğrulama işi: iddia kodda doğrulanmadı, değişiklik gerekmedi — iş
+    tamamlandı." `onTaskMaybeComplete` işin anahtarını kuyruktan okuyup geçirir. İnceleme bulgusu: `phase-17-complete` yalnız akışın bittiğini söyler, KISMİ akışta da
+    yazılır (müfettişin hiç değerlendirme üretemediği koşu "doğrulandı" notuyla tamamlanırdı). "Kapılar geçti" hükümle aynı
+    saf hesaptır: pencerede çözülmemiş kapı düşüşü yok (`lastOutcomeByPhase`; kabul ve yumuşak tamamlanma düşüş sayılır) ve
+    `mahkeme-escalate-accept-continue` yok. Bunun için olay tipine isteğe bağlı `phase` eklendi.
+  - Davranış değişimi (kural 14): yalnız mercek doğrulama işinde, akış bitip dosya değişmediğinde iş artık kuyruğa dönmez.
+    Kullanıcı işleri ve öteki sistem işleri (güvenlik, tam test, doğrulama boşluğu, bakım taraması) için R0-R4 aynen;
+    mercek işinde akış tamamlanmadıysa bugünkü gibi `requeue`, dosya yazıldıysa bugünkü gibi `code-write`; boş proje (R0)
+    ve okunamayan kayıt (R1) aynen. Bilinen sınır: kural yalnız kapı düşüşlerine bakar; hükmün
+    KISMİ saydığı öteki işaretler (işletim sisteminin engellediği araç, atlanan gerçek uygulama doğrulaması, atlanan güvenlik
+    taraması) mercek doğrulama işini tamamlanmaktan alıkoymaz — değişiklik yapmayan bir işte çoğu sonucu değiştirmez.
+    README'nin mercek satırı bunu söyler. Yeni modül yok.
 - **fix(kod haritası): var olan projeye (daha önce bir akışı tamamlanmış ya da MyCL dışından açılmış) başka projelerin
   senaryo dosyaları yerleştirilmesin (prompt 123).** Deneme 97'de aynı Python API projesinin dört yinelemesinin dördünde
   (ilk akış 12:06'da tamamlanmıştı) harita başka projelerin senaryolarını yerleştirdi ('Book lending tracker …' 9 dosya,

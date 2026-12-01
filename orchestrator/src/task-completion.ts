@@ -17,11 +17,17 @@
 //
 // harness-verdict.ts'in kardeşi: aynı audit olay girdisi, aynı "yalnız bu iterasyon" pencere sözleşmesi.
 
+import { lensChainStops } from "./task-queue/system-task.js";
+import { lastOutcomeByPhase } from "./harness-verdict.js";
+import type { AuditEvent } from "./types.js";
+
 /** Audit olayının bu modül için gereken alanları (harness-verdict ile aynı gevşek şekil). */
 export interface CompletionAuditEvent {
   event?: string;
   detail?: string;
   ts?: number;
+  /** Prompt 124: hükümle aynı kapı sonucu hesabı (lastOutcomeByPhase) faz numarasını ister. */
+  phase?: number;
 }
 
 /**
@@ -31,6 +37,7 @@ export interface CompletionAuditEvent {
 export type CompletionEvidence =
   | { kind: "code-write"; events: string[] }
   | { kind: "no-change-needed"; signal: string }
+  | { kind: "verification-no-change" }
   | { kind: "window-unknown" }
   | { kind: "none" };
 
@@ -47,6 +54,8 @@ export interface CompletionInput {
   agentAuthoredFiles?: readonly string[];
   /** Dosyaya yazan audit olaylarının adları (fix/scope.ts WRITE_EVENTS). */
   writeEvents: ReadonlySet<string>;
+  /** Prompt 124: işin tekrar anahtarı (kuyruk kaydından; yoksa undefined → bugünkü kurallar). */
+  dedupKey?: string;
 }
 
 export type CompletionDecision =
@@ -136,6 +145,26 @@ export function decideTaskCompletion(inp: CompletionInput): CompletionDecision {
     if (ev.startsWith("phase-") && ev.endsWith("-complete") && COMPLETE_DETAIL_EVIDENCE.has(String(e.detail ?? ""))) {
       return { verdict: "done", evidence: { kind: "no-change-needed", signal: `${ev}:${e.detail}` } };
     }
+  }
+  // R3b (prompt 124, deneme 97) — kör nokta merceğinin DOĞRULAMA işi: metni ajana "geçerliyse düzelt; değilse neden geçersiz
+  // olduğunu yaz ve devam et" der (lensTaskText) → değişiklik gerektirmeyen sonuç meşrudur. Akış bütün kapılardan geçip bittiyse
+  // (penceresinde phase-17-complete) ve dosya kanıtı yoksa iş tamamlanır; yoksa R4 onu kuyruğa döndürüp bütünüyle yeniden
+  // koşturuyordu (17 dk, değer yok). Kullanıcı işleri ve öteki sistem işleri için R4 aynen.
+  // İnceleme bulgusu: phase-17-complete yalnız akışın BİTTİĞİNİ söyler (KISMİ akışta da yazılır). Kapıların geçtiğinin kanıtı
+  // hükümle aynı hesaptır: bu pencerede çözülmemiş kapı düşüşü yok (kabul / yumuşak tamamlanma düşüş sayılır) ve müfettişin
+  // "çözemedim, devam" kararı yok (yukarıdaki başlık: kanıt değildir). Aksi hâlde R4 aynen.
+  if (
+    lensChainStops([{ dedup_key: inp.dedupKey }]) &&
+    inp.events.some((e) => e.event === "phase-17-complete") &&
+    !inp.events.some((e) => e.event === "mahkeme-escalate-accept-continue") &&
+    lastOutcomeByPhase(inp.events.map((e) => ({ ts: e.ts ?? 0, phase: e.phase ?? -1, event: e.event ?? "", caller: "mycl-orchestrator", detail: e.detail }) as AuditEvent))
+      .gateFailures.length === 0
+  ) {
+    return {
+      verdict: "done",
+      evidence: { kind: "verification-no-change" },
+      note: "🔎 Doğrulama işi: iddia kodda doğrulanmadı, değişiklik gerekmedi — iş tamamlandı.",
+    };
   }
   // R4 — hiçbir kanıt yok: iterasyon boşa döndü. "Tamamlandı" demek yalan olur.
   return {

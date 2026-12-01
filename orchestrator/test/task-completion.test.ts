@@ -150,3 +150,66 @@ describe("filterAgentAuthored", () => {
     expect(filterAgentAuthored([".mycl\\audit.log", "src\\a.ts"])).toEqual(["src\\a.ts"]);
   });
 });
+
+// Prompt 124 (deneme 97): kör nokta merceğinin doğrulama işi akışın bütün kapılarından geçip "değişiklik gerekmedi" sonucuna
+// vardığında R4 onu kuyruğa döndürüyordu; iş bütünüyle yeniden koştu (17 dk) ve ancak ilgisiz bir düzeltmeyle bitti.
+describe("decideTaskCompletion — mercek doğrulama işi (prompt 124)", () => {
+  const LENS_KEY = "maintenance:blindspot:spec, ac3'te eşik tarihini sabit değer olarak yazıyor";
+  const pev = (phase: number, event: string, detail?: string) => ({ phase, event, detail, ts: 10 });
+  // Deneme 97 yineleme 5: Faz 8 kapsam dışı, dosya yazılmadı, kapılar geçti, akış bitti.
+  const iter5 = [
+    pev(8, "phase-8-skipped", "needed_phases"),
+    pev(8, "phase-8-complete", "via=skipped reason=needed_phases"),
+    pev(13, "phase-13-complete"),
+    pev(17, "living-docs-update"),
+    pev(17, "phase-17-complete"),
+  ];
+
+  it("(a) mercek işi, yazma yok, phase-17-complete var → done, kanıt verification-no-change, not var", () => {
+    const d = decideTaskCompletion({ ...base, events: iter5, dedupKey: LENS_KEY });
+    expect(d).toEqual({
+      verdict: "done",
+      evidence: { kind: "verification-no-change" },
+      note: "🔎 Doğrulama işi: iddia kodda doğrulanmadı, değişiklik gerekmedi — iş tamamlandı.",
+    });
+  });
+
+  it("(b) aynı dizi kullanıcı işinde (anahtarsız) ya da öteki sistem işinde → bugünkü gibi requeue", () => {
+    expect(decideTaskCompletion({ ...base, events: iter5 }).verdict).toBe("requeue");
+    for (const k of ["security:security-finding:x", "full-test:full-test-section:x", "verify-gap:verify-gap:10", "maintenance:maintenance-audit:x"]) {
+      expect(decideTaskCompletion({ ...base, events: iter5, dedupKey: k }).verdict).toBe("requeue");
+    }
+  });
+
+  it("(c) mercek işi, phase-17-complete yok (akış tamamlanmadı) → requeue", () => {
+    const d = decideTaskCompletion({ ...base, events: [pev(8, "phase-8-skipped", "needed_phases")], dedupKey: LENS_KEY });
+    expect(d.verdict).toBe("requeue");
+  });
+
+  it("(d) mercek işi, code-edit var → bugünkü gibi code-write ile done", () => {
+    const d = decideTaskCompletion({ ...base, events: [pev(11, "code-edit", "/p/app/db.py"), pev(17, "phase-17-complete")], dedupKey: LENS_KEY });
+    expect(d).toEqual({ verdict: "done", evidence: { kind: "code-write", events: ["code-edit"] } });
+  });
+
+  it("inceleme bulgusu: akış KISMİ bittiyse (kabul, yumuşak tamamlanma, müfettiş çözemedi) mercek işi de requeue", () => {
+    const partials = [
+      [pev(10, "phase-10-skipped", "missing_command"), pev(13, "phase-13-complete", "security_accepted_by_user"), pev(17, "phase-17-complete")],
+      [pev(11, "simplify-fail", "x"), pev(11, "phase-11-complete", "soft_complete_after_fail"), pev(17, "phase-17-complete")],
+      [pev(14, "mahkeme-escalate-accept-continue", "Müfettiş değerlendirmesi üretilemedi"), pev(17, "phase-17-complete")],
+      [pev(17, "phase-17-complete", "soft_complete_after_fail")],
+    ];
+    for (const events of partials) {
+      expect(decideTaskCompletion({ ...base, events, dedupKey: LENS_KEY }).verdict).toBe("requeue");
+    }
+    // Düşen kapı sonra temiz geçtiyse (yeniden koşu, ayrıntısız tamamlanma = çözüldü) mercek işi yeni kuralla tamamlanır.
+    const resolved = [pev(10, "lint-fail", "E501"), pev(10, "phase-10-complete"), pev(17, "phase-17-complete")];
+    const r = decideTaskCompletion({ ...base, events: resolved, dedupKey: LENS_KEY });
+    expect(r.verdict === "done" && r.evidence.kind).toBe("verification-no-change");
+  });
+
+  it("boş proje (R0) ve okunamayan kayıt (R1) mercek işinde de aynen", () => {
+    expect(decideTaskCompletion({ ...base, deliverableExists: false, events: iter5, dedupKey: LENS_KEY }).verdict).toBe("requeue");
+    const r1 = decideTaskCompletion({ ...base, auditReadable: false, events: iter5, dedupKey: LENS_KEY });
+    expect(r1.verdict === "done" && r1.evidence.kind).toBe("window-unknown");
+  });
+});

@@ -6596,7 +6596,7 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
   // iş yapıldığına dair pozitif kanıt aranır; yoksa iş kuyrukta kalır (kaybolmaz, deneme merdiveni sürer).
   const deliverableExists = await hasDeliverable(projectRoot);
   let auditReadable = true;
-  let iterEvents: { event?: string; detail?: string; ts?: number }[] = [];
+  let iterEvents: { event?: string; detail?: string; ts?: number; phase?: number }[] = [];
   const since = runtime.state?.iteration_started_at ?? 0;
   // Mahkeme düzeltmesi (2026-07-30): pencere TAM olmalı. Uzun iterasyonlarda (cave'de 476 olaylı iterasyon
   // var) kuyruğun sonundan sabit sayıda okumak erken yazma kanıtını pencereden düşürüp işi haksız yere
@@ -6611,12 +6611,15 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
     auditReadable = false;
     log.warn("orchestrator", "tamamlanma kanıtı için audit okunamadı", { error: String(e) });
   }
+  // Prompt 124: mercek doğrulama işi kuralı için işin tekrar anahtarı (okunamazsa undefined → bugünkü kurallar).
+  const dedupKey = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === doneId)?.dedup_key;
   const completion = decideTaskCompletion({
     events: iterEvents,
     auditReadable,
     iterationWindowKnown: windowComplete,
     deliverableExists,
     writeEvents: WRITE_EVENTS,
+    ...(dedupKey ? { dedupKey } : {}),
   });
   if (completion.verdict === "requeue") {
     await returnTaskToPending(projectRoot, doneId, completion.reason);
