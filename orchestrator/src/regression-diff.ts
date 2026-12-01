@@ -10,6 +10,9 @@
 
 import { stripAnsi } from "./strip-ansi.js";
 
+/** pytest "FAILED <nodeid>[ - <ileti>]"; unittest özeti "FAILED (failures=1)" kimlik DEĞİL (parantezle başlayan atlanır). */
+const PYTEST_FAILED_RE = /^\s*FAILED\s+(?!\()(.+?)\s*$/;
+
 /** Yaygın test-runner fail-satır desenleri. Yakalanan grup = testin (koşular arası sabit) kimliği. */
 const FAIL_PATTERNS: RegExp[] = [
   // vitest/jest/mocha: "× Suite > test ... 5ms" / "✕ test" / "✗ test" — sondaki süre (12ms) soyulur.
@@ -18,7 +21,7 @@ const FAIL_PATTERNS: RegExp[] = [
   /^\s*FAIL\s+(.+?)\s*$/,
   // pytest: "FAILED tests/x.py::test_y". unittest özeti "FAILED (failures=1)" kimlik DEĞİL (prompt 84: sayı değişince sahte
   // "yeni kırılma" üretirdi) → parantezle başlayan atlanır.
-  /^\s*FAILED\s+(?!\()(.+?)\s*$/,
+  PYTEST_FAILED_RE,
   // go: "--- FAIL: TestName (0.00s)"
   /^\s*---\s*FAIL:\s*(.+?)(?:\s*\(.*\))?\s*$/,
 ];
@@ -28,6 +31,21 @@ const FAIL_PATTERNS: RegExp[] = [
  * kimlik yöntem adıyla biter (`tests.test_x.T.test_a`); eskiler yalnız sınıfı verir (`tests.test_x.T`) → ad eklenir.
  */
 const UNITTEST_FAIL = /^\s*(?:FAIL|ERROR):\s+(\S+)\s+\(([\w.]+)\)\s*$/;
+
+/**
+ * Prompt 115: pytest özet satırı "FAILED <nodeid> - <ileti>" biçimindedir; ileti (ör. beklenen 400, gelen 500) kodla
+ * değişir ve kimliğe girerse aynı kırık test iki koşu arasında "yeni kırılma" sayılır. Kimlik yalnız düğüm kimliği
+ * (`yol::test`, varsa `[parametre]`); ileti yoksa ya da biçim tanınmazsa satır aynen.
+ */
+const PYTEST_NODE_WITH_MSG = /^(\S+?::[^\s[]+(?:\[.*?\])?) - /;
+
+/**
+ * SAF (prompt 115): pytest kimliğinden özet iletisini at. Diske yazılmış eski biçimli kimlikler (`.mycl/behavior-baseline.json`)
+ * yeni biçimle karşılaştırılmadan önce bundan geçer; yoksa önceden kırık her test bir kez sahte regresyon görünürdü.
+ */
+export function withoutPytestMessage(id: string): string {
+  return PYTEST_NODE_WITH_MSG.exec(id)?.[1] ?? id;
+}
 
 /** Çıktıdan fail-eden test kimliklerini çıkar (ANSI soy → normalize: trim + boşluk daralt). */
 export function parseFailures(output: string): Set<string> {
@@ -43,7 +61,8 @@ export function parseFailures(output: string): Set<string> {
     for (const re of FAIL_PATTERNS) {
       const m = line.match(re);
       if (m && m[1]) {
-        const id = m[1].trim().replace(/\s+/g, " ");
+        const cap = m[1].trim();
+        const id = (re === PYTEST_FAILED_RE ? withoutPytestMessage(cap) : cap).replace(/\s+/g, " ");
         // Saf sayı (örn. "5") veya boş → gürültü, atla.
         if (id && !/^\d+$/.test(id)) out.add(id);
         break; // bir satır tek desene sayılır

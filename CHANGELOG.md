@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **fix(Faz 8 uygulama ölçümü): hata kataloğu klasörü uygulamanın kendisince kurulsun; düzeltmeden sonraki test denetimi
+  düşman testinin zaten kırık testlerini düzeltmeye yüklemesin (prompt 115).** Koşu 87'de (Python API, PASS) düşman
+  testinin yazdığı testler kırmızıydı (`adversarial-test-fail`, Faz 9'a doğru gidiyor). Uygulama ölçümü düştü:
+  `sqlite3.OperationalError: unable to open database file`, çünkü `error_folder/` yoktu (şablon "opens or creates the
+  SQLite DB" diyordu; klasör `.gitignore`'da, temiz projede hiç yok). Kapı içi düzeltme bunu 17 saniyede çözdü, ama
+  `testsStillGreenAfterAppFix` ana geçişte temel olmadığı için düşman testinin üç kırığını "düzeltme testleri bozdu"
+  saydı; faz düştü, hata analizi ve Faz 8 yeniden koşusu ~20 dk ekledi (koşu 37 dk 38 sn, zincir olmasa ~17 dk).
+  - Şablon (`phase-08-tdd.md`, hata kataloğu): madde 1 veritabanını açmadan önce `error_folder/` klasörü yoksa kurmayı
+    söyler (gitignore'da olduğu için temiz kopyada yok; SQLite eksik üst klasörü kuramaz); madde 5'e (i) eklendi:
+    klasör yokken uygulama açılır ve ilk `recordError` bir satır yazar. Stack'ten bağımsız; klasörü MyCL kurmaz
+    (uygulama temiz kopyada kendi başına açılabilmeli).
+  - Saf `appFixSuiteVerdict(res, base)` ve `postAdversarialFailures(code, output)` (`phase-8.ts`):
+    `checkSuiteAfterAdversarial`'ın düşman testinden sonra koştuğu takımın kırıkları (kırmızı ve ayrıştırılabilirse)
+    saklanır; kapı kararı ve uygulama ölçümü bu koşudan sonra gelir, arada kod değişmez, ek takım koşusu yok. Düzeltmeden
+    sonra yalnız bu listede OLMAYAN kırık "new failing tests" ile düşürür. Düzeltme kipinde çapanın temeli (`this.baseline`)
+    önce gelir (düşman testi orada koşmaz).
+  - `parseFailures` (`regression-diff.ts`): pytest özet satırının iletisi (`FAILED <nodeid> - <ileti>`) kimliğe girmez;
+    kimlik düğüm kimliğidir (`yol::test`, varsa `[parametre]`). İleti kodla değişir (ör. veritabanı hatası yerine
+    assert): yoksa aynı kırık test düzeltmeden sonra "yeni" sayılır ve bu düzeltme koşu 87'de yine düşebilirdi. Aynı
+    kimlik düzeltme kipinin regresyon karşılaştırmasında, davranış temelinde ve Full Test'te de kullanılır (orada da
+    sahte "yeni kırılma" azalır).
+  - Davranış değişimi (kural 14): ana geçişte düşman testi takımı kırmızı ve ayrıştırılabilir bıraktıysa, uygulama
+    düzeltmesinden sonra yalnız yeni kırıklar düşürür. Düşman testi koşmadıysa, takımı yeşil bıraktıysa ya da kırıklar
+    okunamadıysa temel yok ve her kırmızı bugünkü gibi mutlak sayılır. Düzeltme kipi ve `adversarial-test-fail`
+    bulgusunun Faz 9'a gitmesi aynen. pytest dışındaki kimlikler aynen; iletisiz pytest satırı aynen. İnceleme bulgusu: yabancı
+    projenin diske yazılmış davranış temeli (`.mycl/behavior-baseline.json`) eski sürümün iletili kimliklerini taşır;
+    karşılaştırma öncesi saf `withoutPytestMessage` ile yeni biçime çevrilir (yoksa önceden kırık her test bir kez sahte
+    "davranış değişti" uyarısı verirdi). Yeni modül yok.
 - **fix(işletim sistemi engeli): program engellenince akış park etsin; kuyruktaki öteki işler de kendiliğinden
   başlamasın, `devam` aynı işi kaldığı fazdan sürdürsün (prompt 114).** Koşu 88'de (Node web, derleme `57556fa`) 113
   engeli doğru tanıyıp görünür durdu (`os_blocked … evidence=dump`), ama aynı anda uzlaştırma niyeti ve spec onayını sildi;

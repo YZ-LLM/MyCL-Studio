@@ -54,6 +54,18 @@ describe("regression-diff · parseFailures", () => {
     expect(f.has("tests/test_x.py::test_y")).toBe(true);
     expect(f.has("TestFoo")).toBe(true);
   });
+
+  it("prompt 115: pytest özet iletisi kimliğe girmez (kod değişince ileti değişir, test aynı kalır)", () => {
+    const before = parseFailures("FAILED tests/t.py::test_a - sqlite3.OperationalError: unable to open database file");
+    const after = parseFailures("FAILED tests/t.py::test_a - assert 500 == 400");
+    expect([...before]).toEqual(["tests/t.py::test_a"]);
+    expect(computeRegression(before, after).regressed).toEqual([]);
+    // Sınıf ve parametre: köşeli parantezin içindeki " - " kimliğin parçasıdır.
+    expect([...parseFailures("FAILED tests/t.py::TestA::test_b[a - b] - AssertionError")]).toEqual(["tests/t.py::TestA::test_b[a - b]"]);
+    // İletisiz satır ve "::" taşımayan satır aynen.
+    expect([...parseFailures("FAILED tests/t.py::test_c")]).toEqual(["tests/t.py::test_c"]);
+    expect([...parseFailures("FAILED something - odd")]).toEqual(["something - odd"]);
+  });
 });
 
 describe("regression-diff · computeRegression", () => {

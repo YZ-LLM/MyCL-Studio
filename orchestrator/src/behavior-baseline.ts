@@ -11,7 +11,7 @@ import { exec } from "node:child_process";
 import type { State } from "./types.js";
 import { safeEnv } from "./safe-env.js";
 import { resolveMechanicalCmd, isMissingCommand, isSpawnEnvFailure } from "./base/mechanical-runner.js";
-import { parseFailures, computeRegression } from "./regression-diff.js";
+import { parseFailures, computeRegression, withoutPytestMessage } from "./regression-diff.js";
 
 const execAsync = promisify(exec);
 const MYCL_DIR = ".mycl";
@@ -137,6 +137,7 @@ export function verifyNoUnconsentedRegression(
 ): { reliable: boolean; regressed: string[] } {
   if (!baseline || baseline.testCmd === null) return { reliable: false, regressed: [] };
   const after = parseFailures(afterOutput);
-  const reg = computeRegression(new Set(baseline.failures), after);
+  // Prompt 115: önceki sürümün iletili yazdığı pytest kimlikleri yeni biçime çevrilir (sahte regresyon yok).
+  const reg = computeRegression(new Set(baseline.failures.map(withoutPytestMessage)), after);
   return { reliable: true, regressed: reg.regressed };
 }

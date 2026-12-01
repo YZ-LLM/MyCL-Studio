@@ -209,9 +209,11 @@ these markers before you finish — nothing warns you mid-run.
 The spec includes acceptance criteria for `error_folder/mycl_errors.db`. Phase 5
 patterns.md gives the backend + frontend pattern. You MUST implement:
 
-1. `error_folder/init-errors-db.js` (or stack-equivalent) — opens or creates
-   the SQLite DB with the schema below, exports a `recordError({
-   error_code, location, description_tr, stack })` helper.
+1. `error_folder/init-errors-db.js` (or stack-equivalent) — creates the
+   `error_folder/` directory first if it does not exist (it is gitignored, so a
+   clean checkout never has it; SQLite cannot create a missing parent directory),
+   then opens or creates the SQLite DB with the schema below, exports a
+   `recordError({ error_code, location, description_tr, stack })` helper.
 2. **Backend**: Express (or stack) error middleware that calls
    `recordError(...)` for every uncaught exception + 4xx/5xx response.
    Endpoint path is the `location`. Plus a `POST /api/log-error` endpoint
@@ -228,7 +230,8 @@ patterns.md gives the backend + frontend pattern. You MUST implement:
    and for the safe defaults below: (e) an over-long field is truncated; (f) past
    the row cap the oldest rows are deleted; (g) the `/api/errors` response has
    NO `stack` field; (h) when `recordError` throws, the error middleware still
-   sends the original error response.
+   sends the original error response; (i) with `error_folder/` absent, the app
+   starts and the first `recordError` writes a row (the directory is created).
 
 **Safe defaults — MANDATORY (any stack; Express examples in parentheses).** Without them
 the risk review flags these same endpoints in every run (no size limit, unbounded growth,

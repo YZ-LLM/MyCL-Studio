@@ -945,6 +945,39 @@ export function adversarialSuiteVerdict(p: {
 }
 
 /**
+ * SAF (prompt 115, koşu 87): uygulama bütünlüğü düzeltmesinden sonraki takım koşusunun kararı. `base` = düzeltmeden önce
+ * zaten kırık testler (düzeltme kipinde çapanın temeli; ana geçişte düşman testinden sonra koşan takımın kırıkları); null =
+ * temel yok. Yeşil → ok. Temel varken ve kırıklar ayrıştırılabiliyorsa yalnız temelde OLMAYAN kırık "bozdu" sayılır;
+ * temel yoksa ya da kırık ayrıştırılamadıysa mutlak kırmızı bozdu sayılır (bugünkü gibi).
+ */
+export function appFixSuiteVerdict(
+  res: { code: number; stdout: string; stderr: string },
+  base: ReadonlySet<string> | null,
+): { ok: true } | { ok: false; reason: string } {
+  if (res.code === 0) return { ok: true };
+  if (base) {
+    const after = parseFailures(`${res.stdout}\n${res.stderr}`);
+    if (after.size > 0) {
+      const reg = computeRegression(new Set(base), after);
+      if (reg.regressed.length === 0) return { ok: true };
+      return { ok: false, reason: `new failing tests: ${reg.regressed.slice(0, 5).join(" | ")}` };
+    }
+  }
+  return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
+}
+
+/**
+ * SAF (prompt 115): düşman testinden sonra koşan takımın kırıkları — uygulama düzeltmesinden sonraki denetimin temeli.
+ * Yalnız takım kırmızı VE kırıklar ayrıştırılabildiyse küme; yeşil ya da ayrıştırılamayan kırmızı → null (bugünkü mutlak
+ * davranış).
+ */
+export function postAdversarialFailures(code: number, output: string): Set<string> | null {
+  if (code === 0) return null;
+  const f = parseFailures(output);
+  return f.size > 0 ? f : null;
+}
+
+/**
  * SAF (prompt 56): "önce kırmızı" kararına giden olaylar. Düzeltme kipinde yalnız bu düzeltme geçişinin (ajanın başladığı
  * andan sonraki) olayları; ana geçişte olduğu gibi bütün yineleme olayları.
  */
@@ -1444,6 +1477,11 @@ export class Phase8Controller {
   private anchorEvidence: { cleanVsBaseline: boolean; newRegressions: string[] } | null = null;
   /** Prompt 60: çapada yeşile dönen, temelde kırık testler (düzeltme kipi; yoksa boş). */
   private baselineFixedTests: string[] = [];
+  /**
+   * Prompt 115 (koşu 87): ana geçişte düşman testinden sonra koşan takımın kırıkları (yoksa null). Kapı kararı ve uygulama
+   * ölçümü bu koşudan hemen sonra gelir, arada kod değişmez; uygulama düzeltmesinden sonra bu testler düzeltmeye yüklenmez.
+   */
+  private postAdversarialFailures: Set<string> | null = null;
 
   private readonly state: State;
   private readonly config: MyclConfig;
@@ -1572,7 +1610,8 @@ export class Phase8Controller {
   /**
    * Uygulama bütünlüğü düzeltmesinden sonra tam test takımını yeniden koş (prompt 50 inceleme bulgusu). Komut çapayla aynı
    * kaynaktan (profil tam-suite, yoksa ajanın son test komutu). Kırmızıysa düzeltme öncesi temele göre YENİ düşen test
-   * varsa bozdu sayılır; temel yoksa mutlak kırmızı bozdu sayılır. Komut yoksa / koşucu yoksa ölçülemez → geçer (çapa zaten
+   * varsa bozdu sayılır (temel: düzeltme kipinde çapanın temeli, ana geçişte düşman testinden sonraki kırıklar — prompt
+   * 115); temel yoksa mutlak kırmızı bozdu sayılır. Komut yoksa / koşucu yoksa ölçülemez → geçer (çapa zaten
    * `tdd-unverified` yazdı).
    */
   private async testsStillGreenAfterAppFix(): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -1581,15 +1620,8 @@ export class Phase8Controller {
     emitChatMessage("system", `🔬 Faz 8 — düzeltmeden sonra test takımı yeniden koşuyor: \`${cmd.slice(0, 80)}\``);
     const res = await this.runCmdResult(cmd);
     if (res.code === 0 || testRunnerMissing(cmd, res) || isSpawnEnvFailure(res)) return { ok: true };
-    if (this.baseline) {
-      const after = parseFailures(`${res.stdout}\n${res.stderr}`);
-      if (after.size > 0) {
-        const reg = computeRegression(this.baseline.failures, after);
-        if (reg.regressed.length === 0) return { ok: true };
-        return { ok: false, reason: `new failing tests: ${reg.regressed.slice(0, 5).join(" | ")}` };
-      }
-    }
-    return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
+    // Düzeltme kipinde çapanın temeli önce gelir (aynen); ana geçişte düşman testinden sonraki kırıklar (prompt 115).
+    return appFixSuiteVerdict(res, this.baseline?.failures ?? this.postAdversarialFailures);
   }
 
   /** Prompt 112: entegrasyon testi satırı için profil — tespit edilen stack, bilinmiyorsa istenen dilin varsayılanı. */
@@ -2955,6 +2987,8 @@ export class Phase8Controller {
       emitChatMessage("system", `ℹ️ Düşman testinden sonra test takımı koşulamadı (\`${suiteCmd.slice(0, 60)}\`) — ajanın beyanı ölçülemedi.`);
       return;
     }
+    // Prompt 115: düşman testinin bıraktığı kırıklar (hüküm türünden bağımsız) uygulama düzeltmesinin temelidir.
+    this.postAdversarialFailures = postAdversarialFailures(res.code, `${res.stdout}\n${res.stderr}`);
     const v = adversarialSuiteVerdict({
       claimedBroke: adv.broke === true,
       suiteCode: res.code,

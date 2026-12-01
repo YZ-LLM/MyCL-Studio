@@ -26,7 +26,10 @@ describe("Faz 8 şablonu — hata kaydı uçlarının güvenli varsayılanları"
     expect(tmpl).toContain("(e) an over-long field is truncated");
     expect(tmpl).toContain("(f) past\n   the row cap the oldest rows are deleted");
     expect(tmpl).toContain("(g) the `/api/errors` response has\n   NO `stack` field");
-    expect(tmpl).toContain("(h) when `recordError` throws, the error middleware still\n   sends the original error response.");
+    expect(tmpl).toContain("(h) when `recordError` throws, the error middleware still\n   sends the original error response;");
+    // Prompt 115 (koşu 87): klasör gitignore'da, temiz kopyada yok; SQLite eksik üst klasörü kuramaz.
+    expect(tmpl).toContain("(i) with `error_folder/` absent, the app\n   starts and the first `recordError` writes a row (the directory is created).");
+    expect(tmpl).toContain("creates the\n   `error_folder/` directory first if it does not exist");
   });
   it("gövde sözleşmesi: yalnız dört alan, bilinmeyen alan yok sayılır; sunucu hatasında genel Türkçe ileti (prompt 80)", () => {
     expect(tmpl).toContain("accept\n  exactly `error_code`, `location`, `description_tr`, `stack` (optional) and IGNORE every other\n  field");

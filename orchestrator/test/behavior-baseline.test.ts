@@ -38,6 +38,12 @@ describe("verifyNoUnconsentedRegression — SAF", () => {
     expect(regressed).toEqual([]);
   });
 
+  it("prompt 115: önceki sürümün iletili yazdığı pytest kimliği yeni biçimle eşleşir (sahte regresyon yok)", () => {
+    const b: BehaviorBaseline = { ts: 1, testCmd: "pytest", green: false, failures: ["tests/t.py::test_a - assert 1 == 2"] };
+    expect(verifyNoUnconsentedRegression(b, "FAILED tests/t.py::test_a - assert 3 == 4").regressed).toEqual([]);
+    expect(verifyNoUnconsentedRegression(b, "FAILED tests/t.py::test_b - boom").regressed).toEqual(["tests/t.py::test_b"]);
+  });
+
   it("bir önceden-kırık + bir YENİ kırık → yalnız yeni regressed", () => {
     const b: BehaviorBaseline = { ts: 1, testCmd: "npm test", green: false, failures: ["src/old.test.ts"] };
     const { regressed } = verifyNoUnconsentedRegression(b, "FAIL src/old.test.ts\nFAIL src/new.test.ts");
