@@ -1,5 +1,49 @@
 ## 2026-11-28
 
+- **fix(açılış): akışı bitmiş ama "tamamlandı" damgası atılmadan kapanmış iş açılışta baştan koşmasın; tamamlanma adımı
+  bitirilsin (prompt 135).** Deneme 110'un işi 22:56:01'de `phase-17-complete` ve `pipeline_end` PASS aldı ama kuyrukta
+  "running" kaldı: "done" damgası akış sonu işlerinden (yaşayan belge, devs tazeleme, prototip, raporlar, overlay kapısı)
+  SONRA atılıyor, bu aralık deneme 109'da 3 dk sürdü. Uygulama o aralıkta kapanınca açılışta (deneme 111) `decideBootQueueAction`
+  "drain" döndü (Faz 17 bu iterasyonda tamam olduğu için yarıda kalmış faz yok); yetim iş "pending"e çevrilip Faz 1'den baştan
+  koştu, Faz 4 aynı spec'i yeniden yazdı, davranış onayı kapısı bunu "değişiklik" sanıp önerisiz soru sordu. Açılışta gelen
+  kullanıcı isteği bekletildi ve kuyruğa hiç girmedi.
+  - `decideBootQueueAction` (`resume-detection.ts`): yeni `{ kind: "finish", taskId }`. Koşullar: tek yetim "running" iş,
+    `current_phase === 17`, yarıda kalmış faz yok (`computeMidPipeline`'ın "bitmiş akış" tanımı), denetim kaydında işin
+    `started_at`'inden SONRA `phase-17-complete`, `bootResumeStandDown` yok. `started_at` yoksa ya da Faz 17 işten önce
+    tamamlandıysa bugünkü `drain` aynen. Birden çok yetim (paralel küme) de `drain`: kümenin dosya kanıtı yalnız bellektedir.
+  - Akış sonunun tamamlanma kuyruğu (`index.ts`) tek işleve çıkarıldı: `runTaskCompletionSteps` — iterasyon gate overlay kapısı
+    (fail-closed sarmalayıcısıyla) → `emitVerificationSummary` → `onTaskMaybeComplete` → `onBatchMaybeComplete` →
+    `archiveActiveOverlay`. Normal akış sonu onu çağırır (sıra ve davranış aynen); ikinci kopya yok.
+  - Açılış `finish` dalı (`finishCompletedTaskAtBoot`): overlay diskten doğrulanarak yüklenir (`ensureOverlayForBootResume`,
+    açılış devam yolunun emsali; doğrulanamazsa görünür mesaj ve tamamlanma yapılmaz), iş bağlanır, "📍 Önceki işin akışı
+    bitmişti, yalnız tamamlanma adımı yarıda kalmıştı — işi yeniden koşmuyorum, tamamlanma adımını bitiriyorum." yazılır ve
+    aynı işlev koşar; `boot-finish-completed-task` iz kaydı (tamamlanmadan sonra). Tamamlanma sürerken `_handlingUserMessage` ve `_draining`
+    tutulur: o sırada gelen mesaj bekletilir ("⏳ Önceki mesaj işleniyor"), proje değişimi ve kuyruk sürücüsü bekler. Kilit
+    bırakılınca önce bekletilen mesaj işlenir (uzlaştırma bekleyen yönlendirme varken hiçbir şey yapmadan döndüğü için
+    kuyruğu önce tetiklemek mesajı kaybettirirdi), sonra kuyruk sürülür. Yaşayan belge, devs tazeleme, prototip ve raporlar
+    açılışta yeniden koşmaz (fail-soft ekler; bir sonraki akış sonu tazeler).
+  - İnceleme bulguları (brifin ötesinde karar): (1) gerçek uygulama doğrulaması `phase-17-complete`'ten SONRA koşar ve "done"u
+    engelleyebilir; brifin listesi onu içermiyordu, kapanış onun sırasında olduysa iş doğrulamasız "done" alırdı (eski `drain`
+    yolu onu baştan koşturuyordu → yeni bir açık olurdu). Fail-closed sarmalayıcısıyla birlikte `runRealAppGateFailClosed`'a
+    çıkarıldı (normal akış sonu aynen onu çağırır). Açılışta ne yapılacağını saf `bootRealAppGateStep` söyler: bu iterasyonun son
+    `realapp-verify-*` olayı geçti ya da nötr uygulanamazsa kapı sonuçlanmıştır (koşmaz); başarısız/koşamadı/gate-error ise
+    finish yapılmaz, `drain` (bu olay kapı işi kuyruğa döndürmeden ÖNCE yazılır; kapanış arada olduysa iş kaydedilmiş başarısız
+    doğrulamaya rağmen "done" alırdı — üçüncü inceleme bulgusu); Faz 0 işareti hâlâ durumdaysa kapı ona ulaşmamıştır (aynı
+    işaretle koşar); işaret yok ve Faz 0 kod düzeltmesi (`debug-fix-selected kind=ui-only|backend-only`) seçilmişse kapı işareti
+    karar vermeden ÖNCE tükettiği için kararı yeniden kurulamaz → finish yapılmaz, bugünkü `drain` (iş baştan koşar; ikinci
+    inceleme bulgusu); aksi sentez yolu aynı girdilerle yeniden karar verir (koşar ya da yine no-op). (2) Açılış okumaları
+    sürerken bir mesaj işlenmeye başladıysa finish yapılmaz (`_handlingUserMessage`/`_draining`/akış derinliği/denetleyici
+    dolu → `false`) ve bugünkü `drain` yolu koşar; `rerun-task` ve kayıt okunamama da kilit alınmadan `drain`'e düşer. (3)
+    Overlay kaydı doğrulanamazsa bekletilen mesaj yine işlenir (kuyruk sürülmez, yetim "running" kalır — açılış devam yolunun
+    emsali); tamamlanma sonrası istisnada damga atılmışsa geri alınmaz, iz kaydı "tamamlandı" yazmaz. `debug-fix-selected`
+    eşleşmesi etiketin kapanış tırnağına bağlıdır (serbest metin etiket yanıltmasın). Bilinen sınır: hata analizinden gelen Faz 0
+    düzeltmesi işaret kurmasa da `rerun-task` olur (güvenli yön; yalnız pahalı).
+  - Davranış değişimi (kural 14): yalnız tek yetimin akışı bu iterasyonda ve iş başladıktan sonra bittiyse (ve Faz 0
+    doğrulaması yarıda kalmadıysa) açılış iş baştan koşmaz. İşletim sistemi parkı (`env-parked`), iş yok (`none`), Faz 2-17 arasında yarıda kalmış yetim (`resume`, rötuş dalı
+    dahil), Faz 1'de kalmış ya da akışını hiç koşmamış yetim, yetimsiz bekleyen iş (`drain`), `pending_diagnostic` ve yabancı
+    Faz 6 parkı aynen; testle kanıtlandı. README'nin "Sonuç" maddesi bunu söyler. Yeni modül yok (kural 15): var olan açılış
+    kararı sıkılaştırıldı, akış sonu kuyruğu tek işleve çıkarıldı.
+
 - **fix(bağımlılık sürümleri): ajanlar sürümü ezberden yazmasın, paket yöneticisinin salt okuma sorgusundan alsın; Faz 13'ün
   güvenlik düzeltmesi geçişli bir paketi büyük sürüme zorlamasın (prompt 134).** Python'da Faz 8 ajanı `requirements.txt`'i
   ezberden yazıyordu (`flask==3.1.0`) ve Faz 13 her seferinde "Found 6 known vulnerabilities … flask 3.1.0 … Fix Versions 3.1.1

@@ -143,6 +143,11 @@ export type BootQueueAction =
       dropUiTweak?: true;
     }
   | { kind: "drain" }
+  /**
+   * Prompt 135: yetim işin akışı bitmişti (bu iterasyonda Faz 17 ele alındı, iş başladıktan SONRA `phase-17-complete`),
+   * yalnız akış sonunun tamamlanma adımı ("done" damgası) yarıda kaldı → iş baştan koşmaz; tamamlanma adımı bitirilir.
+   */
+  | { kind: "finish"; taskId: string }
   /** Prompt 114: işletim sistemi engeli parkı sürüyor → iş kendiliğinden sürdürülmez; yarım iş (varsa) yeniden bağlanır. */
   | { kind: "env-parked"; taskId: string | null }
   | { kind: "none" };
@@ -173,7 +178,7 @@ export function decideBootQueueAction(
     | "spec_approved"
     | "origin"
   >,
-  tasks: { id: string; status?: string }[],
+  tasks: { id: string; status?: string; started_at?: number }[],
   audit: AuditEvent[],
 ): BootQueueAction {
   const orphan = tasks.find((t) => (t.status ?? "pending") === "running");
@@ -215,7 +220,56 @@ export function decideBootQueueAction(
     }
     return { kind: "resume", phaseId: rd.phaseId, taskId: orphan.id };
   }
+  // Prompt 135 (deneme 111): akışı bitmiş ama "done" damgası atılmadan kapanmış iş eskiden `drain` ile "pending"e çevrilip
+  // Faz 1'den BAŞTAN koşuyordu (Faz 4 aynı spec'i yeniden yazdı). "Bitmiş akış" tanımı computeMidPipeline ile aynı: son fazda
+  // (17) ve yarıda kalmış faz yok. Ek olarak Faz 17'nin tamamlanması işin başlamasından SONRA olmalı (iş akışı gerçekten koştu);
+  // `started_at` yoksa ya da tamamlanma işten önceyse bugünkü `drain` aynen. Yalnız TEK yetim iş: paralel kümenin dosya kanıtı
+  // (`currentBatch`) yalnız bellektedir, açılışta kurulamaz → küme yetimleri bugünkü gibi `drain`.
+  const runningCount = tasks.filter((t) => (t.status ?? "pending") === "running").length;
+  if (orphan && runningCount === 1 && rd === null && state.current_phase === 17 && !bootResumeStandDown(state)) {
+    const startedAt = orphan.started_at;
+    const finishedAfterStart =
+      typeof startedAt === "number" &&
+      startedAt > 0 &&
+      audit.some((e) => e.event === "phase-17-complete" && e.ts > startedAt);
+    if (finishedAfterStart) return { kind: "finish", taskId: orphan.id };
+  }
   return { kind: "drain" };
+}
+
+/**
+ * Prompt 135 (inceleme bulgusu): açılışta "akışı bitmiş iş" tamamlanırken gerçek uygulama doğrulama kapısı ne olacak?
+ * Kapı `phase-17-complete`'ten SONRA koşar ve "done"u engelleyebilir; kapanış onun sırasında olmuş olabilir.
+ *   • Bu iterasyonun son `realapp-verify-*` olayı geçti ya da nötr uygulanamaz → kapı sonuçlanmış → `skip`; başarısız ya da
+ *     koşamadı (done'u engelleyen sonuç) → `rerun-task`.
+ *   • Faz 0 işareti (`pending_realapp_verify`) hâlâ durumda → kapı ona hiç ulaşmamış → `run` (aynı işaretle, birebir).
+ *   • İşaret yok ama bu iterasyonda Faz 0 kod düzeltmesi seçilmiş (`debug-fix-selected`, `kind=ui-only|backend-only` — işareti
+ *     kuran iki dal) → işaret kapı karar vermeden ÖNCE tüketildiği için kapının o kararı açılışta yeniden kurulamaz (sentez
+ *     yoluna düşer, bambaşka bir doğrulama olur) → `rerun-task`: bugünkü `drain` (iş baştan koşar; sessiz "done" yok).
+ *   • Aksi → sentez yolu; kapının "koşmuyor" kararı olay yazmaz ama aynı girdilerle yeniden verilir → `run`.
+ */
+export function bootRealAppGateStep(
+  iterEvents: { event: string; detail?: string }[],
+  hasPhase0Marker: boolean,
+): "skip" | "run" | "rerun-task" {
+  const verdicts = iterEvents.filter((e) => e.event.startsWith("realapp-verify-"));
+  if (verdicts.length > 0) {
+    // Yalnız "done"u ENGELLEMEYEN sonuçlar tamamlamaya izin verir: geçti ya da nötr uygulanamaz. fail / cannot_run / gate-error
+    // olayı kapı işi kuyruğa döndürmeden ÖNCE yazılır; kapanış arada olduysa iş "running" kalır → finish YAPILMAZ (son inceleme
+    // bulgusu: yoksa kaydedilmiş bir başarısız doğrulamaya rağmen "done" damgalanırdı) → bugünkü drain.
+    const last = verdicts[verdicts.length - 1];
+    const allowsDone =
+      last.event === "realapp-verify-pass" ||
+      (last.event === "realapp-verify-skipped" && String(last.detail ?? "").startsWith("not_applicable"));
+    return allowsDone ? "skip" : "rerun-task";
+  }
+  if (hasPhase0Marker) return "run";
+  // Ayrıntı biçimi: `label="<serbest metin>" kind=<tür> …` — etiketin İÇİNDEKİ bir "kind=" eşleşmesin diye kapanış tırnağına
+  // bağlı. (Hata analizinden gelen Faz 0 düzeltmesi işaret kurmaz ama yine `rerun-task` olur: yön güvenli, yalnız pahalı.)
+  const phase0Fix = iterEvents.some(
+    (e) => e.event === "debug-fix-selected" && /" kind=(ui-only|backend-only)(\s|$)/.test(String(e.detail ?? "")),
+  );
+  return phase0Fix ? "rerun-task" : "run";
 }
 
 /**

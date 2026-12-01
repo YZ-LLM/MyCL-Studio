@@ -69,6 +69,7 @@ import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./p
 import { buildPipelineEndLines } from "./pipeline-end-summary.js";
 import {
   computeMidPipeline,
+  bootRealAppGateStep,
   detectInterruptedPhase2To9Pure,
   decideBootQueueAction,
 } from "./resume-detection.js";
@@ -3625,6 +3626,111 @@ async function dropStaleUiTweak(atPhase: PhaseId): Promise<void> {
   );
 }
 
+/**
+ * Prompt 135 (deneme 111): yetim işin akışı bitmişti (Faz 17 bu iterasyonda ele alındı), yalnız akış sonunun tamamlanma
+ * adımı ("done" damgası) yarıda kalmıştı — kullanıcı sonucu görüp o aralıkta uygulamayı kapatmış. Eskiden iş "pending"e
+ * çevrilip Faz 1'den BAŞTAN koşuyordu. Artık iş bağlanır ve normal akış sonunun tamamlanma kuyruğu AYNEN koşar
+ * (`runTaskCompletionSteps`). Yaşayan belge, devs tazeleme, prototip ve raporlar açılışta yeniden koşmaz (fail-soft ekler;
+ * bir sonraki akış sonu tazeler).
+ *
+ * GERÇEK UYGULAMA KAPISI (inceleme bulgusu): bu kapı `phase-17-complete`'ten SONRA koşar ve "done"u ENGELLEYEBİLİR; kapanış
+ * onun sırasında olduysa kapı hiç sonuçlanmamıştır. Ne yapılacağını saf `bootRealAppGateStep` söyler: sonuçlanmışsa koşmaz,
+ * yeniden kurulabiliyorsa aynı fail-closed sarmalayıcıyla koşar, Faz 0 işareti tüketilip kapı sonuçlanmamışsa `false` döner
+ * (bugünkü drain: iş baştan koşar).
+ *
+ * Seri garanti: tamamlanma sürerken `_handlingUserMessage` ve `_draining` tutulur — açılışta gelen kullanıcı mesajı
+ * `_pendingRedirect`'e alınır ("⏳ Önceki mesaj işleniyor"), proje değişimi reddedilir, kuyruk sürücüsü no-op olur. Kilit
+ * zaten doluysa (açılış okumaları sürerken bir mesaj işlenmeye başladıysa) `false` döner ve çağıran bugünkü `drain` yoluna
+ * düşer — iki akış aynı anda koşmaz. Kilit bırakılınca önce bekletilen mesaj işlenir, sonra kuyruk tetiklenir —
+ * reconcileAndDrainTasks'ın "kullanıcı yönlendirmesi öncelikli" kuralı.
+ */
+async function finishCompletedTaskAtBoot(taskId: string): Promise<boolean> {
+  if (!runtime.state) return false;
+  const root = runtime.state.project_root;
+  // Gerçek uygulama kapısının açılıştaki adımı (saf karar: bootRealAppGateStep) — kilitten ÖNCE: `rerun-task` ya da kayıt
+  // okunamazsa hiçbir kilit tutulmadan bugünkü drain yoluna düşülür (bekletilmiş mesaj oluşmaz).
+  let gateStep: ReturnType<typeof bootRealAppGateStep>;
+  try {
+    const iterEvents = eventsSince(await readAuditLog(root), runtime.state.iteration_started_at ?? 0);
+    gateStep = bootRealAppGateStep(iterEvents, runtime.state.pending_realapp_verify != null);
+  } catch (err) {
+    log.warn("orchestrator", "açılış: denetim kaydı okunamadı → bugünkü yol (iş yeniden koşar)", err);
+    return false;
+  }
+  if (gateStep === "rerun-task") {
+    log.info("orchestrator", "açılış: Faz 0 doğrulaması sonuçlanmamış, kararı yeniden kurulamaz → iş yeniden koşacak", { taskId });
+    return false;
+  }
+  if (_handlingUserMessage || _draining || _pipelineDepth > 0 || runtime.controller !== null) return false;
+  _handlingUserMessage = true;
+  _draining = true;
+  let outcome: "done" | "overlay-invalid" | "failed" = "done";
+  let bound = false;
+  try {
+    if (!(await ensureOverlayForBootResume())) {
+      // Boot devam yoluyla aynı: overlay bellekte değil → diskten doğrulanmış kayıt yüklenir; yoksa overlay kapısı sessizce
+      // atlanırdı (resumeInterruptedPhase'in emsali). Doğrulanamayan kayıtta görünür mesaj basıldı → tamamlanma yapılmaz.
+      outcome = "overlay-invalid";
+    } else {
+      runtime.currentTaskId = taskId;
+      runtime.currentTaskRoot = root;
+      _drainTaskId = taskId;
+      _drainActive = true; // tamamlanmadan sonra kalan bekleyen işler sırayla sürsün
+      bound = true;
+      emitChatMessage(
+        "system",
+        "📍 Önceki işin akışı bitmişti, yalnız tamamlanma adımı yarıda kalmıştı — işi yeniden koşmuyorum, tamamlanma adımını bitiriyorum.",
+      );
+      if (gateStep === "run") await runRealAppGateFailClosed(runtime.state);
+      await runTaskCompletionSteps(runtime.state);
+    }
+  } catch (err) {
+    if (!bound) {
+      // İş bağlanmadan önce (overlay kaydı okunamadı): doğrulanamayan kayıt gibi — yetim "running" kalır, görünür hata.
+      log.error("orchestrator", "açılış: tamamlanma adımı hazırlanamadı", err);
+      emitError("Önceki işin tamamlanma adımı başlatılamadı — projeyi kapatıp yeniden açmayı dene.", String(err));
+      outcome = "overlay-invalid";
+    } else {
+      // Sessiz düşüş yok (KATI #4): fail-closed sarmalayıcıların dışında bir istisna → iş "done" damgalanmaz; kuyruğa geri
+      // döner + görünür hata. Damga zaten atıldıysa (onTaskMaybeComplete kimlikleri sıfırladı) dokunulmaz.
+      log.error("orchestrator", "açılışta tamamlanma adımı başarısız", err);
+      outcome = "failed"; // iz kaydı "tamamlandı" demesin; kuyruk yine sürülür (normal akışın terminal hata yolu gibi)
+      const id = runtime.currentTaskId ?? _drainTaskId;
+      runtime.currentTaskId = null;
+      _drainTaskId = null;
+      if (id) await returnTaskToPending(root, id, "açılışta tamamlanma adımı hata verdi").catch(() => {});
+      await emitQueueChangedFor(root).catch(() => {});
+      emitError("Önceki işin tamamlanma adımı bitirilemedi — iş kuyruğa geri kondu.", String(err));
+    }
+  } finally {
+    _handlingUserMessage = false;
+    _draining = false;
+  }
+  if (outcome === "done") {
+    // İz kaydı tamamlanmadan SONRA (tamamlanma kararının okuduğu iterasyon olaylarına karışmasın).
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: 17 as PhaseId,
+      event: "boot-finish-completed-task",
+      caller: "mycl-orchestrator",
+      detail: `task=${taskId}`,
+    }).catch(() => {});
+    emitPhaseChanged(17 as PhaseId, 17 as PhaseId, "complete");
+  }
+  // Bekletilen kullanıcı mesajı ÖNCE (reconcileAndDrainTasks bekleyen yönlendirme varken hiçbir şey yapmadan döndüğü için
+  // önce kuyruğu tetiklemek mesajı kaybettirirdi). Sonra kuyruk: meşgulse uzlaştırma no-op olur ve akışın kendi sonu
+  // yeniden tetikler; boşsa sıradaki iş başlar. Overlay doğrulanamadıysa kuyruk sürülmez (yetim "running" kalır —
+  // resumeInterruptedPhase'in emsali) ama bekletilen mesaj yine işlenir.
+  if (_pendingRedirect !== null) {
+    const r = _pendingRedirect;
+    _pendingRedirect = null;
+    clearUserInitiatedAbort();
+    await handleUserMessage(r);
+  }
+  if (outcome !== "overlay-invalid") await kickWorkQueue();
+  return true;
+}
+
 async function emitInitialTaskQueue(projectRoot: string): Promise<void> {
   try {
     const items = await readTasks(projectRoot);
@@ -3646,6 +3752,12 @@ async function emitInitialTaskQueue(projectRoot: string): Promise<void> {
         message: `📍 Faz ${action.phaseId} yarıda kalmıştı — kaldığım yerden devam ediyorum (baştan sormuyorum).`,
       });
       return;
+    }
+    if (action.kind === "finish" && runtime.state && runtime.state.project_root === projectRoot) {
+      // Yetim "running" kalır — FLIP ETME (tamamlanma adımı damgalar). Kilit doluysa (false) bugünkü drain yoluna düşülür
+      // (o yol kuyruğu yeniden okuyup yeniden yollar).
+      emit("task_queue_loaded", { items });
+      if (await finishCompletedTaskAtBoot(action.taskId)) return;
     }
     if (action.kind === "env-parked") {
       // Prompt 114: işletim sistemi engeli parkı — kuyruk sürülmez, yarım iş "running" kalır ve yeniden bağlanır; böylece
@@ -6639,6 +6751,99 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
 }
 
 /**
+ * Prompt 135: gerçek uygulama doğrulama kapısı + fail-closed sarmalayıcısı (normal akış sonundan çıkarıldı, davranış aynen).
+ * Normal akış sonu ve açılıştaki "akışı bitmiş iş" yolu (`finishCompletedTaskAtBoot`) bu tek işlevi çağırır.
+ */
+async function runRealAppGateFailClosed(state: State): Promise<void> {
+  try {
+    await runRealAppGateAtPipelineEnd(state);
+  } catch (err) {
+    // FAIL-CLOSED (mahkeme HIGH, 2 müfettiş): gate gövdesindeki çıplak await'ler (saveState/appendAudit/
+    // task-queue — AuditError/TaskQueueError atabilir) pipeline'ı çökertip marker'ı KALICI kaybettirebilirdi.
+    // Kardeş pipeline-end çağrılarının hepsi .catch'li; bu da öyle olmalı AMA done'ı da ENGELLE (sessiz done
+    // YASAK): audit realapp-verify-skipped(gate-error) → PARTIAL + task pending + görünür uyarı.
+    log.error("orchestrator", "runRealAppGateAtPipelineEnd beklenmedik istisna — fail-closed, done engelleniyor", err);
+    const gateErrTaskId = runtime.currentTaskId ?? _drainTaskId;
+    runtime.currentTaskId = null;
+    _drainTaskId = null;
+    emitChatMessage(
+      "system",
+      "⚠️ Gerçek uygulama doğrulaması beklenmedik bir hatayla kesildi — iş 'Tamamlandı' damgalanmadı (dürüst kalış); \"Tekrar Dene\" ile yeniden başlatabilirsin.",
+    );
+    await appendAuditModule(state.project_root, {
+      ts: Date.now(),
+      phase: 16 as PhaseId,
+      event: "realapp-verify-skipped",
+      caller: "mycl-orchestrator",
+      detail: "gate-error",
+    }).catch(() => {});
+    if (gateErrTaskId) {
+      await patchTask(state.project_root, gateErrTaskId, {
+        status: "pending",
+        attempts: MAX_TASK_AUTO_RETRIES,
+        last_fail: "gerçek-app doğrulama beklenmedik hata",
+      }).catch(() => {});
+      await emitQueueChangedFor(state.project_root).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Prompt 135: akış sonunun TAMAMLANMA KUYRUĞU — normal akış sonu (Faz 17 → next===null) ve açılıştaki "akışı bitmiş ama
+ * 'done' damgası atılmadan kapanmış iş" yolu (`finishCompletedTaskAtBoot`) bu tek işlevi çağırır. Sıra ve davranış
+ * değişmedi: iterasyon gate overlay kapısı (fail-closed) → doğrulama özeti → iş "done" damgası → paralel küme → overlay arşivi.
+ */
+async function runTaskCompletionSteps(state: State): Promise<void> {
+  // İTERASYON GATE OVERLAY KAPISI (Faz C) — gerçek-app kapısının KARDEŞİ; aynı yerde, aynı
+  // fail-closed sarmalayıcıyla. Kapı gövdesindeki çıplak await'ler (audit/task-queue) pipeline'ı
+  // çökertmesin AMA sessizce "tamamlandı"ya da düşmesin: istisna → done ENGELLENİR + görünür uyarı.
+  try {
+    await runOverlayGateAtPipelineEnd(state);
+  } catch (err) {
+    log.error("orchestrator", "runOverlayGateAtPipelineEnd beklenmedik istisna — fail-closed", err);
+    const ovErrTaskId = runtime.currentTaskId ?? _drainTaskId;
+    runtime.currentTaskId = null;
+    _drainTaskId = null;
+    emitChatMessage(
+      "system",
+      "⚠️ İterasyon gate denetimi beklenmedik bir hatayla kesildi — iş 'Tamamlandı' damgalanmadı; \"Tekrar Dene\" ile yeniden başlatabilirsin.",
+    );
+    await appendAuditModule(state.project_root, {
+      ts: Date.now(),
+      phase: 16 as PhaseId,
+      event: "overlay-checks-fail",
+      caller: "mycl-orchestrator",
+      detail: "gate-error",
+    }).catch(() => {});
+    if (ovErrTaskId) {
+      await patchTask(state.project_root, ovErrTaskId, {
+        status: "pending",
+        attempts: MAX_TASK_AUTO_RETRIES,
+        last_fail: "iterasyon gate denetimi beklenmedik hata",
+      }).catch(() => {});
+      await emitQueueChangedFor(state.project_root).catch(() => {});
+    }
+  }
+  // #1 deliği (YZLLM 2026-06-11): sessiz gate-atlama şeffaflığı. Pipeline bitince hangi kalite boyutunun
+  // GERÇEKTEN doğrulandığını, hangisinin ATLANDIĞINI (araç yok / uygulanamaz) açıkça göster — atlanan gate
+  // "geçti" gibi görünmesin. Kullanıcı neyin doğrulanmadığını bilerek kabul etsin.
+  await emitVerificationSummary(state);
+  // YZLLM 2026-06-14: İŞ KUYRUĞU — bu iterasyon bir kuyruk işiyse "done" +
+  // tamamlanma-tarihi ile damgala (KİLİT: tekrar uygulanamaz) + kuyrukta
+  // bekleyen iş varsa sıradakini başlat. currentTaskId yoksa no-op.
+  await onTaskMaybeComplete(state.project_root);
+  // ⚡ Paralel küme işlerini damgala (2026-07-16) — currentBatch yoksa no-op.
+  await onBatchMaybeComplete(state.project_root);
+  // AD-4 ARŞİV: iterasyon kapandı → aktif overlay arşive, bellek tutucusu temizlenir. Denetim
+  // VE tamamlanma kararından SONRA (ikisi de current.json'a bakabilir). Terminal hata/abort
+  // yollarında buraya hiç gelinmeyebilir — o boşluğu bir sonraki derlemenin süpürmesi kapatır
+  // (persistOverlay eskisini arşive taşımadan yenisini yazmaz), bu yüzden hata non-fatal.
+  await archiveActiveOverlay(state.project_root).catch((e: unknown) =>
+    log.warn("orchestrator", "overlay arsivlenemedi (non-fatal)", e),
+  );
+}
+
+/**
  * Bu iterasyonda Faz 6 (UI incelemesi) İNSAN tarafından incelendi mi? İnsan-incelemesi = varsayılan modda Faz 6
  * PARKEDİP kullanıcı onayı (phase-6-complete, skip YOK). Foreign integrate (phase-6-skipped-integrate) VEYA never-ask
  * (oto-geçiş) → insan İNCELEMEDİ → tam-develop gerçek-app sentezi devreye girer. Audit okunamazsa "incelendi" say
@@ -7631,37 +7836,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // birim-yeşil ≠ app-yeşil — gerçek çalışan uygulamada bildirilen bug'ın çözüldüğünü Playwright E2E ile
       // doğrula. emitVerificationSummary ÖNCESİNDE: audit event'i (pass/fail/skipped) özet + hükme yansısın.
       // Marker yoksa/karar "koşma" → no-op (KATI #14). Fail/cannot_run done'ı engeller (task kuyruğa döner).
-      try {
-        await runRealAppGateAtPipelineEnd(state);
-      } catch (err) {
-        // FAIL-CLOSED (mahkeme HIGH, 2 müfettiş): gate gövdesindeki çıplak await'ler (saveState/appendAudit/
-        // task-queue — AuditError/TaskQueueError atabilir) pipeline'ı çökertip marker'ı KALICI kaybettirebilirdi.
-        // Kardeş pipeline-end çağrılarının hepsi .catch'li; bu da öyle olmalı AMA done'ı da ENGELLE (sessiz done
-        // YASAK): audit realapp-verify-skipped(gate-error) → PARTIAL + task pending + görünür uyarı.
-        log.error("orchestrator", "runRealAppGateAtPipelineEnd beklenmedik istisna — fail-closed, done engelleniyor", err);
-        const gateErrTaskId = runtime.currentTaskId ?? _drainTaskId;
-        runtime.currentTaskId = null;
-        _drainTaskId = null;
-        emitChatMessage(
-          "system",
-          "⚠️ Gerçek uygulama doğrulaması beklenmedik bir hatayla kesildi — iş 'Tamamlandı' damgalanmadı (dürüst kalış); \"Tekrar Dene\" ile yeniden başlatabilirsin.",
-        );
-        await appendAuditModule(state.project_root, {
-          ts: Date.now(),
-          phase: 16 as PhaseId,
-          event: "realapp-verify-skipped",
-          caller: "mycl-orchestrator",
-          detail: "gate-error",
-        }).catch(() => {});
-        if (gateErrTaskId) {
-          await patchTask(state.project_root, gateErrTaskId, {
-            status: "pending",
-            attempts: MAX_TASK_AUTO_RETRIES,
-            last_fail: "gerçek-app doğrulama beklenmedik hata",
-          }).catch(() => {});
-          await emitQueueChangedFor(state.project_root).catch(() => {});
-        }
-      }
+      // Prompt 135: fail-closed sarmalayıcı tek işlevde; açılıştaki "akışı bitmiş iş" yolu da aynı işlevi çağırır.
+      await runRealAppGateFailClosed(state);
       state = runtime.state ?? state; // gate marker'ı tüketti + statePatch uygulamış olabilir → yerel state tazele
       const endVerdict = await emitPipelineEndSummary(state);
       // Prompt 90: kapı düşüşü yoksa bu projenin senaryoları bütün kapıları geçen sürümle tazelenir (fail-soft, ASLA throw).
@@ -7708,53 +7884,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       );
       // NOT (YZLLM 2026-06-19): PDF kullanım kılavuzu ÜRETİMİ KALDIRILDI — yalnız app-içi
       // kılavuz (yukarıdaki guide-shots + her sayfada "?" popup) yeterli.
-      // İTERASYON GATE OVERLAY KAPISI (Faz C) — gerçek-app kapısının KARDEŞİ; aynı yerde, aynı
-      // fail-closed sarmalayıcıyla. Kapı gövdesindeki çıplak await'ler (audit/task-queue) pipeline'ı
-      // çökertmesin AMA sessizce "tamamlandı"ya da düşmesin: istisna → done ENGELLENİR + görünür uyarı.
-      try {
-        await runOverlayGateAtPipelineEnd(state);
-      } catch (err) {
-        log.error("orchestrator", "runOverlayGateAtPipelineEnd beklenmedik istisna — fail-closed", err);
-        const ovErrTaskId = runtime.currentTaskId ?? _drainTaskId;
-        runtime.currentTaskId = null;
-        _drainTaskId = null;
-        emitChatMessage(
-          "system",
-          "⚠️ İterasyon gate denetimi beklenmedik bir hatayla kesildi — iş 'Tamamlandı' damgalanmadı; \"Tekrar Dene\" ile yeniden başlatabilirsin.",
-        );
-        await appendAuditModule(state.project_root, {
-          ts: Date.now(),
-          phase: 16 as PhaseId,
-          event: "overlay-checks-fail",
-          caller: "mycl-orchestrator",
-          detail: "gate-error",
-        }).catch(() => {});
-        if (ovErrTaskId) {
-          await patchTask(state.project_root, ovErrTaskId, {
-            status: "pending",
-            attempts: MAX_TASK_AUTO_RETRIES,
-            last_fail: "iterasyon gate denetimi beklenmedik hata",
-          }).catch(() => {});
-          await emitQueueChangedFor(state.project_root).catch(() => {});
-        }
-      }
-      // #1 deliği (YZLLM 2026-06-11): sessiz gate-atlama şeffaflığı. Pipeline bitince hangi kalite boyutunun
-      // GERÇEKTEN doğrulandığını, hangisinin ATLANDIĞINI (araç yok / uygulanamaz) açıkça göster — atlanan gate
-      // "geçti" gibi görünmesin. Kullanıcı neyin doğrulanmadığını bilerek kabul etsin.
-      await emitVerificationSummary(state);
-      // YZLLM 2026-06-14: İŞ KUYRUĞU — bu iterasyon bir kuyruk işiyse "done" +
-      // tamamlanma-tarihi ile damgala (KİLİT: tekrar uygulanamaz) + kuyrukta
-      // bekleyen iş varsa sıradakini başlat. currentTaskId yoksa no-op.
-      await onTaskMaybeComplete(state.project_root);
-      // ⚡ Paralel küme işlerini damgala (2026-07-16) — currentBatch yoksa no-op.
-      await onBatchMaybeComplete(state.project_root);
-      // AD-4 ARŞİV: iterasyon kapandı → aktif overlay arşive, bellek tutucusu temizlenir. Denetim
-      // VE tamamlanma kararından SONRA (ikisi de current.json'a bakabilir). Terminal hata/abort
-      // yollarında buraya hiç gelinmeyebilir — o boşluğu bir sonraki derlemenin süpürmesi kapatır
-      // (persistOverlay eskisini arşive taşımadan yenisini yazmaz), bu yüzden hata non-fatal.
-      await archiveActiveOverlay(state.project_root).catch((e: unknown) =>
-        log.warn("orchestrator", "overlay arsivlenemedi (non-fatal)", e),
-      );
+      // Prompt 135: tamamlanma kuyruğu (overlay kapısı → doğrulama özeti → "done" damgası → küme → overlay arşivi) TEK
+      // işlevde; açılıştaki "akışı bitmiş iş" yolu da AYNI işlevi çağırır (ikinci kopya yok).
+      await runTaskCompletionSteps(state);
       // v15.7 (2026-05-25) BUG FIX: Akış son fazda (örn. Faz 17) bittiğinde
       // son emitPhaseChanged hâlâ "running" idi → sidebar mavi (running)
       // kalıyordu. Loop break öncesi son fazı "complete" işaretle.
