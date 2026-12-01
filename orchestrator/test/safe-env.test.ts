@@ -112,3 +112,21 @@ describe("E2BIG öz-iyileştirme (dedupePathValue + trimOversizedEnv)", () => {
     expect(out.NODE_OPTIONS).toBeUndefined();
   });
 });
+
+// Prompt 132 (deneme 105): MyCL'in projede başlattığı komutlar (kapı komutları, test koşuları, geliştirme sunucusu, gerileme
+// koruması — hepsi safeEnv) Python bayt kodu önbelleği yazmasın.
+describe("safeEnv — PYTHONDONTWRITEBYTECODE (prompt 132)", () => {
+  it("(b) değer yoksa 1 eklenir; kullanıcı değeri varsa korunur", () => {
+    expect(safeEnv().PYTHONDONTWRITEBYTECODE).toBe("1");
+    process.env.PYTHONDONTWRITEBYTECODE = "x";
+    expect(safeEnv().PYTHONDONTWRITEBYTECODE).toBe("x");
+  });
+  it("(c) yalnız bu değişken eklenir; sır süzgeci ve izin listesi aynen", () => {
+    process.env.PATH = "/usr/bin";
+    process.env.ANTHROPIC_API_KEY = "sk-ant-secret";
+    process.env.MY_SECRET = "x";
+    process.env.RANDOM_UNKNOWN = "y";
+    const env = safeEnv();
+    expect(Object.keys(env).sort()).toEqual(["PATH", "PYTHONDONTWRITEBYTECODE"]);
+  });
+});

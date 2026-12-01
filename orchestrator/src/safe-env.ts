@@ -69,7 +69,17 @@ const SAFE_ENV_KEYS = new Set([
   "K6_VUS",            // k6 default virtual users (sayı)
   "K6_DURATION",       // k6 default test duration (örn. "30s")
   "K6_THRESHOLDS",     // k6 threshold override (JSON string)
+  // Prompt 132: kullanıcının kendi değeri varsa korunur (yoksa safeEnv varsayılanı "1").
+  "PYTHONDONTWRITEBYTECODE",
 ]);
+
+/**
+ * Prompt 132 (deneme 105): Python bayt kodu önbelleğinin tazeliği kaynağın değişiklik zamanı (saniye) ve boyutuyla denetlenir.
+ * Ajan bir dosyayı aynı saniyede aynı boyutta değiştirince (`!=` → `==`) bayat `.pyc` taze sayılır ve ESKİ kod çalışır; mahkeme
+ * bunu ~21 dk aradı. MyCL'in projede başlattığı komutlar ve ajanlar `__pycache__` yazmasın — ortam varsayılanı, stack'e bağlı
+ * mantık değil (Python dışında etkisiz; kural 1).
+ */
+export const PYTHON_NO_BYTECODE_ENV = { PYTHONDONTWRITEBYTECODE: "1" } as const;
 
 /** Bu prefix ile başlayan tüm değişkenler geçer — locale (LC_ALL, LC_CTYPE, vs.)
  *  ve npm subprocess child'larının kendi yaydığı `npm_*` değişkenleri. */
@@ -102,6 +112,8 @@ export function safeEnv(): NodeJS.ProcessEnv {
       }
     }
   }
+  // Prompt 132: kullanıcının değeri yoksa varsayılan (yukarıda izin listesinden aynen geçmiş olabilir).
+  if (out.PYTHONDONTWRITEBYTECODE === undefined) out.PYTHONDONTWRITEBYTECODE = PYTHON_NO_BYTECODE_ENV.PYTHONDONTWRITEBYTECODE;
   return trimOversizedEnv(out);
 }
 

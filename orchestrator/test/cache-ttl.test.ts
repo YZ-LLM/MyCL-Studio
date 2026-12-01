@@ -52,3 +52,23 @@ describe("claudeSpawnEnv — PIP_USE_DEPRECATED=legacy-certs", () => {
     expect(withPipLegacyCerts("")).toBe("legacy-certs");
   });
 });
+
+// Prompt 132 (deneme 105): ajanın koştuğu Python projeye __pycache__ yazmasın — aynı saniyede aynı boyutta değişen dosyada
+// bayat .pyc eski kodu çalıştırıyordu (mahkeme ~21 dk aradı).
+describe("claudeSpawnEnv — PYTHONDONTWRITEBYTECODE (prompt 132)", () => {
+  const orig = process.env.PYTHONDONTWRITEBYTECODE;
+  afterEach(() => {
+    if (orig === undefined) delete process.env.PYTHONDONTWRITEBYTECODE;
+    else process.env.PYTHONDONTWRITEBYTECODE = orig;
+  });
+  it("(a) ajan ortamı PYTHONDONTWRITEBYTECODE=1 içerir; PIP_USE_DEPRECATED aynen", () => {
+    delete process.env.PYTHONDONTWRITEBYTECODE;
+    const env = claudeSpawnEnv();
+    expect(env.PYTHONDONTWRITEBYTECODE).toBe("1");
+    expect(env.PIP_USE_DEPRECATED).toContain("legacy-certs");
+  });
+  it("kullanıcının değeri korunur", () => {
+    process.env.PYTHONDONTWRITEBYTECODE = "yes";
+    expect(claudeSpawnEnv().PYTHONDONTWRITEBYTECODE).toBe("yes");
+  });
+});

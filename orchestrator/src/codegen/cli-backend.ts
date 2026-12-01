@@ -88,7 +88,7 @@ import { resolveCodebaseMemoryMcpConfig } from "../codebase-memory-setup.js";
 import { resolveCogneeMcpConfig } from "../cognee-setup.js";
 import { log } from "../logger.js";
 import { globalConfigDir } from "../paths.js";
-import { dedupePathValue, safeEnv } from "../safe-env.js";
+import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
 import { PROCESS_KILL_DENY, withDangerousBashDeny } from "../tool-policy.js";
 import { extractTokenUsage } from "../cli-json.js";
 
@@ -251,6 +251,10 @@ export function claudeSpawnEnv(): NodeJS.ProcessEnv {
     // `legacy-certs` TLS doğrulamasını KAPATMAZ: pip kendi sertifika dosyasıyla (certifi) doğrular, yalnız işletim sisteminin
     // güven servisini atlar. Linux'ta zararsız → koşulsuz. Kullanıcının değeri (safeEnv geçirmiyor) korunup eklenir.
     PIP_USE_DEPRECATED: withPipLegacyCerts(process.env.PIP_USE_DEPRECATED),
+    // Prompt 132 (deneme 105): ajanın koştuğu Python (pytest, uygulama) projeye `__pycache__` yazmasın — aynı saniyede aynı
+    // boyutta değişen dosyada bayat `.pyc` ESKİ kodu çalıştırıyordu (mahkeme ~21 dk aradı). safeEnv varsayılanı zaten taşır;
+    // burada açıkça yazılır ki ajan ortamının bir parçası olduğu görünsün. Kullanıcının değeri (safeEnv geçirir) korunur.
+    PYTHONDONTWRITEBYTECODE: base.PYTHONDONTWRITEBYTECODE ?? PYTHON_NO_BYTECODE_ENV.PYTHONDONTWRITEBYTECODE,
   };
 }
 

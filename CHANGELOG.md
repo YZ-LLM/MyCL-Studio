@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(Python ortamı): bayat bayt kodu önbelleği eski kodu çalıştırmasın; MyCL'in başlattığı komutlar ve ajanlar projeye
+  `__pycache__` yazmasın (prompt 132).** Sabit Python denemesi 105 PASS ama 33 dk (önceki iki deneme 18-19 dk): 19:19:57 Faz 14
+  `unit-fail` (7 kırık test); mahkeme ~21 dk uğraştı ("Check pyc header - stored timestamp vs actual file mtime") ve sonunda
+  buldu: "kaynak kod mantığı doğru ama `app/__pycache__/db.cpython-315.pyc` bayat: eski `!=` koşulundan derlendi, `==`'e
+  geçişte dosya boyutu ve mtime değişmedi". `__pycache__` silinince Faz 14 4 sn'de geçti. Python önbelleğin tazeliğini
+  kaynağın değişiklik zamanı (saniye) ve boyutuyla denetler; ajanlar hızlı düzenlediği için yeniden olur, olunca sessiz ve
+  pahalıdır.
+  - `safeEnv()` (`safe-env.ts`; kapı komutları, test koşuları, geliştirme sunucusu, gerileme koruması hepsi buradan geçer):
+    `PYTHONDONTWRITEBYTECODE` izin listesine girer (kullanıcının değeri korunur), yoksa varsayılan `"1"` (sabit
+    `PYTHON_NO_BYTECODE_ENV`). Ajan ortamı (`claudeSpawnEnv`, `cli-backend.ts`) `safeEnv`'den türediği için zaten taşır; aynı
+    gerekçe biçimiyle `PIP_USE_DEPRECATED`'in yanında açıkça da yazılır. Ortam varsayılanıdır, stack'e bağlı mantık değil;
+    Python dışında etkisiz (kural 1).
+  - Davranış değişimi (kural 14): yalnız bu değişken eklenir. Sır süzgeci (`auth|token|secret…`), izin listesi ve
+    `PIP_USE_DEPRECATED` aynen. README'nin ajan ortamı paragrafı bunu söyler. Yeni modül yok.
 - **fix(uçtan uca testler): MyCL'in yazdırdığı test yazıldığı anda iki kez koşturulsun; veri kuralı dar aralıklı ve sabit saatli
   "tekil" değerleri de kapatsın (prompt 131).** Deneme 104'te (128'li derleme) gerçek uygulama doğrulamasının testi tarihi
   `Date.now()`'dan türetti ama `10 + (unique % 50)` gün ve sabit saat kullandı — yalnız 50 olası yuva. Faz 16 önceki koşunun
