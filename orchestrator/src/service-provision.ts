@@ -7,7 +7,15 @@
 // TAMAMLAMAYA çalışır (güvenli — projenin kendi bildirdiği servisler); sonra dev-server retry edilir. Compose yoksa
 // veya docker yoksa: SPESİFİK + eyleme dönük rehber (jenerik "bağlantı sorunu" değil). Her adım kullanıcıya söylenir.
 
-import { spawn } from "node:child_process";
+import { exec, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  execErrorResult,
+  KILLED_AT_START_PROBE_MS,
+  probeableTool,
+  shellKilledCommand,
+  signalKillOf,
+} from "./base/mechanical-runner.js";
 import { promises as fs } from "node:fs";
 import { Socket } from "node:net";
 import { join, resolve, relative, isAbsolute } from "node:path";
@@ -54,7 +62,9 @@ export async function launchWithProvision(
     const inst = await tryInstallDeps(projectRoot, installCmd, { depsDir });
     if (inst.message) emitChatMessage("system", inst.message);
     auditParts.push(`deps-install attempted=${inst.attempted} ok=${inst.ok}`);
-    if (inst.attempted && !inst.ok) installFailed = { cmd: installCmd, outputTail: inst.outputTail ?? "" };
+    if (inst.attempted && !inst.ok) {
+      installFailed = { cmd: installCmd, outputTail: inst.outputTail ?? "", ...(inst.osKilled ? { osKilled: inst.osKilled } : {}) };
+    }
     return inst.ok;
   };
   // 2026-11-28 (koşu 33): kurulum DÜŞTÜYSE uygulama başlatılmaz — başlatma hataları ("vite: command not found") asıl
@@ -321,12 +331,16 @@ export interface InstallResult {
   message: string;
   /** Başarısızlıkta kurulum çıktısının son satırları (çakışan paket adları orada) — düşüş nedeni ve düzeltme girdisi. */
   outputTail?: string;
+  /** Prompt 113: TAM çıktıda (kırpılmamış) işletim sisteminin öldürdüğü program, varsa (`osKilledProgram`). */
+  osKilled?: OsKilledProgram;
 }
 
 /** Kurulum düştü: komut + çıktının son satırları (2026-11-28, koşu 33). */
 export interface InstallFailure {
   cmd: string;
   outputTail: string;
+  /** Prompt 113: tam çıktıda öldürülen program (son satırlara sığmayabilir). */
+  osKilled?: OsKilledProgram;
 }
 
 /** SAF: kurulum çıktısının son anlamlı satırları (boşlar atılır; en çok `maxLines` satır, `maxChars` karakter). */
@@ -345,6 +359,88 @@ export function installFailureReason(f: InstallFailure): string {
     `consequences). Fix the dependency declarations (versions/peer conflicts) so the install succeeds.\n\n` +
     `Install output (last lines — diagnose THIS):\n${f.outputTail}`
   );
+}
+
+/**
+ * SAF (prompt 113; koşu 86): kurulum çıktısında işletim sisteminin öldürdüğü program. İki biçim:
+ * - Node `child_process` hatası (paket kurulum betiği): `Command failed: <komut>` + `signal: 'SIGKILL'` (ya da SIGTERM)
+ *   + `status: null`. Koşu 86: esbuild'in kurulum betiği `…/node_modules/esbuild/bin/esbuild --version` çalıştırdı,
+ *   Santa ikiliyi başlar başlamaz öldürdü; MyCL bunu bildirim dosyası hatası sanıp ~20 dk döngüye girdi.
+ * - Kabuğun `Killed: 9 <komut>` satırı (`shellKilledCommand`).
+ * Program komutun ilk sözcüğü (`probeableTool`); bulunamazsa null.
+ */
+export interface OsKilledProgram {
+  program: string;
+  signal: string;
+  /** Node dökümünde `stdout: Buffer(0)` ve `stderr: Buffer(0)`: program hiç çıktı vermeden öldü. */
+  emptyOutput: boolean;
+}
+
+export function osKilledProgram(out: string): OsKilledProgram | null {
+  const failed = /Command failed:\s*(\S[^\n]*?)\s*$/m.exec(out);
+  const sig = /signal:\s*'(SIGKILL|SIGTERM)'/.exec(out);
+  if (failed && sig && /status:\s*null\b/.test(out)) {
+    const program = probeableTool(failed[1]);
+    const emptyOutput = /\bstdout:\s*Buffer\(0\)/.test(out) && /\bstderr:\s*Buffer\(0\)/.test(out);
+    if (program) return { program, signal: sig[1], emptyOutput };
+  }
+  const shell = shellKilledCommand(out);
+  const program = shell ? probeableTool(shell) : null;
+  return program ? { program, signal: "SIGKILL", emptyOutput: false } : null;
+}
+
+/** Yoklama çalıştırıcısı (`<program> --version`); testte enjekte edilir. */
+export type ProbeExec = (cmd: string, cwd: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+const execp = promisify(exec);
+const defaultProbe: ProbeExec = (cmd, cwd, timeoutMs) =>
+  execp(cmd, { cwd, timeout: timeoutMs, env: { ...safeEnv(), LC_ALL: "C" } }).then(
+    (r) => ({ code: 0, stdout: String(r.stdout), stderr: String(r.stderr) }),
+    (e) => execErrorResult(e as Parameters<typeof execErrorResult>[0], timeoutMs, cmd),
+  );
+
+export interface OsBlocked {
+  program: string;
+  signal: string;
+  /** `probe`: yoklama da sinyalle öldü. `dump`: program kurulum geri alınınca silinmiş (yoklama 127), dökümde çıktısız ölüm. */
+  evidence: "probe" | "dump";
+}
+
+/**
+ * Prompt 113: öldürülen bir program varsa proje kökünde bir kez `<program> --version` ile yoklar.
+ * - Yoklama da sinyalle ölürse → işletim sistemi engelliyor (`probe`).
+ * - Program artık yoksa (yoklama 127): npm, kurulum betiği düşünce kurduğu paket dizinini geri alıp siler
+ *   (`@npmcli/arborist` reify geri alması) → koşu 86'daki esbuild ikilisi yoklama anında yoktur. Bu durumda yalnız Node
+ *   dökümü `status: null` + sinyal + boş stdout ve stderr (`Buffer(0)`) taşıyorsa engel sayılır (`dump`; inceleme bulgusu).
+ * - Öteki her durumda null (bugünkü kurulum düşüşü yolu): yoklama çalıştı, başka biçimde düştü ya da döküm çıktılı.
+ */
+export async function confirmOsBlocked(
+  killed: OsKilledProgram | null | undefined,
+  cwd: string,
+  probe: ProbeExec = defaultProbe,
+): Promise<OsBlocked | null> {
+  if (!killed) return null;
+  const r = await probe(`${killed.program} --version`, cwd, KILLED_AT_START_PROBE_MS);
+  const probeKill = signalKillOf(r);
+  if (probeKill) return { program: killed.program, signal: probeKill.signal, evidence: "probe" };
+  if (r.code === 127 && killed.emptyOutput) return { program: killed.program, signal: killed.signal, evidence: "dump" };
+  return null;
+}
+
+/** Prompt 113: kurulum çıktısından (tam ya da son satırlar) `osKilledProgram` + `confirmOsBlocked`. */
+export async function osBlockedInstallProgram(out: string, cwd: string, probe: ProbeExec = defaultProbe): Promise<OsBlocked | null> {
+  return confirmOsBlocked(osKilledProgram(out), cwd, probe);
+}
+
+/** SAF (prompt 113): engellenen kurulumun görünür iletisi ve sert ortam işaretli düşüş nedeni. */
+export function osBlockedInstallText(b: Pick<OsBlocked, "program" | "signal">): { message: string; failReason: string } {
+  return {
+    message:
+      `📦 Bağımlılık kurulumu, işletim sistemi bir programı başlar başlamaz durdurduğu için başarısız: \`${b.program}\` ` +
+      `(${b.signal}, çıktı yok). Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. ` +
+      `Programa izin verip 'Çalıştır' ile devam et.`,
+    failReason: `[ENV] blocked by OS: ${b.program} killed by ${b.signal} at start`,
+  };
 }
 
 /** Kurulum çok uzun sürebilir (büyük dep ağacı, native derleme, puppeteer→Chromium indirmesi) — üst sınır
@@ -496,6 +592,10 @@ export async function tryInstallDeps(
           `⚠️ \`${installCmd}\` başarısız oldu (${salientInstallError(r.out)}). Bağımlılıklar kurulamadı — uygulamayı başlatmayı denemiyorum; ` +
           `kurulum çıktısının son satırları:\n\`\`\`\n${installOutputTail(r.out, 12, 900)}\n\`\`\``,
     ...(r.code === 0 ? {} : { outputTail: installOutputTail(r.out) }),
+    ...(r.code === 0 ? {} : (() => {
+      const k = osKilledProgram(r.out);
+      return k ? { osKilled: k } : {};
+    })()),
   };
 }
 

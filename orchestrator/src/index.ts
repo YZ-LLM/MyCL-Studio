@@ -206,7 +206,7 @@ import {
 import { runQualityAudit, DEFAULT_QUALITY_QUESTIONS } from "./quality-audit.js";
 import { captureRegressionBaseline, runRegressionGuard } from "./regression-guard.js";
 import { withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
-import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
+import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, envStopShouldRequeue, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
 import { decideTimeoutDivert, runTimeoutMultiAngle, TIMEOUT_DIVERT_MAX } from "./timeout-diagnosis.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import {
@@ -1759,6 +1759,12 @@ async function ensureAutonomousContinuation(reason: string): Promise<void> {
 // Son terminal-dur nedeni (tek seferlik) — reconcile'ın jenerik orphan notu yerine SOMUT rehberlik
 // last_fail'e taşınsın (mahkeme MEDIUM 2026-07-18: 'farklı yaklaşım' notu tam gerektiği anda eziliyordu).
 let _pendingStopReason: string | null = null;
+/**
+ * Prompt 113: sıradaki terminal geri dönüşte iş otomatik yeniden SEÇİLMESİN (deneme sayısı tavana). İşletim sisteminin
+ * engellediği programda engeli yalnız kullanıcı kaldırabilir; yalnız `_drainActive = false` yetmez, canlılık bekçisi
+ * 3 dk içinde aynı işi yeniden başlatırdı (inceleme bulgusu). Tek seferlik; reconcile tüketir.
+ */
+let _pendingStopHold = false;
 
 /**
  * Prompt 64 (koşu 54): hata analizi Claude'a AĞ üzerinden ulaşamadı → var olan erişim beklemesi (kredi, limit, 529 ve müfettiş
@@ -1995,6 +2001,19 @@ async function failPhase(
       });
       if (decision === "stop") {
         emitChatMessage("system", `⛔ ${environmentErrorAdvice(envReason)}`);
+        // Prompt 113: işletim sisteminin engellediği programda yeniden kuyruğa alma yok — görünür durma, kullanıcı izni bekler.
+        // Kuyruk işinde de sıradaki iş başlamasın ve bu iş otomatik yeniden seçilmesin (kredi/limit dallarıyla aynı kalıp):
+        // iş bekleyen olarak nedeniyle kalır, kullanıcı izni verip 'Çalıştır' ile sürdürür (inceleme bulgusu).
+        if (!envStopShouldRequeue(envReason)) {
+          _drainActive = false;
+          if (runtime.currentTaskId || runtime.currentBatch) {
+            _pendingStopHold = true;
+            if (runtime.currentTaskId) {
+              _pendingStopReason = `işletim sistemi bir programı engelledi — izin verilince 'Çalıştır' ile sürdür (${envReason.slice(0, 120)})`;
+            }
+          }
+          return;
+        }
         // CANLILIK (YZLLM 2026-07-18): otonom modda ortam hatasında da donma — iş kuyruğa girer;
         // yeniden denemede ajan ortam engelini FARKLI yoldan aşmayı dener (ör. farklı port/araç kurulumu).
         await ensureAutonomousContinuation(
@@ -2780,6 +2799,7 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
   cancelLlmOutageWait(); // eski projenin bekle-ve-devam zamanlayıcısı yeni projede ateşlenemez
   _lastDevelopText = null; // MAHKEME CRITICAL (2026-07-18): eski projenin iş metni yeni projeye SIZAMAZ
   _pendingStopReason = null;
+  _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
   runtime.pendingDast = null;
   runtime.pendingFullTest = null;
   runtime.pendingMaintenance = null;
@@ -5410,6 +5430,7 @@ async function executeDispatchedIntent(
     cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
     _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
     _pendingStopReason = null;
+    _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
     // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
     // pending_ui_tweak / pending_backend_fix orphan kalmasın. Aksi halde
     // sonraki user_message handleCommandDirect "askq cevabı bekliyor"
@@ -6355,7 +6376,12 @@ async function tryStartTaskBatch(): Promise<boolean> {
  * talimatı verilir. Tavan (MAX_TASK_AUTO_RETRIES) dolunca otomatik seçim durur ama iş kuyrukta GÖRÜNÜR
  * bekler (kaybolmaz; sonsuz döngü/token yakımı da yok). 'dropped' YALNIZ kullanıcı iptalinde kalır.
  */
-async function returnTaskToPending(projectRoot: string, taskId: string, failNote: string): Promise<number> {
+async function returnTaskToPending(
+  projectRoot: string,
+  taskId: string,
+  failNote: string,
+  opts?: { hold?: boolean },
+): Promise<number> {
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
   // LLM KESİNTİSİ BEKLENİYORKEN deneme SAYILMAZ (YZLLM 2026-07-23 canlı log): iki kanal da kapalıyken
   // başarısız olan koşum İŞİN suçu değil — uzun pencerede (7 güne dek) saatlik yoklamalar 3 denemeyi eritip
@@ -6372,7 +6398,10 @@ async function returnTaskToPending(projectRoot: string, taskId: string, failNote
     );
     return kept;
   }
-  const attempts = (current?.attempts ?? 0) + 1;
+  // Prompt 113: `hold` → deneme tavana; iş otomatik yeniden seçilmez, görünür bekler (aşağıdaki ⏸️ iletisi).
+  const attempts = opts?.hold
+    ? Math.max(MAX_TASK_AUTO_RETRIES, (current?.attempts ?? 0) + 1)
+    : (current?.attempts ?? 0) + 1;
   await patchTask(projectRoot, taskId, {
     status: "pending",
     attempts,
@@ -6955,6 +6984,7 @@ async function releaseTaskOfOtherProject(activeRoot: string): Promise<boolean> {
   runtime.currentTaskId = null;
   if (_drainTaskId === id) _drainTaskId = null;
   _pendingStopReason = null;
+  _pendingStopHold = false; // prompt 113: aynı anda sıfırlanır
   // Eski proje klasörü silinmişse yeniden yaratma (kuyruk yazımı klasörü kurar).
   if (existsSync(pathJoin(oldRoot, ".mycl"))) {
     await patchTask(oldRoot, id, {
@@ -7011,7 +7041,9 @@ async function reconcileAndDrainTasks(): Promise<void> {
         // Somut STOP nedeni varsa (ensureAutonomousContinuation bıraktı) onu taşı — jenerik not ezmesin.
         const stopReason = _pendingStopReason ?? "pipeline iş tamamlanmadan durdu (terminal hata/kesinti)";
         _pendingStopReason = null;
-        await returnTaskToPending(root, id, stopReason);
+        const hold = _pendingStopHold;
+        _pendingStopHold = false;
+        await returnTaskToPending(root, id, stopReason, { hold });
         // KESİNTİ AYRIMI (YZLLM kararı 2026-07-30): sağlayıcı kapalı olduğu için duraklamışsak ortada
         // TERMİNAL HATA YOK — iterasyon durumunu (faz/niyet/spec) SİLMEK 23 kez spec'i baştan ürettirdi.
         // Kesintide durumu koru + işe "hangi fazda kaldı" yaz; erişim dönünce oradan sürer.
@@ -7076,9 +7108,12 @@ async function reconcileAndDrainTasks(): Promise<void> {
         if (isPipelineParked()) break;
         const batch = runtime.currentBatch;
         runtime.currentBatch = null;
+        // Prompt 113: işletim sistemi engeli → kümedeki işler de otomatik yeniden seçilmesin (deneme tavana).
+        const hold = _pendingStopHold;
+        _pendingStopHold = false;
         for (const tid of batch.taskIds) {
           _batchFailedIds.add(tid);
-          await patchTask(root, tid, { status: "pending" });
+          await patchTask(root, tid, hold ? { status: "pending", attempts: MAX_TASK_AUTO_RETRIES } : { status: "pending" });
         }
         await emitQueueChangedFor(root);
         emitChatMessage(

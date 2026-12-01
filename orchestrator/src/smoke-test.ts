@@ -16,8 +16,11 @@ import {
   stopActiveDevServer,
 } from "./dev-server-launcher.js";
 import {
+  confirmOsBlocked,
   installFailureReason,
   launchWithProvision,
+  osBlockedInstallText,
+  osKilledProgram,
   projectDepsMissing,
   salientInstallError,
 } from "./service-provision.js";
@@ -235,6 +238,19 @@ export async function restartDevServerSimple(
     depsOnly: true,
   });
   if (installFailed) {
+    // Prompt 113: işletim sistemi bir programı başlar başlamaz öldürdüyse düşüş nedeni sert ortam işareti (failPhase durur,
+    // bildirim dosyası düzeltmesine gitmez).
+    const blocked = await confirmOsBlocked(installFailed.osKilled ?? osKilledProgram(installFailed.outputTail), state.project_root);
+    if (blocked) {
+      const text = osBlockedInstallText(blocked);
+      emitChatMessage("error", text.message);
+      return {
+        ok: false,
+        reason: `dependency install blocked by OS: ${blocked.program}`,
+        firstError: `${installFailed.cmd}: ${blocked.program} killed by ${blocked.signal} at start`,
+        failReason: text.failReason,
+      };
+    }
     // 2026-11-28 (koşu 33): kurulum düştü → uygulama başlatılmadı (yardımcı çıktıyı sohbete yazdı). Tanı, başlatma
     // hatası değil kurulum düşüşüdür; "command not found" satırları asıl neden değildi.
     emitChatMessage(

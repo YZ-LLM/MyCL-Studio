@@ -46,7 +46,16 @@ import {
 } from "./intent-router/handlers/command.js";
 import { devServerCandidates } from "./dev-server-command.js";
 import { isNeverAsk } from "./auto-answer.js";
-import { installFailureReason, installOutputTail, launchWithProvision } from "./service-provision.js";
+import {
+  installFailureReason,
+  installOutputTail,
+  launchWithProvision,
+  confirmOsBlocked,
+  osBlockedInstallProgram,
+  osBlockedInstallText,
+  osKilledProgram,
+  type OsBlocked,
+} from "./service-provision.js";
 import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
 import { runGateAutofix } from "./gate-autofix.js";
 import { clearHistory } from "./history.js";
@@ -379,6 +388,24 @@ export class Phase5Controller {
       detail: "during in-phase gate fix",
     }).catch(() => {});
     this.lastFailReason = "aborted during in-phase gate fix";
+    return "fail";
+  }
+
+  /**
+   * Prompt 113: kurulum işletim sisteminin bir programı başlar başlamaz öldürmesiyle düştü → görünür ileti, denetim kaydı
+   * ve sert ortam işaretli düşüş nedeni (failPhase: mahkeme, analiz, Faz 0 ve yeniden kuyruk yok; görünür durma).
+   */
+  private async osBlockedInstallFail(installCmd: string, blocked: OsBlocked): Promise<"fail"> {
+    const text = osBlockedInstallText(blocked);
+    emitChatMessage("error", text.message);
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 5,
+      event: "phase-5-install-fail",
+      caller: "mycl-orchestrator",
+      detail: `os_blocked program="${blocked.program}" signal=${blocked.signal} evidence=${blocked.evidence} cmd="${installCmd}"`,
+    });
+    this.lastFailReason = text.failReason;
     return "fail";
   }
 
@@ -1154,7 +1181,10 @@ export class Phase5Controller {
             }),
           );
         let inst = await runCreateInstall();
-        if (phase5GateStep(inst.code !== 0, "install", this.gateAutofixTried) === "fix-and-rerun") {
+        // Prompt 113: işletim sistemi bir programı başlar başlamaz öldürdüyse kapı içi kurulum düzeltmesi YOK (bildirim
+        // dosyasını değiştirmek engeli kaldırmaz).
+        let blocked = inst.code !== 0 ? await osBlockedInstallProgram(inst.out, this.state.project_root) : null;
+        if (!blocked && phase5GateStep(inst.code !== 0, "install", this.gateAutofixTried) === "fix-and-rerun") {
           // Girdi: kurulum komutu + çıktının son satırları (installFailureReason metni). Sonra AYNI kurulum adımı.
           const ran = await this.fixGateInPlace(
             "install",
@@ -1164,7 +1194,9 @@ export class Phase5Controller {
           if (this.userAborted) return this.abortedDuringGateFix();
           if (ran) inst = await runCreateInstall();
           await this.reportGateFix("install", ran && inst.code === 0);
+          if (ran && inst.code !== 0) blocked = await osBlockedInstallProgram(inst.out, this.state.project_root);
         }
+        if (inst.code !== 0 && blocked) return this.osBlockedInstallFail(installCmd, blocked);
         if (inst.code === 0) {
           emitChatMessage("system", "📦 Bağımlılıklar kuruldu.");
           await appendAudit(this.state.project_root, {
@@ -1225,7 +1257,16 @@ export class Phase5Controller {
       return r;
     };
     let launched = await launch();
-    if (phase5GateStep(!!launched.installFailed, "install", this.gateAutofixTried) === "fix-and-rerun" && launched.installFailed) {
+    // Prompt 113: yardımcının kurulumunda işletim sistemi bir programı öldürdüyse düzeltme yok.
+    const launchKilled = (f: NonNullable<typeof launched.installFailed>) => f.osKilled ?? osKilledProgram(f.outputTail);
+    let launchBlocked = launched.installFailed
+      ? await confirmOsBlocked(launchKilled(launched.installFailed), this.state.project_root)
+      : null;
+    if (
+      !launchBlocked &&
+      phase5GateStep(!!launched.installFailed, "install", this.gateAutofixTried) === "fix-and-rerun" &&
+      launched.installFailed
+    ) {
       // Yardımcının kurulumu düştü (uygulama başlatılmadı) → fazın içinde düzelt + AYNI adım (kurulum + başlatma).
       const ran = await this.fixGateInPlace(
         "install",
@@ -1235,7 +1276,11 @@ export class Phase5Controller {
       if (this.userAborted) return this.abortedDuringGateFix();
       if (ran) launched = await launch();
       await this.reportGateFix("install", ran && !launched.installFailed);
+      if (ran && launched.installFailed) {
+        launchBlocked = await confirmOsBlocked(launchKilled(launched.installFailed), this.state.project_root);
+      }
     }
+    if (launched.installFailed && launchBlocked) return this.osBlockedInstallFail(launched.installFailed.cmd, launchBlocked);
     const { result: chainResult, installFailed } = launched;
     if (installFailed) {
       // 2026-11-28 (koşu 33): yardımcının kurulumu düştü → uygulama başlatılmadı; ileti yardımcıda verildi.

@@ -33,7 +33,7 @@ import {
 } from "../../dev-server-launcher.js";
 import { emitChatMessage, emitPhaseIdle, emitPhaseRunning } from "../../ipc.js";
 import { isNeverAsk } from "../../auto-answer.js";
-import { launchWithProvision } from "../../service-provision.js";
+import { confirmOsBlocked, launchWithProvision, osBlockedInstallText, osKilledProgram } from "../../service-provision.js";
 import { loadProfile, resolveCommand } from "../../profile-loader.js";
 import { log } from "../../logger.js";
 import { replaceActiveWatcher } from "../../runtime-error-watcher.js";
@@ -582,10 +582,14 @@ async function runDevServer(
         caller: "user",
         detail: `cmd="${cmd}" install-failed=${installFailed.cmd} ${installFailed.outputTail.slice(-200)}`,
       });
+      // Prompt 113: işletim sistemi bir programı engellediyse "bildirimleri düzelt" demek yanlış yönlendirir.
+      const blocked = await confirmOsBlocked(installFailed.osKilled ?? osKilledProgram(installFailed.outputTail), state.project_root);
       emitChatMessage(
         "error",
-        `❌ Proje başlatılmadı: bağımlılık kurulumu (\`${installFailed.cmd}\`) başarısız. Asıl neden kurulum çıktısında (yukarıda); ` +
-          `bağımlılık bildirimleri (sürümler, çakışan paketler) düzeltilmeli.`,
+        blocked
+          ? osBlockedInstallText(blocked).message
+          : `❌ Proje başlatılmadı: bağımlılık kurulumu (\`${installFailed.cmd}\`) başarısız. Asıl neden kurulum çıktısında (yukarıda); ` +
+              `bağımlılık bildirimleri (sürümler, çakışan paketler) düzeltilmeli.`,
       );
       return;
     }

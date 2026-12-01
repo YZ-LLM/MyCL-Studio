@@ -111,7 +111,7 @@ export function overlayCompileFailureStep(
 // "resource temporarily unavailable" ortam sayılır. ENOSPC/ENOMEM/EMFILE/E2BIG/ELOOP unambiguous çıplak. `[ENV] spawn failed`
 // SERT ortam (spawn faultu). `[ENV] command timed out` BURADA YOK → o TIMEOUT_HANG_RE'de (teşhis edilir, kör-STOP değil).
 const HARD_ENV_RE =
-  /E2BIG|argument list too long|EADDRINUSE|address already in use|port \d+.*(in use|busy|kullan)|spawn \w+ ENOENT|command not found|: not found|EACCES|EPERM[:,]? operation not permitted|spawn \S+ EPERM|ECONNREFUSED|ENOTFOUND|\bENOMEM\b|\bENOSPC\b|\bEMFILE\b|\bENFILE\b|spawn \S+ EAGAIN|resource temporarily unavailable|\bELOOP\b|out of memory|no space left|too many open files|\[ENV\] spawn failed/i;
+  /E2BIG|argument list too long|EADDRINUSE|address already in use|port \d+.*(in use|busy|kullan)|spawn \w+ ENOENT|command not found|: not found|EACCES|EPERM[:,]? operation not permitted|spawn \S+ EPERM|ECONNREFUSED|ENOTFOUND|\bENOMEM\b|\bENOSPC\b|\bEMFILE\b|\bENFILE\b|spawn \S+ EAGAIN|resource temporarily unavailable|\bELOOP\b|out of memory|no space left|too many open files|\[ENV\] spawn failed|\[ENV\] blocked by OS/i;
 
 // Gate-komutu TIMEOUT/asılma imzası (mechanical-runner.ts:762 `[ENV] command timed out / process killed`). Bu SERT ortam
 // DEĞİL — belirsiz "sonsuz döngü / dev-server boot-fail / yavaş" sınıfı; teşhis edilir, kör-STOP edilmez (bkz. isTimeoutHangOnly).
@@ -122,6 +122,16 @@ const TIMEOUT_HANG_RE = /\[ENV\] command timed out|command timed out \/ process 
 export function isEnvironmentError(text: string): boolean {
   if (isApiAccountError(text)) return true;
   return HARD_ENV_RE.test(text) || TIMEOUT_HANG_RE.test(text);
+}
+
+/**
+ * SAF (prompt 113): ortam durmasından sonra iş otonom kipte yeniden kuyruğa alınsın mı. İşletim sisteminin engellediği
+ * programda HAYIR: engeli yalnız kullanıcı kaldırabilir; "engeli farklı yoldan aş" yönergesi bir güvenlik engelinin
+ * çevresinden dolanmayı (`--ignore-scripts`, başka paket, başka ikili) isterdi ve her deneme Faz 1-5'i boşuna koşardı.
+ * Öteki ortam hataları (port, ENOSPC…) bugünkü gibi kuyruğa alınır.
+ */
+export function envStopShouldRequeue(text: string): boolean {
+  return !/\[ENV\] blocked by OS/.test(text);
 }
 
 /** SAF: bu metin bir gate-komutu TIMEOUT/asılma imzası mı? ([ENV] command timed out / process killed). */
@@ -141,6 +151,12 @@ export function isTimeoutHangOnly(text: string): boolean {
 
 /** Ortam hatasına özel Türkçe rehber (proje hatası değil — döngüye girmeden kullanıcıya ne yapacağını söyle). SAF. */
 export function environmentErrorAdvice(text: string): string {
+  // Prompt 113: işletim sisteminin engellediği program — başta, çünkü kurulum çıktısı "command not found" gibi öteki
+  // imzaları da taşıyabilir.
+  const blocked = /\[ENV\] blocked by OS: (\S+) killed by (\S+)/.exec(text);
+  if (blocked) {
+    return `İşletim sistemi \`${blocked[1]}\` programını başlar başlamaz durdurdu (${blocked[2]}) — proje hatası DEĞİL; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. Düzeltme ya da yeniden deneme YAPMADIM (engeli yalnız sen kaldırabilirsin). Programa izin verip 'Çalıştır' ile devam et.`;
+  }
   if (/E2BIG|argument list too long/i.test(text)) {
     return "Ortam değişkenleri (env) çok büyük → işlem başlatılamadı (E2BIG). Bu bir PROJE hatası DEĞİL. MyCL'i yeni bir terminal/oturumda yeniden açın (env'i küçültür), sonra 'Çalıştır' ile devam edin.";
   }

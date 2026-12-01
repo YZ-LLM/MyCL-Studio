@@ -1,5 +1,43 @@
 ## 2026-11-28
 
+- **fix(Faz 5 kurulumu): işletim sistemi kurulum sırasında bir programı başlar başlamaz öldürünce MyCL bunu bildirim
+  dosyası hatası sanmasın; programın adını söyleyip dursun (prompt 113).** Koşu 86'da (Node web) `npm install` çıkış 1:
+  esbuild'in kurulum betiği `…/node_modules/esbuild/bin/esbuild --version` çalıştırdı, Santa (Lockdown) ikiliyi başlar
+  başlamaz öldürdü (`status: null`, `signal: 'SIGKILL'`, boş çıktı). `installFailureReason` düzeltme yoluna "Fix the
+  dependency declarations" dedi; ardından kapı içi kurulum düzeltmesi, iki mahkeme, iki hata analizi, Faz 0 ve rötuş
+  geldi, kurulum yine öldü ve akış önerisiz bir soruda dondu (~20 dk). Prompt 108 aynı sınıfı kapı komutlarında
+  çözmüştü; kurulum adımı oradan geçmiyordu.
+  - Saf `osKilledProgram(out)` (`service-provision.ts`): Node `child_process` dökümü (`Command failed: <komut>` +
+    `signal: 'SIGKILL'`/`'SIGTERM'` + `status: null`) ya da kabuğun `Killed` satırı (`shellKilledCommand`); program
+    komutun ilk sözcüğü (`probeableTool`), bulunamazsa null. `osBlockedInstallProgram` proje kökünde bir kez
+    `<program> --version` ile yoklar (108'in süre sınırı ve sınıflaması); yoklama da sinyalle ölürse "işletim sistemi
+    engelledi" (`evidence=probe`). İnceleme bulgusu: npm, kurulum betiği düşünce kurduğu paket dizinini geri alıp siler
+    (`@npmcli/arborist` reify geri alması), koşu 86'daki ikili yoklama anında yoktur; bu yüzden yoklama 127 dönerse ve
+    Node dökümünde stdout ve stderr `Buffer(0)` (çıktısız ölüm) ise döküm kanıt sayılır (`evidence=dump`). Kabuğun
+    `Killed` satırı ya da çıktılı döküm tek başına yetmez. `osBlockedInstallText` ileti ve düşüş nedenini kurar; tanıma tam
+    çıktıdan yapılır (`InstallResult`/`InstallFailure.osKilled`), son satırlara sığmasa da kaçmaz.
+  - Faz 5'in iki kurulum yolu (yeni projede MyCL'in kurulumu ve başlatma yardımcısının kurulumu) bu sınıfta kapı içi
+    kurulum düzeltmesini koşmaz (düzeltme sonrası yeniden kurulum da yeniden sınanır); inceleme için uygulamayı açan yol
+    (`smoke-test.ts`) aynı sert işaretle düşer, "projeyi çalıştır" komutu "bildirimleri düzelt" yerine engeli söyler.
+    Görünür ileti programın adını ve Santa olasılığını söyler, denetim kaydı
+    `phase-5-install-fail os_blocked program="…" evidence=…`, `lastFailReason`
+    `[ENV] blocked by OS: <program> killed by SIGKILL at start`.
+  - `HARD_ENV_RE` bu işareti tanır (`isEnvironmentError` true, `isTimeoutHangOnly` false); `environmentErrorAdvice`
+    programı adıyla söyler. failPhase'in ortam durması bu sınıfta `ensureAutonomousContinuation`'ı çağırmaz
+    (`envStopShouldRequeue`): engeli yalnız kullanıcı kaldırabilir, "engeli farklı yoldan aş" yönergesi bir güvenlik
+    engelinin çevresinden dolanmayı isterdi ve her deneme Faz 1-5'i boşuna koşardı. Kuyruk işinde kuyruk sürücüsü de durur
+    (`_drainActive = false`) ve iş deneme tavanıyla bekleyen olarak döner (`returnTaskToPending` `hold`; paralel kümede
+    de): canlılık bekçisi onu 3 dk sonra yeniden başlatamaz (ikinci inceleme bulgusu), ⏸️ iletisi görünür. Tek seferlik
+    işaret (`_pendingStopHold`) öteki sıfırlama noktalarında da temizlenir. Bilinen sınır: iterasyon durumu korunmaz,
+    'Çalıştır' işi baştan koşar; bu yol birim testinde sınanmadı (denetleyici kablolaması). Öteki ortam hataları bugünkü gibi
+    kuyruğa alınır.
+  - Davranış değişimi (kural 14): yalnız yoklaması da sinyalle ölen (ya da geri alınıp silinmiş ve dökümde çıktısız
+    ölmüş) programda kurulum düşüşü ortam durmasına döner. Bilinen sınır: `dump` kanıtı, kurulum betiğinin çağırdığı bir
+    programın başka bir nedenle (ör. bellek) çıktısız öldürülmesini de aynı sınıfa koyabilir; ileti bunu "olabilir" diye
+    söyler.
+    Sıradan kurulum hataları (sürüm çakışması, 404, ERESOLVE), yoklaması çalışan program ve çıktı veren derleme
+    (node-gyp) bugünkü yoldan gider. Yeni modül yok.
+
 - **fix(Faz 8 mesajı): entegrasyon testlerinin yerini söyleyen cümle sözleşme bölümüne bağlı olmasın; düzeltme kipi
   dışındaki her geçişte bilinen profilden gelsin (prompt 112).** Prompt 110'un cümlesi `projectContractSection`
   içindeydi; o bölüm yalnız taze tespit `unknown` iken eklenir. Koşu 85'te kod haritası `requirements.txt` ve `Procfile`
