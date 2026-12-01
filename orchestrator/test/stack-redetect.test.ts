@@ -103,6 +103,20 @@ describe("dil sözleşmesi — Faz 8 ilk adım (prompt 100)", () => {
     expect(node).toContain("runs the tests with `npm test`, lints with `npm run lint`, and starts the server with `npm run dev`.");
   });
 
+  it("entegrasyon testi yeri (prompt 110): profilin integration çekirdeği söylenir; komutu olmayan profilde madde yok", async () => {
+    const py = projectContractSection({ language: "python", stackId: "python-pip", profile: await loadProfile("python-pip"), httpProject: true });
+    expect(py).toContain("MyCL runs the integration tests with `.venv/bin/python -m pytest tests/integration/` in Phase 15");
+    expect(py).toContain("where that command finds them; without them Phase 15 is skipped.");
+    expect(py).not.toContain("rc=$?");
+    const node = projectContractSection({ language: "javascript-typescript", stackId: "node-npm", profile: await loadProfile("node-npm"), httpProject: true });
+    expect(node).toContain("MyCL runs the integration tests with `npm run --silent test:integration` in Phase 15");
+    const base = await loadProfile("python-pip");
+    const noInteg = { ...base!, commands: { ...base!.commands, integration: undefined } };
+    const s = projectContractSection({ language: "python", stackId: "python-pip", profile: noInteg, httpProject: true });
+    expect(s).toContain("## PROJECT CONTRACT");
+    expect(s).not.toContain("integration tests");
+  });
+
   it("profil yok → '' (genel bölümle sürülür)", () => {
     expect(projectContractSection({ language: "python", stackId: "python-pip", profile: null, httpProject: true })).toBe("");
   });

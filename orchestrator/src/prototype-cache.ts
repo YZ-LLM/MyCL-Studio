@@ -431,7 +431,9 @@ export async function snapshotPrototype(
     let green = !!opts?.force;
     if (!opts?.force) {
       const events = await readAuditLog(state.project_root);
-      const verdict = computeVerdict(eventsSince(events, state.iteration_started_at ?? 0));
+      const verdict = computeVerdict(eventsSince(events, state.iteration_started_at ?? 0), {
+        projectType: state.project_type,
+      });
       if (!verdict.completed) return; // en azından iterasyon SONUNA ulaşmış olmalı (yarım koşu prototip olmaz)
       // Özetin hükmü verildiyse o esas (prompt 48: isteği sınanmamış koşu PASS sayılmaz → tam prototip olmaz).
       green = (opts?.verdict ?? verdict.verdict) === "PASS";

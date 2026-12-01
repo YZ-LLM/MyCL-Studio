@@ -6,6 +6,7 @@
 // PARTIAL'dır. Saf → test edilebilir; harness.mjs bunu audit event'leriyle çağırır.
 
 import type { AuditEvent } from "./types.js";
+import { isNonUiProjectType } from "./mechanical-skip-signal.js";
 
 export type Verdict = "PASS" | "PARTIAL" | "FAIL";
 
@@ -45,6 +46,11 @@ export interface HarnessVerdict {
    * olursa olsun). Boş değilse: o boyut ölçülmedi → PASS yerine PARTIAL.
    */
   blockedTools: string[];
+  /**
+   * Prompt 110: proje türü arayüz sunmuyor (api, cli, library, ml) ve Faz 15 entegrasyon testi bulamadı
+   * (`missing_command` / `stub_script`). Bu türlerde Faz 16 atlandığı için uçtan uca davranışın tek kanıtı budur → PARTIAL.
+   */
+  integrationMissing: boolean;
   /** Süreç çıkış kodu: 0=PASS, 2=PARTIAL, 1=FAIL. */
   exitCode: 0 | 1 | 2;
   summary: string;
@@ -138,6 +144,24 @@ function isRealAppSkip(e: AuditEvent): boolean {
   // Faz 17) için uygulama AÇILAMADI → MyCL'in kapatabileceği boşluk, nötr değil.
   if (e.event === "app-open-unavailable") return true;
   return e.event === "realapp-verify-skipped" && !String(e.detail ?? "").startsWith("not_applicable");
+}
+
+/**
+ * SAF (prompt 110; koşu 79, 82): arayüz sunmayan türde Faz 15 entegrasyon testi bulamadı mı. Fazın bu iterasyondaki SON
+ * sonucuna bakılır (atlama, geçiş ya da düşüş olayı): son olay `phase-15-skipped` ve nedeni `missing_command` ya da
+ * `stub_script` ise true. Arayüzlü tür, öteki atlama nedenleri (`profile_resolve_null`, `killed_at_start` — o
+ * `blockedTools` ile sayılır) ve tür bilinmiyorsa false.
+ */
+export function integrationTestsMissing(events: readonly AuditEvent[], projectType: string | undefined): boolean {
+  if (!isNonUiProjectType(projectType)) return false;
+  let last: AuditEvent | undefined;
+  for (const e of events) {
+    if (e.phase !== 15) continue;
+    if (e.event.endsWith("-skipped") || e.event.endsWith("-pass") || e.event.endsWith("-fail")) last = e;
+  }
+  if (!last || last.event !== "phase-15-skipped") return false;
+  const reason = String(last.detail ?? "").trim().split(/\s+/)[0];
+  return reason === "missing_command" || reason === "stub_script";
 }
 
 /**
@@ -311,6 +335,8 @@ export function computeVerdict(
     auditTampered?: boolean;
     /** featureVerificationGaps çıktısı (prompt 48). Doluysa PASS yerine PARTIAL; verilmezse eski davranış. */
     verificationGaps?: readonly string[];
+    /** Durumun proje türü (prompt 110: arayüzsüz türde eksik entegrasyon testi). Verilmezse eski davranış. */
+    projectType?: string;
   },
 ): HarnessVerdict {
   const completed = events.some((e) => COMPLETE_EVENTS.has(e.event));
@@ -331,6 +357,7 @@ export function computeVerdict(
       e2eSkipped: [],
       realAppSkipped: [],
       blockedTools: [],
+      integrationMissing: false,
       exitCode: 1,
       summary:
         "Çalışma kaydının bütünlüğü DOĞRULANAMADI — kayıt üretildikten sonra değiştirilmiş görünüyor. Hüküm bu kayıttan üretildiği için bu koşu yeşil sayılamaz.",
@@ -351,6 +378,7 @@ export function computeVerdict(
       e2eSkipped: [],
       realAppSkipped: [],
       blockedTools: [],
+      integrationMissing: false,
       exitCode: 1,
       summary:
         "Pipeline tamamlandı AMA hiçbir deliverable/uygulama dosyası üretilmedi — boş build YEŞİL sayılamaz (gate'ler yoklukta sahte-geçti).",
@@ -376,6 +404,8 @@ export function computeVerdict(
   const blockedTools = [
     ...new Set(events.map((e) => killedAtStartTool(e)).filter((t): t is string => t !== null)),
   ];
+
+  const integrationMissing = integrationTestsMissing(events, opts?.projectType);
 
   let verdict: Verdict;
   let exitCode: 0 | 1 | 2;
@@ -421,6 +451,11 @@ export function computeVerdict(
     summary = realAppSkipped.every((x) => x === "app-open-unavailable")
       ? "Pipeline tamamlandı ve gate'ler patlamadı AMA çalışan uygulama gereken adım için uygulama açılamadı — o ölçüm doğrulanmadı."
       : "Pipeline tamamlandı ve gate'ler patlamadı AMA gerçek uygulama doğrulaması koşamadı (Playwright/dev-server yok) — fix yalnız birim-doğrulandı, çalışan app'te kanıtlanmadı.";
+  } else if (integrationMissing) {
+    verdict = "PARTIAL";
+    exitCode = 2;
+    summary =
+      "Pipeline tamamlandı ve gate'ler patlamadı AMA entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir.";
   } else if (opts?.verificationGaps && opts.verificationGaps.length > 0) {
     // Gate'ler yeşil AMA isteğin kendisi çalışan uygulamada sınanmadı (prompt 48) → özetle aynı: PASS değil PARTIAL.
     verdict = "PARTIAL";
@@ -441,6 +476,7 @@ export function computeVerdict(
     e2eSkipped,
     realAppSkipped,
     blockedTools,
+    integrationMissing,
     exitCode,
     summary,
   };

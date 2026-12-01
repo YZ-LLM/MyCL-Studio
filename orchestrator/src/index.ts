@@ -11673,6 +11673,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         deliverableExists,
         ...(anchor.status === "tampered" || ledgerProblem ? { auditTampered: true } : {}),
         verificationGaps,
+        projectType: state.project_type,
       });
       // Çalışma kanıtı: hepsi ZATEN üretilen sinyaller; tek yaptığımız bir satırda toplamak.
       runEvidence = collectRunEvidence(iterEvents);

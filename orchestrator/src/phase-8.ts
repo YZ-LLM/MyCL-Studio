@@ -686,9 +686,16 @@ export function projectContractSection(p: {
     clauses.length === 0
       ? ""
       : ` MyCL ${clauses.length === 1 ? clauses[0] : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`}.`;
+  // Prompt 110 (koşu 79, 82): Faz 15 entegrasyon testleri ajanın bilmediği yerde aranıyordu → Python API projelerinde atlandı.
+  // Komutun çekirdeği (hazırlık ön eki ve ilk `;` sonrası çıkış kodu işleyişi atılır) ajana yer olarak söylenir.
+  const integ = cmd("integration")?.split(";")[0].trim();
+  const integration = integ
+    ? ` MyCL runs the integration tests with \`${integ}\` in Phase 15 — put the end-to-end tests (for an HTTP project: ` +
+      "request → response → database state) where that command finds them; without them Phase 15 is skipped."
+    : "";
   return (
     `\n\n## PROJECT CONTRACT — FIRST STEP (this project is ${p.language}; MyCL uses the ${p.stackId} profile): create ` +
-    `${manifestRef} at the project root BEFORE any source file and declare EVERY runtime dependency there.${commands} ` +
+    `${manifestRef} at the project root BEFORE any source file and declare EVERY runtime dependency there.${commands}${integration} ` +
     "Declare every runtime dependency there BEFORE you install it" +
     (installSummary
       ? `; to run your tests you may install the declared dependencies with MyCL's install command (${installSummary}). `

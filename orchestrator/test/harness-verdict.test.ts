@@ -573,3 +573,33 @@ describe("çalışan uygulama gereken adım açılamadı (2026-11-28, prompt 30)
   });
 });
 
+
+describe("arayüz sunmayan türde eksik entegrasyon testi (prompt 110)", () => {
+  const run = (skipDetail: string, extra: AuditEvent[] = []) => [
+    ev(15, "phase-15-skipped", skipDetail),
+    ev(15, "phase-15-complete"),
+    ...extra,
+    ev(17, "phase-17-complete"),
+  ];
+  it("api + missing_command → PARTIAL, özet nedeni söyler", () => {
+    const v = computeVerdict(run('missing_command cmd="pytest tests/integration/"'), { projectType: "api" });
+    expect(v.verdict).toBe("PARTIAL");
+    expect(v.integrationMissing).toBe(true);
+    expect(v.summary).toContain("entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir");
+    expect(computeVerdict(run('stub_script cmd="x"'), { projectType: "cli" }).verdict).toBe("PARTIAL");
+  });
+  it("web + aynı atlama → bugünkü sonuç; tür verilmezse bugünkü sonuç", () => {
+    expect(computeVerdict(run('missing_command cmd="x"'), { projectType: "web" }).verdict).toBe("PASS");
+    expect(computeVerdict(run('missing_command cmd="x"')).verdict).toBe("PASS");
+  });
+  it("api + integration-pass → etkilenmez; api + profile_resolve_null ya da killed_at_start → bugünkü sonuç", () => {
+    expect(computeVerdict([ev(15, "integration-pass"), ev(15, "phase-15-complete"), ev(17, "phase-17-complete")], { projectType: "api" }).verdict).toBe("PASS");
+    expect(
+      computeVerdict(run('missing_command cmd="x"', [ev(15, "integration-pass")]), { projectType: "api" }).integrationMissing,
+    ).toBe(false);
+    expect(computeVerdict(run('profile_resolve_null stack="x"'), { projectType: "api" }).verdict).toBe("PASS");
+    const k = computeVerdict(run('killed_at_start tool="pytest" cmd="pytest"'), { projectType: "api" });
+    expect(k.integrationMissing).toBe(false);
+    expect(k.blockedTools).toEqual(["pytest"]);
+  });
+});

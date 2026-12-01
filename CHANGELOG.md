@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **fix(Faz 15 ve hüküm): entegrasyon testlerinin yeri ajana baştan söylensin; arayüz sunmayan türde entegrasyon testi
+  yoksa hüküm KISMİ olsun (prompt 110).** Python API koşularında (79, 82) Faz 15 "tests/integration yok" ile
+  `missing_command` atlandı; 73 ve 74'te ajan klasörü rastlantıyla kurmuştu. Sözleşme bölümü (`projectContractSection`)
+  yalnız kurulum, test, lint ve başlatma komutlarını söylüyordu. Faz 8 şablonu bu türlerde entegrasyon testlerini
+  "tek koruyucu hat" sayıyor ve prompt 107 Faz 16'yı bu öncüle dayanarak nötr yaptı; ama Faz 15 atlaması hükmü
+  düşürmediği için entegrasyon testi olmayan bir API projesi PASS alabiliyordu.
+  - Sözleşme, profilin `integration` komutunun çekirdeğini (`profileCoreCommand`, sonra ilk `;` öncesi) söyler:
+    "MyCL runs the integration tests with `<komut>` in Phase 15 — put the end-to-end tests … where that command finds
+    them; without them Phase 15 is skipped." python-pip'te `.venv/bin/python -m pytest tests/integration/`, node-npm'de
+    `npm run --silent test:integration`. Profilde `integration` yoksa cümle yazılmaz.
+  - Saf `integrationTestsMissing(events, projectType)`: tür arayüz sunmuyorsa (`isNonUiProjectType`) ve Faz 15'in bu
+    iterasyondaki son atlama, geçiş ya da düşüş olayı `phase-15-skipped` ve nedeni `missing_command` ya da `stub_script`
+    ise `HarnessVerdict.integrationMissing` (yeni alan) ve PARTIAL; özet "entegrasyon testi koşmadı — bu proje türünde
+    uçtan uca davranışın tek kanıtı entegrasyon testleridir". Akış özeti aynı satırı yazar. `computeVerdict` proje türünü
+    durumdan alır (`index.ts` akış sonu, `prototype-cache.ts` ve `harness.mjs`'in yedek hesabı; harness durum dosyasını
+    okuyamazsa bunu görünür yazar ve kural uygulanmaz).
+  - Davranış değişimi (kural 14): yalnız arayüzsüz türde bu iki nedenle atlanan Faz 15 hükmü düşürür. Arayüzlü türler,
+    tür bilinmiyorsa, `profile_resolve_null`, `skip_unless=` ve öteki nedenler aynen; `killed_at_start` yalnız
+    `blockedTools` ile sayılır. Bu durumdaki koşu PASS olmadığı için tam prototip olarak da kaydedilmez (temel kayıt
+    bugünkü KISMİ koşulardaki gibi). Yeni modül yok.
+
 - **fix(sızma testi): işletim sistemi nuclei'yi öldürünce tarama "temiz" sayılmasın; yapılmadı sayılsın, hüküm KISMİ
   olsun (prompt 109).** Koşu 82'de nuclei (Santa, Lockdown) 0,12 sn'de öldü ve Faz 17 "✅ … temiz" yazdı; denetim kaydı
   ayrıntısız `phase-17-complete`. Neden: `spawnCapped` `close`'ta `exitCode: null, exitSignal: "SIGKILL"` veriyor, sahte

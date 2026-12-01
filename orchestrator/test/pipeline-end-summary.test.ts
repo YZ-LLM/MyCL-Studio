@@ -25,6 +25,7 @@ function verdict(partial: Partial<HarnessVerdict>): HarnessVerdict {
     e2eSkipped: [],
     realAppSkipped: [],
     blockedTools: [],
+    integrationMissing: false,
     exitCode: 0,
     summary: "",
     ...partial,
@@ -384,5 +385,12 @@ describe("özet ile hüküm aynı girdiden (featureVerificationGaps)", () => {
   it("phase16 verilmezse (arayüzsüz harness) eski davranış: boşluk yok", () => {
     expect(featureVerificationGaps(run48)).toEqual([]);
     expect(computeVerdict(run48).verdict).toBe("PASS");
+  });
+});
+
+describe("arayüzsüz türde eksik entegrasyon testi (prompt 110)", () => {
+  it("hükümle aynı satır akış özetine yazılır", () => {
+    const out = lines({ verdict: verdict({ verdict: "PARTIAL", exitCode: 2, integrationMissing: true }) });
+    expect(out).toContain("Entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir.");
   });
 });

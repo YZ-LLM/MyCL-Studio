@@ -130,7 +130,14 @@ while (Date.now() < deadline && !pipelineEnd && !(completedAt && Date.now() - co
 const events = await readAudit();
 // Yedek hesap (pipeline_end gelmediyse): uygulamanın kullandığı AYNI boşluk kuralıyla (featureVerificationGaps).
 const v16 = await assessPhase16Verification(projectDir).catch(() => undefined);
-const local = computeVerdict(events, { verificationGaps: featureVerificationGaps(events, v16) });
+// Prompt 110: arayüzsüz türde eksik entegrasyon testi kuralı proje türünü ister (uygulamayla aynı girdi: durum dosyası).
+let projectType;
+try {
+  projectType = JSON.parse(await readFile(join(projectDir, ".mycl", "state.json"), "utf-8")).project_type;
+} catch (e) {
+  console.error(`[harness] state.json okunamadı — proje türü yok, entegrasyon testi kuralı uygulanmadı: ${e?.message ?? e}`);
+}
+const local = computeVerdict(events, { verificationGaps: featureVerificationGaps(events, v16), projectType });
 const EXIT = { PASS: 0, PARTIAL: 2, FAIL: 1 };
 const verdict = pipelineEnd
   ? { ...local, verdict: pipelineEnd.verdict, exitCode: EXIT[pipelineEnd.verdict] ?? 1, source: "pipeline_end" }

@@ -90,6 +90,10 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       `Bazı kapı araçları koşamadı — işletim sistemi engelledi: ${verdict.blockedTools.join(", ")}. Bu boyutlar doğrulanmadı.`,
     );
   }
+  // Prompt 110: hükümle aynı kural.
+  if (verdict && verdict.integrationMissing) {
+    uyarilar.push("Entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir.");
+  }
   if (verdict && verdict.e2eSkipped.length > 0) {
     uyarilar.push(
       `Uçtan uca (E2E) test koşamadı (${verdict.e2eSkipped.join(", ")}) — akış uçtan uca doğrulanmadı.`,
