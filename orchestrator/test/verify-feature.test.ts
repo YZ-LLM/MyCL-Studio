@@ -320,3 +320,46 @@ describe("verify-feature — uçtan uca testler koşu başına tekil veri kullan
     expect(buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {})).toContain("**NO MOCKING — ABSOLUTELY FORBIDDEN.**");
   });
 });
+
+// Prompt 131 (deneme 104): test tarihi Date.now()'dan türetti ama `10 + (unique % 50)` gün ve sabit saat kullandı; önceki
+// koşunun kaydına çarptı ve bu ancak bir sonraki yinelemenin Faz 16'sında ortaya çıktı. Yeni test yazıldığı anda iki kez koşar.
+import { generatedTestCommand } from "../src/verify-feature.js";
+
+describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aralık ister (prompt 131)", () => {
+  it("(a) koşu komutu --repeat-each=2 içerir ve iki doğrulama yolu da onu kullanır", () => {
+    expect(generatedTestCommand("mycl-e2e/x.e2e.ts")).toBe("npx --no-install playwright test mycl-e2e/x.e2e.ts --repeat-each=2 --reporter=line");
+    const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
+    expect(vf).toContain("      generatedTestCommand(specRelPath),");
+    expect(vf).toContain("const TEST_RUN_TIMEOUT_MS = 150_000;");
+  });
+  it("(b) kural üç yeni maddeyi taşır ve beş yol da aynı sabiti kullanır", () => {
+    expect(E2E_UNIQUE_DATA_RULES).toContain("A small modulo (`% 50`) or a fixed time of day is NOT unique.");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("Never assert the exact count or order of a shared list");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("remove what the test created AFTER the persistence assertion.");
+    for (const p of [
+      buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false),
+      buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {}),
+      buildRepairContext("Error: boom"),
+    ]) {
+      expect(p).toContain("A small modulo (`% 50`) or a fixed time of day is NOT unique.");
+    }
+    // Faz 8 kapı düzeltmesi (faz 16), Faz 16 kapı oto düzeltmesi ve Faz 5 rötuşu aynı sabiti import eder (128'in kablolaması).
+    for (const f of ["../src/phase-8.ts", "../src/gate-autofix.ts", "../src/phase-5.ts"]) {
+      expect(readSrc128(new URL(f, import.meta.url), "utf-8")).toContain('import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";');
+    }
+  });
+  it("hata doğrulamasının onarımı test verisini de düzeltebilir (doğruluk beklentisi zayıflatılmaz)", () => {
+    const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
+    expect(vf).toContain("or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.");
+    expect(vf).toContain("(selectors or test data only, keep the correctness assertion intact)");
+  });
+  it("davranış regresyonu: onarma tek deneme (her yolda iki koşu çağrısı), gizleme yasağı ve kalıcı son durum aynen", () => {
+    const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
+    expect(vf.split("await runGeneratedTest(state.project_root, specRel);").length - 1).toBe(4);
+    const feat = buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false);
+    expect(feat).toContain("**NO MOCKING — ABSOLUTELY FORBIDDEN.**");
+    expect(feat).toContain("**SUCCESS = PERSISTED END STATE, observed independently.**");
+    // Duman testi ve Faz 16 kapısı bu komuttan geçmez (playwright-setup / profil komutu ayrı).
+    expect(readSrc128(new URL("../src/playwright-setup.ts", import.meta.url), "utf-8")).not.toContain("--repeat-each");
+  });
+});

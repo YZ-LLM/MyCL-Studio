@@ -1,5 +1,30 @@
 ## 2026-11-28
 
+- **fix(uçtan uca testler): MyCL'in yazdırdığı test yazıldığı anda iki kez koşturulsun; veri kuralı dar aralıklı ve sabit saatli
+  "tekil" değerleri de kapatsın (prompt 131).** Deneme 104'te (128'li derleme) gerçek uygulama doğrulamasının testi tarihi
+  `Date.now()`'dan türetti ama `10 + (unique % 50)` gün ve sabit saat kullandı — yalnız 50 olası yuva. Faz 16 önceki koşunun
+  kaydına çarptı (mahkeme: "eski test verilerinden kalan (2027-01-29 17:00) aktif randevunun UNIQUE kısıtı"; 12,5 dk);
+  düzeltme aralığı `% 300` güne genişletti, yine sonlu ve saat sabit. Yeni test tek kez koşuyordu; ikinci koşudaki düşüş ancak
+  bir sonraki yinelemenin Faz 16'sında görünüyordu. Yönerge yetmedi → kesin ölçüm.
+  - Saf `generatedTestCommand` (`verify-feature.ts`): `npx --no-install playwright test <dosya> --repeat-each=2 --reporter=line`.
+    Yeni test aynı veritabanında iki kez koşar; sabit yazılmış tekil değer ikinci koşuda çakışıp HEMEN düşer ve var olan tek onarma
+    denemesi çıktıyla düzeltir. Süre sınırı 90 sn → 150 sn (test başına 30 sn sınır × 2 + tarayıcı açılışı). İnceleme bulguları:
+    (1) Playwright 1.60'ta her tekrar ayrı bir işçi grubudur; iskelette `workers`/`fullyParallel` yok → birden çok işçide iki
+    tekrar paralel koşar (paralel çakışma da görünür), tek işçide art arda (ilk yorumda "art arda kesin" yazıyordu, düzeltildi);
+    (2) iki koşu dar bir rastgele aralığı (`% 50`) yalnız rastlantıyla yakalar (yaklaşık 1/50) — onu ölçüm değil kural metni
+    önler; yorum ve README bunu söyler.
+  - `E2E_UNIQUE_DATA_RULES`'a üç madde (stack bağımsız): tekil alan GENİŞ rastgele aralıktan gelir (yıllar içinde rastgele gün VE
+    rastgele dakika; küçük mod ya da sabit saat tekil değildir); doğrulama yalnız testin KENDİ kayıtlarına bakar (paylaşılan
+    listenin kesin sayısı ya da sırası değil); uygulama silme ya da iptal sunuyorsa test, kalıcılık doğrulamasından sonra
+    oluşturduğunu kaldırır. 128'in beş yolu aynı sabiti taşıdığı için hepsine gider. İnceleme bulgusu: kuralın ilk
+    maddesindeki ve doğrulama satırındaki "`Date.now()`'dan türet" örneği (deneme 104 hatasının kaynağı) "geniş rastgele
+    aralıktan" olarak düzeltildi; hata doğrulamasının "var olan veriyi seç, sonuç boş değil diye doğrula" ifadesi "kendi eşleşen
+    verini oluştur, onun göründüğünü doğrula" oldu (yeni "yalnız kendi kayıtların" kuralıyla çelişmesin).
+  - Hata doğrulamasının onarma istemi "yalnız seçici/beklenti/gezinme" diyordu; ikinci koşudaki çakışma test VERİSİNİN
+    düzeltilmesini ister → istem test verisini de anar (doğruluk beklentisini zayıflatma yasağı aynen).
+  - Davranış değişimi (kural 14): yalnız MyCL'in yazdırdığı yeni testin koşusu iki tekrara çıktı. Faz 16 kapısının profil komutu
+    ve duman testi bu komuttan geçmez (aynen); onarma tek deneme (aynen); gizleme yasağı ve kalıcı son durum kuralı aynen.
+    README'nin gerçek uygulama doğrulaması paragrafı bunu söyler. Yeni modül yok.
 - **fix(kör nokta merceği): `high` görüşler ayrı iş açmasın; aynı yinelemede Faz 9'un çürütücüsüne gitsin. Mercek işi üreten yol
   silindi (prompt 130).** Her mercek işi Faz 1'den tam bir akıştı ve ana akış PASS dedikten SONRA koşuyordu (hüküm görüşü
   yansıtmıyordu): deneme 97'de "eşik tarihi sabit mi?" işi Faz 1 ajanı 40 sn'de "iddia geçersiz" dediği hâlde Faz 17'ye kadar

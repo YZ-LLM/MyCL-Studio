@@ -254,8 +254,13 @@ export const MYCL_E2E_DIR = "mycl-e2e";
  * tekil yaptırıyordu. `mycl-e2e/` altına test yazdıran ya da düzelten her istem bunu taşır.
  */
 export const E2E_UNIQUE_DATA_RULES = [
-  "- **UNIQUE DATA PER RUN:** EVERY value the app may keep unique — date and time slot, email, username, code, name, title — is generated uniquely for each run (e.g. derive a future date and time from Date.now()). NEVER hard-code a date, time or slot.",
+  "- **UNIQUE DATA PER RUN:** EVERY value the app may keep unique — date and time slot, email, username, code, name, title — is generated uniquely for each run (e.g. a random future day and minute drawn from a WIDE range — see below). NEVER hard-code a date, time or slot.",
   "- The test must pass when it runs again on the SAME database and in parallel with other tests: do not rely on data a previous run left behind, and do not collide with it.",
+  // Prompt 131 (deneme 104): test tarihi Date.now()'dan türetti ama `10 + (unique % 50)` gün ve SABİT saat kullandı → yalnız
+  // 50 olası yuva; önceki koşunun kaydına çarptı (Faz 16 düştü, 12,5 dk).
+  "- Every unique field comes from a WIDE random range — e.g. a random day spread over years AND a random minute of the day. A small modulo (`% 50`) or a fixed time of day is NOT unique.",
+  "- Assert only on the test's OWN unique records (present or absent). Never assert the exact count or order of a shared list — other runs' data may be there.",
+  "- If the app offers delete or cancel, remove what the test created AFTER the persistence assertion.",
 ].join("\n");
 export const MYCL_E2E_SUFFIX = ".e2e.ts";
 const MYCL_E2E_TEST_MATCH = "**/*.e2e.?(c|m)[jt]s?(x)";

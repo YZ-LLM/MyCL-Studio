@@ -53,7 +53,20 @@ import { translate } from "./translator.js";
 import type { State } from "./types.js";
 
 const execAsync = promisify(exec);
-const TEST_RUN_TIMEOUT_MS = 90_000;
+// Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
+const TEST_RUN_TIMEOUT_MS = 150_000;
+
+/**
+ * SAF (prompt 131, deneme 104): yeni yazılan testin koşu komutu. `--repeat-each=2` aynı veritabanında iki kez koşturur:
+ * sabit yazılmış "tekil" değer (tarih, saat, yuva, e-posta…) ikinci koşuda ilkinin kaydına çarpar ve HEMEN düşer; var olan
+ * onarma döngüsü çıktıyla düzeltir — bir sonraki yinelemenin Faz 16'sını beklemez. Dar rastgele aralık (`% 50`) yalnız
+ * rastlantıyla çakışır; onu ölçüm değil kural metni (E2E_UNIQUE_DATA_RULES, geniş aralık) önler. İnceleme bulgusu (Playwright
+ * 1.60): her tekrar ayrı bir işçi grubudur; iskelette `workers` ve `fullyParallel` yok → birden çok işçi varsa iki tekrar
+ * PARALEL koşar (paralel çakışma da görünür), tek işçide art arda.
+ */
+export function generatedTestCommand(specRelPath: string): string {
+  return `npx --no-install playwright test ${specRelPath} --repeat-each=2 --reporter=line`;
+}
 const DEV_SERVER_TIMEOUT_MS = 20_000;
 /** Codegen + run için ayrılan phase history slotu (16 = E2E). */
 const VERIFY_PHASE_ID = 16 as const;
@@ -223,7 +236,7 @@ RED FLAGS — stop and reconsider if you are about to:
 - write the file despite not having located the real page/route/component.
 
 VERIFICATION — "seems right" is never enough:
-- The action uses UNIQUE values (text AND every date/time/slot or other unique field, derived from Date.now()) so the assertion cannot pass on stale data and a re-run cannot collide with it.
+- The action uses UNIQUE values (text AND every date/time/slot or other unique field, drawn from a WIDE random range) so the assertion cannot pass on stale data and a re-run cannot collide with it.
 - Success is proven by re-navigating and finding that unique value persisted, observed independently of the submit response.
 - Every selector traces to code you actually read in this project.
 
@@ -244,7 +257,7 @@ async function runGeneratedTest(
 ): Promise<TestRunResult> {
   try {
     const { stdout, stderr } = await execAsync(
-      `npx --no-install playwright test ${specRelPath} --reporter=line`,
+      generatedTestCommand(specRelPath),
       { cwd: projectRoot, timeout: TEST_RUN_TIMEOUT_MS, maxBuffer: 2_000_000 },
     );
     return { ok: true, output: (stdout || "") + (stderr ? `\n${stderr}` : "") };
@@ -586,7 +599,7 @@ HARD RULES:
 ${SELECTOR_RULES}
 ${E2E_UNIQUE_DATA_RULES}
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** No \`page.route\`, \`route.fulfill\`, \`route.abort\`, \`routeFromHAR\`, MSW/\`setupServer\`, \`vi.mock\`/\`jest.mock\`. Hit the REAL running backend. Mocking proves nothing about whether the bug is fixed.
-- **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, submit that exact filter combination against real data, and ASSERT the result set is NOT empty (the matching rows appear). Observe the real DOM/result, not a toast.
+- **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, create your OWN data that should match, submit that exact filter combination, and ASSERT your matching rows appear (the result is NOT empty). Observe the real DOM/result, not a toast.
 - **If the bug is STILL present, leave the test RED — do NOT weaken assertions to make it pass. A green test that doesn't actually reproduce the reported scenario is a LIE.**
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
 ${
@@ -601,7 +614,7 @@ IF YOU CANNOT REPRODUCE OR CANNOT REALLY TEST:
 RATIONALIZATIONS → REBUTTALS:
 - "I'll mock the API for reliability." → A mocked API tests your mock, not the fix. FORBIDDEN.
 - "The page loaded, so it's probably fine." → Reproduce the EXACT scenario and assert the correct data/behavior.
-- "No seed data for this input, I'll assert empty is fine." → Empty may BE the bug. Seed/choose data that SHOULD match, then assert non-empty. If you cannot get matching data, explain instead of asserting the buggy state as correct.
+- "No seed data for this input, I'll assert empty is fine." → Empty may BE the bug. Seed your OWN data that SHOULD match, then assert that your records appear (non-empty). If you cannot get matching data, explain instead of asserting the buggy state as correct.
 - "I can't find the selector, I'll guess." → Ground it in code or explain.
 
 APP STRUCTURE (auto-generated snapshot):
@@ -785,8 +798,9 @@ export async function verifyIntentAgainstApp(
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
       sysPrompt +
-        `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(run.output)}\nFix ONLY selectors/assertions/navigation that are wrong about the app — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
-      `Fix the test at ${specRel} (selectors only, keep the correctness assertion intact) for: ${intentEn}.`,
+        // Prompt 131: test iki kez koşar; ikinci koşudaki çakışma test VERİSİNİN düzeltilmesini ister (seçici değil).
+        `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(run.output)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
+      `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
       { state, config, modelId, apiKey, toolCtx },
     );
     run = await runGeneratedTest(state.project_root, specRel);
