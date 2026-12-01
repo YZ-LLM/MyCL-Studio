@@ -61,6 +61,17 @@ export function systemTaskKey(p: {
   return `${p.source}:${p.kind}:${normalizeSubject(p.subject)}`;
 }
 
+/**
+ * SAF (prompt 118, koşu 88): bu yinelemeyi başlatan kuyruk iş(ler)i kör nokta merceği işi mi? Evetse Faz 4 sonunda merceğin
+ * `high` görüşleri yeni iş AÇMAZ — her mercek işinin kendi Faz 4'ü yeni mercek işi açıyordu (5 işte 5), zincirin sınırı
+ * yoktu. Zincir bir adımda biter. İş yoksa (doğrudan mesaj) ya da işlerden biri mercek işi değilse (kullanıcı işi, güvenlik,
+ * tam test) → hayır (bugünkü davranış: `high` görüş iş açar). Önek anahtar kurucunun kendisinden türetilir.
+ */
+export function lensChainStops(tasks: ReadonlyArray<{ dedup_key?: string }>): boolean {
+  const prefix = systemTaskKey({ source: "maintenance", kind: "blindspot", subject: "" });
+  return tasks.length > 0 && tasks.every((t) => typeof t.dedup_key === "string" && t.dedup_key.startsWith(prefix));
+}
+
 export type DedupAction =
   /** Kuyrukta eşi yok → yeni iş aç. */
   | { action: "create"; key: string }

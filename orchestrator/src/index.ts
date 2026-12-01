@@ -101,6 +101,7 @@ import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./task-queue/types.js
 import { textSimilarity } from "./task-queue/intake.js";
 import {
   decideSystemTask,
+  lensChainStops,
   systemTaskKey,
   buildDeferredErrorTaskText,
   type DedupAction,
@@ -8082,11 +8083,32 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // sohbete basılıp kayboluyordu — mercek "bu koşu sahte yeşil verecek" diye tam isabet uyardı
         // ve hiçbir etkisi olmadı. İş bir İDDİA değil doğrulama talebidir: metin merceğin cümlesini
         // tırnak içinde taşır ve "önce geçerli mi diye kontrol et" der (LLM görüşü ≠ ölçüm).
-        for (const b of p4.lensQueue) {
-          await enqueueSystemFixTask(state.project_root, lensTaskText(b), "maintenance", {
-            kind: "blindspot",
-            subject: b.note.slice(0, 60),
-          }).catch((e) => log.warn("orchestrator", "mercek işi kuyruğa yazılamadı", e));
+        // Prompt 118 (koşu 88): yineleme zaten bir mercek işinden başladıysa yeni mercek işi AÇILMAZ (zincir bir adımda
+        // biter); görüşler sohbette bugünkü gibi görünür, durum bir kez ileti ve denetim olayıyla söylenir (sessiz atlama yok).
+        const iterTaskIds = runtime.currentTaskId ? [runtime.currentTaskId] : (runtime.currentBatch?.taskIds ?? []);
+        const iterTasks =
+          p4.lensQueue.length > 0 && iterTaskIds.length > 0
+            ? (await readTasks(state.project_root).catch(() => [])).filter((t) => iterTaskIds.includes(t.id))
+            : [];
+        if (p4.lensQueue.length > 0 && iterTasks.length === iterTaskIds.length && lensChainStops(iterTasks)) {
+          emitChatMessage(
+            "system",
+            `ℹ️ Bu yineleme zaten bir kör nokta merceği işi; merceğin ${p4.lensQueue.length} önemli görüşü için yeni mercek işi açmadım (zincir bir adımda biter).`,
+          );
+          await appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: 4,
+            event: "blindspot-lens-chain-stop",
+            caller: "mycl-orchestrator",
+            detail: `task=${iterTaskIds.join(",")} high=${p4.lensQueue.length}`,
+          }).catch(() => {});
+        } else {
+          for (const b of p4.lensQueue) {
+            await enqueueSystemFixTask(state.project_root, lensTaskText(b), "maintenance", {
+              kind: "blindspot",
+              subject: b.note.slice(0, 60),
+            }).catch((e) => log.warn("orchestrator", "mercek işi kuyruğa yazılamadı", e));
+          }
         }
         cur = 4;
         continue;

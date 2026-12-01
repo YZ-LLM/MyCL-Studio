@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(kör nokta merceği): mercek işinin kendi Faz 4'ü yeni mercek işi açmasın; zincir bir adımda bitsin (prompt 118).**
+  Koşu 88 kuyruğunda her mercek işinin kendi Faz 4'ü yeni bir mercek işi açtı (5 işte 5). Faz 4 sonu her `high` görüşü
+  `enqueueSystemFixTask(..., "maintenance", {kind: "blindspot"})` ile kuyruğa yazıyordu; `nextPendingTask` kaynağa
+  bakmıyor, konu her seferinde farklı olduğundan tekrar anahtarı yakalamıyordu. Son dört deneme (72, 87, 91, 92)
+  kuyrukta bekleyen bir mercek işiyle bitti; uygulamada kullanıcının işi bitince MyCL bunları birbiri ardına tam akış
+  olarak koşmayı sürdürürdü.
+  - Saf `lensChainStops(tasks)` (`task-queue/system-task.ts`): yinelemeyi başlatan iş(ler)in hepsinin tekrar anahtarı
+    `maintenance:blindspot:` ile başlıyorsa (önek `systemTaskKey`'den türetilir) evet. Faz 4 sonunda evetse kuyruğa
+    yazma döngüsü iş açmaz; görüşler sohbette bugünkü gibi görünür ve bir kez ileti ("yeni mercek işi açmadım (zincir
+    bir adımda biter)") ile `blindspot-lens-chain-stop` denetim olayı yazılır.
+  - Davranış değişimi (kural 14): yalnız mercek işinden başlayan yinelemede `high` görüş artık iş açmaz. Kullanıcı işi,
+    öteki sistem işleri (güvenlik, tam test, bakım taraması), kuyruk işi olmayan akış (doğrudan mesaj) ve içinde mercek
+    işi dışında iş bulunan paralel küme bugünkü gibi iş açar; kuyruk okunamazsa da bugünkü gibi açılır. Tekrar anahtarı,
+    `refresh` ve `revive` dokunulmadı. README'nin mercek satırı `high` görüşün iş açtığını ve zincirin bir adımda
+    bittiğini söyler. Yeni modül yok.
 - **fix(Faz 10): ana lint aracı yoksa ya da işletim sistemi onu engellerse MyCL'in stack'ten bağımsız ek kontrolleri yine
   koşsun (prompt 117).** Deneme 91'de (sabit Python API) hüküm KISMİ'ydi; tek neden GORT'un ruff'ı başlar başlamaz
   öldürmesiydi (`blockedTools: [".venv/bin/ruff"]`). Ama Faz 10'un tek olayı `phase-10-skipped killed_at_start` oldu:
