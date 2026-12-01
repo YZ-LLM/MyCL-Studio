@@ -9,6 +9,7 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-9" yazıyordu).
 // Phase8Controller → Phase 8 = TDD.
 
+import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -1857,7 +1858,9 @@ export class Phase8Controller {
           `Bu, Faz ${gf} kesin kapısının bulgusunu gideren targeted bir düzeltme. Kırmızıyı MyCL kapıda zaten ölçtü; ` +
           `düzeltmeden sonra Faz ${gf} kapısını MyCL kendisi yeniden koşar ve kanıt odur.\n` +
           `- Bulguyu yeniden üretmek için test YAZMA (ör. lint/güvenlik/sadeleştirme bulgusu için anlamsız test).\n` +
-          `- Minimal düzeltmeyi uygula (plan'daki dosyalara DAR scope); FULL suite yeşil kalmalı, eski testleri kırma.`
+          `- Minimal düzeltmeyi uygula (plan'daki dosyalara DAR scope); FULL suite yeşil kalmalı, eski testleri kırma.` +
+          // Prompt 128 (deneme 102): Faz 16 (uçtan uca) düşüşünü düzelten ajan mycl-e2e/ testi yazdı ve sabit yuvayı kopyaladı.
+          (gf === 16 ? `\n- If you write or edit an end-to-end test (mycl-e2e/), follow these data rules:\n${E2E_UNIQUE_DATA_RULES}` : "")
         : `\n\n**BUG FIX MODE — Phase 0 D2 yönlendirmesi**:\n${this.state.pending_backend_fix}\n\n` +
         `Bu bir geniş yeni-özellik talebi DEĞİL; mevcut backend'de targeted fix.\n` +
         `ZORUNLU repro-first sıra:\n` +

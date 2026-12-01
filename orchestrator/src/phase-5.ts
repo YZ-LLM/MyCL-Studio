@@ -7,6 +7,7 @@
 // yazıyordu (1-indexed pseudocode'tan kayma), şimdi 0-indexed pipeline ile
 // hizalı: Phase5Controller → Phase 5 = UI Build.
 
+import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { exec } from "node:child_process";
@@ -252,6 +253,12 @@ export function phase5GateStep(failed: boolean, gate: Phase5Gate, tried: Readonl
   if (!failed) return "pass";
   return tried.has(gate) ? "fail" : "fix-and-rerun";
 }
+
+/**
+ * Prompt 128 (inceleme bulgusu): Faz 0, bir Faz 16 (uçtan uca) düşüşünü arayüz rotasından Faz 5 rötuşuna gönderebilir; rötuş
+ * hangi fazın düştüğünü bilmediği için kural koşullu cümleyle her rötuşa eklenir (e2e testine dokunmayan rötuşta etkisiz).
+ */
+const E2E_TWEAK_NOTE = `\n\nIf you write or edit an end-to-end test (mycl-e2e/), follow these data rules:\n${E2E_UNIQUE_DATA_RULES}`;
 
 export class Phase5Controller {
   public statePatch: Partial<State> = {};
@@ -696,7 +703,7 @@ export class Phase5Controller {
       this.mapPlaced = prep.placed;
     }
     const initialUserMessage = isTweakMode
-      ? `UI tweak requested: ${tweakDescEn}\n\nApply only the requested change. Do NOT rewrite the whole UI. ${backendFixTweak ? "This fix plan targets backend code: backend paths are allowed for THIS fix only." : "Backend paths are denied."} Edit the minimal set of files; the dev server is already running (HMR will refresh the browser). Stop when \`${buildCmd}\` succeeds.`
+      ? `UI tweak requested: ${tweakDescEn}\n\nApply only the requested change. Do NOT rewrite the whole UI. ${backendFixTweak ? "This fix plan targets backend code: backend paths are allowed for THIS fix only." : "Backend paths are denied."} Edit the minimal set of files; the dev server is already running (HMR will refresh the browser). Stop when \`${buildCmd}\` succeeds.${E2E_TWEAK_NOTE}`
       : `Begin Phase 5: build the UI. Backend paths are denied. Write all UI files AND a complete package.json — EVERY library you import MUST be listed in "dependencies" (or "devDependencies"), with the pipeline scripts from the spec. Do NOT run \`${installCmd}\`, do NOT run a build, do NOT start the dev server, do NOT touch node_modules — MyCL installs dependencies and launches the dev server itself after you stop. Stop when every file is written and package.json is complete.${designInjection}${codeMapAddition}`;
 
     // YZLLM 2026-06-10: "silme kararı verirse önce yedek al." Codegen ajanı dosya silebilir/üstüne yazabilir

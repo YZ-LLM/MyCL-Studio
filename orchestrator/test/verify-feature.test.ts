@@ -278,3 +278,45 @@ describe("verify-feature — hata özeti düşen seçiciyi ve kaynak satırını
     expect(SELECTOR_RULES).toContain("Never guess visible text from a key name.");
   });
 });
+
+// Prompt 128 (deneme 102): iki e2e testi aynı SABİT tarih ve saat yuvasını kullandı; uygulama aynı yuvaya ikinci randevuyu
+// reddettiği için yeniden ve paralel koşularda kayıt düştü (Faz 16 üç kez). Eski yönerge yalnız metni tekil yaptırıyordu.
+import { readFileSync as readSrc128 } from "node:fs";
+import { E2E_UNIQUE_DATA_RULES } from "../src/playwright-setup.js";
+
+describe("verify-feature — uçtan uca testler koşu başına tekil veri kullanır (prompt 128)", () => {
+  it("kural her tekil alanı (tarih, saat yuvası, e-posta, kullanıcı adı, kod) kapsar ve yeniden/paralel koşuyu ister", () => {
+    expect(E2E_UNIQUE_DATA_RULES).toContain("date and time slot, email, username, code, name, title");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("NEVER hard-code a date, time or slot.");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("runs again on the SAME database and in parallel with other tests");
+  });
+  it("(a) iki doğrulama istemi kuralı içerir; eski 'in the text' örneği yeni kurala bağlandı", () => {
+    const feat = buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false);
+    expect(feat).toContain(E2E_UNIQUE_DATA_RULES);
+    expect(feat).not.toContain("include Date.now() in the text");
+    expect(feat).toContain("with UNIQUE values per the UNIQUE DATA PER RUN rule above (the text AND every date/time/slot or other unique field)");
+    expect(buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {})).toContain(E2E_UNIQUE_DATA_RULES);
+  });
+  it("(b) onarım girdisi kuralı içerir (FIRST FAILURE ile başlamaya devam eder)", () => {
+    const ctx = buildRepairContext("Running 1 test\nError: boom\n1 failed");
+    expect(ctx.startsWith("FIRST FAILURE")).toBe(true);
+    expect(ctx).toContain(`When you fix the test, keep these data rules:\n${E2E_UNIQUE_DATA_RULES}`);
+  });
+  it("(c) Faz 16 kapı düzeltmesi istemi de kuralı taşır (yalnız düşen faz 16 iken)", () => {
+    const p8 = readSrc128(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
+    expect(p8).toContain("(gf === 16 ? `\\n- If you write or edit an end-to-end test (mycl-e2e/), follow these data rules:\\n${E2E_UNIQUE_DATA_RULES}` : \"\")");
+    // İnceleme bulgusu: Faz 16 kapısının oto düzeltmesi ve Faz 5 rötuşu (Faz 0 arayüz rotası) da e2e testine dokunabilir.
+    const ga = readSrc128(new URL("../src/gate-autofix.ts", import.meta.url), "utf-8");
+    expect(ga).toContain("...(phaseId === 16 ? [\"END-TO-END TEST DATA (if you write or edit a test under mycl-e2e/):\", E2E_UNIQUE_DATA_RULES, \"\"] : []),");
+    const p5 = readSrc128(new URL("../src/phase-5.ts", import.meta.url), "utf-8");
+    expect(p5).toContain("const E2E_TWEAK_NOTE = `\\n\\nIf you write or edit an end-to-end test (mycl-e2e/), follow these data rules:\\n${E2E_UNIQUE_DATA_RULES}`;");
+    expect(p5).toContain("Stop when \\`${buildCmd}\\` succeeds.${E2E_TWEAK_NOTE}`");
+  });
+  it("davranış regresyonu: gizleme yasağı, kalıcı son durum ve seçici kuralları aynen", () => {
+    const feat = buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false);
+    expect(feat).toContain("**NO MOCKING — ABSOLUTELY FORBIDDEN.**");
+    expect(feat).toContain("**SUCCESS = PERSISTED END STATE, observed independently.**");
+    expect(feat).toContain(SELECTOR_RULES);
+    expect(buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {})).toContain("**NO MOCKING — ABSOLUTELY FORBIDDEN.**");
+  });
+});

@@ -1,5 +1,23 @@
 ## 2026-11-28
 
+- **fix(uçtan uca testler): MyCL'in yazdırdığı e2e testleri uygulamanın tekil tutabileceği her değeri koşu başına tekil
+  üretsin; aynı veritabanında yeniden ve paralel koşabilsin (prompt 128).** Deneme 102'de uygulamanın kuralı "aynı tarih ve
+  saatte ikinci randevu alınmasın" iken `mycl-e2e/` altındaki iki test (ilk yinelemenin gerçek uygulama doğrulama testi ve
+  düzeltmenin yazdığı `filter-date-auto-switch.e2e.ts`) aynı sabit yuvayı (2027-03-15 10:30) kullandı; ikinci ve sonraki
+  koşularda (ve paralel çalışanlarda) kayıt reddedildi, Faz 16 üç kez düştü. `verify-feature.ts`'in yönergesi yalnız metni
+  tekil yaptırıyordu ("include Date.now() in the text"); ajan tarih ve saati sabit bıraktı, düzeltme de kopyaladı.
+  - Paylaşılan `E2E_UNIQUE_DATA_RULES` (`playwright-setup.ts`, `mycl-e2e` dizininin tanımlandığı yer; stack bağımsız): her
+    tekil alan (tarih ve saat yuvası, e-posta, kullanıcı adı, kod, ad, başlık) koşu başına tekil üretilir (ör. `Date.now()`'dan
+    geleceğe kaydırılmış tarih ve saat), tarih/saat/yuva asla sabit yazılmaz; test aynı veritabanında art arda ve öteki
+    testlerle paralel koşunca da geçmeli, önceki koşunun verisine güvenmez ve ona çarpmaz.
+  - Kural şuralarda: iki doğrulama yönergesi (`buildSystemPrompt`, `buildBugGateSystemPrompt`), onarım girdisi
+    (`buildRepairContext`) Faz 8'in kapı düzeltmesi kipi düşen faz 16 iken (e2e düşüşünü düzelten ajan) ve inceleme
+    bulgusuyla iki yol daha: Faz 16 kapısının oto düzeltmesi (`gate-autofix.ts`, yalnız faz 16) ve Faz 5 rötuş kipi (Faz 0 bir Faz
+    16 düşüşünü arayüz rotasından oraya gönderebilir; rötuş düşen fazı bilmediği için koşullu cümleyle her rötuşa). Eski "in the
+    text" örneği ve doğrulama maddesi yeni kurala bağlandı (metin VE her tarih/saat/yuva alanı).
+  - Davranış değişimi (kural 14): yalnız ajanlara giden metin değişti. Gizleme yasağı (NO MOCKING), kalıcı son durum kuralı,
+    seçici kuralları, onarım girdisinin başı ve duman testi (`smoke.e2e.ts`) aynen. README'nin gerçek uygulama doğrulaması
+    paragrafı bunu söyler. Yeni modül yok.
 - **fix(Faz 1 ve Faz 4 şablonları): var olan projede "tutucu varsayılan" var olan davranışı korumak demek olsun; istenmeyen bir
   varsayılan eski davranışı değiştirmesin (prompt 127).** Deneme 102'de var olan veteriner projesine "randevu listesine tarihe
   göre filtre ekle" istendi. Faz 1 niyet özeti kullanıcının istemediği bir varsayılan yazdı ("The filter defaults to today's

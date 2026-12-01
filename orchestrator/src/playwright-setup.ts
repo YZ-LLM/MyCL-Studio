@@ -246,6 +246,17 @@ const CONFIG_CANDIDATES = [
 // Klasör adı ve `.e2e.` eki yaygın birim test koşucularının (Vitest/Jest/Bun/node --test/Mocha/Deno)
 // varsayılan desenlerine uymaz; MyCL ayar dosyası YALNIZ bu klasöre ve bu desene bakar.
 export const MYCL_E2E_DIR = "mycl-e2e";
+
+/**
+ * Prompt 128 (deneme 102): MyCL'in yazdırdığı uçtan uca testlerin veri kuralı (stack bağımsız). Uygulamanın kuralı "aynı tarih
+ * ve saatte ikinci randevu alınmasın" iken iki test aynı SABİT yuvayı (2027-03-15 10:30) kullandı; veritabanı sıfırlanmadan
+ * ikinci ve sonraki koşularda (ve paralel çalışanlarda) kayıt reddedildi, Faz 16 üç kez düştü. Eski yönerge yalnız METNİ
+ * tekil yaptırıyordu. `mycl-e2e/` altına test yazdıran ya da düzelten her istem bunu taşır.
+ */
+export const E2E_UNIQUE_DATA_RULES = [
+  "- **UNIQUE DATA PER RUN:** EVERY value the app may keep unique — date and time slot, email, username, code, name, title — is generated uniquely for each run (e.g. derive a future date and time from Date.now()). NEVER hard-code a date, time or slot.",
+  "- The test must pass when it runs again on the SAME database and in parallel with other tests: do not rely on data a previous run left behind, and do not collide with it.",
+].join("\n");
 export const MYCL_E2E_SUFFIX = ".e2e.ts";
 const MYCL_E2E_TEST_MATCH = "**/*.e2e.?(c|m)[jt]s?(x)";
 

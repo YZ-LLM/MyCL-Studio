@@ -40,6 +40,7 @@ import {
   ensurePlaywrightInstalled,
   ensurePlaywrightScaffold,
   e2eSpecPath,
+  E2E_UNIQUE_DATA_RULES,
   MYCL_E2E_LAYOUT,
   MYCL_GENERATED_E2E_MARK,
   resolveE2eLayout,
@@ -172,7 +173,9 @@ export function buildRepairContext(output: string): string {
   return (
     "FIRST FAILURE — fix the selector or expectation named here FIRST; on a strict mode violation, scope THAT selector:\n" +
     `<<<\n${extractFailSnippet(output)}\n>>>\n` +
-    `OUTPUT TAIL:\n<<<\n${output.slice(-1500)}\n>>>`
+    `OUTPUT TAIL:\n<<<\n${output.slice(-1500)}\n>>>` +
+    // Prompt 128: onarma da sabit tarih/yuva bırakmasın (deneme 102'de düzeltme aynı sabit yuvayı kopyaladı).
+    `\nWhen you fix the test, keep these data rules:\n${E2E_UNIQUE_DATA_RULES}`
   );
 }
 
@@ -194,8 +197,9 @@ HARD RULES:
 - The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component for this feature in this project. Do NOT guess selectors blindly — ground every selector in what you actually find in the code.
 ${SELECTOR_RULES}
+${E2E_UNIQUE_DATA_RULES}
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** Do NOT intercept, stub, fake, or mock the application's own API. That means: NO \`page.route(...)\`, NO \`route.fulfill(...)\`, NO \`route.abort(...)\`, NO \`routeFromHAR\`, NO MSW / \`setupServer\` / \`mockResponse\`, NO \`vi.mock\` / \`jest.mock\`. The test MUST hit the REAL running backend. A test that fakes a 201 success and asserts the resulting toast is a LIE — it proves nothing about whether the feature works.
-- **SUCCESS = PERSISTED END STATE, observed independently.** The test MUST do: (1) navigate to the feature's page, (2) perform the REAL user action (fill the form, click submit/create) — with a UNIQUE value (e.g. include Date.now() in the text), (3) then NAVIGATE to where the created item should appear (e.g. the list page) and ASSERT that the new item is actually there (e.g. the unique text appears in a list card/row). A success message / toast ALONE is NOT acceptable — the frontend can show it even when nothing was really saved.
+- **SUCCESS = PERSISTED END STATE, observed independently.** The test MUST do: (1) navigate to the feature's page, (2) perform the REAL user action (fill the form, click submit/create) — with UNIQUE values per the UNIQUE DATA PER RUN rule above (the text AND every date/time/slot or other unique field), (3) then NAVIGATE to where the created item should appear (e.g. the list page) and ASSERT that the new item is actually there (e.g. the unique text appears in a list card/row). A success message / toast ALONE is NOT acceptable — the frontend can show it even when nothing was really saved.
 - A trivial page-load or title-only test is FORBIDDEN.
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
 ${
@@ -219,7 +223,7 @@ RED FLAGS — stop and reconsider if you are about to:
 - write the file despite not having located the real page/route/component.
 
 VERIFICATION — "seems right" is never enough:
-- The action uses a UNIQUE value (e.g. Date.now()) so the assertion cannot pass on stale data.
+- The action uses UNIQUE values (text AND every date/time/slot or other unique field, derived from Date.now()) so the assertion cannot pass on stale data and a re-run cannot collide with it.
 - Success is proven by re-navigating and finding that unique value persisted, observed independently of the submit response.
 - Every selector traces to code you actually read in this project.
 
@@ -580,6 +584,7 @@ HARD RULES:
 - The file's FIRST line must be exactly: ${MYCL_GENERATED_E2E_MARK}
 - Use Read / Grep / Glob to LOCATE the real page, route, and component involved in this bug. Ground every selector/URL in code you actually read — do NOT guess.
 ${SELECTOR_RULES}
+${E2E_UNIQUE_DATA_RULES}
 - **NO MOCKING — ABSOLUTELY FORBIDDEN.** No \`page.route\`, \`route.fulfill\`, \`route.abort\`, \`routeFromHAR\`, MSW/\`setupServer\`, \`vi.mock\`/\`jest.mock\`. Hit the REAL running backend. Mocking proves nothing about whether the bug is fixed.
 - **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, submit that exact filter combination against real data, and ASSERT the result set is NOT empty (the matching rows appear). Observe the real DOM/result, not a toast.
 - **If the bug is STILL present, leave the test RED — do NOT weaken assertions to make it pass. A green test that doesn't actually reproduce the reported scenario is a LIE.**

@@ -18,6 +18,7 @@ import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
 import { isAbsolute, relative } from "node:path";
 import { managedAppInstruction } from "./tool-policy.js";
+import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
@@ -211,6 +212,8 @@ export async function runGateAutofix(
     "- The goal is a GENUINELY correct codebase, not a green checkmark. A suppressed/weakened gate is a failure.",
     "- After fixing, STOP (no further tool calls). Do not run the linter yourself — the gate re-runs automatically.",
     "",
+    // Prompt 128 (inceleme bulgusu): Faz 16 (uçtan uca) kapısının oto düzeltmesi mycl-e2e/ testlerine dokunabilir.
+    ...(phaseId === 16 ? ["END-TO-END TEST DATA (if you write or edit a test under mycl-e2e/):", E2E_UNIQUE_DATA_RULES, ""] : []),
     // 2026-11-29 (prompt 52): koşu 51'de odaklı düzeltme sunucuyu kendisi başlattı ve `pkill` koşturdu.
     managedAppInstruction(managedAppUrl()),
   ].join("\n");
