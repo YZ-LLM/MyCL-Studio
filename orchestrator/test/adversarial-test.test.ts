@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ADVERSARIAL_SYSTEM, attemptedRemovals, parseAdversarialVerdict } from "../src/adversarial-test.js";
+import { readFileSync } from "node:fs";
+import { ADVERSARIAL_SYSTEM, adversarialUserMessage, attemptedRemovals, parseAdversarialVerdict } from "../src/adversarial-test.js";
 describe("adversarial-test verdict (SON JSON bloğu)", () => {
   it("broke=true + failures", () => {
     const t = 'I wrote tests...\n{"broke":true,"failures":["AC5: 403 beklenirken 200 döndü"]}';
@@ -64,5 +65,42 @@ describe("attemptedRemovals — ajanın silmeye çalıştığı proje dosyaları
   });
   it("proje dışı, joker, değişken ve rm olmayan komut atlanır", () => {
     expect(attemptedRemovals(["rm /tmp/claude/x.mjs", "rm *.mjs", "rm $F", "cat rm.txt", "echo rm a.js"], root)).toEqual([]);
+  });
+});
+
+// Prompt 126 (deneme 93, 98, 100): ajan test aracını bulmak için `find /` ve `find ~` koşturdu; MyCL komutu zaten biliyordu.
+describe("düşman testi ajanına MyCL'in test komutu verilir; proje dışında arama yok (prompt 126)", () => {
+  const SPEC = "- **AC1**: shipments persist an initial status";
+  it("(a) suiteCmd verilince kullanıcı iletisi komutu birebir içerir", () => {
+    const m = adversarialUserMessage(SPEC, ".venv/bin/python -m pytest -q");
+    expect(m).toContain(
+      "The project's test command — run tests exactly with this; do not search the filesystem for test tools: `.venv/bin/python -m pytest -q`",
+    );
+    expect(m).toContain("To run a subset, use this runner's own file or test selection syntax; before you finish, run the full command above unchanged.");
+    expect(m).toContain("running it as given is allowed — the no-install rule is about YOU adding or installing packages.");
+    expect(m.startsWith(`SPEC (acceptance criteria to attack):\n${SPEC}`)).toBe(true);
+    expect(m.endsWith("Write + run adversarial tests now; then emit the JSON verdict.")).toBe(true);
+  });
+  it("(b) null iken bugünkü ileti birebir (kural sistem isteminde)", () => {
+    expect(adversarialUserMessage(SPEC, null)).toBe(
+      `SPEC (acceptance criteria to attack):\n${SPEC}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`,
+    );
+    expect(adversarialUserMessage(SPEC, "  ")).toBe(adversarialUserMessage(SPEC, null));
+  });
+  it("(c) sistem isteminde proje dışı arama yasağı var", () => {
+    expect(ADVERSARIAL_SYSTEM).toContain(
+      "Do not search or list anything outside the project directory (no `find /`, no `find ~`, no listing home",
+    );
+    expect(ADVERSARIAL_SYSTEM).toContain("directories); the test command you are given is how to run tests.");
+  });
+  it("kablolama ve davranış regresyonu: aynı komut ajana ve takım sonrası koşuya gider; düzeltme geçişinde koşmaz", () => {
+    const p8 = readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
+    expect(p8).toContain("const adv = await runAdversarialTester(this.state, this.config, suiteCmd).catch(");
+    expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);");
+    expect(p8).toContain('await this.recordProbeTrace("adversarial-test-not-run", "duzeltme gecisi (yalniz ana Faz 8 gecisinde kosar)");');
+    const at = readFileSync(new URL("../src/adversarial-test.ts", import.meta.url), "utf-8");
+    expect(at).toContain("userMessage: adversarialUserMessage(spec, suiteCmd),");
+    // Hüküm ayrıştırma aynen.
+    expect(parseAdversarialVerdict('done {"broke":false,"failures":[]}')).toEqual({ broke: false, failures: [] });
   });
 });

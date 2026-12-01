@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **fix(düşman testi): ajana MyCL'in kullandığı test komutu verilsin; ajan test aracını bulmak için diskte ve kullanıcının ev
+  klasöründe arama yapmasın (prompt 126).** Sistem istemi "RUN them with the project's test command via Bash" diyordu ama
+  komutu hiçbir yerde vermiyordu; Python projesinde araç `.venv/bin/` altında olduğu için ajan onu aradı (MyCL'in "proje dışı
+  yol" uyarıları): deneme 93 `find / -maxdepth 4 -iname "pytest" …; find ~ -maxdepth 6 …`, deneme 100 `which python3; …;
+  find / -maxdepth 4 …`, deneme 98'de de benzeri. MyCL komutu zaten biliyordu: takımı ajandan sonra aynı `suiteCmd` ile
+  kendisi koşuyor.
+  - `runAdversarialTester(state, config, suiteCmd)`; `runIndependentAdversarialTest` aynı komutu geçirir. Saf
+    `adversarialUserMessage(spec, suiteCmd)`: komut verilirse iletiye "The project's test command — run tests exactly with
+    this; do not search the filesystem for test tools: `<suiteCmd>`" ve tek dosyayı aynı komutun ön ekiyle hedefleme cümlesi
+    eklenir; null ya da boşsa bugünkü ileti birebir. İnceleme bulguları:
+    (1) tek dosyayı "komutun sonuna yolunu ekleyerek" hedefleme önerisi go, cargo, mvn ve gradle komutlarında yanlıştı
+    (cargo yolu test adı süzgeci sayıp 0 test koşar ve geçer — sahte yeşil); yerine stack bağımsız ifade: "To run a subset,
+    use this runner's own file or test selection syntax; before you finish, run the full command above unchanged." (2)
+    python-pip test komutu ortamını kendisi kurar (venv + bildirilmiş gereksinimler) ve sistem istemindeki kurulum yasağıyla
+    çelişiyordu; ileti, verilen komutun kendi ortamını kurmasına izin verildiğini, yasağın ajanın kendi paket eklemesi için
+    olduğunu söyler.
+  - `ADVERSARIAL_SYSTEM`'e "STAY INSIDE THE PROJECT" kuralı: proje dizini dışında arama ya da listeleme yok (`find /`,
+    `find ~`, ev klasörü listeleme yok); verilen test komutu testlerin nasıl koşulacağıdır.
+  - Davranış değişimi (kural 14): yalnız ajanın aldığı metin değişti. Hüküm ayrıştırma, karalama temizliği, takım sonrası
+    koşu (`checkSuiteAfterAdversarial`) ve düzeltme geçişinde koşmama aynen. README'nin düşman testi satırı bunu söyler.
+    Yeni modül yok.
 - **test(uçtan uca): `project-type-classifier` sahtesi özgün modülü geçirsin; 122'nin `mergeProjectFacts`'i eksik kalıp Faz 2'yi
   düşürüyordu (prompt 125).** CI 46661576086 (`68a9717`): `test/integration/pipeline-e2e.test.ts`'in iki testi ("spine: 2→17
   tam geçiş…", "codegen-dahil: Faz 5 (UI) + Faz 8 (TDD)…") `phase-3-complete bekleniyor` ile düştü; gerçek hata

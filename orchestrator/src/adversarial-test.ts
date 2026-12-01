@@ -89,6 +89,12 @@ export const ADVERSARIAL_SYSTEM = [
   "  MyCL removes the new files you tried to delete (`rm`) after you finish.",
   "",
   // 2026-11-29 (prompt 68, koşu 58): ajan "ihlal yok" dedi ama yazdığı dört test kırmızı kaldı; MyCL artık takımı kendisi koşar.
+  // Prompt 126 (deneme 93, 98, 100): ajan test aracını bulmak için `find /` ve `find ~` koşturdu (kullanıcının ev klasörü
+  // tarandı). Komut kullanıcı iletisinde verilir; proje dışında arama yok.
+  "## STAY INSIDE THE PROJECT",
+  "- Do not search or list anything outside the project directory (no `find /`, no `find ~`, no listing home",
+  "  directories); the test command you are given is how to run tests.",
+  "",
   "## BEFORE YOU FINISH — the suite must match your verdict",
   "- Run the FULL test suite. Every test you wrote must either PASS or demonstrate a real AC violation that you list in",
   "  `failures`. If you judge one of your own tests invalid, fix that test case or remove it (Edit) — never leave it red.",
@@ -154,10 +160,31 @@ export function parseAdversarialVerdict(text: string): { broke: boolean; failure
 }
 
 /**
+ * SAF (prompt 126): düşman testi ajanının kullanıcı iletisi. `suiteCmd` MyCL'in düşman testinden sonra takımı koştuğu
+ * komuttur (`checkSuiteAfterAdversarial`); verilirse ajan testleri birebir onunla koşar ve test aracını diskte aramaz.
+ * null → bugünkü genel ileti (proje dışı arama kuralı sistem isteminde yine geçerli).
+ */
+export function adversarialUserMessage(spec: string, suiteCmd: string | null): string {
+  const cmd = suiteCmd?.trim()
+    ? `\n\nThe project's test command — run tests exactly with this; do not search the filesystem for test tools: \`${suiteCmd.trim()}\`` +
+      // İnceleme bulgusu: "yolu komutun sonuna ekle" go/cargo/mvn/gradle'da yanlıştı (cargo'da 0 test koşup geçer) → stack bağımsız
+      // ifade. python-pip komutu ortamını kendisi kurar (venv + bildirilmiş gereksinimler): bu kurulum ajanın paket eklemesi değildir.
+      "\nTo run a subset, use this runner's own file or test selection syntax; before you finish, run the full command above unchanged." +
+      "\nThe command may set up its own environment (e.g. create a virtualenv or install the project's DECLARED requirements);" +
+      " running it as given is allowed — the no-install rule is about YOU adding or installing packages."
+    : "";
+  return `SPEC (acceptance criteria to attack):\n${spec.slice(0, 12000)}${cmd}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`;
+}
+
+/**
  * Bağımsız düşman-test yazarı koş. backend=cli → claude (Read/Write/Edit/Bash, sandbox'lı). Spec yoksa/üretemezse
  * ran:false (sessiz). Gerçek AC ihlali bulursa görünür uyarı + `adversarial-test-fail` audit (Faz 9 + kullanıcı ele alır).
  */
-export async function runAdversarialTester(state: State, config: MyclConfig): Promise<AdversarialResult> {
+export async function runAdversarialTester(
+  state: State,
+  config: MyclConfig,
+  suiteCmd: string | null = null,
+): Promise<AdversarialResult> {
   let spec: string;
   try {
     spec = await readFile(currentSpecPath(state), "utf-8");
@@ -174,7 +201,7 @@ export async function runAdversarialTester(state: State, config: MyclConfig): Pr
   try {
     r = await runClaudeCli({
       systemPrompt: ADVERSARIAL_SYSTEM,
-      userMessage: `SPEC (acceptance criteria to attack):\n${spec.slice(0, 12000)}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`,
+      userMessage: adversarialUserMessage(spec, suiteCmd),
       modelId: config.selected_models.main,
       cwd: state.project_root,
       allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],

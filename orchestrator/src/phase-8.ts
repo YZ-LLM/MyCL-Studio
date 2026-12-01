@@ -2898,7 +2898,7 @@ export class Phase8Controller {
       // "yeşil" hüküm ayakta kalır. ran:false → GÖRÜNÜR + audit (KATI#4). ran:true kendi görünür çıktısını verir.
       // Prompt 74: ajandan ÖNCE proje dosya listesi (karalama temizliği "önce yoktu" kararını buna göre verir).
       const filesBefore = await listProjectFilesStrict(this.state.project_root);
-      const adv = await runAdversarialTester(this.state, this.config).catch((e: unknown): AdversarialResult => {
+      const adv = await runAdversarialTester(this.state, this.config, suiteCmd).catch((e: unknown): AdversarialResult => {
         log.warn("phase-8", "adversarial tester failed", e);
         return { ran: false, note: `hata: ${String(e).slice(0, 120)}` };
       });
