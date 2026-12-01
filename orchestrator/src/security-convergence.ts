@@ -58,7 +58,7 @@ export const SECURITY_AUTOFIX_MAX = 3;
  * SAF (2026-11-28, prompt 47): kapının çıktısından KAPIYI DÜŞÜREN bulgu sayısı. Çıktı mekanik koşucunun birleşimidir:
  * ana tarama çıktısı + her düşen ek tarama için `[ad]\n…` bloğu, `\n\n---\n\n` ile ayrılmış. Blok başına: semgrep
  * "N Code Findings" toplamı, MyCL osv sarmalayıcısının "N bulgu kapıyı düşürüyor" sayısı, öteki her düşen tarama (ve
- * başlıksız ana tarama çıktısı) 1. Boş/okunamayan çıktı → null (karar "dur" — tahminle yineleme yok).
+ * başlıksız ana tarama çıktısı) 1; pip-audit'in "Found N known vulnerabilities" satırı varsa N (prompt 111). Boş/okunamayan çıktı → null (karar "dur" — tahminle yineleme yok).
  */
 export function countBlockingSecurityFindings(stderr: string | undefined | null): number | null {
   if (!stderr || !stderr.trim()) return null;
@@ -74,6 +74,12 @@ export function countBlockingSecurityFindings(stderr: string | undefined | null)
     const osv = /osv-scanner:\s+(\d+)\s+bulgu kapıyı düşürüyor/.exec(p);
     if (osv) {
       n += Number(osv[1]);
+      continue;
+    }
+    // Prompt 111: pip-audit kendi sayısını yazar — 4 → 6 kötüleşme ile 6 → 2 iyileşme ayırt edilsin.
+    const pip = /Found\s+(\d+)\s+known\s+vulnerabilit(?:y|ies)/i.exec(p);
+    if (pip) {
+      n += Number(pip[1]);
       continue;
     }
     n += 1;

@@ -439,6 +439,27 @@ export function isSpawnEnvFailure(result: {
 }
 
 /**
+ * SAF (prompt 111; koşu 82, 83): kapı düşüş metni aracın İKİ çıktı akışını da taşır. pip-audit özeti ("Found 2 known
+ * vulnerabilities in 1 package") stderr'e, tabloyu (paket, sürüm, kimlik, düzeltilen sürüm) stdout'a yazıyor; eski
+ * `stderr || stdout` tabloyu atıyordu ve düzeltici açığın hangi pakette olduğunu tahmin etti. stderr önce gelir (ilk
+ * satır ve ortam imzası penceresi bugünkü gibi); biri boşsa bugünkü metin aynen.
+ * İkisi doluyken stdout'un ortam imzası taşıyan satırları eklenmez: ortam durdurması (`isEnvironmentError`) bugün
+ * stdout'u görmüyordu; E2E raporundaki bir "ECONNREFUSED" satırı kod düzeltmesi yerine ortam durdurması yapmasın
+ * (inceleme bulgusu, davranış regresyonu).
+ */
+export function gateFailureText(stderr: string, stdout: string, isEnvLine: (line: string) => boolean = isEnvironmentError): string {
+  const e = stderr.trim();
+  const o = stdout.trim();
+  if (!e || !o) return e || o;
+  const kept = o
+    .split(/\r?\n/)
+    .filter((l) => !isEnvLine(l))
+    .join("\n")
+    .trim();
+  return kept ? `${e}\n${kept}` : e;
+}
+
+/**
  * SAF (prompt 108; koşu 81): kabuğun "öldürülen çocuk" satırından komutu çıkar. bash biçimi:
  * `/bin/sh: line 1:   317 Killed: 9               .venv/bin/ruff check .` (Linux'ta `Killed` iki nokta ve numarasız).
  */
@@ -1095,7 +1116,7 @@ export class MechanicalRunnerBase {
       return "pass";
     }
 
-    const extraTail = result.stderr.trim() || result.stdout.trim();
+    const extraTail = gateFailureText(result.stderr, result.stdout); // prompt 111: iki akış birlikte
     const extraSnippet = extraTail.slice(0, 200);
     await appendAudit(opts.state.project_root, {
       ts: Date.now(),
@@ -1392,7 +1413,7 @@ export class MechanicalRunnerBase {
                 .slice(0, 2)
                 .map((l) => envSignatureExcerpt(l, isEnvironmentError)),
             )
-          : legacy;
+          : gateFailureText(scanResult.stderr, scanResult.stdout); // prompt 111: iki akış birlikte (test özeti aynen)
         const snippet = tail.slice(0, 200);
         // Fail audit'i fail_event opsiyoneline bağlama (sessiz-fallback denetimi): fail_event tanımsız bir
         // faz başarısız olursa müfettiş trajectory'si audit.jsonl'den HİÇ fail kaydı görmez (gözle görünür

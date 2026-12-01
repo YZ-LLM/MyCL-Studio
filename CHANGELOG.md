@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(kapı düşüş metni): aracın iki çıktı akışı da düzeltene ulaşsın; pip-audit bulgu sayısı yakınsama sayacına
+  girsin (prompt 111).** Koşu 83'te Faz 13 üç kez `stdout_len:158, stderr_len:43` ile düştü: 43 karakter pip-audit
+  özeti ("Found 2 known vulnerabilities in 1 package"), 158 karakter tablo (paket, sürüm, kimlik, düzeltilen sürüm).
+  `stderr || stdout` tabloyu atıyordu; düzeltici açığın yerini tahmin edip `Werkzeug>=3.0.6` ekledi, asıl açık
+  `Flask==3.0.3`'teydi. Aynı 2 açık üç denemede kaldı, ardından hata analizi ve Faz 8 (toplam ~15 dk). Koşu 82'de de
+  aynısı (4 → 6 → 2, otomatik kabul).
+  - Saf `gateFailureText(stderr, stdout)`: ikisi doluysa stderr + satır sonu + stdout (stderr önce: ilk satır ve ortam
+    imzası penceresi bugünkü gibi), biri boşsa bugünkü metin. İkisi doluyken stdout'un ortam imzası taşıyan satırları
+    (`isEnvironmentError`) eklenmez: ortam durdurması bugün stdout'u görmüyordu; bir E2E raporundaki "ECONNREFUSED"
+    satırı kod düzeltmesi yerine ortam durdurması yapmasın (inceleme bulgusu). Ana taramanın test dışı düşüş yolu ve ek taramalar
+    (`extraTail`) bunu kullanır; denetim ayrıntısı, sohbet iletisi, mahkeme, düzeltici ve hata analizi aynı metni görür.
+    Test fazlarının özeti (`testFailureDigest`) ve ortam faultu yolu aynen.
+  - `countBlockingSecurityFindings`: blokta "Found N known vulnerabilit(y|ies)" varsa N; semgrep ve osv kalıpları
+    aynen, öteki bloklar 1.
+  - Davranış değişimi (kural 14): iki akışı da dolu olan düşen kapılarda metin artık stdout'u da taşır (200 karakterlik
+    denetim ve sohbet parçası dahil). Yalnız bir akışı dolu olan kapılarda metin aynen. Faz 13'ün pip-audit bloğu artık
+    1 yerine N sayılır. Bilinen sınır: sonraki bir pip-audit düşüşü "Found N" satırı taşımıyorsa (ağ, çözümleme hatası)
+    1 sayılır ve azalma gibi görünüp bir deneme daha açabilir; tavan (3) bunu sınırlar, osv sarmalayıcısında da durum
+    aynı. Yeni modül yok.
+
 - **fix(Faz 15 ve hüküm): entegrasyon testlerinin yeri ajana baştan söylensin; arayüz sunmayan türde entegrasyon testi
   yoksa hüküm KISMİ olsun (prompt 110).** Python API koşularında (79, 82) Faz 15 "tests/integration yok" ile
   `missing_command` atlandı; 73 ve 74'te ajan klasörü rastlantıyla kurmuştu. Sözleşme bölümü (`projectContractSection`)

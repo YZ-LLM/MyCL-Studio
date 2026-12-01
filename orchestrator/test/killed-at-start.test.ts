@@ -15,7 +15,7 @@ import {
   shellKilledCommand,
   signalKillOf,
 } from "../src/base/mechanical-runner.js";
-import { isTimeoutHang, isTimeoutHangOnly } from "../src/claude-api.js";
+import { isEnvironmentError, isTimeoutHang, isTimeoutHangOnly } from "../src/claude-api.js";
 import { computeVerdict } from "../src/harness-verdict.js";
 import type { AuditEvent, State } from "../src/types.js";
 
@@ -183,5 +183,48 @@ describe("(e) yoklama çalışırsa atlama yok, teşhis sınıfı", () => {
     const out = await r.run();
     expect(out.kind).toBe("fail");
     expect(calls).toEqual(["ruff check ."]);
+  });
+});
+
+// Prompt 111 (koşu 82, 83): pip-audit özeti stderr'e, tabloyu stdout'a yazıyor; düşüş metni ikisini de taşır.
+import { gateFailureText } from "../src/base/mechanical-runner.js";
+
+describe("kapı düşüş metni iki akışı da taşır (prompt 111)", () => {
+  const TABLE = "Name  Version ID             Fix Versions\n----- ------- -------------- ------------\nflask 3.0.3   GHSA-4grg-w6v8 3.1.3";
+  const SUMMARY = "Found 2 known vulnerabilities in 1 package";
+  it("saf birleştirme: ikisi doluysa stderr + satır sonu + stdout; biri boşsa bugünkü metin", () => {
+    expect(gateFailureText(`${SUMMARY}\n`, `${TABLE}\n`)).toBe(`${SUMMARY}\n${TABLE}`);
+    expect(gateFailureText("", " eslint: 3 problems \n")).toBe("eslint: 3 problems"); // yalnız stdout (ESLint benzeri)
+    expect(gateFailureText(" boom \n", "  ")).toBe("boom"); // yalnız stderr
+  });
+  it("ikisi doluyken stdout'un ortam imzası satırı eklenmez (ortam durdurması bugünkü gibi yalnız stderr'i görür)", () => {
+    const out = gateFailureText("webServer log", "1 failed\napiRequestContext.get: connect ECONNREFUSED ::1:3000\n  at spec.ts:4");
+    expect(out).toBe("webServer log\n1 failed\n  at spec.ts:4");
+    expect(isEnvironmentError(out)).toBe(false);
+    expect(gateFailureText("", "connect ECONNREFUSED ::1:3000")).toBe("connect ECONNREFUSED ::1:3000"); // stderr boş: bugünkü gibi
+  });
+  it("ana tarama (test dışı): düşüş metni ve denetim ayrıntısı özeti ve tablo satırını içerir", async () => {
+    const { r } = runner(13, "pip-audit", () => ({ code: 1, stdout: TABLE, stderr: SUMMARY }));
+    const out = await r.run();
+    expect(out.kind).toBe("fail");
+    const text = out.kind === "fail" ? out.stderr : "";
+    expect(text).toContain(SUMMARY);
+    expect(text).toMatch(/flask 3\.0\.3\s+GHSA-4grg-w6v8 3\.1\.3/);
+    expect(text.startsWith(SUMMARY)).toBe(true); // stderr önce
+    const ev = (await audit()).find((e) => e.event === "phase-13-fail");
+    expect(ev?.detail).toContain("flask 3.0.3");
+  });
+  it("ek taramada da iki akış birlikte gelir", async () => {
+    const { r } = runner(
+      13,
+      "main-ok",
+      (c) => (c === "main-ok" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: TABLE, stderr: SUMMARY }),
+      "pip-audit-extra",
+    );
+    const out = await r.run();
+    expect(out.kind).toBe("fail");
+    const text = out.kind === "fail" ? out.stderr : "";
+    expect(text).toContain(`[semgrep]\n${SUMMARY}\n`);
+    expect(text).toContain("flask 3.0.3");
   });
 });

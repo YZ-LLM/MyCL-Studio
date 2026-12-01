@@ -32,3 +32,19 @@ describe("countBlockingSecurityFindings — kapının birleşik çıktısından"
     expect(countBlockingSecurityFindings(undefined)).toBeNull();
   });
 });
+
+// Prompt 111 (koşu 82, 83): pip-audit sayısı okunmuyordu → 4 → 6 kötüleşme ile 6 → 2 iyileşme ayırt edilemiyordu.
+describe("countBlockingSecurityFindings — pip-audit sayısı (prompt 111)", () => {
+  it("\"Found 4 known vulnerabilities in 2 packages\" → 4; tekil biçim de okunur", () => {
+    expect(countBlockingSecurityFindings("Found 4 known vulnerabilities in 2 packages\nName Version ID Fix Versions")).toBe(4);
+    expect(countBlockingSecurityFindings("Found 1 known vulnerability in 1 package")).toBe(1);
+  });
+  it("semgrep ve osv sayıları değişmez; bloklar toplanır", () => {
+    const out = [
+      "Found 2 known vulnerabilities in 1 package\nflask 3.0.3 GHSA-xxxx 3.1.3",
+      "[semgrep]\nRan 300 rules\n3 Code Findings",
+      "[osv-scanner]\nosv-scanner: 2 bulgu kapıyı düşürüyor, 5 bulgu bilgi (1 bağımlılık kaynağı tarandı)",
+    ].join("\n\n---\n\n");
+    expect(countBlockingSecurityFindings(out)).toBe(2 + 3 + 2);
+  });
+});
