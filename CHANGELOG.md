@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(Faz 10): ana lint aracı yoksa ya da işletim sistemi onu engellerse MyCL'in stack'ten bağımsız ek kontrolleri yine
+  koşsun (prompt 117).** Deneme 91'de (sabit Python API) hüküm KISMİ'ydi; tek neden GORT'un ruff'ı başlar başlamaz
+  öldürmesiydi (`blockedTools: [".venv/bin/ruff"]`). Ama Faz 10'un tek olayı `phase-10-skipped killed_at_start` oldu:
+  MyCL'in kod kalitesi kuralları (semgrep `code-quality`), mimari sınır ve HTML giriş zinciri denetimleri hiç koşmadı ve
+  bunu söyleyen olay ya da ileti yoktu (taban 87'de `code-quality-pass` vardı). Ek taramalar ana atlamada yalnız
+  `run_extras_when_main_skipped` bayrağı olan fazda koşuyordu; bayrak Faz 11, 12 ve 13'te vardı, Faz 10'da yoktu.
+  - Faz 10'un `mechanical_config`'ine `run_extras_when_main_skipped: true` (Faz 11-13 ile aynı gerekçe: üç kontrol de
+    stack'ten bağımsız). Ana atlama olayı ve iletisi aynen; ek kontroller koşarsa var olan `phase-10-covered-by-extras`
+    yazılır, biri bulgu verirse faz bugünkü ek tarama düşüşü gibi düşer. `aborted`'da ek kontroller başlamaz.
+  - Doğrulama özeti kapsanan atlamayı "ölçüldü" sayar; Faz 10'da bu Lint'i "geçti" yapar ve eksik lint aracının "aracı
+    kur" işini sessizce kaldırırdı (iş yalnız "atlandı" listesi doluyken kuyruğa girer; inceleme bulgusu). Saf
+    `extrasCoverMainDimension(phase)` (`mechanical-runner.ts`): Faz 10'da hayır — MyCL'in ek kontrolleri dilin lint
+    aracının yerini tutmaz; özet bugünkü atlama yolundan geçer (Lint "atlandı", kurulum işi açılır). Faz 11-13 aynen.
+  - Hüküm (`lastOutcomeByPhase`, ikinci inceleme bulgusu): ana komut atlanırken düşen bir ek kontrol düzeltilip geçse de
+    atlamadan sonraki tamamlanma onu çözmüyordu (Faz 10 bu yolla ilk kez karşılaşıyor; Faz 11-13'te zaten vardı) ve hüküm
+    KISMİ kalırdı. Artık `phase-N-covered-by-extras` olayı, fazın son çözümden beri biriken BÜTÜN düşüş işaretleri o olayda
+    adı geçen (gerçekten koşan) ek kontrollerin kendi `<ad>-fail`'iyse atlama işaretini kaldırır (üçüncü inceleme bulgusu:
+    yalnız ilk düşüşe bakmak, sonradan düşen ana lint'i hiç yeniden koşmadan çözülmüş sayardı). Ana aracın düşüşü ya da
+    koşmayan taramanın düşüşü bugünkü gibi açık kalır.
+  - Davranış değişimi (kural 14): yalnız Faz 10'un ana komutu atlandığında ek kontroller artık koşar (bulguları fazı
+    düşürür); doğrulama özeti Faz 10 için aynen. Faz 11-13'te düzeltilen ek kontrol düşüşü artık çözülmüş sayılır. Ana lint koşarsa hiçbir şey değişmez; hükümdeki `blockedTools`
+    aynen (ruff yine koşmadı); Faz 14-17 bayrağı açmaz. Yeni modül yok.
 - **fix(işletim sistemi engeli, açılış): park kuyrukta iş olup olmamasından bağımsız sürsün (prompt 116).** 114'ün CI
   koşusu (46622796047) kırmızıydı: `test/env-block-park.test.ts`, kuyrukta yalnız biten iş varken `env-parked` (taskId
   null) bekliyordu, `decideBootQueueAction` `none` döndü — "iş yok" erken dönüşü park denetiminden önce geliyordu. Saf

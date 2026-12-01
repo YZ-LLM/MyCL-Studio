@@ -278,6 +278,11 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
       fix_cmd: { type: "profile_key", key: "lint_fix", scoped_key: "lint_fix_scoped" },
       max_rescans: 1,
       skip_unless: "always",
+      // Prompt 117 (deneme 91): işletim sistemi ruff'ı başlar başlamaz öldürünce (killed_at_start) Faz 10'un tek olayı
+      // atlamaydı; MyCL'in kendi kod kalitesi, mimari ve giriş zinciri denetimleri hiç koşmadı ve bunu söyleyen olay yoktu.
+      // Üçü de stack'ten BAĞIMSIZ; ana lint aracının yokluğu ya da engellenmesi onları geçersiz kılmaz (Faz 11-13 ile aynı
+      // gerekçe). Ana atlama olayı ve iletisi aynen; ek kontroller koşarsa `phase-10-covered-by-extras` yazılır.
+      run_extras_when_main_skipped: true,
       // Birim 1 (YZLLM 2026-06-12): kod-kalite anti-pattern semgrep seti — güvenlik-DIŞI
       // mühendislik kuralları (yutulan hata, debug artığı, ts-suppress kaçağı). Faz 10
       // (Lint) semantik yuva. Bozuk kural/araç-crash (exit 2) → fail DEĞİL skip

@@ -251,7 +251,12 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
   const open = new Map<number, GateFailure>();
   const skippedSince = new Set<number>();
   const resolved = new Map<number, GateFailure>();
+  // Prompt 117: fazın açık düşüşüne katılan BÜTÜN düşüş işaretleri (open faz başına yalnız birini tutar).
+  const openMarks = new Map<number, Set<string>>();
   const mark = (e: AuditEvent) => {
+    const marks = openMarks.get(e.phase) ?? new Set<string>();
+    marks.add(e.event);
+    openMarks.set(e.phase, marks);
     const prev = open.get(e.phase);
     // Faz başına tek kayıt; açıklayıcı `-fail` olayını kabul/soft tamamlanmaya tercih et (eski davranış).
     if (!prev || (e.event.endsWith("-fail") && !prev.event.endsWith("-fail"))) {
@@ -269,6 +274,19 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
     // bir tamamlanma yazılır; o tamamlanma kapının geçtiğini kanıtlamaz (inceleme bulgusu).
     if (e.event.startsWith(`phase-${e.phase}-skipped`)) {
       if (open.has(e.phase)) skippedSince.add(e.phase);
+      continue;
+    }
+    // Prompt 117: ana komut atlandı AMA ek taramalar koştu (`phase-N-covered-by-extras`, ayrıntı = koşan adlar). Açık düşüş
+    // bu koşan ek taramalardan birinin kendi düşüşüyse (`<ad>-fail`) o tarama gerçekten yeniden sınandı → ardından gelen
+    // tamamlanma onu çözer. Ana aracın düşüşü ya da koşmayan taramanın düşüşü atlamadan sonra bugünkü gibi açık kalır.
+    // Temkinli: açık düşüşe katılan HER işaret koşan bir ek taramanın kendi düşüşü olmalı (inceleme bulgusu: ilk düşüş ek
+    // taramanınken sonradan ana araç da düştüyse, ana araç hiç yeniden koşmadan çözülmüş sayılmasın).
+    if (e.event === `phase-${e.phase}-covered-by-extras`) {
+      const marks = openMarks.get(e.phase);
+      const ran = new Set(String(e.detail ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+      if (open.has(e.phase) && marks && [...marks].every((m) => [...ran].some((n) => m === `${n}-fail`))) {
+        skippedSince.delete(e.phase);
+      }
       continue;
     }
     if (!e.event.endsWith("-complete")) continue;
@@ -289,6 +307,7 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
         skippedSince.delete(e.phase);
       } else if (o) {
         open.delete(e.phase);
+        openMarks.delete(e.phase);
         resolved.set(e.phase, o);
       }
     }

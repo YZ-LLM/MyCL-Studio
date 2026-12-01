@@ -358,7 +358,7 @@ import { realAppGateDecision, buildRealAppVerifyMarker, decideFullDevelopGate } 
 import { setAgentTraceRoot } from "./agent-trace.js";
 import { buildTouchpointSummary } from "./fix/touch-map.js";
 import { formatBlastRadius } from "./fix/dep-graph/index.js";
-import { MechanicalRunnerBase, collectToolGaps, isNotApplicableSkip, isToolInstallableSkip } from "./base/mechanical-runner.js";
+import { MechanicalRunnerBase, collectToolGaps, extrasCoverMainDimension, isNotApplicableSkip, isToolInstallableSkip } from "./base/mechanical-runner.js";
 import {
   computeChangedScope,
   shouldComputeScope,
@@ -1060,7 +1060,9 @@ async function emitVerificationSummary(state: State): Promise<void> {
     // bu boyut ÖLÇÜLDÜ — "DOĞRULANMADI" demek ve "aracı kur" işi açmak yanlış alarm olurdu (node
     // projelerinde `npm run perf` script'i yok; ölçümü bundle-budget + sayfa skoru yapıyor).
     const covered = thisIter.find((e) => e.event === `phase-${n}-covered-by-extras`);
-    if (skip && covered) {
+    // Prompt 117: Faz 10'da ek kontroller dilin lint aracının yerini tutmaz → kapsama özeti değiştirmez (Lint bugünkü gibi
+    // "atlandı", eksik lint aracının kurulum işi aynen açılır); ek kontroller yine koşar ve bulguları fazı düşürür.
+    if (skip && covered && extrasCoverMainDimension(n)) {
       passed.push(`${dim} (${String(covered.detail ?? "alt taramalar")})`);
     } else if (skip) {
       const reason = skip.detail ? String(skip.detail).split(" ")[0] : "";

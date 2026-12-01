@@ -142,6 +142,16 @@ export function collectToolGaps(
   return out;
 }
 
+/**
+ * SAF (prompt 117): ana komut atlanmış ama ek taramalar koşmuşsa (`covered-by-extras`) doğrulama özeti boyutu "ölçüldü"
+ * sayar mı? Faz 11-13'te EVET (2026-08-03 kararı: ek taramalar boyutu ölçer; "aracı kur" işi yanlış alarm olurdu). Faz
+ * 10'da HAYIR: MyCL'in ek kontrolleri (kod kalitesi, mimari, giriş zinciri) dilin lint aracının yerini tutmaz → özet
+ * bugünkü gibi "atlandı" der ve eksik lint aracının kurulum işi aynen açılır (inceleme bulgusu: aksi hâlde iş kaybolurdu).
+ */
+export function extrasCoverMainDimension(phase: number): boolean {
+  return phase !== 10;
+}
+
 /** SAF (YZLLM 2026-07-24 "aracı eklemeye karar vermesi ve çalıştırması gerekiyordu"): bir gate-skip'i
  *  ARAÇ KURULUMUYLA oto-çözülebilir mi? missing_command (araç/komut sistemde yok) + stub_script (echo-stub,
  *  gerçek kontrol yok) → EVET (kuyruğa "aracı kur + gate'i koştur" işi açılır). mycl_tool_broken (MyCL'in

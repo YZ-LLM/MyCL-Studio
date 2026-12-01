@@ -159,8 +159,15 @@ describe("faz kaydı sözleşmesi", () => {
     expect((toolReasonLine("x", "y".repeat(500), "") ?? "").length).toBe(160);
   });
 
+  // BİLEREK DEĞİŞTİ (prompt 117, deneme 91): Faz 10 bu kilidin içindeydi. İşletim sistemi ruff'ı engelleyince MyCL'in
+  // stack'ten bağımsız kod kalitesi, mimari ve giriş zinciri denetimleri hiç koşmuyordu → bayrak açıldı (ayrıntı:
+  // test/phase-10-extras-when-skipped.test.ts).
+  it("Faz 10 bayrağı AÇIK (ana lint yoksa ya da engellenirse ek kontroller yine koşar)", () => {
+    expect(PHASE_SPECS[10]?.mechanical_config?.run_extras_when_main_skipped).toBe(true);
+  });
+
   it("REGRESYON KİLİDİ: geri kalan mekanik fazlar bayrağı AÇMAZ (davranışları değişmedi)", () => {
-    for (const id of [10, 14, 15, 16, 17]) {
+    for (const id of [14, 15, 16, 17]) {
       expect(PHASE_SPECS[id as 10]?.mechanical_config?.run_extras_when_main_skipped ?? false).toBe(false);
     }
   });
