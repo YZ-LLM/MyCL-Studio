@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **fix(kapı komutları): işletim sistemi aracı başlar başlamaz öldürünce MyCL bunu kod hatası ya da zaman aşımı
+  sanmasın; araç görünür atlansın, hüküm KISMİ olsun (prompt 108).** Koşu 81'de (Santa, Lockdown kipi) Faz 10'da ruff
+  `Killed: 9` ile 137 döndü ve sıradan lint düşüşü sayıldı: mahkeme, kapı içi düzeltme, iki hata analizi, Faz 8 iki kez,
+  sonra iş Faz 1'den yeniden başladı. semgrep 0,4 sn'de öldü ama ileti "120000ms zaman aşımı" dedi, çünkü `execCmd`
+  MyCL'in kendi zaman aşımını (Node `killed: true`) dışarıdan gelen sinyalden ayırmıyordu.
+  - `execCmd` sınıflamayı saf `execErrorResult`'a verdi. `killed: true` → bugünkü zaman aşımı metni aynen.
+    SIGKILL ya da SIGTERM ile ölüm ama `killed` yok, ya da çıkış 137 → `[ENV] killed by signal <SIG> (not MyCL's timeout)
+    — killed command: <komut> — …`. Komut kabuğun `Killed` satırından (bash ve Linux biçimi), yoksa çalıştırılan komuttan.
+    `TIMEOUT_HANG_RE` ve `isSpawnEnvFailure` bu metni tanır: çalışırken öldürülen araç zaman aşımıyla aynı teşhis
+    sınıfında kalır, kod düzeltmesi sayılmaz. Ortam önerisi metni de ayrı (`environmentErrorAdvice`).
+  - Sinyalle ölümde öldürülen komutun ilk sözcüğü proje kökünde bir kez `<araç> --version` ile (10 sn) yoklanır. Yoklama
+    da sinyalle ölürse ana tarama ve ek taramalar `missing_command` gibi atlanır: ayrıntı `killed_at_start tool="…" cmd="…"`,
+    ileti nedeni ve Santa olasılığını söyler. Kurucu, yeniden deneme ve kapı düşüşü yok; `isToolInstallableSkip` bunu
+    kurulabilir saymaz. Yoklama çalışırsa ya da ilk sözcük yoklanamazsa (ortam ataması, kabuk sözcüğü) teşhis sınıfı
+    geçerli; sahte yeşil yok.
+  - Hüküm: hangi fazda olursa olsun ayrıntısı `killed_at_start` ile başlayan her `-skipped` olayı PARTIAL yapar; özet
+    araçları yazar ("işletim sistemi engelledi: ruff, semgrep"). `HarnessVerdict.blockedTools` yeni alan; akış özeti de
+    aynı listeyi gösterir; ön yüze giden `pipeline_end` olayı da `blockedTools` taşır. Kural güvenlik kuralından önce
+    gelir; Faz 13, 16 ve 17'deki bu atlama güvenlik ya da E2E listesine ayrıca girmez ("araç eksikti" yanlış neden olurdu).
+  - Mekanik koşucuya test için komut çalıştırıcı enjeksiyonu (`exec`) eklendi; yeni modül yok.
+  - Davranış değişimi (kural 14): SIGKILL/SIGTERM ile `killed` olmadan ölen komut eskiden "timed out" metnini alıyordu,
+    şimdi "killed by signal" alıyor (sınıfı aynı: ortam ve teşhis). Çıkış 137 eskiden sıradan düşüştü (kod düzeltme
+    zinciri), şimdi ortam sınıfında. Öteki sinyaller (SIGSEGV gibi) ve çıkış 1 olan düşüşler aynen. Yoklama yalnız sinyalle
+    ölümde koşar. Bilinen sınır: zaman aşımı teşhis isteminin "[TIMEOUT/HANG] … ASILDI" metni bu yeni durum için ayrı
+    yazılmadı; teşhis ajanı stderr'deki "not MyCL's timeout" ifadesini görür. Faz 8'in kendi komut çalıştırıcısı ve
+    Faz 17 tarayıcısı bu işin dışında.
+
 - **fix(Faz 16 kapısı): arayüz sunmayan proje türünde (api, cli, library, ml) şartnamedeki "No UI" sözcüğü Faz 16'yı
   koşturmasın (prompt 107).** Koşu 73, 77 ve 79'da (üçü de Python API) `phase-16-skipped missing_command cmd="hurl …"`
   yazıldı ve hüküm KISMİ çıktı. Neden: `RE_HAS_UI` `\bui\b` ile "(No Auth, No UI)" ve "UI of any kind" (kapsam dışı)

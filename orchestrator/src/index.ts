@@ -11710,6 +11710,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         gateFailures: verdict.gateFailures.map((g) => g.phase),
         securitySkipped: verdict.securitySkipped,
         realAppSkipped: verdict.realAppSkipped,
+        blockedTools: verdict.blockedTools,
       });
     } else {
       // FROZEN-GOAL #16: verdict hesaplanamadı (audit okunamadı; üstte görünür uyarı verildi) → pipeline_end

@@ -40,6 +40,11 @@ export interface HarnessVerdict {
    * çalışan uygulamada kanıtlanmadı → çıplak PASS değil PARTIAL (false-green koruması, KATI #4).
    */
   realAppSkipped: string[];
+  /**
+   * İşletim sisteminin başlar başlamaz durdurduğu kapı araçları (prompt 108, `killed_at_start` atlamaları; hangi fazda
+   * olursa olsun). Boş değilse: o boyut ölçülmedi → PASS yerine PARTIAL.
+   */
+  blockedTools: string[];
   /** Süreç çıkış kodu: 0=PASS, 2=PARTIAL, 1=FAIL. */
   exitCode: 0 | 1 | 2;
   summary: string;
@@ -54,6 +59,8 @@ const COMPLETE_EVENTS = new Set(["phase-17-complete", "phase-20-complete"]);
  */
 function isSecuritySkip(e: AuditEvent): boolean {
   if (!e.event.endsWith("-skipped")) return false;
+  // Prompt 108: işletim sisteminin durdurduğu araç `blockedTools` ile bir kez sayılır ("araç eksikti" yanlış neden olurdu).
+  if (String(e.detail ?? "").startsWith("killed_at_start")) return false;
   // KÖK FİX (kod-analiz 2026-06-07): Faz 13 = güvenlik fazı → oradaki HER `-skipped` bir güvenlik
   // tarayıcısının atlanmasıdır (csp-evaluator, semgrep*, security-headers, data-sanitization,
   // web-security, gitleaks, phase-13-skipped...). Eskiden SABİT isim-listesi (csp/secret-scan/
@@ -101,10 +108,23 @@ function isE2ESkip(e: AuditEvent): boolean {
   const ham = String(e.detail ?? "");
   const d = ham.startsWith("via=skipped reason=") ? ham.slice("via=skipped reason=".length) : ham;
   if (d.startsWith("skip_unless=")) return false; // proje UI sunmuyor → NÖTR
+  if (d.startsWith("killed_at_start")) return false; // prompt 108: blockedTools ile bir kez sayılır
   if (d.startsWith("playwright_disabled")) return false; // kullanıcı ayarı → NÖTR
   if (d.startsWith("precheck_fail reason=unsupported")) return false; // stack E2E'ye çevrilemez → NÖTR
   if (d === "no_controller") return false; // pipeline dışı stub → NÖTR
   return true; // install_failed / scaffold_failed / bilinmeyen → gerçek boşluk
+}
+
+/**
+ * SAF (prompt 108; koşu 81): işletim sisteminin başlar başlamaz öldürdüğü kapı aracı (`killed_at_start`). Hangi fazda
+ * olursa olsun gerçek boşluk: Faz 10, 14 ve 15 atlamaları başka kural tarafından sayılmıyor; engellenen linter ya da
+ * test koşucusu bu kural olmadan PASS üretirdi. Döner: aracın adı (ayrıntıdaki `tool="…"`), değilse null.
+ */
+export function killedAtStartTool(e: AuditEvent): string | null {
+  if (!e.event.endsWith("-skipped")) return null;
+  const d = String(e.detail ?? "");
+  if (!d.startsWith("killed_at_start")) return null;
+  return /tool="([^"]+)"/.exec(d)?.[1] ?? e.event.slice(0, -"-skipped".length);
 }
 
 /**
@@ -310,6 +330,7 @@ export function computeVerdict(
       securitySkipped: [],
       e2eSkipped: [],
       realAppSkipped: [],
+      blockedTools: [],
       exitCode: 1,
       summary:
         "Çalışma kaydının bütünlüğü DOĞRULANAMADI — kayıt üretildikten sonra değiştirilmiş görünüyor. Hüküm bu kayıttan üretildiği için bu koşu yeşil sayılamaz.",
@@ -329,6 +350,7 @@ export function computeVerdict(
       securitySkipped: [],
       e2eSkipped: [],
       realAppSkipped: [],
+      blockedTools: [],
       exitCode: 1,
       summary:
         "Pipeline tamamlandı AMA hiçbir deliverable/uygulama dosyası üretilmedi — boş build YEŞİL sayılamaz (gate'ler yoklukta sahte-geçti).",
@@ -350,6 +372,11 @@ export function computeVerdict(
     ...new Set(events.filter((e) => isRealAppSkip(e)).map((e) => e.event)),
   ];
 
+  // false-green koruması (prompt 108): işletim sisteminin engellediği kapı araçları (dedup).
+  const blockedTools = [
+    ...new Set(events.map((e) => killedAtStartTool(e)).filter((t): t is string => t !== null)),
+  ];
+
   let verdict: Verdict;
   let exitCode: 0 | 1 | 2;
   let summary: string;
@@ -363,6 +390,13 @@ export function computeVerdict(
     summary = `Pipeline tamamlandı AMA ${gateFailures.length} gate başarısız: ${gateFailures
       .map((g) => `Faz ${g.phase}`)
       .join(", ")}.`;
+  } else if (blockedTools.length > 0) {
+    // Gate'ler patlamadı AMA en az bir kapı aracı işletim sistemince başlar başlamaz durduruldu → o boyut ölçülmedi.
+    verdict = "PARTIAL";
+    exitCode = 2;
+    summary = `Pipeline tamamlandı ve gate'ler patlamadı AMA bazı kapı araçları koşamadı — işletim sistemi engelledi: ${blockedTools.join(
+      ", ",
+    )}. Bu boyutlar doğrulanmadı.`;
   } else if (securitySkipped.length > 0) {
     // Gate'ler patlamadı AMA en az bir güvenlik tarayıcısı atlandı (tool eksik) →
     // "tarandı" denemez → çıplak PASS değil PARTIAL (mükemmel/dürüst hedefi).
@@ -406,6 +440,7 @@ export function computeVerdict(
     securitySkipped,
     e2eSkipped,
     realAppSkipped,
+    blockedTools,
     exitCode,
     summary,
   };

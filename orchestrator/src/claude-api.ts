@@ -115,7 +115,9 @@ const HARD_ENV_RE =
 
 // Gate-komutu TIMEOUT/asılma imzası (mechanical-runner.ts:762 `[ENV] command timed out / process killed`). Bu SERT ortam
 // DEĞİL — belirsiz "sonsuz döngü / dev-server boot-fail / yavaş" sınıfı; teşhis edilir, kör-STOP edilmez (bkz. isTimeoutHangOnly).
-const TIMEOUT_HANG_RE = /\[ENV\] command timed out|command timed out \/ process killed/i;
+// Prompt 108 (koşu 81): MyCL zaman aşımı olmadan dışarıdan sinyalle öldürülen komut (`[ENV] killed by signal …`) da
+// aynı teşhis sınıfında: kod düzeltmesi değil. Başlar başlamaz öldürülen araç bu metne ulaşmadan atlanır.
+const TIMEOUT_HANG_RE = /\[ENV\] command timed out|command timed out \/ process killed|\[ENV\] killed by signal/i;
 
 export function isEnvironmentError(text: string): boolean {
   if (isApiAccountError(text)) return true;
@@ -165,6 +167,9 @@ export function environmentErrorAdvice(text: string): string {
   }
   if (/\bELOOP\b/i.test(text)) {
     return "Sembolik bağlantı döngüsü (ELOOP) — proje hatası DEĞİL. Bozuk symlink'i düzeltin, sonra 'Çalıştır' ile devam edin.";
+  }
+  if (/\[ENV\] killed by signal/i.test(text)) {
+    return "Gate komutu çalışırken MyCL dışından bir sinyalle durduruldu (MyCL zaman aşımı değil). Bu genelde ORTAM sorunudur (bellek baskısı, bir güvenlik yazılımı ya da başka bir süreç) — kod kurcalayarak çözülmez. Nedeni giderip 'Çalıştır' ile devam edin.";
   }
   if (/\[ENV\] command timed out|command timed out \/ process killed/i.test(text)) {
     return "Gate komutu zaman aşımına uğradı / süreç asıldı (çıkış kodu yok). Bu genelde ORTAM sorunudur (yavaş makine / ağır yük / asılan araç) — ama asılan bir test PROJE kaynaklı sonsuz döngü de olabilir. Kör otomatik düzeltme YAPMADIM (asılmayı çözmez, sahte-yeşile kaydırabilir). Yükü azaltıp tekrar deneyin; sürerse asılan komutu elle inceleyin.";

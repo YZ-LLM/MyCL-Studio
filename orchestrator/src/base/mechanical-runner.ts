@@ -66,6 +66,11 @@ export interface MechanicalRunOpts {
    * belleği). Testte enjekte edilir — gerçek brew/go koşmaz.
    */
   toolInstaller?: ToolInstaller;
+  /**
+   * Komut çalıştırıcı (prompt 108). Verilmezse gerçek kabuk (`/bin/sh -c`, `execErrorResult` sınıflaması). Testte
+   * enjekte edilir — gerçek araç koşmaz.
+   */
+  exec?: (cmd: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }>;
 }
 
 /** Ek taramada eksik aracı kurma bağımlılığı (enjekte edilebilir). */
@@ -429,8 +434,89 @@ export function isSpawnEnvFailure(result: {
     /spawn \S+ EAGAIN/.test(s) ||
     // execCmd'in spawn-fault/timeout işareti (YZLLM 2026-06-23 sessiz-fallback denetimi): timeout-kill
     // (SIGTERM/SIGKILL, code=null) errno metni TAŞIMAZ → işaret olmazsa "normal fail" sanılıp fix-döngüsüne girer.
-    /\[ENV\] (command timed out|spawn failed)/i.test(s)
+    /\[ENV\] (command timed out|spawn failed|killed by signal)/i.test(s)
   );
+}
+
+/**
+ * SAF (prompt 108; koşu 81): kabuğun "öldürülen çocuk" satırından komutu çıkar. bash biçimi:
+ * `/bin/sh: line 1:   317 Killed: 9               .venv/bin/ruff check .` (Linux'ta `Killed` iki nokta ve numarasız).
+ */
+export function shellKilledCommand(stderr: string): string | null {
+  // Satır içinde kalır ve SON eşleşmeyi alır: kabuğun satırı çıktının sonundadır, aracın kendi çıktısı önce gelir.
+  const all = [...stderr.matchAll(/^[^\n]*?\b\d+[ \t]+Killed(?::[ \t]*\d+)?[ \t]+(\S[^\n]*?)[ \t]*$/gm)];
+  return all.length ? all[all.length - 1][1] : null;
+}
+
+/**
+ * SAF (prompt 108): kabuk komutunun reddedilen sonucunu sınıfla. Üç durum ayrı:
+ * - Node `killed === true` → MyCL'in kendi zaman aşımı (bugünkü metin aynen).
+ * - SIGKILL/SIGTERM ile ölüm ama `killed` yok, ya da çıkış 137 (kabuk dilinde SIGKILL ile ölen çocuk) → dışarıdan
+ *   gelen sinyal; öldürülen komut (kabuğun `Killed` satırından, yoksa çalıştırılan komut) metne girer.
+ * - Dize errno → spawn faultu.
+ * Koşu 81'de semgrep 0,4 sn'de öldü ve ileti "120000ms zaman aşımı" dedi; ruff'ın 137'si sıradan lint düşüşü sayıldı.
+ * Öteki sinyaller (SIGSEGV gibi) bugünkü gibi sıradan düşüştür.
+ */
+export function execErrorResult(
+  e: { code?: number | string | null; stdout?: string; stderr?: string; message?: string; killed?: boolean; signal?: string | null },
+  timeoutMs: number,
+  cmd: string,
+): { code: number; stdout: string; stderr: string } {
+  const numericCode = typeof e.code === "number";
+  const spawnErrno = !numericCode && typeof e.code === "string" ? e.code : "";
+  let stderr = String(e.stderr ?? e.message ?? "");
+  const signal =
+    e.signal === "SIGKILL" || e.signal === "SIGTERM" ? e.signal : e.code === 137 ? "SIGKILL" : null;
+  if (e.killed === true) {
+    stderr = `[ENV] command timed out / process killed after ${timeoutMs}ms (no exit code) — ${stderr}`;
+  } else if (signal) {
+    const killedCmd = (shellKilledCommand(stderr) ?? cmd).replace(/\s+/g, " ").trim();
+    stderr = `[ENV] killed by signal ${signal} (not MyCL's timeout) — killed command: ${killedCmd} — ${stderr}`;
+  } else if (spawnErrno) stderr = `[ENV] spawn failed (${spawnErrno}) — ${stderr}`;
+  return {
+    code: numericCode ? (e.code as number) : 1,
+    stdout: String(e.stdout ?? ""),
+    stderr,
+  };
+}
+
+/** SAF (prompt 108): sonuç dışarıdan gelen sinyalle öldürülme işareti taşıyorsa sinyal ve öldürülen komut; yoksa null. */
+export function signalKillOf(result: { stderr: string }): { signal: string; command: string } | null {
+  const m = /\[ENV\] killed by signal (\S+) \(not MyCL's timeout\) — killed command: ([^\n]*?) — /.exec(result.stderr);
+  return m ? { signal: m[1], command: m[2] } : null;
+}
+
+const NOT_A_TOOL = new Set([
+  ".", "cd", "env", "exec", "eval", "source", "sh", "bash", "zsh", "dash", "if", "for", "while", "until", "time",
+  "nice", "nohup", "sudo", "true", "false", "echo", "test", "[", "export", "set", "command", "xargs", "timeout",
+]);
+
+/**
+ * SAF (prompt 108): öldürülen komutun yoklanabilir aracı — ilk sözcük. Ortam ataması, kabuk sözcüğü ya da kabuk
+ * için güvenli olmayan karakter taşıyorsa null (yoklanamaz → teşhis sınıfı kalır).
+ */
+export function probeableTool(command: string): string | null {
+  const first = command.trim().split(/\s+/)[0] ?? "";
+  if (!first || first.includes("=") || NOT_A_TOOL.has(first)) return null;
+  return /^[\w./@+~-]+$/.test(first) ? first : null;
+}
+
+/** Yoklama (`<araç> --version`) süre sınırı. */
+export const KILLED_AT_START_PROBE_MS = 10_000;
+
+/** SAF (prompt 108): başlar başlamaz öldürülen aracın atlama ayrıntısı ve görünür iletisi. */
+export function killedAtStartSkip(
+  label: string,
+  tool: string,
+  signal: string,
+  cmd: string,
+): { detail: string; message: string } {
+  return {
+    detail: `killed_at_start tool="${tool}" cmd="${cmd}"`,
+    message:
+      `⏭ ${label} atlandı — \`${tool}\` başlar başlamaz işletim sistemi tarafından durduruldu (${signal}, çıktı yok). ` +
+      `Proje hatası değil; bir güvenlik yazılımı (ör. Santa) bu programı engelliyor olabilir. İzin verilince yeniden koşar.`,
+  };
 }
 
 /**
@@ -915,6 +1001,22 @@ export class MechanicalRunnerBase {
       return "skipped";
     }
 
+    // Prompt 108: araç başlar başlamaz işletim sistemince öldürüldü (yoklama da öldü) → eksik araç gibi görünür atlama.
+    // Kurucu ve yeniden deneme yok (kurmak engeli kaldırmaz); hüküm KISMİ (harness-verdict).
+    const blocked = await this.killedAtStart(result);
+    if (blocked) {
+      const skip = killedAtStartSkip(extra.name, blocked.tool, blocked.signal, extra.cmd);
+      await appendAudit(opts.state.project_root, {
+        ts: Date.now(),
+        phase: opts.phaseId,
+        event: `${extra.name}-skipped`,
+        caller: "mycl-orchestrator",
+        detail: skip.detail,
+      });
+      if (shouldAnnounceSkip(skipKey, "killed_at_start")) emitChatMessage("system", skip.message);
+      return "skipped";
+    }
+
     // MyCL'in KENDİ aracı bozuk (bundle path module-not-found) → PROJE hatası DEĞİL → skip + dürüst rapor.
     // Proje koduna/bağımlılığına DOKUNMA (sqlite3-v6 felaketi buradan çıktı). Güvenlik açığı anlamına gelmez.
     if (isMyclToolBroken(result, effectiveCmd)) {
@@ -1218,6 +1320,22 @@ export class MechanicalRunnerBase {
           );
         return { kind: "skipped", reason: "ts_tool_not_applicable" };
       }
+      // Prompt 108 (koşu 81): araç başlar başlamaz işletim sistemince öldürüldü (yoklama da öldü) → eksik araç gibi
+      // görünür atlama; mahkeme, kapı içi düzeltme ve yeniden deneme yok. Yoklama çalışırsa aşağıdaki teşhis sınıfı.
+      const blocked = await this.killedAtStart(scanResult);
+      if (blocked) {
+        const skip = killedAtStartSkip(this.label, blocked.tool, blocked.signal, scanCmd);
+        log.warn(opts.tag, "tool killed at start by the OS — skipping", { cmd: scanCmd, tool: blocked.tool });
+        await appendAudit(opts.state.project_root, {
+          ts: Date.now(),
+          phase: opts.phaseId,
+          event: `phase-${opts.phaseId}-skipped`,
+          caller: "mycl-orchestrator",
+          detail: skip.detail,
+        });
+        if (shouldAnnounceSkip(skipKey, "killed_at_start")) emitChatMessage("system", skip.message);
+        return { kind: "skipped", reason: "killed_at_start" };
+      }
       // Tarama GERÇEKTEN koştu (skip sınıfına girmedi) → skip kaydını sil; sonraki skip yeniden duyurulur.
       clearAnnouncedSkip(skipKey);
       // Ortam/spawn faultu VEYA timeout (süreç bile başlatılamadı / asıldı) → testler KOŞMADI. Bunu "fail"
@@ -1303,10 +1421,27 @@ export class MechanicalRunnerBase {
     }
   }
 
+  /**
+   * Prompt 108: sonuç dışarıdan gelen sinyalle öldürülmüşse öldürülen aracı bir kez `<araç> --version` ile yokla; yoklama
+   * da sinyalle ölürse araç bu ortamda çalıştırılamıyor → { tool, signal }. Yoklama çalışır ya da yoklanamazsa null
+   * (teşhis sınıfı kalır; sahte yeşil yok).
+   */
+  private async killedAtStart(result: { stderr: string }): Promise<{ tool: string; signal: string } | null> {
+    const kill = signalKillOf(result);
+    if (!kill) return null;
+    const tool = probeableTool(kill.command);
+    if (!tool) return null;
+    const probe = await this.execCmd(`${tool} --version`, KILLED_AT_START_PROBE_MS);
+    const probeKill = signalKillOf(probe);
+    log.info(this.opts.tag, "killed-at-start probe", { tool, code: probe.code, killed: probeKill !== null });
+    return probeKill ? { tool, signal: probeKill.signal } : null;
+  }
+
   private async execCmd(
     cmd: string,
     timeout_ms: number,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
+    if (this.opts.exec) return this.opts.exec(cmd, timeout_ms);
     try {
       const { stdout, stderr } = await execp(cmd, {
         cwd: this.opts.state.project_root,
@@ -1317,31 +1452,12 @@ export class MechanicalRunnerBase {
       });
       return { code: 0, stdout: String(stdout), stderr: String(stderr) };
     } catch (err) {
-      const e = err as {
-        code?: number | string;
-        stdout?: string;
-        stderr?: string;
-        message?: string;
-        killed?: boolean;
-        signal?: string | null;
-      };
-      const numericCode = typeof e.code === "number";
-      // Timeout-kill (execp timeout → SIGTERM/SIGKILL, code=null) ve spawn-fault (code=string errno:
-      // ENOMEM/EAGAIN/E2BIG) GERÇEK exit DEĞİL. code:1'e (normal lint/test fail) yıkamak, asılan aracı/
+      // Timeout-kill ve spawn-fault GERÇEK exit DEĞİL. code:1'e (normal lint/test fail) yıkamak, asılan aracı/
       // ortam-faultunu sessiz "proje-fail"e çevirir → boşuna fix_cmd retry + orkestratör codegen-rollback
-      // döngüsü (adminpanel 21-iter Faz 8 KÖKÜ, 2026-06-23 denetimi). stderr'i [ENV] işaretle ki
-      // isSpawnEnvFailure (scan loop) + isEnvironmentError (failPhase) yakalayıp döngüyü retry'sız durdursun
-      // (timeout'ta errno METNİ yoktur → işaret olmazsa gizli kalır).
-      const timedOut = e.killed === true || e.signal === "SIGTERM" || e.signal === "SIGKILL";
-      const spawnErrno = !numericCode && typeof e.code === "string" ? e.code : "";
-      let stderr = String(e.stderr ?? e.message ?? "");
-      if (timedOut) stderr = `[ENV] command timed out / process killed after ${timeout_ms}ms (no exit code) — ${stderr}`;
-      else if (spawnErrno) stderr = `[ENV] spawn failed (${spawnErrno}) — ${stderr}`;
-      return {
-        code: numericCode ? (e.code as number) : 1,
-        stdout: String(e.stdout ?? ""),
-        stderr,
-      };
+      // döngüsü (adminpanel 21-iter Faz 8 KÖKÜ, 2026-06-23 denetimi). stderr [ENV] işaretlenir ki
+      // isSpawnEnvFailure (scan loop) + isEnvironmentError (failPhase) yakalayıp döngüyü retry'sız durdursun.
+      // Sınıflama `execErrorResult`ta (prompt 108: MyCL zaman aşımı ile dışarıdan gelen sinyal ayrı).
+      return execErrorResult(err as Parameters<typeof execErrorResult>[0], timeout_ms, cmd);
     }
   }
 }

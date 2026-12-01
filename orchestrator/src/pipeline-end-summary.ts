@@ -84,6 +84,12 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       `Güvenlik taraması atlandı (${verdict.securitySkipped.join(", ")}) — araç eksikti, "tam tarandı" denemez.`,
     );
   }
+  // Prompt 108: hükümle aynı liste — işletim sisteminin engellediği kapı araçları.
+  if (verdict && verdict.blockedTools.length > 0) {
+    uyarilar.push(
+      `Bazı kapı araçları koşamadı — işletim sistemi engelledi: ${verdict.blockedTools.join(", ")}. Bu boyutlar doğrulanmadı.`,
+    );
+  }
   if (verdict && verdict.e2eSkipped.length > 0) {
     uyarilar.push(
       `Uçtan uca (E2E) test koşamadı (${verdict.e2eSkipped.join(", ")}) — akış uçtan uca doğrulanmadı.`,

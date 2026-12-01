@@ -24,6 +24,7 @@ function verdict(partial: Partial<HarnessVerdict>): HarnessVerdict {
     securitySkipped: [],
     e2eSkipped: [],
     realAppSkipped: [],
+    blockedTools: [],
     exitCode: 0,
     summary: "",
     ...partial,
