@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(kod haritası): var olan projeye (daha önce bir akışı tamamlanmış ya da MyCL dışından açılmış) başka projelerin
+  senaryo dosyaları yerleştirilmesin (prompt 123).** Deneme 97'de aynı Python API projesinin dört yinelemesinin dördünde
+  (ilk akış 12:06'da tamamlanmıştı) harita başka projelerin senaryolarını yerleştirdi ('Book lending tracker …' 9 dosya,
+  'Shared task list JSON REST API' 5 dosya; puanlayıcı ilgisiz REST senaryolarına 9-10 verdi). Hiçbiri işe yaramadı, her
+  biri ajana geri alma işi çıkardı; `app/__init__.py`, `tests/test_smoke.py`, `features/shared-task-list.feature` gibi
+  dosyalar projede kaldı. "Projede kod var → arama yok" koruması yalnız stack bilinmezken çalışıyordu.
+  - `prepareFromCodeMap` başında: proje var olan bir projeyse (`state.origin === "foreign"` ya da `wasPipelineCompleted`)
+    arama ve yerleştirme yapılmaz; görünür `code-map-search` satırı: "🗺️ Kod haritası: var olan projede başka projelerin
+    senaryoları yerleştirilmez — haritasız devam." Denetim kaydı okunamazsa kuşkuda yerleştirilmez (ileti bunu söyler).
+    "Projede kod var" ölçüt değildir: yeni web projesinde Faz 8 başında Faz 5'in kodu durur ve harita orada arka uç
+    senaryosunu doğru yerleştirir (sabit denemeler 72 ve 92).
+  - Davranış değişimi (kural 14): yalnız var olan projede yerleştirme artık yapılmaz. Kayıt tarafı (`code-map-recorded`,
+    akış sonu tazeleme) ve `unused_placed` temizliği değişmez; ilk akışı tamamlanmamış yeni projede Faz 5 ve Faz 8
+    yerleştirmesi (Faz 5'in kodu varken Faz 8 dahil) bugünkü gibi; stack bilinmeyen ve kodu olan yeni projedeki ileti
+    aynen. README'nin kod haritası satırı bunu söyler. Yeni modül yok.
 - **fix(Faz 2): var olan projede proje türü, veritabanı bilgisi ve arayüz fazları her yinelemenin metninden yeniden
   belirlenmesin; arayüzlü projede Faz 6 atlanmasın (prompt 122).** Deneme 97'de aynı API projesinin dört yinelemesinden
   biri (mercek doğrulama işi: "örnek tarih sabit mi?") `project_type: unknown, has_database: false` sınıflandı →

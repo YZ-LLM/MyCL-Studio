@@ -18,7 +18,7 @@ import { promises as fs, existsSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_INSTRUCTION_DIRS, AGENT_INSTRUCTION_FILES } from "./agent-sandbox.js";
-import { appendAudit } from "./audit.js";
+import { appendAudit, wasPipelineCompleted } from "./audit.js";
 import { resolveLlmClient } from "./claude-api.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
@@ -1291,6 +1291,28 @@ export function scenarioIdAfterRemoval(
 export async function prepareFromCodeMap(state: State, config: MyclConfig, phase: number, intent: string): Promise<PlacementResult> {
   const none: PlacementResult = { promptAddition: "", placed: [] };
   try {
+    // Prompt 123 (deneme 97): VAR OLAN projeye (MyCL dışından açılmış ya da daha önce bir akışı tamamlanmış) başka projelerin
+    // senaryoları yerleştirilmez — 4 yinelemenin 4'ünde ilgisiz senaryolar (kitap ödünç, görev listesi API'si) yerleşti, ajana
+    // geri alma işi çıkardı, bir kısmı (başka uygulamanın .feature'ı ve testleri) projede kaldı. "Projede kod var" ölçüt
+    // DEĞİLDİR: yeni web projesinde Faz 8 başında Faz 5'in kodu durur ve harita orada arka uç senaryosunu doğru yerleştirir.
+    // Kayıt tarafı (recordCodeMapAfterGate) değişmez. Denetim kaydı okunamazsa kuşkuda yerleştirilmez (görünür).
+    let existing: boolean | "unreadable";
+    try {
+      existing = state.origin === "foreign" || (await wasPipelineCompleted(state.project_root));
+    } catch {
+      existing = "unreadable";
+    }
+    if (existing !== false) {
+      await visible(
+        state,
+        phase,
+        "code-map-search",
+        existing === "unreadable"
+          ? "🗺️ Kod haritası: denetim kaydı okunamadı, projenin yeni olduğu doğrulanamadı — başka projelerin senaryoları yerleştirilmedi, haritasız devam."
+          : "🗺️ Kod haritası: var olan projede başka projelerin senaryoları yerleştirilmez — haritasız devam.",
+      );
+      return none;
+    }
     const stack = state.stack ?? "unknown";
     const all = await listRecords();
     const byId = new Map(all.map((r) => [r.id, r]));

@@ -1021,3 +1021,64 @@ describe("yerleştirme yalnız kapısı geçmiş senaryolardan (prompt 106)", ()
     expect(chatMock.mock.calls.some((c) => String(c[1]).includes("0 senaryo kaydı arandı (kapısı geçmemiş 1 senaryo yerleştirme dışı), isabet yok"))).toBe(true);
   });
 });
+
+// Prompt 123 (deneme 97): var olan projeye (MyCL dışından açılmış ya da bir akışı tamamlanmış) başka projelerin senaryoları
+// yerleştirilmez; 4 yinelemenin 4'ünde ilgisiz senaryolar yerleşmiş, bir kısmı projede kalmıştı. Kayıt tarafı değişmez.
+describe("var olan projede yerleştirme yok (prompt 123)", () => {
+  const EXISTING_MSG = "🗺️ Kod haritası: var olan projede başka projelerin senaryoları yerleştirilmez — haritasız devam.";
+  async function completedFlow(root: string): Promise<void> {
+    await mkdir(join(root, ".mycl"), { recursive: true });
+    await writeFile(
+      join(root, ".mycl", "audit.log"),
+      `${JSON.stringify({ ts: 1, phase: 17, event: "phase-17-complete", caller: "mycl-orchestrator" })}\n`,
+    );
+  }
+  const chatSaid = (text: string) => chatMock.mock.calls.some((c) => String(c[1]) === text);
+
+  it("(a) denetim kaydında phase-17-complete var, stack bilinen → arama ve yerleştirme yok, ileti ve olay var", async () => {
+    await seedMapFromProjectA();
+    await completedFlow(proj);
+    scoreCliMock.mockImplementation(hit);
+    runCliMock.mockResolvedValue(bindingReply);
+    expect(await prepareFromCodeMap(state(), config, 5, "A task list stored in the browser")).toEqual({ promptAddition: "", placed: [] });
+    expect(scoreCliMock).not.toHaveBeenCalled();
+    expect(existsSync(join(proj, "src"))).toBe(false);
+    expect(chatSaid(EXISTING_MSG)).toBe(true);
+    expect(await readFile(join(proj, ".mycl", "audit.log"), "utf8")).toContain('"event":"code-map-search"');
+  });
+
+  it("(b) tamamlanmış akış yok, projede Faz 5'in kodu var (Faz 8) → yerleştirme bugünkü gibi", async () => {
+    await seedMapFromProjectA(8);
+    await mkdir(join(proj, "src"), { recursive: true });
+    await writeFile(join(proj, "src", "ui.js"), "export const ui = 1;\n");
+    scoreCliMock.mockImplementation(hit);
+    runCliMock.mockResolvedValue(bindingReply);
+    const res = await prepareFromCodeMap(state(), config, 8, "A task list stored in the browser");
+    expect(res.placed.map((p) => p.path)).toEqual(["src/todoStore.js", "src/todoView.js"]);
+    expect(chatSaid(EXISTING_MSG)).toBe(false);
+  });
+
+  it("(c) origin foreign → yerleştirme yok (tamamlanmış akış olmasa da)", async () => {
+    await seedMapFromProjectA();
+    scoreCliMock.mockImplementation(hit);
+    runCliMock.mockResolvedValue(bindingReply);
+    const res = await prepareFromCodeMap({ ...state(), origin: "foreign" } as unknown as State, config, 5, "task list");
+    expect(res).toEqual({ promptAddition: "", placed: [] });
+    expect(scoreCliMock).not.toHaveBeenCalled();
+    expect(chatSaid(EXISTING_MSG)).toBe(true);
+  });
+
+  it("(d) kayıt yolu (a) durumunda da çalışır: var olan projenin senaryosu haritaya yazılır", async () => {
+    await completedFlow(proj);
+    await seedFiles(proj);
+    const out = await recordCodeMapAfterGate({ state: state(), phase: 5, gatePassed: true, gatesPassed: ["g"], agentText: agentText({ scenarios: [SCENARIO] }) });
+    expect(out.recorded.some((id) => id.startsWith("scenario-"))).toBe(true);
+  });
+
+  it("stack bilinmeyen, kodu olan YENİ projede bugünkü ileti aynen", async () => {
+    await seedFiles(proj);
+    await prepareFromCodeMap(state(proj, "unknown"), config, 5, "task list");
+    expect(chatSaid("🗺️ Kod haritası: projenin stack'i bilinmiyor ve projede kod var — aranmadı, haritasız devam (bugünkü akış).")).toBe(true);
+    expect(chatSaid(EXISTING_MSG)).toBe(false);
+  });
+});
