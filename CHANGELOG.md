@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **fix(bağımlılık sürümleri): sürüm seçilirken paketlerin birbirine uyumu da denetlensin (prompt 137).** Prompt 134'ten sonra
+  ajan her paketi `npm view <paket> version` ile ayrı ayrı sorgulayıp en güncel sürümle yazdı; koşu 120'de Faz 5 `eslint ^9.7.0`
+  (eslint-plugin-react 7.37.5 en çok eslint 9.7'yi destekliyor) yanına `@eslint/js ^10.0.1` (eş bağımlılığı `eslint ^10`) yazdı,
+  `npm install` ERESOLVE ile düştü ("Could not resolve dependency: peerOptional eslint@^10.0.0 from @eslint/js@10.0.1"); hata
+  analizi ve rötuş ~4 dk kaybetti. 134'ten önce ezberdeki sürümler kendi aralarında uyumluydu → davranış gerilemesi (kural 14).
+  - `phase-05-ui.md` ve `phase-08-tdd.md` (stack bağımsız), "sürüm ezberden yazılmaz" maddesine: yazmadan önce yeni paketin eş
+    bağımlılıklarına ya da gereksinimlerine salt okuma sorgusuyla bakılır (ör. `npm view <paket>@<sürüm> peerDependencies`;
+    Python'da PyPI'nin salt okuma JSON'undaki `requires_dist`); birlikte çalışan paketler (`eslint` ile `@eslint/js`, çatı ile
+    eklentisi) aynı uyumlu ana sürüm hattında tutulur; en güncel sürüm uyumsuzsa uyumlu hattın en yenisi seçilir
+    (`npm view <paket>@^<ana> version`). İnceleme notu: Faz 5'in kurulum yasağı istisnası metni aynen kaldı; yeni cümle bu
+    sorgunun da o istisnadaki salt okuma sorgusu olduğunu söyler.
+  - Davranış değişimi (kural 14): yalnız ajan talimatı eklendi. 134'ün sorgu kuralı, "ezberden eski sürüm yazılmaz" kuralı, Faz 5
+    kurulum yasağının istisnası, Faz 13'ün geçişli paket kuralı ve şablonların öteki bölümleri aynen. README'nin Faz 5 ve Faz 8
+    satırları bunu söyler. Yeni modül yok.
+
 - **fix(ajan temizliği): ajanın arka planda başlattığı sunucu ajan bitince yaşamasın; prompt 51'in grup kapatmasının kaçırdığı
   artık dinleyiciler süpürülsün (prompt 136).** Koşu 115'te Faz 8 ajanı duman testi için arka ucu Bash ile arka plana attı
   (`(VET_DB_FILE=… PORT=3001 node server/index.ts &) ; sleep 1; curl …`) ve kapatmadı; süreç koşudan 2 saat sonra hâlâ `*:3001`

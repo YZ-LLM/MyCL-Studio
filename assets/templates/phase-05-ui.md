@@ -163,6 +163,15 @@ task as an **extension** of that work, not a green-field rewrite.
      yaz (ör. `"^<sürüm>"`). Bu sorgu kurulum DEĞİLDİR; kurulum yine MyCL'in işidir. Sorgu
      yapılamazsa (ağ yok) ezberden eski bir tam sürüm YAZMA — bunu raporunda açıkça söyle.
      (Ezberdeki sürümler açıklı çıkıyor: Faz 13 her seferinde yakalayıp düzeltmek zorunda kalıyordu.)
+     **Paketlerin BİRBİRİNE uyumu da denetlenir.** Yazmadan önce yeni paketin eş bağımlılıklarına
+     (peer) ya da gereksinimlerine de salt okuma sorgusuyla bak (ör. `npm view <paket>@<sürüm>
+     peerDependencies`; Python'da PyPI'nin salt okuma JSON'undaki `requires_dist`; projenin paket
+     yöneticisinin eşdeğeri — bu da yukarıdaki istisnadaki salt okuma sorgusudur, kurulum değildir).
+     Birlikte çalışması gereken paketleri (ör. `eslint` ile `@eslint/js`, bir çatı ile eklentisi)
+     AYNI uyumlu ana sürüm hattında tut. En
+     güncel sürüm öteki paketlerle uyumsuzsa uyumlu hattın en yenisini seç (ör. `npm view
+     <paket>@^<ana> version`). Her paketi ayrı ayrı en güncel sürümle yazmak kurulumu çakıştırır
+     (ör. `eslint ^9` yanında `@eslint/js ^10` → ERESOLVE).
    - **Import ettiğin her paket package.json'da OLMALI.** En sık bug: kodda
      `import { PrismaClient } from "@prisma/client"` yazıp paketi `dependencies`'e
      EKLEMEMEK → kurulumdan sonra `Cannot find module` → dev-server çöker. Yazmadan

@@ -609,6 +609,15 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
   is not an install. If the query cannot run (no network), do NOT write an old exact version
   from memory — say so in your report. (Remembered versions keep turning up with known
   vulnerabilities that Phase 13 then has to fix.)
+  **Packages must also be compatible WITH EACH OTHER.** Before writing a version, check the new
+  package's peer dependencies or requirements with the same read-only query (e.g.
+  `npm view <package>@<version> peerDependencies`; in Python the `requires_dist` field of PyPI's
+  read-only JSON; or the project package manager's equivalent).
+  Keep packages that must work together (e.g. `eslint` and `@eslint/js`, a framework and its
+  plugin) on the SAME compatible major line. If the latest version is incompatible with the
+  others, pick the newest version of the compatible line (e.g. `npm view <package>@^<major>
+  version`). Writing each package separately at its latest version makes the install conflict
+  (e.g. `eslint ^9` next to `@eslint/js ^10` → ERESOLVE).
 - For each Bash test run, use a clear timeout (max 60s).
 - **Final full-suite run mandatory**: before declaring done, run the complete
   test suite once. The orchestrator audits the final Bash test command.

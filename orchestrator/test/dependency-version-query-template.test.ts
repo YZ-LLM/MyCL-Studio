@@ -18,6 +18,16 @@ describe("bağımlılık sürümü salt okuma sorgusundan (prompt 134)", () => {
     expect(p8).toContain("`npm view <package> version`, `pip index versions <package>`");
     expect(p8).toContain("If the query cannot run (no network), do NOT write an old exact version\n  from memory");
   });
+  it("prompt 137 (koşu 120): iki şablonda paketlerin birbirine uyumu denetlenir (eş bağımlılık sorgusu, aynı ana sürüm hattı)", () => {
+    expect(p5).toContain("**Paketlerin BİRBİRİNE uyumu da denetlenir.**");
+    expect(p5).toContain("`npm view <paket>@<sürüm>\n     peerDependencies`");
+    expect(p5).toContain("AYNI uyumlu ana sürüm hattında tut");
+    expect(p5).toContain("uyumlu hattın en yenisini seç");
+    expect(p8).toContain("**Packages must also be compatible WITH EACH OTHER.**");
+    expect(p8).toContain("`npm view <package>@<version> peerDependencies`");
+    expect(p8).toContain("on the SAME compatible major line");
+    expect(p8).toContain("pick the newest version of the compatible line");
+  });
   it("(b) Faz 5'te sorgu kurulum yasağının açık istisnası", () => {
     expect(p5).toContain("komutu ÇALIŞTIRMA. (TEK İSTİSNA: aşağıdaki salt okuma sürüm sorgusu — kurulum değildir.)");
     expect(p5).toContain("Bu sorgu kurulum DEĞİLDİR; kurulum yine MyCL'in işidir.");
