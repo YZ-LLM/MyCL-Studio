@@ -107,10 +107,9 @@ describe("decideBootQueueAction", () => {
     expect(decideBootQueueAction(mkState({ current_phase: 5 }), [{ id: "d", status: "done" }], []).kind).toBe("none");
   });
 
-  it("(h) mekanik faz gerçekten TAMAMLANMIŞ (phase-13-complete scope içinde) → resume DEĞİL → drain", () => {
+  it("(h) mekanik faz TAMAMLANMIŞ ama current_phase hâlâ 13 → Faz 14'ten resume (prompt 143; eskiden drain → Faz 1'den baştan)", () => {
     const st = mkState({ current_phase: 13, iteration_count: 2, iteration_started_at: 1000, intent_summary: "x" });
-    // 13 RESUMABLE_PARKED değil → handled ise truly-done → detektör null → drain
-    expect(decideBootQueueAction(st, running, [ev("phase-13-complete", 1500, 13)]).kind).toBe("drain");
+    expect(decideBootQueueAction(st, running, [ev("phase-13-complete", 1500, 13)])).toEqual({ kind: "resume", phaseId: 14, taskId: "t1" });
   });
 });
 

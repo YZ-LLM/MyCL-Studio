@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(açılış): Faz 10-16 arasında bir mekanik faz yarıda kesilince açılışta iş Faz 1'den baştan başlamasın; o fazdan sürsün
+  (prompt 143).** Koşu 134'ün yeniden koşusu Faz 12'nin ek taramaları sürerken kesildi: kayıtta `phase-12-skipped` (`missing_command
+  npm run perf`), `bundle-budget-pass`, `db-schema-perf-pass`; ne `phase-12-covered-by-extras` ne `phase-12-complete`, durumda
+  `current_phase: 12`. Açılışta (koşu 135) yetim iş "pending"e alındı ve `iteration-7-start` ile Faz 1'den baştan başladı (Faz 1-4
+  yeniden üretildi). Kök: `detectInterruptedPhase2To9Pure` atlamayı "ele alındı" sayıyordu; 12 `RESUMABLE_PARKED`'da olmadığı için
+  null döndü, `decideBootQueueAction` da (Faz 17 değil) `drain` verdi. Ek taramalı yolda atlama olayı taramalardan ÖNCE yazılır;
+  saf atlama yolunda ardından `phase-N-complete` gelir.
+  - `detectInterruptedPhase2To9Pure` (`resume-detection.ts`), yalnız Faz 10-16: "ele alındı" yalnız bu yinelemedeki
+    `phase-N-complete`'tir (atlama tek başına yetmez). Tamamlanma yoksa `{N}` (mekanik faz yeniden koşar). Tamamlanmadan sonra yalnız
+    fazın kendi geçiş/bilgi olayları (`regression-guard-pass`, `app-restart-after-fix`) ve faz 0 izleyici olayları varsa akış N ile
+    N+1 arasında durmuştur → `{N+1}`. Brifin ötesinde karar (inceleme bulguları): tamamlanmadan sonra BAŞKA bir fazın olayı (akış ileri
+    gidip N'ye geri dönmüş ya da düzeltme yolu geri sarmış), fazın kendi bir `-fail` olayı (kapı içi düzeltme tamamlanmayı yazdıktan
+    sonra `regression-guard-fail`) ya da `late-fix-recheck*` (yeniden denetimi BAŞLATAN faz da yeniden koşacak) varsa o tamamlanma
+    bayattır → `{N}`; aksi hâlde yeniden koşması gereken kesin kapı atlanırdı. Bilinen sınır: kenar çubuğundan zaten tamamlanmış
+    mekanik faz elle yeniden koşturulup hiçbir olay yazmadan kesilirse sonraki fazdan sürülür.
+  - Davranış değişimi (kural 14): Faz 17 (tamamlandıysa null; `finish` dalı), Faz 2-9 kuralları (`RESUMABLE_PARKED`, Faz 6 parkı,
+    rötuş dalı), `computeMidPipeline`'ın "bitmiş akış" tanımı ve `decideBootQueueAction`'ın `env-parked` / `none` / `finish` /
+    `drain` dalları aynen. Kuyruksuz açılış sürdürme bloğu aynı işlevi kullanır (`resumeInterruptedPhase(N)` → Faz N); önceden
+    mekanik fazın tamamlanmış/atlanmış durumunda orada da hiçbir şey sürdürülmüyordu. Üç eski test yeni davranışa göre güncellendi
+    (atlama tek başına → `{13}`; `phase-13-complete` + `current_phase` 13 → `{14}` ve kuyrukta `resume` 14). README'nin açılış
+    paragrafı bunu söyler. Yeni modül yok.
+
 - **refactor(yineleme kapıları): `file_must_change` kapı sözlüğünden kaldırıldı — tahmine dayalıydı, doğru bir işi düşürüp bütün işi
   baştan koşturdu (prompt 142).** Koşu 134'te istek açıkça "Ana sayfadaki hayvan ve randevu listeleri olduğu gibi kalsın" dedi; seçici
   `file_must_change` + `src/pages/HomePage.jsx` seçti, gerekçesi "Ana sayfanın değişmediğini doğrulamak için…" (anlam ters). Akış

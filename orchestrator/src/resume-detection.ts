@@ -35,6 +35,37 @@ export function detectInterruptedPhase2To9Pure(
       audit.find((e) => e.event === `iteration-${iterCount}-start`)?.ts ??
       0;
   }
+  // Prompt 143 (koşu 134 → 135): MEKANİK fazlar (10-16). Faz 12'nin ek taramaları sürerken akış kesildi: kayıtta
+  // `phase-12-skipped` (ana komut yok) ve iki ek tarama geçişi vardı, tamamlanma yoktu; eski kural atlamayı "ele alındı" sayıp
+  // null döndü ve iş Faz 1'den BAŞTAN koştu. Ek taramalı yolda atlama olayı ek taramalardan ÖNCE yazılır; saf atlama yolunda
+  // ardından `phase-N-complete` gelir. Bu yüzden "ele alındı" yalnız `phase-N-complete`'tir:
+  //   • tamamlanma yok → {N} (mekanik faz tekrarlanabilir, yeniden koşar);
+  //   • tamamlanma var ve ondan SONRA yalnız fazın kendi geçiş/bilgi olayları (ör. `regression-guard-pass`,
+  //     `app-restart-after-fix`) ya da faz 0 izleyici olayları varsa akış N ile N+1 arasında durmuş → {N+1};
+  //   • tamamlanmadan sonra BAŞKA bir fazın olayı (ileri gidip geri dönmüş ya da düzeltme yolu geri sarmış), fazın kendi bir
+  //     `-fail` olayı (ör. kapı içi düzeltmeden sonra `regression-guard-fail`) ya da geç düzeltmenin yeniden denetimi
+  //     (`late-fix-recheck*`; denetimi başlatan faz yeniden koşacaktır) varsa o tamamlanma BAYAT → {N} (inceleme bulguları).
+  // Faz 17 aynen (tamamlandıysa null; tamamlama adımını açılıştaki `finish` dalı bitirir).
+  if (cp >= 10 && cp <= 16) {
+    const scoped = audit.filter((e) => e.ts > scopeStartTs);
+    let lastDone = -1;
+    for (let i = scoped.length - 1; i >= 0; i--) {
+      if (scoped[i]!.event === `phase-${cp}-complete`) {
+        lastDone = i;
+        break;
+      }
+    }
+    if (lastDone < 0) return { phaseId: cp as PhaseId };
+    const stale = scoped
+      .slice(lastDone + 1)
+      .some(
+        (e) =>
+          (typeof e.phase === "number" && e.phase !== 0 && e.phase !== cp) ||
+          e.event.endsWith("-fail") ||
+          e.event.startsWith("late-fix-recheck"),
+      );
+    return { phaseId: (stale ? cp : cp + 1) as PhaseId };
+  }
   // complete VEYA skipped → o faz ele alındı (skip kasıtlı, yeniden koşma). Yoksa yarıda kalmış → resume.
   const handled = audit.some(
     (e) => e.ts > scopeStartTs && (e.event === `phase-${cp}-complete` || e.event === `phase-${cp}-skipped`),

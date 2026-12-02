@@ -24,8 +24,9 @@ describe("resume-detection · detectInterruptedPhase2To9Pure", () => {
     expect(detectInterruptedPhase2To9Pure({ current_phase: 0 } as S, [])).toBeNull();
     // Faz 13 (mekanik güvenlik) yarıda + handled-event yok → resume sinyali ver (tıklat-prompt yerine oto-devam).
     expect(detectInterruptedPhase2To9Pure({ current_phase: 13 } as S, [])).toEqual({ phaseId: 13 });
-    // phase-13-skipped varsa kasıtlı atlanmış → resume YOK.
-    expect(detectInterruptedPhase2To9Pure({ current_phase: 13 } as S, [ev(100, "phase-13-skipped")])).toBeNull();
+    // Prompt 143: atlama olayı TEK BAŞINA "ele alındı" değildir (ek taramalı yolda atlama taramalardan önce yazılır; saf
+    // atlama yolunda ardından phase-N-complete gelir) → tamamlanma yoksa faz yeniden koşar.
+    expect(detectInterruptedPhase2To9Pure({ current_phase: 13 } as S, [ev(100, "phase-13-skipped")])).toEqual({ phaseId: 13 });
   });
 
   it("iter 1, phase-6-complete YOK → resume {phaseId:6}", () => {
@@ -69,9 +70,9 @@ describe("resume-detection · detectInterruptedPhase2To9Pure", () => {
     expect(detectInterruptedPhase2To9Pure(s, [ev(100, "phase-9-complete")])).toEqual({ phaseId: 9 });
   });
 
-  it("mekanik faz 13 + phase-13-complete VAR → null (mekanik gate; redo istemez)", () => {
+  it("mekanik faz 13 + phase-13-complete VAR, current_phase hâlâ 13 → akış 13 ile 14 arasında durmuş → {14} (prompt 143)", () => {
     const s: S = { current_phase: 13, iteration_count: 1 };
-    expect(detectInterruptedPhase2To9Pure(s, [ev(200, "phase-13-complete")])).toBeNull();
+    expect(detectInterruptedPhase2To9Pure(s, [ev(200, "phase-13-complete")])).toEqual({ phaseId: 14 });
   });
 
   // ASIL BUG: uzun iter-2'de iteration-2-start audit tail'i dışında kalmış +
