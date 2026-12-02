@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **feat(düşman testi): ajana bu istekte değişen dosyalar hazır verilir (prompt 169).**
+  Koşu 148-149'da ajan ilk yazmaya kadar 109-160 saniyeyi "neler değişti" aramasıyla geçirdi. `adversarialUserMessage` isteğe
+  bağlı iki liste alır (üretim ve test dosyaları; ad sırası, her biri en çok 40 yol, fazlası "+N more", boşsa "none") ve
+  "önce yalnız bunları oku" kuralını ekler; liste varken sistem isteminin 1. adımı aramayla başlamaz (`adversarialSystemPrompt`).
+  `runAdversarialTester` listeyi `workChangedFiles` ile `isTestPath`'e göre ayırarak doldurur, yalnız var olan dosyalar. İstek
+  tabanı ya da düzeltme noktası yoksa (HEAD yolu), git yoksa ya da hesap düşerse liste verilmez: ileti ve sistem istemi
+  önceki haliyle bayt düzeyinde aynı (testle gösterildi). Model, süre, koştuğu geçişler ve sonuç işleme değişmedi; yeni modül yok.
+
 - **test(kaynak metni iddiaları): açıklama satırları ve satır kaydırması iddiaları bozmasın — tek ortak yardımcı (prompt 168).**
   CI'da `ui-rereview.test.ts` `advanceToNextPhase(6)` sayımı açıklama satırındaki adı da saydı (2 ≠ 1); aynı sınıf üçüncü kez
   (155, 159). `test/helpers/source-text.ts`: `codeText` (dize içini koruyarak `//` ve `/* */` açıklamalarını atar, boşlukları

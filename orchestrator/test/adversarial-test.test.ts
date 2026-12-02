@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { ADVERSARIAL_SYSTEM, adversarialUserMessage, attemptedRemovals, parseAdversarialVerdict } from "../src/adversarial-test.js";
+import {
+  ADVERSARIAL_FILE_LIST_MAX,
+  ADVERSARIAL_SYSTEM,
+  adversarialSystemPrompt,
+  adversarialUserMessage,
+  attemptedRemovals,
+  parseAdversarialVerdict,
+} from "../src/adversarial-test.js";
+import { codeText } from "./helpers/source-text.js";
 describe("adversarial-test verdict (SON JSON bloğu)", () => {
   it("broke=true + failures", () => {
     const t = 'I wrote tests...\n{"broke":true,"failures":["AC5: 403 beklenirken 200 döndü"]}';
@@ -98,9 +106,70 @@ describe("düşman testi ajanına MyCL'in test komutu verilir; proje dışında 
     expect(p8).toContain("const adv = await runAdversarialTester(this.state, this.config, suiteCmd).catch(");
     expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);");
     expect(p8).toContain('await this.recordProbeTrace("adversarial-test-not-run", "duzeltme gecisi (yalniz ana Faz 8 gecisinde kosar)");');
-    const at = readFileSync(new URL("../src/adversarial-test.ts", import.meta.url), "utf-8");
-    expect(at).toContain("userMessage: adversarialUserMessage(spec, suiteCmd),");
+    const at = codeText(readFileSync(new URL("../src/adversarial-test.ts", import.meta.url), "utf-8"));
+    expect(at).toContain("userMessage: adversarialUserMessage(spec, suiteCmd, changed),");
     // Hüküm ayrıştırma aynen.
     expect(parseAdversarialVerdict('done {"broke":false,"failures":[]}')).toEqual({ broke: false, failures: [] });
+  });
+});
+
+// Prompt 169 (koşu 148-149): ajan ilk yazmaya kadar 109-160 sn "neler değişti" aramasıyla geçiriyordu; liste hazır verilir.
+describe("düşman testi ajanına bu istekte değişen dosyalar verilir (prompt 169)", () => {
+  const SPEC = "- **AC1**: shipments persist an initial status";
+  const OLD = `SPEC (acceptance criteria to attack):\n${SPEC}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`;
+  const cases: Array<{ name: string; changed: { prod: string[]; tests: string[] } | undefined; has: string[]; not: string[] }> = [
+    { name: "liste yok → bugünkü ileti birebir", changed: undefined, has: [], not: ["Files changed in THIS request"] },
+    {
+      name: "iki liste → bölüm, ad sırası ve kural",
+      changed: { prod: ["src/b.py", "src/a.py"], tests: ["tests/test_a.py"] },
+      has: [
+        "\n\nFiles changed in THIS request (production):\n- src/a.py\n- src/b.py\n\nTests added or changed in THIS request:\n- tests/test_a.py\n\n",
+        "Read ONLY these files first. Search elsewhere only when you need to understand something a listed file imports.",
+      ],
+      not: ["- none"],
+    },
+    {
+      name: "üretim listesi boş → none",
+      changed: { prod: [], tests: ["tests/test_a.py"] },
+      has: ["Files changed in THIS request (production):\n- none\n\nTests added or changed in THIS request:\n- tests/test_a.py"],
+      not: [],
+    },
+  ];
+  for (const c of cases) {
+    it(c.name, () => {
+      const m = adversarialUserMessage(SPEC, null, c.changed);
+      if (!c.changed) expect(m).toBe(OLD);
+      for (const h of c.has) expect(m).toContain(h);
+      for (const n of c.not) expect(m).not.toContain(n);
+      expect(m.startsWith(`SPEC (acceptance criteria to attack):\n${SPEC}`)).toBe(true);
+      expect(m.endsWith("Write + run adversarial tests now; then emit the JSON verdict.")).toBe(true);
+    });
+  }
+  it("40'tan fazla yol → ilk 40 (ad sırası) ve '+N more'", () => {
+    const prod = Array.from({ length: 45 }, (_, i) => `src/f${String(i).padStart(2, "0")}.py`).reverse();
+    const m = adversarialUserMessage(SPEC, null, { prod, tests: [] });
+    expect(ADVERSARIAL_FILE_LIST_MAX).toBe(40);
+    expect(m).toContain("- src/f00.py\n");
+    expect(m).toContain("- src/f39.py\n- +5 more\n");
+    expect(m).not.toContain("src/f40.py");
+    expect(m).toContain("Tests added or changed in THIS request:\n- none");
+  });
+  it("komut ve liste birlikte: komut bölümü önce, liste sonra", () => {
+    const m = adversarialUserMessage(SPEC, "pytest -q", { prod: ["src/a.py"], tests: [] });
+    expect(m.indexOf("`pytest -q`")).toBeLessThan(m.indexOf("Files changed in THIS request"));
+  });
+  it("sistem istemi: liste yoksa birebir aynı; varsa adım 1 aramayla başlamaz", () => {
+    expect(adversarialSystemPrompt(false)).toBe(ADVERSARIAL_SYSTEM);
+    const withList = adversarialSystemPrompt(true);
+    expect(withList).toContain('(1) read the spec ACs and the files listed under "Files changed in THIS request" — do NOT start by searching;');
+    expect(withList).not.toContain("(1) read the spec ACs and the relevant source under test;");
+    expect(ADVERSARIAL_SYSTEM).toContain("(1) read the spec ACs and the relevant source under test;");
+  });
+  it("kablolama: liste workChangedFiles'tan; HEAD yolunda ya da hatada liste yok", () => {
+    const at = codeText(readFileSync(new URL("../src/adversarial-test.ts", import.meta.url), "utf-8"));
+    expect(at).toContain("const changed = await adversarialChangedFiles(state);");
+    expect(at).toContain("systemPrompt: adversarialSystemPrompt(changed !== undefined),");
+    expect(at).toContain('if (resolveWorkBase(state).kind === "head") return undefined; const w = await workChangedFiles(state); if (w.base.kind === "head") return undefined;');
+    expect(at).toContain("const existing = w.files.filter((f) => existsSync(join(state.project_root, f)));");
   });
 });

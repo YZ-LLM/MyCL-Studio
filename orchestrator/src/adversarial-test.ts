@@ -4,8 +4,11 @@
 // gerçek bir AC ihlali bulursa bildirir. Bulgular GÖRÜNÜR + audit'lenir (sahte-yeşili bağımsız gözle yakalar).
 // Yazdığı testler projede KALIR (kalıcı düşman-kapsam). Sandbox'lı (cli-run --settings); proje-dışına çıkamaz.
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { resolveWorkBase, workChangedFiles } from "./fix/scope.js";
+import { isTestPath } from "./file-classify.js";
 import { runClaudeCli } from "./cli-run.js";
 import { currentSpecPath } from "./devs-paths.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
@@ -141,6 +144,36 @@ function balancedObjectsFromEnd(text: string): string[] {
   return out;
 }
 
+/** Prompt 169: listede gösterilen en çok yol sayısı (fazlası "+N more"). */
+export const ADVERSARIAL_FILE_LIST_MAX = 40;
+
+/** Prompt 169: bu istekte değişen üretim ve test dosyaları (çağıran `workChangedFiles` ile doldurur; sıra kesin). */
+export interface AdversarialChangedFiles {
+  prod: string[];
+  tests: string[];
+}
+
+const STEP1_DEFAULT = "(1) read the spec ACs and the relevant source under test;";
+const STEP1_WITH_LIST =
+  '(1) read the spec ACs and the files listed under "Files changed in THIS request" — do NOT start by searching;';
+
+/**
+ * SAF (prompt 169): sistem istemi. Değişen dosya listesi verildiyse adım 1 aramayla başlamaz; verilmediyse bugünkü istem
+ * bayt düzeyinde aynen.
+ */
+export function adversarialSystemPrompt(hasChangedList: boolean): string {
+  return hasChangedList ? ADVERSARIAL_SYSTEM.replace(STEP1_DEFAULT, STEP1_WITH_LIST) : ADVERSARIAL_SYSTEM;
+}
+
+/** SAF: ad sırası, en çok `ADVERSARIAL_FILE_LIST_MAX` yol, fazlası "+N more"; boşsa "none". */
+function fileListLines(files: readonly string[]): string {
+  if (files.length === 0) return "- none";
+  const sorted = [...files].sort();
+  const shown = sorted.slice(0, ADVERSARIAL_FILE_LIST_MAX).map((f) => `- ${f}`);
+  if (sorted.length > ADVERSARIAL_FILE_LIST_MAX) shown.push(`- +${sorted.length - ADVERSARIAL_FILE_LIST_MAX} more`);
+  return shown.join("\n");
+}
+
 export function parseAdversarialVerdict(text: string): { broke: boolean; failures: string[] } | null {
   // SON geçerli hüküm nesnesini al (ajan önce düşünüp sonra verdict basar). Uzun çıktıda yalnız son kısım taranır.
   for (const cand of balancedObjectsFromEnd(text.slice(-100_000))) {
@@ -164,7 +197,12 @@ export function parseAdversarialVerdict(text: string): { broke: boolean; failure
  * komuttur (`checkSuiteAfterAdversarial`); verilirse ajan testleri birebir onunla koşar ve test aracını diskte aramaz.
  * null → bugünkü genel ileti (proje dışı arama kuralı sistem isteminde yine geçerli).
  */
-export function adversarialUserMessage(spec: string, suiteCmd: string | null): string {
+export function adversarialUserMessage(
+  spec: string,
+  suiteCmd: string | null,
+  /** Prompt 169: bu istekte değişen dosyalar; verilmezse ileti bugünküyle aynı. */
+  changed?: AdversarialChangedFiles,
+): string {
   const cmd = suiteCmd?.trim()
     ? `\n\nThe project's test command — run tests exactly with this; do not search the filesystem for test tools: \`${suiteCmd.trim()}\`` +
       // İnceleme bulgusu: "yolu komutun sonuna ekle" go/cargo/mvn/gradle'da yanlıştı (cargo'da 0 test koşup geçer) → stack bağımsız
@@ -173,7 +211,15 @@ export function adversarialUserMessage(spec: string, suiteCmd: string | null): s
       "\nThe command may set up its own environment (e.g. create a virtualenv or install the project's DECLARED requirements);" +
       " running it as given is allowed — the no-install rule is about YOU adding or installing packages."
     : "";
-  return `SPEC (acceptance criteria to attack):\n${spec.slice(0, 12000)}${cmd}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`;
+  // Prompt 169 (koşu 148-149): ajan sürenin çoğunu "hangi dosyalar değişti" aramasına harcıyordu (ilk yazmaya kadar 109-160 sn).
+  const files = changed
+    ? "\n\nFiles changed in THIS request (production):\n" +
+      fileListLines(changed.prod) +
+      "\n\nTests added or changed in THIS request:\n" +
+      fileListLines(changed.tests) +
+      "\n\nRead ONLY these files first. Search elsewhere only when you need to understand something a listed file imports."
+    : "";
+  return `SPEC (acceptance criteria to attack):\n${spec.slice(0, 12000)}${cmd}${files}\n\nWrite + run adversarial tests now; then emit the JSON verdict.`;
 }
 
 /**
@@ -196,12 +242,15 @@ export async function runAdversarialTester(
     return { ran: false, note: "düşman testi yalnız CLI/abonelik yolunda (Write/Bash gerekir)" };
   }
   emitChatMessage("system", "🧪 Bağımsız düşman testi yazarı — kodu yazan DEĞİL ayrı bir ajan, kodu KIRMAYA çalışan testler yazıp koşuyor…");
+  // Prompt 169: bu istekte değişen dosyalar hazır verilir (ajan aramayla başlamasın). Kapsam yalnız istek tabanı ya da
+  // düzeltme noktasıyla kesindir; yoksa (HEAD yolu, git yok, hata) bölüm hiç eklenmez → ileti bugünküyle aynı.
+  const changed = await adversarialChangedFiles(state);
   const bashCommands: string[] = []; // prompt 74: karalama temizliği için (her dönüşte taşınır)
   let r: Awaited<ReturnType<typeof runClaudeCli>>;
   try {
     r = await runClaudeCli({
-      systemPrompt: ADVERSARIAL_SYSTEM,
-      userMessage: adversarialUserMessage(spec, suiteCmd),
+      systemPrompt: adversarialSystemPrompt(changed !== undefined),
+      userMessage: adversarialUserMessage(spec, suiteCmd, changed),
       modelId: config.selected_models.main,
       cwd: state.project_root,
       allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
@@ -248,4 +297,25 @@ export async function runAdversarialTester(
       "\nFaz 9 risk incelemesi + sen bunu ele alın — testler 'geçti' dese de bu durum kapsanmıyor.",
   );
   return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands };
+}
+
+/**
+ * Prompt 169: bu istekte değişen dosyalar — `workChangedFiles` (kaynak kapsamı), `isTestPath` ile iki listeye, yalnız var olan
+ * dosyalar. Taban kesin değilse (HEAD yolu) ya da hesap düşerse `undefined` (bölüm eklenmez; tabanın görünür notu 165'te).
+ */
+async function adversarialChangedFiles(state: State): Promise<AdversarialChangedFiles | undefined> {
+  try {
+    // HEAD yolunda liste kesin değil; erken dönülür ki bu çağrı ayrıca "taban yok" notu yazmasın.
+    if (resolveWorkBase(state).kind === "head") return undefined;
+    const w = await workChangedFiles(state);
+    if (w.base.kind === "head") return undefined;
+    const existing = w.files.filter((f) => existsSync(join(state.project_root, f)));
+    return {
+      prod: existing.filter((f) => !isTestPath(f)).sort(),
+      tests: existing.filter((f) => isTestPath(f)).sort(),
+    };
+  } catch (e) {
+    log.warn("adversarial-test", "değişen dosyalar hesaplanamadı — liste verilmedi", e);
+    return undefined;
+  }
 }
