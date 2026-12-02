@@ -89,6 +89,8 @@ export interface AgentContextSnapshot {
   pending_diagnostic_phase: string | null;
   /** Prompt 114: işletim sistemi engeli parkı (program + faz); kullanıcı izin verip "devam" derse akış o fazdan sürer. */
   pending_env_block?: { program: string; phase: number } | null;
+  /** Prompt 139: Faz 6 arayüz incelemesi kullanıcının cevabını bekliyor (park; `state.pending_ui_review`). */
+  pending_ui_review?: boolean;
   /** Veritabanı kullanılıyor mu (Phase 2 classifier set). */
   has_database: boolean | null;
   /** UI fazları skip mi (library/cli/api/ml/game için true). */
@@ -286,6 +288,7 @@ export async function buildAgentContext(
     pending_ui_tweak: state.pending_ui_tweak ?? null,
     pending_diagnostic_phase: state.pending_diagnostic?.phase ?? null,
     pending_env_block: state.pending_env_block ? { program: state.pending_env_block.program, phase: state.pending_env_block.phase } : null,
+    pending_ui_review: state.pending_ui_review === true,
     has_database: state.has_database ?? null,
     skip_ui_phases: state.skip_ui_phases ?? false,
     dev_server_pid: state.dev_server_pid ?? null,
@@ -336,6 +339,14 @@ export function renderContextSection(ctx: AgentContextSnapshot): string {
   if (ctx.pending_env_block) {
     lines.push(
       `- **pending_env_block**: Faz ${ctx.pending_env_block.phase}, program \`${ctx.pending_env_block.program}\` — akış kullanıcının iznini bekliyor (park). "devam/sürdür/izin verdim" = \`resume_pipeline\`; iptal = \`cancel_pipeline\`.`,
+    );
+  }
+  // Prompt 139 (koşu 128, 124, 120, 107): Faz 6 parkında "tamam" sohbette en son görünen (UYGULANMIŞ, kapanmış) düzeltme ya da
+  // rötuş isteğine bağlanıp `chat` / `run_maintenance` / `revise_ui` / `develop_new_or_iter` sayılıyordu; incelemeyi onaylaması
+  // dört denemeye kaldı. Bağlam satırı pending_env_block deseniyle: model yine karar verir, yalnız bağlam doğrulaşır.
+  if (ctx.pending_ui_review) {
+    lines.push(
+      `- **pending_ui_review**: Faz 6 arayüz incelemesi kullanıcının cevabını bekliyor (park). "tamam/devam et/onayla" (ve eş anlamlıları) = \`approve_ui\`; arayüz değişikliği isteği = \`revise_ui\` (işlevsel ya da arka uç kusuru ve alakasız iş için sistem promptundaki kurallar geçerli); "iptal/vazgeç" = \`cancel_pipeline\`. Sohbette daha önce görünen düzeltme ve rötuş istekleri UYGULANDI ve KAPANDI — bu onay sözcükleri onları onaylamaz; \`chat\`, \`run_maintenance\` ya da yeni iş BAŞLATMAZ.`,
     );
   }
   lines.push(`- **has_database**: ${ctx.has_database === null ? "null" : ctx.has_database}`);

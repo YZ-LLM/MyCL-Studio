@@ -1,5 +1,19 @@
 ## 2026-11-28
 
+- **fix(orkestratör bağlamı): Faz 6 incelemesi beklerken "tamam" her zaman arayüz onayı anlaşılsın (prompt 139 A).** Koşu 128'de
+  Faz 6 park etmişken sürücü dört kez "tamam" yazdı; orkestratör sırayla `chat` ("ESLint yardımcı paketini 9.x serisine düşürme
+  talebini not ettim"), `run_maintenance` (MyCL reddetti: "önce incelemeyi bitir"), `chat` ve ancak dördüncüde `approve_ui` verdi:
+  Faz 5'in hata analizi ve rötuşu uygulanıp kapanmıştı ama sohbette en son o görünüyordu. Aynı desen 124 (iki kez `revise_ui`),
+  120 (`develop_new_or_iter`) ve 107'de (`chat`). Bağlamda işletim sistemi parkı için "devam = `resume_pipeline`" satırı vardı
+  (prompt 114), Faz 6 parkı için yoktu.
+  - `renderContextSection` (`orchestrator-agent/context-builder.ts`): anlık görüntüye `pending_ui_review` (`state.pending_ui_review`)
+    eklendi; park varken `pending_env_block` deseniyle satır: Faz 6 incelemesi cevap bekliyor; "tamam/devam et/onayla" =
+    `approve_ui`, değişiklik isteği = `revise_ui`, "iptal/vazgeç" = `cancel_pipeline`; sohbette daha önce görünen düzeltme ve rötuş
+    istekleri uygulandı ve kapandı, onay sözcükleri onları onaylamaz, `chat` / `run_maintenance` / yeni iş başlatmaz. Kararı yine
+    model verir (orkestratör her zaman modele sorar); yalnız bağlam doğrulaştı.
+  - Davranış değişimi (kural 14): yalnız park varken bir bağlam satırı eklenir. `pending_env_block` satırı, korumalı soru kuralı ve
+    park yokken üretilen bağlam aynen; çalışma zamanı hatası onay kapısı değişmedi. README'nin Faz 6 satırı bunu söyler. Yeni modül yok.
+
 - **fix(uçtan uca testler): ortak veri üzerindeki toplam ve en uç değer iddiaları veritabanında yalnız testin kayıtları varmış gibi
   davranmasın (prompt 138).** Koşu 125'te gerçek uygulama doğrulamasının testi bugüne iki koşu ekleyip hızlısının `entry-fastest`
   taşıdığını iddia etti; ortak SQLite veritabanında o haftanın daha hızlı bir koşusu vardı → `realapp-verify-fail`, ilk akış
