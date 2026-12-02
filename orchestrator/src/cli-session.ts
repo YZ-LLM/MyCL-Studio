@@ -32,7 +32,8 @@ import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js"
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
-import { effectiveDisallowedTools, systemPromptFlag, zeroToolLaunchArgs, zeroToolLaunchEnv } from "./tool-policy.js";
+import { effectiveDisallowedTools, policyAllowsBash, systemPromptFlag, zeroToolLaunchArgs, zeroToolLaunchEnv } from "./tool-policy.js";
+import { beginAgentProcessRun } from "./dev-server-launcher.js";
 
 export interface CliSessionTurnOpts {
   /** Sabit oturum kimliği (faz-instance başına bir uuid, tüm turlar aynı). */
@@ -220,6 +221,9 @@ export async function runClaudeCliSession(
       env: { ...claudeSpawnEnv(), ...(opts.extraEnv ?? {}), ...zeroToolLaunchEnv(opts.disallowedTools) },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    // Prompt 136: Bash'li oturum da süreç başlatabilir → koşarken aynı projedeki süpürmeyi erteler, bitince artık
+    // dinleyicileri süpürür (cli-run.ts ve codegen/cli-backend.ts ile ortak işlev).
+    const endAgentRun = policyAllowsBash(opts.disallowedTools) ? beginAgentProcessRun(opts.cwd) : () => {};
 
     let timer: ReturnType<typeof setTimeout>;
     let wallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -229,6 +233,7 @@ export async function runClaudeCliSession(
       clearTimeout(timer);
       if (wallTimer) clearTimeout(wallTimer);
       try { child.kill("SIGTERM"); } catch { /* zaten bitti */ }
+      endAgentRun();
       resolve(r);
     };
 

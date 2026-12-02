@@ -45,7 +45,7 @@ import {
 } from "../cli-rate-limit.js";
 import type { CodegenOutcome, CodegenRunOpts } from "../base/codegen-controller.js";
 import type { CodegenBackend } from "./backend.js";
-import { killProcessGroupCounted, killProcessTree } from "../dev-server-launcher.js";
+import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "../dev-server-launcher.js";
 
 /**
  * Tek atışlık çağrıda ilk `result` olayından sonra sürecin kendiliğinden kapanması için verilen sabit pay (prompt 51).
@@ -414,8 +414,8 @@ export class CliCodegenBackend implements CodegenBackend {
     this.aborted = true;
     if (this.child && this.child.pid) {
       try {
-        // detached → claude grup-lideri → killProcessTree(-pid) claude + TÜM alt sürecini (ajanın
-        // başlattığı arka-plan dev-server dahil) öldürür → abort'ta orphan/port-çakışması kalmaz.
+        // detached → claude grup-lideri → killProcessTree(-pid) claude'un grubunu öldürür. Bash aracının kendi
+        // oturumunda başlattığı arka plan sunucusu bu gruba girmez; onu finish'teki süpürme kapatır (prompt 136).
         killProcessTree(this.child.pid);
       } catch (err) {
         log.warn("cli-backend", "abort kill failed", err);
@@ -479,13 +479,17 @@ export class CliCodegenBackend implements CodegenBackend {
         // (claudeSpawnEnv) ki claude kendi alt-process'lerini bulsun.
         env: claudeSpawnEnv(),
         stdio: ["ignore", "pipe", "pipe"],
-        // STRAY-CLEANUP (YZLLM 2026-06-19): detached → claude PROCESS-GROUP LİDERİ olur. Ajan Bash'te
-        // (kuralları çiğneyip) arka-plan dev-server başlatırsa o GRANDCHILD claude'un grubuna girer →
-        // close/abort'ta killProcessTree(-pid) GRUBU (orphan dahil) öldürür. dev-server-launcher ile aynı
+        // STRAY-CLEANUP (YZLLM 2026-06-19): detached → claude PROCESS-GROUP LİDERİ olur; close/abort'ta
+        // killProcessTree(-pid) claude'un GRUBUNU öldürür. Prompt 136 düzeltmesi: Claude Code'un Bash aracı her komutu
+        // KENDİ oturumunda koşturur (ölçüldü) → ajanın arka plana attığı sunucu bu gruba GİRMEZ; onu finish'teki
+        // artık dinleyici süpürmesi (`beginAgentProcessRun`) kapatır. dev-server-launcher ile aynı
         // desen. piped stdio + detached güvenli (terminal devralma yok). (Linux'ta da bwrap içi grup korunur.)
         detached: true,
       });
       this.child = child;
+      // Prompt 136: kod üreten ajan her zaman Bash'lidir → bitince projede kalan artık dinleyiciler süpürülür (son ajan
+      // bitince, en erken pencereyle; cli-run.ts ile ortak işlev).
+      const endAgentRun = beginAgentProcessRun(opts.state.project_root);
 
       let resultIsError = false;
       let resultSeen = false;
@@ -517,7 +521,8 @@ export class CliCodegenBackend implements CodegenBackend {
         // Kuyrukta bekleyen yazma kanıtları: `result` gelmeden bittiysek (tavan/abort/spawn hatası)
         // engel bilgisi de yoktur → hepsi kanıt sayılır (bugünkü davranışın aynısı; kanıt kaybolmaz).
         this.flushWriteEvidence();
-        // STRAY-CLEANUP: claude grup-lideri → -pid grubu (orphan grandchild dev-server dahil) öldürür.
+        // STRAY-CLEANUP: claude grup-lideri → -pid claude'un grubunu öldürür (Bash aracının kendi oturumundaki artıklar
+        // grubun dışındadır; onları aşağıdaki süpürme kapatır — prompt 136).
         if (child.pid) {
           try {
             killProcessTree(child.pid);
@@ -525,6 +530,7 @@ export class CliCodegenBackend implements CodegenBackend {
             log.warn("cli-backend", "finish kill failed", err);
           }
         }
+        endAgentRun(); // prompt 136: Bash aracının kendi oturumunda kalan artık dinleyiciler (grubun dışında)
         this.child = null;
         emitClaudeStream({ sub: "stop", text: `cli-${opts.tag} done` });
         // ABORT HER ZAMAN KAZANIR (mahkeme bulgusu): timer (onCap→done) ile abort() dar yarışında — abort() bu
@@ -655,8 +661,7 @@ export class CliCodegenBackend implements CodegenBackend {
       child.on("close", (code) => {
         if (settled) return; // timer/error zaten sonuçlandırdı (çift-resolve yok)
         if (closingAfterResult) return; // MyCL'in sonuç sonrası kapatması → sonuç yolu sonuçlandırır
-        // STRAY-CLEANUP: ajanın başlattığı (kuralları çiğneyen) arka-plan orphan'larını süpür —
-        // claude grup-lideri olduğu için -pid grubu temizler (finish içinde de yapılır; burada erken cleanup).
+        // Temizlik finish içinde: claude'un grubu (-pid) + projede kalan artık dinleyici süpürmesi (prompt 136).
         const extra = resultSeen ? { exitedAfterResult: true } : {};
         if (this.aborted) {
           finish({ kind: "aborted", turns: numTurns }, "close", extra);

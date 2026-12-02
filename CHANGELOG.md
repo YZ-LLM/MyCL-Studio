@@ -1,5 +1,48 @@
 ## 2026-11-28
 
+- **fix(ajan temizliği): ajanın arka planda başlattığı sunucu ajan bitince yaşamasın; prompt 51'in grup kapatmasının kaçırdığı
+  artık dinleyiciler süpürülsün (prompt 136).** Koşu 115'te Faz 8 ajanı duman testi için arka ucu Bash ile arka plana attı
+  (`(VET_DB_FILE=… PORT=3001 node server/index.ts &) ; sleep 1; curl …`) ve kapatmadı; süreç koşudan 2 saat sonra hâlâ `*:3001`
+  dinliyordu (PPID 1, PGID = Bash aracının kabuğu). Koşu 116'da projenin arka ucu 3001'e bağlanamadı (Express 5 EADDRINUSE'de
+  de "listening" yazıp 0 ile çıktı), Vite vekili artığa gitti (404), Faz 8 ölçümü 5 kez düştü ve akış 2 saat döndü. Ölçüm:
+  Claude Code'un Bash aracı her komutu KENDİ oturumunda koşturur (araç kabuğu oturum lideri `Ss`), bu yüzden prompt 51'in
+  `killProcessTree(-pid)` kapatması yalnız claude'un grubunu yakalıyor. İlk karar (ortam işareti `MYCL_AGENT_RUN`) macOS'ta
+  uygulanamadı: `ps -E`, `ps eww` ve `KERN_PROCARGS2` başka sürecin ortamını göstermiyor (bu makine, Darwin 27).
+  - `dev-server-launcher.ts` (süreç yardımcılarının dosyası): saf `selectAgentLeftoverListeners` — bir süreç ancak dördü
+    birlikte tutarsa seçilir: (a) TCP'de dinliyor, (b) cwd'si projenin kökü ya da altı (gerçek yol; `/tmp` → `/private/tmp`),
+    (c) süpürme penceresinden sonra başladı (`ps etime`, 1 sn pay), (d) orkestratörün kendisi ya da CANLI torunu değil (yönetilen
+    uygulama ve kapı komutları dışarıda; claude kapanınca PPID 1'e geçen artık torun sayılmaz). Ayrıştırıcılar `parseLsofListen`,
+    `parseLsofCwd`, `parsePsList`, `parseEtime` (bu makinede ölçülen `lsof -F` ve `ps` biçimi). `sweepAgentLeftoverListeners`:
+    `lsof -nP -iTCP -sTCP:LISTEN` + `lsof -a -d cwd` + `ps -A -o pid=,ppid=,etime=,command=`; seçilenlere TERM, en çok 1,5 sn
+    bekleme, hâlâ yaşıyorsa KILL; her biri için `agent-leftover-killed` (pid, port, komutun ilk 120 karakteri) ve sohbet satırı.
+    Tarama yapılamazsa (lsof yok/hata, ps hatası) `agent-leftover-scan-failed` iz kaydı ve görünür uyarı (sohbette proje başına
+    bir kez). Kök kullanıcının ev dizini ya da üstüyse süpürme yok (emniyet).
+  - Eşzamanlı ajanlar (`beginAgentProcessRun`): ajan başlarken kayıt, bitişte (bir kez) bırakılır; o projede başka ajan koşuyorsa
+    süpürme ertelenir, son ajan bitince EN ERKEN başlayanın penceresiyle yapılır; kapatmadan hemen önce yeni ajan başladıysa
+    süpürme bırakılır ve pencere korunur. Süpürme beklenmez (sonuç akışı gecikmez).
+  - Çağrı yerleri: `cli-run.ts` (yalnız Bash'i olan çağrılar — araçsız ve salt akıl yürütme çağrıları tarafsız klasörde de
+    koşar; ortak koşul `policyAllowsBash`, `tool-policy.ts`) ve `codegen/cli-backend.ts`; ikisi de `killProcessTree(child.pid)`'den
+    SONRA aynı ortak işlevi çağırır. İnceleme bulgusu (brifin ötesinde): üçüncü Bash'li başlatıcı `cli-session.ts`
+    (`runClaudeCliSession`, ör. üretim şeması denetimi) bağlı değildi — artıkları süpürülmüyor, koşarken de süpürmeyi
+    ertelemiyordu; aynı ortak işleve bağlandı.
+  - İnceleme bulgusu: modül paralel çalışma ağaçları `<kök>/.mycl/worktrees/<id>` kökünde koşar; kayıt tam anahtarla tutulduğu
+    için kökte biten bir ajanın süpürmesi (kökün bütün alt ağacını kapsar) çalışma ağacında koşan ajanın sunucusunu kesebilirdi.
+    Erteleme artık iç içe kökleri de gözetir; bekleyen süpürme o ajan bitince yapılır. Sondaki `/` aynı kök sayılır. İkinci
+    inceleme bulgusu: süpürme sürerken iç içe kökte ajan başlarsa süpürme bırakılıyor ama pencere SİLİNİYORDU (artık bir daha
+    süpürülmezdi) → bırakılan süpürme pencereyi korur ve o ajan bitince aynı pencereyle yeniden yapılır; iç içe iki kökün
+    süpürmesi aynı anda koşmaz (aynı artık iki kez bildirilmesin). İz kaydı MyCL'in kullandığı kök yazımına yazılır (eşleme
+    gerçek yolla).
+    `cli-run.ts` ve `cli-backend.ts`'teki "ajanın arka planda bıraktığı süreçler claude'un grubunda kalır" açıklaması düzeltildi.
+  - Bilinen sınırlar: kullanıcı ajan koşarken proje klasöründen kendi terminalinde bir sunucu başlatırsa (orkestratörün torunu
+    değil, pencereden sonra, projede dinliyor) dört koşulu tutar ve kapatılır (işaret olmadan ayırt edilemez). `etime` saniye
+    çözünürlüklü olduğu için pencere öncesi koruma yaklaşık 2 sn bulanıktır. Açılış taraması YOK — işaret olmadan bir artığın sahibi güvenle belirlenemiyor; MyCL ajan koşarken çökerse
+    artık kalabilir. Linux'ta `lsof` yoksa `/proc` okunmaz, görünür uyarı verilir.
+  - Davranış değişimi (kural 14): yalnız ajan bitince yukarıdaki dört koşulu tutan dinleyici kapatılır. Prompt 51'in grup
+    kapatması, ajan ortamı ve komutları, sonuç akışı aynen; MyCL'in yönettiği uygulama ve kapı komutları (canlı torun), proje
+    dışındaki ve pencereden önce başlamış süreçler (kullanıcının 127.0.0.1:3001 SSH tüneli dahil) ve dinlemeyen süreçler
+    seçilmez; testle kanıtlandı. README'nin ajan ortamı paragrafı bunu söyler. Yeni modül yok (kural 15): prompt 51'in temizliği
+    var olan dosyada sıkılaştırıldı.
+
 - **fix(açılış): akışı bitmiş ama "tamamlandı" damgası atılmadan kapanmış iş açılışta baştan koşmasın; tamamlanma adımı
   bitirilsin (prompt 135).** Deneme 110'un işi 22:56:01'de `phase-17-complete` ve `pipeline_end` PASS aldı ama kuyrukta
   "running" kaldı: "done" damgası akış sonu işlerinden (yaşayan belge, devs tazeleme, prototip, raporlar, overlay kapısı)

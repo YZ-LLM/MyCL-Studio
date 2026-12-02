@@ -27,6 +27,8 @@ vi.mock("../src/dev-server-launcher.js", async (orig) => ({
   ...(await orig<typeof import("../src/dev-server-launcher.js")>()),
   killProcessGroupCounted: h.killCounted,
   killProcessTree: h.killTree,
+  // Prompt 136: ajan bitişindeki artık dinleyici süpürmesi bu testte makinede gerçek lsof/ps koşturmasın.
+  beginAgentProcessRun: () => () => {},
 }));
 vi.mock("../src/agent-sandbox.js", async (orig) => ({
   ...(await orig<typeof import("../src/agent-sandbox.js")>()),

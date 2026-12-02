@@ -28,10 +28,11 @@ import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js"
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
-import { killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
+import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
   effectiveDisallowedTools,
   isZeroToolPolicy,
+  policyAllowsBash,
   systemPromptFlag,
   zeroToolLaunchArgs,
   zeroToolLaunchEnv,
@@ -244,10 +245,15 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
       // Öteki politikalarda boş: ortam eskisiyle aynı içerikte.
       env: { ...claudeSpawnEnv(), ...(opts.extraEnv ?? {}), ...zeroToolLaunchEnv(opts.disallowedTools) },
       stdio: ["ignore", "pipe", "pipe"],
-      // 2026-11-29 (prompt 51): grup lideri → ajanın arka planda bıraktığı süreçler (sunucu, izleyici) claude'un grubunda
-      // kalır ve çağrıyla birlikte kapatılır (`killProcessTree(-pid)`; codegen/cli-backend.ts ile aynı desen).
+      // 2026-11-29 (prompt 51): grup lideri → claude ve aynı gruptaki alt süreçleri çağrıyla birlikte kapatılır
+      // (`killProcessTree(-pid)`; codegen/cli-backend.ts ile aynı desen). Prompt 136 düzeltmesi: Claude Code'un Bash aracı her
+      // komutu KENDİ oturumunda koşturur (ölçüldü), ajanın arka plana attığı sunucu claude'un grubunda KALMAZ → çağrı bitince
+      // projede kalan artık dinleyiciler ayrıca süpürülür (`beginAgentProcessRun`, dev-server-launcher.ts).
       detached: true,
     });
+    // Prompt 136: yalnız Bash'i olan çağrı süreç başlatabilir → süpürme yalnız onlarda (araçsız/salt akıl yürütme çağrıları
+    // tarafsız klasörde de koşar; orada süpürme anlamsız ve tehlikeli olurdu).
+    const endAgentRun = policyAllowsBash(opts.disallowedTools) ? beginAgentProcessRun(opts.cwd) : () => {};
 
     let timer: ReturnType<typeof setTimeout>;
     let wallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -263,6 +269,7 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
       if (graceTimer) clearTimeout(graceTimer);
       // Grubu kapat (artık yalnız claude değil, ajanın bıraktığı alt süreçler de); sonuç yolu bunu sayarak zaten yaptı.
       if (child.pid) killProcessTree(child.pid);
+      endAgentRun(); // prompt 136: grubun dışında kalan artık dinleyiciler (son ajan bitince süpürülür)
       log.info("cli-run", "call completed", { completion, model: opts.modelId, ok: r.ok, turns: r.turns, ...extra });
       resolve(r);
     };

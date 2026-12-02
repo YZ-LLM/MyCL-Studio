@@ -18,9 +18,12 @@ import { connect as netConnect } from "node:net";
 import type { Readable } from "node:stream";
 import { promises as fs } from "node:fs";
 import { get as httpGet } from "node:http";
-import { platform } from "node:os";
+import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { log } from "./logger.js";
+import { appendAudit } from "./audit.js";
+import { emitChatMessage } from "./ipc.js";
+import type { PhaseId } from "./types.js";
 import { clearManagedApp, isProcessAliveSync } from "./process-utils.js";
 import { safeEnv } from "./safe-env.js";
 import { detachActiveWatcher } from "./runtime-error-watcher.js";
@@ -886,4 +889,368 @@ export async function buildDevServerFailMessage(
   }
 
   return lines.join("\n");
+}
+
+// ───────── Ajanın bıraktığı dinleyici süpürmesi (prompt 136; prompt 51'in temizliği sıkılaştırıldı) ─────────
+// CANLI KANIT (koşu 115 → 116): Faz 8 ajanı duman testi için arka ucu Bash ile arka planda başlattı
+// (`(PORT=3001 node server/index.ts &) ; sleep 1; curl …`) ve kapatmadı. Süreç koşu bittikten 2 saat sonra hâlâ `*:3001`
+// dinliyordu (PPID 1, PGID = Bash aracının kabuğu). Claude Code'un Bash aracı her komutu KENDİ oturumunda/grubunda koşturur
+// (ölçüldü: araç kabuğu `Ss`, oturum lideri) → prompt 51'in claude grubunu kapatması bu süreci kaçırır. Sonraki projede arka uç
+// 3001'e bağlanamadı, Vite vekili artığa gitti, akış 2 saat döndü. Ortam işareti (MYCL_AGENT_RUN) macOS'ta okunamıyor (ps -E
+// ve KERN_PROCARGS2 ortamı göstermiyor) → süreç ortamına bakılmaz; dar zarar sınıfı hedeflenir: projede port tutan artık.
+//
+// SEÇİM (dördü birlikte): (a) TCP'de dinliyor, (b) cwd'si proje kökü ya da altı, (c) süpürme penceresinden sonra başladı
+// (1 sn pay), (d) MyCL orkestratörünün CANLI torunu değil (yönetilen uygulama ve kapı komutları dışarıda kalır; claude
+// kapanınca PPID 1'e geçen artık torun sayılmaz). İşaret taşımayan kullanıcı süreçleri (b)/(c)/(d) ile korunur.
+
+/** `lsof -nP -iTCP -sTCP:LISTEN -Fpcn` satırları → dinleyen süreçler (pid başına portlar). */
+export function parseLsofListen(out: string): { pid: number; ports: number[] }[] {
+  const byPid = new Map<number, number[]>();
+  let pid = 0;
+  for (const raw of out.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("p")) {
+      pid = Number(line.slice(1));
+      if (!Number.isInteger(pid) || pid <= 0) pid = 0;
+    } else if (line.startsWith("n") && pid > 0) {
+      const m = /:(\d+)$/.exec(line.slice(1));
+      if (!m) continue;
+      const port = Number(m[1]);
+      const ports = byPid.get(pid) ?? [];
+      if (!ports.includes(port)) ports.push(port);
+      byPid.set(pid, ports);
+    }
+  }
+  return [...byPid].map(([p, ports]) => ({ pid: p, ports }));
+}
+
+/** `lsof -a -d cwd -p <pids> -Fpn` satırları → pid → cwd. */
+export function parseLsofCwd(out: string): Map<number, string> {
+  const cwd = new Map<number, string>();
+  let pid = 0;
+  for (const raw of out.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (line.startsWith("p")) pid = Number(line.slice(1)) || 0;
+    else if (line.startsWith("n") && pid > 0 && !cwd.has(pid)) cwd.set(pid, line.slice(1));
+  }
+  return cwd;
+}
+
+/** `ps -o etime` biçimi (`[[dd-]hh:]mm:ss`) → saniye; tanınmazsa null. macOS ve Linux aynı biçimi verir. */
+export function parseEtime(s: string): number | null {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s.trim());
+  if (!m) return null;
+  return Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+}
+
+export interface PsEntry {
+  pid: number;
+  ppid: number;
+  elapsedSec: number;
+  command: string;
+}
+
+/** `ps -A -o pid=,ppid=,etime=,command=` satırları → süreç listesi. */
+export function parsePsList(out: string): PsEntry[] {
+  const list: PsEntry[] = [];
+  for (const raw of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(raw);
+    if (!m) continue;
+    const elapsedSec = parseEtime(m[3]);
+    if (elapsedSec === null) continue;
+    list.push({ pid: Number(m[1]), ppid: Number(m[2]), elapsedSec, command: m[4].trim() });
+  }
+  return list;
+}
+
+/** `root` ve onun CANLI torunları (ppid zinciri; döngüye karşı korumalı). */
+export function liveDescendantsOf(procs: readonly PsEntry[], root: number): Set<number> {
+  const children = new Map<number, number[]>();
+  for (const p of procs) {
+    if (p.pid === p.ppid) continue;
+    const arr = children.get(p.ppid) ?? [];
+    arr.push(p.pid);
+    children.set(p.ppid, arr);
+  }
+  const seen = new Set<number>([root]);
+  const stack = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop() as number;
+    for (const c of children.get(cur) ?? []) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        stack.push(c);
+      }
+    }
+  }
+  return seen;
+}
+
+/** `path` proje kökü ya da altı mı (ikisi de gerçek yol olarak verilmeli; sondaki `/` yok sayılır). */
+export function isPathUnder(path: string, root: string): boolean {
+  if (root === "") return false;
+  const r = root.replace(/\/+$/, "");
+  if (r === "") return path.startsWith("/"); // kök "/" → her mutlak yol altındadır
+  return path === r || path.startsWith(`${r}/`);
+}
+
+export interface AgentLeftover {
+  pid: number;
+  ports: number[];
+  command: string;
+}
+
+/** Süpürme payı: `etime` saniye çözünürlüklü + pencere başlangıcı ile ilk süreç arasındaki saat kayması. */
+export const AGENT_SWEEP_SLACK_MS = 1_000;
+
+/** SAF (prompt 136): dört koşulun HEPSİNİ tutan dinleyiciler. Biri düşerse süreç seçilmez. */
+export function selectAgentLeftoverListeners(input: {
+  listeners: readonly { pid: number; ports: number[] }[];
+  procs: readonly PsEntry[];
+  cwdByPid: ReadonlyMap<number, string>;
+  /** Gerçek yol (realpath) — lsof cwd'yi gerçek yol olarak verir (macOS: /tmp → /private/tmp). */
+  projectRoot: string;
+  windowStartMs: number;
+  nowMs: number;
+  selfPid: number;
+}): AgentLeftover[] {
+  const byPid = new Map(input.procs.map((p) => [p.pid, p]));
+  const live = liveDescendantsOf(input.procs, input.selfPid);
+  const out: AgentLeftover[] = [];
+  for (const l of input.listeners) {
+    if (l.ports.length === 0) continue; // (a)
+    const cwd = input.cwdByPid.get(l.pid);
+    if (cwd === undefined || !isPathUnder(cwd, input.projectRoot)) continue; // (b)
+    const p = byPid.get(l.pid);
+    if (!p) continue; // süreç listesinde yok (bu arada çıktı) → başlama zamanı bilinmiyor
+    const startedMs = input.nowMs - p.elapsedSec * 1000;
+    if (startedMs < input.windowStartMs - AGENT_SWEEP_SLACK_MS) continue; // (c)
+    if (live.has(l.pid)) continue; // (d) orkestratörün kendisi ya da canlı torunu
+    out.push({ pid: l.pid, ports: [...l.ports], command: p.command });
+  }
+  return out;
+}
+
+type ExecResult = { ok: true; stdout: string } | { ok: false; error: string };
+
+function execRead(cmd: string, args: string[]): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      const code = (err as { code?: unknown } | null)?.code;
+      // lsof: eşleşme yoksa ya da bazı süreçler okunamazsa 1 ile çıkar (çıktı yine geçerli). Komut yok (ENOENT) → hata.
+      if (err && !(cmd.endsWith("lsof") && code === 1)) {
+        resolve({ ok: false, error: `${cmd}: ${String((err as Error).message ?? err).slice(0, 200)}` });
+        return;
+      }
+      resolve({ ok: true, stdout: String(stdout ?? "") });
+    });
+  });
+}
+
+function lsofPath(): string {
+  // macOS'ta /usr/sbin/lsof çoğu kez PATH'te değil (paketlenmiş uygulamanın kısa PATH'i); Linux'ta PATH'te.
+  return platform() === "darwin" ? "/usr/sbin/lsof" : "lsof";
+}
+
+export interface AgentSweepDeps {
+  exec: (cmd: string, args: string[]) => Promise<ExecResult>;
+  realpath: (p: string) => Promise<string>;
+  kill: (pid: number, signal: NodeJS.Signals) => void;
+  alive: (pid: number) => boolean;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+  selfPid: number;
+  /** Görünür bildirim + iz kaydı (sohbet + denetim olayı). */
+  report: (root: string, event: "agent-leftover-killed" | "agent-leftover-scan-failed", detail: string, chat: string) => Promise<void>;
+  /** Kapatmadan hemen önce: o projede yeni bir ajan başladıysa süpürme bırakılır (pencere korunur). */
+  stillIdle: () => boolean;
+}
+
+/** Görünür uyarı süreç başına proje başına bir kez (her ajan bitişinde aynı uyarı yığılmasın); iz kaydı her seferinde. */
+const sweepScanWarned = new Set<string>();
+
+/**
+ * Prompt 136: ajan çalıştırması bittikten sonra projede kalan artık dinleyicileri bul ve kapat (TERM → bekle → KILL).
+ * Tarama yapılamazsa (lsof yok/hata, ps hatası) sessizce geçmez: görünür uyarı + `agent-leftover-scan-failed` iz kaydı.
+ * Döner: kapatılan süreçler (tarama yapılamadıysa null). Asla throw etmez.
+ */
+export async function sweepAgentLeftoverListeners(
+  projectRoot: string,
+  windowStartMs: number,
+  deps: AgentSweepDeps,
+): Promise<AgentLeftover[] | null> {
+  try {
+    // Eşleme gerçek yolla (lsof cwd'yi gerçek yol verir: /tmp → /private/tmp); bildirim ve iz kaydı MyCL'in kullandığı yazımla
+    // (denetim kaydı defteri yol dizesiyle anahtarlı).
+    const root = await deps.realpath(projectRoot).catch(() => projectRoot);
+    const reportRoot = projectRoot;
+    // Güvenlik: kök kullanıcının ev dizini ya da onun üstüyse (`/`, tarafsız klasör yanlışlıkla) süpürme YOK — (b) koşulu
+    // orada kullanıcının bütün süreçlerini kapsardı. Ajan çağrıları proje kökünde koşar; bu dal yalnız emniyet ağıdır.
+    const home = await deps.realpath(homedir()).catch(() => homedir());
+    if (isPathUnder(home, root)) {
+      log.warn("agent-sweep", "kök ev dizini ya da üstü — süpürme atlandı", { root });
+      return [];
+    }
+    const fail = async (error: string): Promise<null> => {
+      const first = !sweepScanWarned.has(root);
+      sweepScanWarned.add(root);
+      await deps.report(
+        reportRoot,
+        "agent-leftover-scan-failed",
+        error.slice(0, 200),
+        first
+          ? `⚠️ Ajanın arka planda bırakmış olabileceği sunucular taranamadı (${error.slice(0, 120)}) — artık bir süreç portu tutuyorsa uygulama açılamayabilir. macOS'ta /usr/sbin/lsof, Linux'ta lsof gerekir.`
+          : "",
+      );
+      return null;
+    };
+    const listen = await deps.exec(lsofPath(), ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]);
+    if (!listen.ok) return await fail(listen.error);
+    const listeners = parseLsofListen(listen.stdout);
+    if (listeners.length === 0) return [];
+    const cwdOut = await deps.exec(lsofPath(), ["-a", "-d", "cwd", "-p", listeners.map((l) => l.pid).join(","), "-Fpn"]);
+    if (!cwdOut.ok) return await fail(cwdOut.error);
+    const ps = await deps.exec("ps", ["-A", "-o", "pid=,ppid=,etime=,command="]);
+    if (!ps.ok) return await fail(ps.error);
+    const procs = parsePsList(ps.stdout);
+    if (procs.length === 0) return await fail("ps çıktısı boş");
+    const picked = selectAgentLeftoverListeners({
+      listeners,
+      procs,
+      cwdByPid: parseLsofCwd(cwdOut.stdout),
+      projectRoot: root,
+      windowStartMs,
+      nowMs: deps.now(),
+      selfPid: deps.selfPid,
+    });
+    if (picked.length === 0 || !deps.stillIdle()) return [];
+    for (const p of picked) {
+      try {
+        deps.kill(p.pid, "SIGTERM");
+      } catch {
+        /* bu arada çıktı */
+      }
+    }
+    for (let i = 0; i < 15 && picked.some((p) => deps.alive(p.pid)); i++) await deps.sleep(100);
+    for (const p of picked) {
+      if (!deps.alive(p.pid)) continue;
+      try {
+        deps.kill(p.pid, "SIGKILL");
+      } catch {
+        /* bu arada çıktı */
+      }
+    }
+    for (const p of picked) {
+      const cmd = p.command.slice(0, 120);
+      await deps.report(
+        reportRoot,
+        "agent-leftover-killed",
+        `pid=${p.pid} port=${p.ports.join(",")} cmd=${cmd}`,
+        `🧹 Ajanın arka planda bıraktığı süreç kapatıldı (port ${p.ports.join(", ")}): \`${cmd}\``,
+      );
+    }
+    return picked;
+  } catch (err) {
+    log.warn("agent-sweep", "süpürme beklenmedik hata", err);
+    return null;
+  }
+}
+
+// Eşzamanlı ajanlar (Faz 9 dalgaları, modül paralel çalışma ağaçları): süpürme, o projede ve onunla İÇ İÇE köklerde (ör.
+// `<kök>/.mycl/worktrees/<id>`) koşan SON ajan bitince ve o kökte EN ERKEN başlayanın penceresiyle yapılır — iç içe kökte koşan
+// bir ajanın sunucusu da kesilmesin (süpürme kökün bütün alt ağacını kapsar).
+type SweepFn = (root: string, windowStartMs: number, stillIdle: () => boolean) => Promise<unknown>;
+type AgentRunEntry = { active: number; windowStart: number; sweeping: boolean; rerun: boolean; sweep: SweepFn };
+const agentRuns = new Map<string, AgentRunEntry>();
+
+/** Testler için: kayıt durumu (salt okunur kopya). */
+export function agentRunState(root: string): { active: number; windowStart: number } | undefined {
+  const s = agentRuns.get(root);
+  return s ? { active: s.active, windowStart: s.windowStart } : undefined;
+}
+
+function rootsOverlap(a: string, b: string): boolean {
+  return isPathUnder(a, b) || isPathUnder(b, a);
+}
+
+/** Bu kökte ya da onunla iç içe bir kökte koşan ajan var mı? */
+function agentBusyNear(root: string): boolean {
+  for (const [k, e] of agentRuns) if (e.active > 0 && rootsOverlap(k, root)) return true;
+  return false;
+}
+
+function trySweeps(): void {
+  for (const [k, e] of agentRuns) {
+    if (e.active > 0) continue;
+    if (e.sweeping) {
+      e.rerun = true; // süpürme sürerken yeni bir bitiş geldi → bitince yeniden dene
+      continue;
+    }
+    if (agentBusyNear(k)) continue; // ertele; o ajan bitince yeniden denenir
+    // İç içe bir kökün süpürmesi sürüyorsa bekle (aynı artığı iki süpürme kapatıp iki kez bildirmesin); onun bitişi yeniden dener.
+    if ([...agentRuns].some(([k2, e2]) => k2 !== k && e2.sweeping && rootsOverlap(k, k2))) continue;
+    e.sweeping = true;
+    e.rerun = false;
+    // Kapatmadan hemen önce bakılır: bu kökte ya da iç içe bir kökte ajan başladıysa süpürme bırakılır → pencere korunur ve
+    // o ajan bitince yeniden denenir (inceleme bulgusu: iç içe kökte başlayan ajan eskiden pencereyi sessizce siliyordu).
+    const stillIdle = (): boolean => {
+      const idle = !agentBusyNear(k);
+      if (!idle) e.rerun = true;
+      return idle;
+    };
+    void Promise.resolve()
+      .then(() => e.sweep(k, e.windowStart, stillIdle))
+      .catch((err: unknown) => log.warn("agent-sweep", "süpürme hata", err))
+      .finally(() => {
+        e.sweeping = false;
+        if (!e.rerun && e.active === 0 && agentRuns.get(k) === e) {
+          // Süpürme tamamlandı ve yeni ajan yok → pencere kapanır. Aksi (bırakıldı / sürerken bitiş geldi / ajan başladı)
+          // pencere korunur (en erken pencere sonraki süpürmeye geçer).
+          agentRuns.delete(k);
+        }
+        e.rerun = false;
+        trySweeps(); // bekleyen (ertelenmiş ya da bu süpürmeyi bekleyen iç içe) kayıtlar
+      });
+  }
+}
+
+/**
+ * Prompt 136: bir ajan çalıştırması başlıyor (`projectRoot` = ajanın cwd'si). Dönen işlev çalıştırma bitince BİR KEZ
+ * çağrılır (ikinci çağrı no-op); o kökte ve iç içe köklerde başka ajan koşmuyorsa süpürme başlatılır (beklenmez, sonuç
+ * akışını geciktirmez).
+ */
+export function beginAgentProcessRun(projectRoot: string, opts: { now?: () => number; sweep?: SweepFn } = {}): () => void {
+  const now = opts.now ?? Date.now;
+  const sweep: SweepFn = opts.sweep ?? ((root, w, idle) => sweepAgentLeftoverListeners(root, w, defaultSweepDeps(idle)));
+  // Aynı proje çağrı yerlerinden farklı yazımla gelebilir (sondaki `/`) → tek anahtar.
+  const root = projectRoot.length > 1 ? projectRoot.replace(/\/+$/, "") : projectRoot;
+  const s = agentRuns.get(root) ?? { active: 0, windowStart: now(), sweeping: false, rerun: false, sweep };
+  s.sweep = sweep;
+  s.active++;
+  agentRuns.set(root, s);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    s.active--;
+    trySweeps();
+  };
+}
+
+function defaultSweepDeps(stillIdle: () => boolean): AgentSweepDeps {
+  return {
+    exec: execRead,
+    realpath: (p) => fs.realpath(p),
+    kill: (pid, sig) => process.kill(pid, sig),
+    alive: (pid) => isProcessAliveSync(pid),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: Date.now,
+    selfPid: process.pid,
+    stillIdle,
+    report: async (root, event, detail, chat) => {
+      log.info("agent-sweep", event, { root, detail });
+      if (chat) emitChatMessage("system", chat);
+      await appendAudit(root, { ts: Date.now(), phase: 0 as PhaseId, event, caller: "mycl-orchestrator", detail }).catch(() => {});
+    },
+  };
 }

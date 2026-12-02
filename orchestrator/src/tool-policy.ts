@@ -116,6 +116,14 @@ export function effectiveDisallowedTools(disallowed: string[] | undefined): stri
 }
 
 /**
+ * Prompt 136: bu politikayla ajanın Bash'i var mı (süreç başlatabilir mi)? Sıfır araç ya da ret listesinde tam "Bash" → yok.
+ * Ajan bitince artık dinleyici süpürmesi yalnız Bash'li çağrılarda yapılır (araçsız çağrılar tarafsız klasörde de koşar).
+ */
+export function policyAllowsBash(disallowed: string[] | undefined): boolean {
+  return !isZeroToolPolicy(disallowed) && !effectiveDisallowedTools(disallowed).includes("Bash");
+}
+
+/**
  * SAF: bu çağrının politikası "sıfır araç" mı? Ölçüt tek yerde: uygulanan ret listesi
  * `ZERO_TOOLS_DISALLOWED`'ın tamamını içeriyor (politika verilmeyen çağrı da buraya düşer).
  */
