@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { safeEnv } from "./safe-env.js";
 import { ensureGitignoreEntry } from "./gitignore-util.js";
+import { inNonSourceDir } from "./file-classify.js";
 import { log } from "./logger.js";
 
 export class GitError extends Error {
@@ -395,7 +396,7 @@ export async function getBlameForLines(
 const GIT_WRITE_ALLOWED = new Set(["checkout", "clean", "reset", "stash", "add"]);
 // Prompt 86: python-pip profili projenin `.venv`'ini MyCL kurar → geri almada silinmez, "değişen dosya" sayılmaz.
 const ROLLBACK_EXCLUDES = [".mycl", "error_folder", ".venv"];
-/** Değişen kapsamdan her derinlikte atılan üretilen klasörler (prompt 86; Python ortamı ve önbelleği). */
+/** Değişen dosyalardan her derinlikte atılan üretilen klasörler (prompt 86; Python ortamı ve önbelleği) — güvenlik denetimlerinin yolu. */
 const SCOPE_EXCLUDED_SEGMENTS = new Set([".venv", "venv", "site-packages", "__pycache__"]);
 
 function runGitWrite(projectRoot: string, args: string[]): Promise<SpawnResult> {
@@ -569,12 +570,22 @@ export async function previewRestoreCheckpoint(
   }
 }
 
-/** Bir yolun `.mycl`/`error_folder` (MyCL state + hata kataloğu) altında mı. */
-function isExcludedScopePath(file: string): boolean {
+/** Bir yolun `.mycl`/`error_folder` (MyCL state + hata kataloğu) ya da Python ortamı altında mı (bugünkü kural, prompt 86). */
+function isMyclOrEnvPath(file: string): boolean {
   return (
     ROLLBACK_EXCLUDES.some((ex) => file === ex || file.startsWith(`${ex}/`)) ||
     file.split("/").some((s) => SCOPE_EXCLUDED_SEGMENTS.has(s))
   );
+}
+
+/**
+ * SAF (prompt 166): "bu istekte değişenler" KAPSAMI dışında mı — bugünkü kural + kaynak olmayan dizin (derleme çıktısı,
+ * bağımlılık …; `file-classify.ts` `inNonSourceDir`). Yalnız kapsam tüketicileri (Faz 9 taraması, yoklama, devs-finalize,
+ * kapsamlı kapılar) kullanır; güvenlik denetimleri (silinen test, test düzeneği gevşetme, önce kırmızı, paralel birleştirme,
+ * gerçek uygulama kapısı) bugünkü kuralla kalır — orada bir dosyayı görmemek sessiz kayıp olurdu.
+ */
+export function isExcludedScopePath(file: string): boolean {
+  return isMyclOrEnvPath(file) || inNonSourceDir(file);
 }
 
 /**
@@ -590,6 +601,8 @@ function isExcludedScopePath(file: string): boolean {
 export async function getChangedFiles(
   projectRoot: string,
   since?: string,
+  /** Prompt 166: true → kapsam dışlaması (derleme çıktısı vb. de atılır); yoksa bugünkü kural (güvenlik denetimleri). */
+  opts?: { sourceScope?: boolean },
 ): Promise<string[]> {
   // since yalnız geçerli sha ise kullanılır (option injection engeli); değilse HEAD.
   const base = since && /^[0-9a-f]{4,40}$/i.test(since) ? since : "HEAD";
@@ -626,7 +639,7 @@ export async function getChangedFiles(
     });
     return [];
   }
-  return [...files].filter((f) => !isExcludedScopePath(f));
+  return [...files].filter((f) => !(opts?.sourceScope ? isExcludedScopePath(f) : isMyclOrEnvPath(f)));
 }
 
 /**

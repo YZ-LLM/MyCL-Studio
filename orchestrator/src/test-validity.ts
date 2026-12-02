@@ -184,10 +184,19 @@ export interface LineMutation {
   after: string;
 }
 
-/** Aday OLMAYAN satırlar: boş, yorum, içe aktarma, günlük. */
+/**
+ * Prompt 166 (koşu 148): bu uzunluktan uzun satır aday OLMAZ — üretilmiş ya da küçültülmüş içerik (paket dosyasının tek satırı);
+ * testler onu yüklemez, bozulması hiçbir testi düşüremez → yanlış "test zayıf" alarmı.
+ */
+export const MAX_MUTABLE_LINE_CHARS = 400;
+/** Prompt 166: güçlendirme isteğinde "önce → sonra" metinlerinin en çok gösterilen uzunluğu. */
+export const FIX_REQUEST_SNIPPET_CHARS = 200;
+
+/** Aday OLMAYAN satırlar: boş, çok uzun (üretilmiş), yorum, içe aktarma, günlük. */
 function isExcludedLine(raw: string): boolean {
   const t = raw.trim();
   if (t === "") return true;
+  if (raw.length > MAX_MUTABLE_LINE_CHARS) return true;
   if (/^(\/\/|#|\*|\/\*|--|<!--)/.test(t)) return true;
   if (/^(import\b|export\s+(\*|\{[^}]*\})\s+from\b|from\s+\S+\s+import\b|package\b|using\b|require\b|use\s)/.test(t)) return true;
   if (/\brequire\s*\(/.test(t)) return true;
@@ -552,12 +561,17 @@ export function summarizeMutationProbe(run: MutationProbeRun): {
   return { meaningful, caught: caught.length, survived, summaryDetail, chatLine, outcomeText };
 }
 
+/** SAF (prompt 166): istek metnindeki satırı sınırla (kesildiyse "…"). */
+function clip(t: string): string {
+  return t.length > FIX_REQUEST_SNIPPET_CHARS ? `${t.slice(0, FIX_REQUEST_SNIPPET_CHARS)}…` : t;
+}
+
 /** SAF (prompt 161): test güçlendirme turunun isteği — her kaçan bozukluk için dosya, satır, yapılan değişiklik ve talimat. */
 export function mutationFixRequest(survived: ReadonlyArray<{ file: string } & LineMutation>): string {
   return [
     "MUTATION TEST RESULT: each small behavior change below was applied TEMPORARILY to production code and NO test failed.",
     "The change has already been reverted — the production code is back to its original, correct form.",
-    ...survived.map((m) => `- ${m.file}:${m.line} (${m.rule}): \`${m.before.trim()}\` → \`${m.after.trim()}\``),
+    ...survived.map((m) => `- ${m.file}:${m.line} (${m.rule}): \`${clip(m.before.trim())}\` → \`${clip(m.after.trim())}\``),
     "",
     "Write a NEW test, or strengthen an existing one, so that EACH of these changes would make a test FAIL.",
     "Do NOT change the production code for these lines. Do NOT loosen, skip, retry or delete any test.",

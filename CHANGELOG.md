@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **fix(kapsam, yoklama): derleme çıktısı "bu istekte değişenler" kapsamına girmesin; küçültülmüş satır bozulmasın (prompt
+  166).** Koşu 148: yoklama `dist/assets/index-BSy4IF8g.js:1` (küçültülmüş paket, tek satır) üzerinde `strict-eq-flip` denedi,
+  testler onu yüklemediği için "kaçtı" → iki boşa güçlendirme turu (42 + 22 sn) ve iki yanlış `tdd-tests-weak`; aynı liste Faz
+  9 taramasına ve denetçilere de gidiyordu. 165 bunu çözmez (paket adı her derlemede değişir, "eklendi" görünür).
+  - Tek kaynak: içe aktarma grafiğinin "proje kaynağı değil" listesi (`fix/dep-graph` `SKIP_DIRS`) saf `file-classify.ts`'e
+    `NON_SOURCE_DIRS` olarak taşındı (dep-graph oradan okur; yeni liste yok). Seçim nedeni: o liste zaten "kaynak değil"
+    tanımıdır; `prototype-cache.ts` `DENY_SEGMENTS` prototip kopyalama içindir (`tmp`, `test-results` gibi çalışma çöpünü de
+    içerir), ona dokunulmadı. Prompt 86'nın Python bölütlerinden `site-packages` listeye birleştirildi (grafik artık
+    `env/lib/…/site-packages`'a da girmez).
+  - Kapsam kuralı (`inNonSourceDir`, yol BÖLÜTÜ, yalnız dizinler): bağımlılık/ortam/önbellek dizinleri (`node_modules`,
+    `.venv`, `venv`, `site-packages`, `__pycache__`, `.git`, `.mycl`, `error_folder`) her derinlikte; derleme çıktısı adları
+    (`dist`, `build`, `out`, `target`, `vendor`, `coverage`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`) yalnız proje kökünde ya
+    da çalışma alanı alt paketinin kökünde (`packages|apps|services|libs|modules/<ad>/dist`). İnceleme bulgusu: ilk sürüm her
+    derinlikte eşliyordu → `src/build/x.ts` gibi gerçek kaynak düşüyordu. Bilinen sınır: gerçek kaynağını proje kökündeki
+    `build/`, `out/` gibi bir dizinde tutan proje bu kapsamın dışında kalır.
+  - Yalnız KAPSAM tüketicileri yeni dışlamayı kullanır (`getChangedFiles(…, { sourceScope: true })`, `changedSinceIterationBase`,
+    denetim kaydı yedeği): Faz 9 taraması ve denetçi listesi, yoklama adayları ve satırları, `devs-finalize`, kapsamlı kapılar →
+    derleme çıktısı artık görünmez; değişen kaynak yoksa bugünkü boş kapsam davranışı ve yoklamanın görünür "koşmadı" iletisi
+    aynen. Güvenlik denetimleri BUGÜNKÜ kuralla kalır (inceleme bulgusu — orada bir dosyayı görmemek sessiz kayıp olurdu):
+    paralel işçi birleştirme (`module-parallel/dispatch.ts`; yeni kuralla işçinin `src/build/x.ts` yazımı kopyalanmadan
+    düşerdi), silinen test denetimi (`phase-8.ts` geri al/tut), test düzeneği gevşetme adayları (`gate-autofix.ts`), "önce
+    kırmızı" kararı (`phase-8.ts`, derlenen dosya bugünkü gibi çalışma zamanı değişikliği sayılır), gerçek uygulama kapısı
+    (`index.ts`). Bunlar için davranış değişmedi.
+  - Yoklama korumaları (`test-validity.ts`, saf): `MAX_MUTABLE_LINE_CHARS = 400`'den uzun satır aday değil (üretilmiş ya da
+    küçültülmüş içerik); güçlendirme isteğinde önce/sonra metinleri en çok `FIX_REQUEST_SNIPPET_CHARS = 200` karakter (kesildiyse
+    "…"). Yeni modül yok. `docs/kapilar-ve-hukum.md` güncellendi.
+
 - **fix(kapsam): "bu istekte değişen dosyalar" isteğin başladığı andaki duruma göre; HEAD'e göre değil (prompt 165).** Kanıt
   (MyCL'in kayıtları, `phase-9-tech-debt-scan` ile o istekte yazılan dosya sayısı): `veteriner-uzun-140` istek 7'de 26 dosya
   tarandı, yazılan 1; `veteriner-sabit-129` istek 2-9'da hep 23-24 tarandı, yazılan 2-5; aynı bulgu sayısı her istekte

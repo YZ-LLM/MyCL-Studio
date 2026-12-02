@@ -10,7 +10,7 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { changedSinceIterationBase, getChangedFiles } from "../git.js";
+import { changedSinceIterationBase, getChangedFiles, isExcludedScopePath } from "../git.js";
 import { appendAudit, readAuditLog } from "../audit.js";
 import type { State } from "../types.js";
 import { log } from "../logger.js";
@@ -102,14 +102,15 @@ export async function computeChangedScope(
   try {
     changed = baseState
       ? (await workChangedFiles({ project_root: projectRoot, ...baseState })).files
-      : await getChangedFiles(projectRoot, since);
+      : await getChangedFiles(projectRoot, since, { sourceScope: true });
   } catch (err) {
     log.warn("fix/scope", "getChangedFiles failed (non-fatal)", err);
   }
   // YZLLM 2026-06-12: git diff boş (non-git proje / git yok) → audit write-event'lerinden değişen dosyaları türet
   // → scoped non-git'te de çalışır ("yalnız değişen dosyaları denetle"; yoksa full → alakasız flag).
   if (changed.length === 0 && iterationStartTs !== undefined) {
-    changed = await changedFilesFromAudit(projectRoot, iterationStartTs).catch(() => []);
+    // Prompt 166 (inceleme bulgusu): denetim kaydı yedeği de aynı kapsam dışlamasından geçer (derleme çıktısı geri gelmesin).
+    changed = (await changedFilesFromAudit(projectRoot, iterationStartTs).catch(() => [])).filter((f) => !isExcludedScopePath(f));
   }
 
   // Yalnız var-olan kaynak dosyalar (lint/test argümanı olabilir; silinmiş/
@@ -204,11 +205,11 @@ export async function workChangedFiles(
     if (r.ok) return { files: r.files, lines: r.lines, base };
     await noteIterationBaseMissing(state.project_root, state.iteration_started_at, r.reason);
     const head = { kind: "head" as const, reason: r.reason };
-    return { files: await getChangedFiles(state.project_root, undefined), lines: null, base: head };
+    return { files: await getChangedFiles(state.project_root, undefined, { sourceScope: true }), lines: null, base: head };
   }
   if (base.kind === "head") await noteIterationBaseMissing(state.project_root, state.iteration_started_at, base.reason);
   return {
-    files: await getChangedFiles(state.project_root, base.kind === "fix-checkpoint" ? base.ref : undefined),
+    files: await getChangedFiles(state.project_root, base.kind === "fix-checkpoint" ? base.ref : undefined, { sourceScope: true }),
     lines: null,
     base,
   };

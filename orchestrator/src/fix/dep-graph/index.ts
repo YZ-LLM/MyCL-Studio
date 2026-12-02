@@ -9,15 +9,13 @@
 import { promises as fs } from "node:fs";
 import { join, relative } from "node:path";
 import { log } from "../../logger.js";
+import { NON_SOURCE_DIRS } from "../../file-classify.js";
 import type { LanguageDependencyAnalyzer } from "./analyzer.js";
 import { createJsTsAnalyzer } from "./js-ts-analyzer.js";
 import { createPythonAnalyzer } from "./python-analyzer.js";
 
-const SKIP_DIRS = new Set([
-  "node_modules", "dist", "build", "out", "target", ".git", ".mycl",
-  "error_folder", "__pycache__", "venv", ".venv", "vendor", "coverage",
-  ".next", ".nuxt", ".svelte-kit", ".turbo",
-]);
+// Prompt 166: liste tek kaynağa taşındı (`file-classify.ts` `NON_SOURCE_DIRS`; kapsam dışlaması da onu kullanır).
+const SKIP_DIRS = NON_SOURCE_DIRS;
 const MAX_FILES = 4000;
 
 export type Risk = "high" | "medium" | "low";

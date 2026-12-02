@@ -47,6 +47,42 @@ const TEST_PATH_PATTERNS: RegExp[] = [
   /(^|\/)spec\//,
 ];
 
+/**
+ * Prompt 166: proje KAYNAĞI olmayan dizinler (bağımlılıklar, derleme çıktısı, önbellek, sanal ortam, MyCL'in kendi dosyaları) —
+ * TEK kaynak. İçe aktarma grafiği bu dizinlere (her derinlikte) girmez; "bu istekte değişenler" kapsamı `inNonSourceDir` ile
+ * bakar. Eşleşme yol BÖLÜTÜ üzerinden (dosya adında geçen "build" eşleşmez). Bilinen sınır: gerçek kaynağını proje kökündeki
+ * `build/`, `out/` gibi bir dizinde tutan proje bu kapsamın dışında kalır.
+ */
+export const NON_SOURCE_DIRS: ReadonlySet<string> = new Set([
+  "node_modules", "dist", "build", "out", "target", ".git", ".mycl",
+  "error_folder", "__pycache__", "venv", ".venv", "vendor", "coverage",
+  ".next", ".nuxt", ".svelte-kit", ".turbo",
+  // prompt 86'nın kapsam dışlamasından (git.ts `SCOPE_EXCLUDED_SEGMENTS`) birleştirildi
+  "site-packages",
+]);
+
+/** Her derinlikte kaynak sayılmayan dizinler (bağımlılık, sanal ortam, önbellek, sürüm denetimi, MyCL). */
+const ANY_DEPTH_NON_SOURCE: ReadonlySet<string> = new Set([
+  "node_modules", ".git", ".mycl", "error_folder", "__pycache__", "venv", ".venv", "site-packages",
+]);
+/** Çalışma alanı kapsayıcıları (`packages/<ad>/dist/…` gibi alt paket köklerindeki derleme çıktısı da sayılmaz). */
+const WORKSPACE_CONTAINERS: ReadonlySet<string> = new Set(["packages", "apps", "services", "libs", "modules"]);
+
+/**
+ * SAF: yol kaynak olmayan bir dizinin altında mı. Bağımlılık/ortam/önbellek dizinleri her derinlikte; derleme çıktısı adları
+ * (`dist`, `build`, `out`, `target`, `vendor`, `coverage`, `.next` …) yalnız proje kökünde ya da çalışma alanı alt paket
+ * kökünde (`packages/<ad>/dist`) — inceleme bulgusu: her derinlikte eşleşme `src/build/x.ts` gibi gerçek kaynağı düşürüyordu.
+ * Yalnız DİZİN bölütlerine bakılır (dosya adı eşleşmez).
+ */
+export function inNonSourceDir(path: string): boolean {
+  const dirs = path.split("/").slice(0, -1);
+  return dirs.some(
+    (s, i) =>
+      NON_SOURCE_DIRS.has(s) &&
+      (ANY_DEPTH_NON_SOURCE.has(s) || i === 0 || (i === 2 && WORKSPACE_CONTAINERS.has(dirs[0]!))),
+  );
+}
+
 /** MyCL'in kendi uçtan uca test klasörü (tanım burada; `playwright-setup.ts` yeniden dışa aktarır). */
 export const MYCL_E2E_DIR = "mycl-e2e";
 
