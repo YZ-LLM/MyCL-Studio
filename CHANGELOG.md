@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **docs(README): README iki A4'e indi; ayrıntılar `docs/` altına olduğu gibi taşındı (prompt 154).** Ümit'in isteği: "githubda
+  readme de çok fazla detay vermişiz. sayfadaki resime dokunmadan detayları sil yazıdan … 2 sayfa a4 gibi olsun en fazla".
+  - README ~16.900 sözcükten ~740 sözcüğe indi: MyCL Studio nedir, ne yapar, kurulum ve ilk çalıştırma, 17 fazın tek satırlık
+    tablosu, ayrıntılı belgelere bağlantılar, lisans ve katkı. Sayfanın başındaki resim satırı birebir aynı.
+  - Silinen ayrıntı kaybolmadı: README'nin bütün bölümleri metni değiştirilmeden yedi dosyaya taşındı — `docs/fazlar.md`
+    (nasıl çalışır, ayrıntılı faz tablosu, ajan rolleri), `docs/modeller-ve-sure.md` (arka uçlar ve modeller, faz model planı,
+    süre tahmini, faz bütçeleri), `docs/kapilar-ve-hukum.md`, `docs/guvenlik.md`, `docs/hafiza-ve-dosyalar.md`, `docs/arayuz.md`,
+    `docs/kurulum-ve-gelistirme.md`. Yalnız bağlantılar yeni yere göre düzeltildi (göreli yollara `../`, bölüm çapaları hedef
+    dosyaya). Denetim: eski README'nin taşınan bölümlerindeki her satır `docs/` içinde var; README ve `docs/` içindeki bütün
+    göreli bağlantılar ve çapalar var olan dosya ve başlıklara gidiyor.
+  - README'yi okuyan denetimler: `scripts/check.sh`'in eski iddia taraması bütün izlenen dosyaları taradığı için `docs/`'u da
+    kapsar (değişiklik gerekmedi); depo README'sinin metnine iddia koyan test yok. Çalışma zamanı kodu değişmedi.
+  - Kural 10'un `CLAUDE.md` metnine "ayrıntılar `docs/` altındadır" cümlesinin eklenmesi bu commit'te yok: proje talimat dosyası
+    başka bir oturumun isteğiyle değiştirilmedi, Ümit'e bırakıldı.
+
 - **feat(Faz 3): her faz için model sınıfı ve efor planı; ilk sürümde Faz 8 ve Faz 9'da uygulanır (prompt 153).** Ümit'in
   açık isteği ve onayı (kural 15 istisnası): "faz 3 hangi fazda hangi AI ı hangi eforda kullanmamız gerektiğini de düşünsün …
   ayarlar kısmında belirlenen sabit seçimlerden kurtulmak istiyorum." Yeni modül yok: var olan `escalation.ts` (tek model/efor
