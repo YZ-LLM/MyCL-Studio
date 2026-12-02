@@ -501,6 +501,21 @@ export interface State {
    */
   needed_phases?: number[];
   /**
+   * Prompt 149: Faz 3 brif onayından sonra kayıtlardan hesaplanan faz başına süre tahmini (yineleme kapsamlı). Faz 17 sonunda
+   * gerçek sürelerle karşılaştırılır. Bütçeyi DEĞİŞTİRMEZ.
+   */
+  phase_estimate?: {
+    iteration: number;
+    iteration_started_at?: number;
+    items: { phase: number; ms: number; source: "project" | "shared" | "baseline" | "skipped" }[];
+  };
+  /**
+   * Prompt 149 (inceleme bulgusu): bu yinelemenin akış sonu süreleri karşılaştırıldı/kaydedildi (`<iteration>-<started_at>`).
+   * Aynı yinelemede akış sonuna yeniden varılırsa (hata düzeltmesi, paralel küme) süreler ikinci kez — toplanmış hâliyle —
+   * ortak kayda yazılmaz.
+   */
+  phase_durations_recorded?: string;
+  /**
    * v15.6: Faz 3 LLM önerisi — kullanıcı henüz onaylamadı. Faz 3 sonrası
    * scope-confirm askq emit edilir; kullanıcı "Önerilen seti onayla" derse
    * `needed_phases = needed_phases_proposed` set edilir + temizlenir.

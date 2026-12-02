@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **feat(süre tahmini): iş başında faz başına süre tahmini, iş sonunda tahmin–gerçek karşılaştırması, kayıtlardan öğrenme
+  (prompt 149).** Ümit'in açık isteği ve onayı (kural 15 istisnası): "faz 3 ya da faz 4 de yapılacak işin her adımının zaman
+  maliyetini de söylese harika olurdu … faz 17 bitince de zaman maliyetleri tuttu mu ona bakarız … spesifik rapor tutar … o
+  raporlara da bakarak karar verir söyleyeceği zamana". Model tahmin ETMEZ; MyCL kayıttan hesaplar. Yeni modül yok: var olan
+  `cost-forecast.ts` genişledi (`predictPipelineCost` ve `cost_forecast` olayı aynen).
+  - Saf faz kırılımı `estimatePhaseDurations`: kaynak sırası (a) bu projenin `cost.jsonl`'ı — şimdiki yineleme hariç, aynı iş türü
+    (ilk yineleme / sonraki yinelemeler ayrı; var olan projede fazlar kısa), yineleme başına girişler toplanıp medyan; (b) ortak kayıt
+    `~/.mycl/phase-durations.jsonl` (yığın + iş türü anahtarlı, append-only); (c) `phase-budget.ts` tablosundan başlangıç (bütçenin
+    üçte biri; tablo tek kaynak). Faz 6 dahil değil; kapsam dışı (`phaseOutOfScope`) ve arayüzsüz projede Faz 5 0 sayılır.
+  - Faz 3 brif onayından hemen sonra tek ileti (her satırda kaynak; toplam 20 dakikayı aşarsa açıkça söyler); tahmin duruma yazılır
+    (`phase_estimate`, yineleme kapsamlı). Faz 4 spec onayında Faz 8 tahmini yalnız ortak kayıtta ölçüt sayısı bilinen kayıt varsa
+    kabul ölçütü sayısıyla orantılanır, değiştiyse tek satır. Akış sonunda (özetin yanında) faz / tahmin / gerçek / fark tablosu —
+    gerçek `cost.jsonl` süresi (soru bekleme hariç); tahminin iki katını aşan fazda neden kayıttan (o fazın `-fail` olayları ve kapı
+    içi düzeltme sayısı).
+  - Ortak kayıt neden gerekli: projenin kendi kaydı yalnız o projeyi bilir; yeni bir projede tahmin ancak benzer projelerin (aynı
+    yığın, aynı iş türü) geçmişinden gelebilir. Yalnız PASS biten akışın süreleri eklenir — düşen akış tahmini bozmaz.
+  - İnceleme bulguları (düzeltildi): (1) aynı yinelemede akış sonuna yeniden varılırsa (hata düzeltmesi, paralel küme) süreler
+    toplanmış hâliyle ikinci kez kaydedilirdi → `phase_durations_recorded` işareti; karşılaştırma ve kayıt yineleme başına bir kez.
+    (2) Yeni projede yığın Faz 3'te "unknown" → ortak kayıt hiç eşleşmezdi; yığın bilinmiyorsa aynı iş türünün bütün yığınları
+    sayılır. (3) Tahmin kapsam sorusundan önce hesaplanıyordu ve zorunlu Faz 7'yi (veritabanı var, şema yok) atlıyordu → atlanacak
+    fazlar akışın kendi kapsam kararından (`phaseScopeDecision` + `collectSchemaFiles`) gelir; kapsam cevaplanınca atlanacak fazlar
+    değiştiyse tahmin yeniden yazılır. (4) Faz 4'te ortak kayıt okunamazsa sessiz geçiş yerine görünür not; spec okunamazsa log.
+    `fmtMinutes` faz bütçesinin `fmtMin`'ini kullanır (tek biçim).
+  - Davranış değişimi (kural 14): yalnız iletiler ve ortak kayda yazma eklendi. Faz bütçeleri aynen (tahmin bütçeyi değiştirmez);
+    `predictPipelineCost` ve `cost_forecast` aynen; kayıt okunamazsa "tahmin için yeterli kayıt yok" denir, akış durmaz; akış sonu
+    karşılaştırma ya da kayıt yazılamazsa görünür not, sonuç etkilenmez. README'ye "Süre tahmini ve karşılaştırma" bölümü eklendi.
+
 - **fix(MyCL'in kendi dosyaları): her projede yeniden düşen iki kapı kaynağında düzeltildi; tarayıcıda proje başına tek sekme
   (prompt 148).** Koşu 141'de (aynısı 125 ve 130'da) Faz 10 `code-quality-fail` MyCL'in kendi duman testi şablonunu yakaladı
   (`mycl-e2e/smoke.e2e.ts`, `mycl-swallowed-error-js`: giriş beklemesindeki boş `catch` işleyicisi); düzeltici her projede aynı

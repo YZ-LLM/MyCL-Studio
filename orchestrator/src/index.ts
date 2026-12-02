@@ -200,7 +200,22 @@ import {
   TRANSLATOR_MODEL,
   resetModelChoiceCache,
 } from "./model-catalog.js";
-import { predictPipelineCost } from "./cost-forecast.js";
+import {
+  adjustPhase8ForAcceptanceCriteria,
+  appendSharedPhaseDurations,
+  comparePhaseDurations,
+  ESTIMATE_PHASES,
+  estimatePhaseDurations,
+  fmtMinutes,
+  iterationKindOf,
+  phaseDurationsOfIteration,
+  predictPipelineCost,
+  readSharedPhaseDurations,
+  renderComparisonTable,
+  renderEstimateMessage,
+  sharedRecordsForRun,
+} from "./cost-forecast.js";
+import { countAcceptanceCriteria } from "./phase-8.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
   countBlockingSecurityFindings,
@@ -1859,6 +1874,175 @@ function dropStaleUserAbort(why: string): void {
       "system",
       `ℹ️ ${why}; Faz ${resume}'e yönlendirme uygulanmadı, akış normal sürüyor. Hâlâ istiyorsan Faz ${resume}'i yeniden iste.`,
     );
+  }
+}
+
+/** Prompt 149: bu yinelemenin tahmini (yoksa ya da başka yinelemeye aitse null). */
+function currentPhaseEstimate(state: State): NonNullable<State["phase_estimate"]> | null {
+  const e = state.phase_estimate;
+  if (!e) return null;
+  if (e.iteration !== (state.iteration_count ?? 1)) return null;
+  if (e.iteration_started_at !== undefined && e.iteration_started_at !== state.iteration_started_at) return null;
+  return e;
+}
+
+/** Prompt 149: spec'in kabul ölçütü sayısı (okunamazsa 0 — tahmin orantılanmaz). */
+async function specAcceptanceCriteriaCount(state: State): Promise<number> {
+  try {
+    return countAcceptanceCriteria(await fsReadFile(currentSpecPath(state), "utf-8"));
+  } catch (e) {
+    // Spec okunamadı → ölçüt sayısı bilinmiyor; tahmin orantılanmaz, kayda ölçüt sayısı girmez (görünür log).
+    log.warn("orchestrator", "süre tahmini: spec okunamadı — kabul ölçütü sayısı yok", { error: String(e) });
+    return 0;
+  }
+}
+
+/**
+ * Prompt 149: tahminde atlanacak fazlar — akışın kendi kapsam kararıyla aynı (`phaseScopeDecision`: veritabanı var ve şema yoksa
+ * Faz 7 kapsam dışında olsa da koşar) ve arayüzsüz projede Faz 5. Kapsam henüz onaylanmadıysa önerilen kapsam kullanılır.
+ */
+async function estimateSkipSet(state: State): Promise<Set<number>> {
+  const scope = state.needed_phases ?? state.needed_phases_proposed;
+  const skip = new Set<number>();
+  for (const p of ESTIMATE_PHASES) {
+    if (p === 5 && state.skip_ui_phases === true) {
+      skip.add(p);
+      continue;
+    }
+    if (!phaseOutOfScope(p, scope)) continue;
+    const decision = phaseScopeDecision({
+      phaseId: p,
+      neededPhases: scope,
+      hasDatabase: state.has_database,
+      schemaPresent:
+        p === 7 && state.has_database === true
+          ? (await collectSchemaFiles(state.project_root).catch(() => [{ path: "?", content: "" }])).length > 0
+          : null,
+    });
+    if (decision === "skip") skip.add(p);
+  }
+  return skip;
+}
+
+/**
+ * Prompt 149 (inceleme bulgusu): kapsam sorusu cevaplanınca ("Tüm fazları çalıştır" ya da başka bir kapsam) atlanacak fazlar
+ * değiştiyse tahmin yeniden hesaplanıp yeniden yazılır.
+ */
+async function refreshPhaseEstimateForScope(state: State): Promise<State> {
+  const est = currentPhaseEstimate(state);
+  if (!est) return state;
+  const before = est.items.filter((i) => i.source === "skipped").map((i) => i.phase).join(",");
+  const after = [...(await estimateSkipSet(state))].sort((a, b) => a - b).join(",");
+  if (before === after) return state;
+  emitChatMessage("system", "⏳ Kapsam netleşti — süre tahmini güncellendi:");
+  return emitPhaseEstimateAfterBrief(state);
+}
+
+/**
+ * Prompt 149 (Ümit'in isteği): Faz 3 brif onayından hemen sonra faz başına süre tahmini — model değil, kayıtlar (proje →
+ * ortak kayıt → bütçe tablosu). Duruma yazılır (yineleme kapsamlı). Kayıt okunamazsa görünür not, akış durmaz.
+ */
+async function emitPhaseEstimateAfterBrief(state: State): Promise<State> {
+  let costs: CostRecord[];
+  let shared: Awaited<ReturnType<typeof readSharedPhaseDurations>>;
+  try {
+    [costs, shared] = await Promise.all([readCosts(state.project_root), readSharedPhaseDurations()]);
+  } catch (e) {
+    log.warn("orchestrator", "süre tahmini: kayıt okunamadı", { error: String(e) });
+    emitChatMessage("system", "⏳ Süre tahmini: tahmin için yeterli kayıt yok (kayıt okunamadı) — akış sürüyor.");
+    return state;
+  }
+  const skip = await estimateSkipSet(state);
+  const items = estimatePhaseDurations({
+    projectCosts: costs,
+    currentIteration: state.iteration_count ?? 1,
+    shared,
+    stack: state.stack ?? "unknown",
+    skip,
+  });
+  emitChatMessage("system", renderEstimateMessage(items));
+  const next: State = {
+    ...state,
+    phase_estimate: {
+      iteration: state.iteration_count ?? 1,
+      ...(state.iteration_started_at !== undefined ? { iteration_started_at: state.iteration_started_at } : {}),
+      items,
+    },
+    updated_at: Date.now(),
+  };
+  await saveState(next);
+  return next;
+}
+
+/** Prompt 149: Faz 4 spec onayında Faz 8 tahmini kabul ölçütü sayısıyla orantılanır (yalnız ortak kayıtta ölçüt sayısı varsa). */
+async function adjustPhase8EstimateAfterSpec(state: State): Promise<State> {
+  const est = currentPhaseEstimate(state);
+  const item8 = est?.items.find((i) => i.phase === 8);
+  if (!est || !item8) return state;
+  const acCount = await specAcceptanceCriteriaCount(state);
+  let shared: Awaited<ReturnType<typeof readSharedPhaseDurations>>;
+  try {
+    shared = await readSharedPhaseDurations();
+  } catch (e) {
+    // Sessiz geçiş yok (kural 4): ortak kayıt okunamadı → Faz 8 tahmini güncellenmedi, görünür not.
+    log.warn("orchestrator", "süre tahmini: ortak kayıt okunamadı", { error: String(e) });
+    emitChatMessage("system", "⏳ Faz 8 tahmini güncellenemedi: tahmin için yeterli kayıt yok (ortak kayıt okunamadı).");
+    return state;
+  }
+  const adj = adjustPhase8ForAcceptanceCriteria({
+    estimate: item8,
+    acCount,
+    shared,
+    stack: state.stack ?? "unknown",
+    kind: iterationKindOf(state.iteration_count ?? 1),
+  });
+  if (!adj) return state;
+  emitChatMessage("system", `⏳ Faz 8 tahmini kabul ölçütü sayısına göre güncellendi: ~${fmtMinutes(adj.ms)} dk (${acCount} ölçüt).`);
+  const next: State = {
+    ...state,
+    phase_estimate: { ...est, items: est.items.map((i) => (i.phase === 8 ? adj : i)) },
+    updated_at: Date.now(),
+  };
+  await saveState(next);
+  return next;
+}
+
+/**
+ * Prompt 149: akış sonunda tahmin ile gerçeğin tablosu (gerçek = `cost.jsonl` süresi, soru bekleme hariç); tahminin iki katını
+ * aşan fazda kayıttan neden. YALNIZ PASS biten akışın süreleri ortak kayda eklenir. Hata akışı bozmaz ama görünür yazılır.
+ */
+async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | undefined): Promise<void> {
+  // İnceleme bulgusu: aynı yinelemede akış sonuna yeniden varılırsa (hata düzeltmesi, paralel küme) süreler toplanmış olurdu —
+  // karşılaştırma ve kayıt yineleme başına BİR kez (ilk akış sonu; düzeltme koşusu kayda girmez).
+  const recordKey = `${state.iteration_count ?? 1}-${state.iteration_started_at ?? 0}`;
+  if (state.phase_durations_recorded === recordKey) {
+    log.info("orchestrator", "süre tahmini: bu yinelemenin süreleri zaten karşılaştırıldı/kaydedildi", { recordKey });
+    return;
+  }
+  if (runtime.state) {
+    runtime.state = { ...runtime.state, phase_durations_recorded: recordKey, updated_at: Date.now() };
+    await saveState(runtime.state).catch((e) => log.warn("orchestrator", "phase_durations_recorded yazılamadı", e));
+  }
+  try {
+    const iteration = state.iteration_count ?? 1;
+    const actual = phaseDurationsOfIteration(await readCosts(state.project_root), iteration);
+    const est = currentPhaseEstimate(state);
+    if (est) {
+      const audit = eventsSince(await readAuditLog(state.project_root), state.iteration_started_at ?? 0);
+      emitChatMessage("system", renderComparisonTable(comparePhaseDurations(est.items, actual, audit)));
+    }
+    const records = sharedRecordsForRun({
+      verdict,
+      stack: state.stack ?? "unknown",
+      iteration,
+      actual,
+      acCount: await specAcceptanceCriteriaCount(state),
+      nowMs: Date.now(),
+    });
+    await appendSharedPhaseDurations(records);
+  } catch (e) {
+    log.warn("orchestrator", "süre tahmini karşılaştırması/kaydı başarısız", { error: String(e) });
+    emitChatMessage("system", "⚠️ Süre tahmini karşılaştırması ya da kaydı yapılamadı (kayıt okunamadı/yazılamadı) — akış sonucu etkilenmez.");
   }
 }
 
@@ -8005,6 +8189,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       await runRealAppGateFailClosed(state);
       state = runtime.state ?? state; // gate marker'ı tüketti + statePatch uygulamış olabilir → yerel state tazele
       const endVerdict = await emitPipelineEndSummary(state);
+      // Prompt 149: tahmin ile gerçeğin karşılaştırması; PASS ise süreler ortak kayda (tahmin zamanla öğrenir).
+      await reportPhaseEstimateAtPipelineEnd(state, endVerdict?.verdict);
       // Prompt 90: kapı düşüşü yoksa bu projenin senaryoları bütün kapıları geçen sürümle tazelenir (fail-soft, ASLA throw).
       await refreshCodeMapAtPipelineEnd(state, endVerdict);
       // v15.11: Yaşayan dökümantasyon + UI kılavuzu güncelle (projeye dokunuldu).
@@ -8302,6 +8488,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         runtime.state = state;
         await saveState(state);
         emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi onaylandı.");
+        state = await emitPhaseEstimateAfterBrief(state); // prompt 149: faz başına süre tahmini (kayıtlardan)
+        runtime.state = state;
         // v15.6: LLM önerisi kullanıcıya doğrulatılır. needed_phases_proposed
         // brief.md'de zaten gösterildi (LLM pitch'inde de bahsedildi). Burada
         // explicit scope askq emit et — kullanıcı override edebilir veya
@@ -8395,6 +8583,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         runtime.state = state;
         await saveState(state);
         emitChatMessage("system", "Faz 4 tamamlandı — spec onaylandı.");
+        state = await adjustPhase8EstimateAfterSpec(state); // prompt 149
+        runtime.state = state;
         // Prompt 130: merceğin `high` görüşleri artık iş AÇMAZ (Faz 4 onları `blindspot-lens-high` olarak yazar; aynı
         // yinelemenin Faz 9'u kodla çürütücüye götürür). Eski mercek işi açma döngüsü ve 118'in zincir durdurma dalı silindi.
         cur = 4;
@@ -10215,6 +10405,7 @@ export async function handleAskqAnswer(
     await saveState(runtime.state);
     syncNeededPhases(); // kapsam onaylandı → PhaseSidebar çalışacak fazları belirgin, diğerlerini soluk gösterir
     emitChatMessage("system", `Kapsam onaylandı: ${label}. Akış devam ediyor.`);
+    runtime.state = await refreshPhaseEstimateForScope(runtime.state); // prompt 149: kapsam değiştiyse tahmin güncellenir
     await advanceToNextPhase(3);
     return;
   }
