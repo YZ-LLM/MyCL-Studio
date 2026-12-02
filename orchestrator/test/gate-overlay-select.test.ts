@@ -3,10 +3,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { loadGatePool } from "../src/gate-overlay/pool.js";
+import { buildOverlayPrompt } from "../src/gate-overlay/compile.js";
 import type { GatePool } from "../src/gate-overlay/pool.js";
 import {
   dedupeSelections,
   parseOverlayProposal,
+  RETIRED_GATES,
   validateSelection,
 } from "../src/gate-overlay/select.js";
 import type { OverlayContext, OverlaySelection } from "../src/gate-overlay/select.js";
@@ -30,10 +32,6 @@ const ctx: OverlayContext = {
 /** Havuzdaki her gate için geçerli bir örnek seçim. */
 const VALID_SELECTIONS: Record<string, OverlaySelection> = {
   file_immutable: { gate_id: "file_immutable", params: { path: "src/app.ts" } },
-  file_must_change: {
-    gate_id: "file_must_change",
-    params: { path: "src/henuz-yok.ts" },
-  },
   schema_check: {
     gate_id: "schema_check",
     params: { target: "src/api/user.ts", schema_ref: "src/schema/user.schema.json" },
@@ -53,7 +51,7 @@ beforeAll(async () => {
 });
 
 describe("geçerli seçimler", () => {
-  it("havuzdaki 6 gate'in her biri için geçerli seçim kabul edilir", () => {
+  it("havuzdaki 5 gate'in her biri için geçerli seçim kabul edilir", () => {
     expect(Object.keys(VALID_SELECTIONS)).toHaveLength(pool.gates.length);
     for (const gate of pool.gates) {
       const sel = VALID_SELECTIONS[gate.gate_id];
@@ -120,13 +118,19 @@ describe("geçerli seçimler", () => {
     });
   });
 
-  it("file_must_change henüz var olmayan dosyayı kabul eder (iterasyon onu yaratabilir)", () => {
+  // Prompt 142 (koşu 134): file_must_change sözlükten kaldırıldı — öneri görünür gerekçeyle reddedilir.
+  it("(b) file_must_change önerisi 'sözlükten kaldırıldı' gerekçesiyle reddedilir (file_immutable'a yönlendirir)", () => {
     const result = validateSelection(
-      { gate_id: "file_must_change", params: { path: "src/yeni/modul.ts" } },
+      { gate_id: "file_must_change", params: { path: "src/pages/HomePage.jsx" } },
       pool,
       ctx,
     );
-    expect(result.ok).toBe(true);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("unknown_gate");
+      expect(result.reason).toContain("bu gate sözlükten kaldırıldı: file_must_change");
+      expect(result.reason).toContain("file_immutable");
+    }
   });
 
   it("reason alanı doğrulamayı etkilemez (yalnız insan okuması için)", () => {
@@ -217,18 +221,18 @@ describe("bad_context — bağlam kapısı", () => {
 
   it('".." parçası reddedilir', () => {
     expectBadContext(
-      { gate_id: "file_must_change", params: { path: "../baska-proje/x.ts" } },
+      { gate_id: "file_immutable", params: { path: "../baska-proje/x.ts" } },
       "..",
     );
   });
 
   it("boş yol reddedilir", () => {
-    expectBadContext({ gate_id: "file_must_change", params: { path: "  " } }, "boş");
+    expectBadContext({ gate_id: "file_immutable", params: { path: "  " } }, "boş");
   });
 
   it("ters bölü reddedilir", () => {
     expectBadContext(
-      { gate_id: "file_must_change", params: { path: "src\\app.ts" } },
+      { gate_id: "file_immutable", params: { path: "src\\app.ts" } },
       "ters bölü",
     );
   });
@@ -436,5 +440,25 @@ describe("AD-5 kilidi — puan temelli karar yok", () => {
       const content = readFileSync(join(srcDir, file), "utf-8");
       expect(forbidden.test(content), `${file} skor kavramı içeriyor`).toBe(false);
     }
+  });
+});
+
+// Prompt 142: derleme kuralları ve sözlük artık file_must_change sunmuyor.
+
+describe("(a) file_must_change sözlükte ve derleme kurallarında yok (prompt 142)", () => {
+  it("havuzda yok, emekli listesinde var; seçici istemi onu sunmaz ve 'değişmesin' için file_immutable'ı söyler", () => {
+    expect(pool.gates.some((g) => g.gate_id === "file_must_change")).toBe(false);
+    expect(Object.keys(RETIRED_GATES)).toEqual(["file_must_change"]);
+    const { system } = buildOverlayPrompt(pool, "Sahipler sayfası ekle; ana sayfa olduğu gibi kalsın", "(envanter)");
+    expect(system).not.toContain("file_must_change");
+    expect(system).toContain("no gate can require a file to change.");
+    expect(system).toContain("the gate for that is file_immutable.");
+  });
+  it("yürütücü ve taban çizgisi kodunda file_must_change dalı kalmadı", () => {
+    const checks = readFileSync(new URL("../src/gate-overlay/checks.ts", import.meta.url), "utf-8");
+    const compile = readFileSync(new URL("../src/gate-overlay/compile.ts", import.meta.url), "utf-8");
+    expect(checks).not.toContain('sel.gate_id === "file_must_change"');
+    expect(checks).not.toContain("decideFileMustChange");
+    expect(compile).not.toContain('sel.gate_id === "file_must_change"');
   });
 });

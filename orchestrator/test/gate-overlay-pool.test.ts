@@ -50,7 +50,7 @@ describe("gerçek havuz dosyası", () => {
     expect(result.ok).toBe(true);
   });
 
-  it("Faz A sözlüğü tam: 6 gate, beklenen kimlik ve executor'larla", () => {
+  it("Faz A sözlüğü tam: 5 gate (prompt 142: file_must_change kaldırıldı), beklenen kimlik ve executor'larla", () => {
     const result = validateGatePool(readRealPool());
     if (!result.ok) throw new Error(result.errors.join("; "));
     const byId = new Map(result.pool.gates.map((g) => [g.gate_id, g]));
@@ -59,13 +59,14 @@ describe("gerçek havuz dosyası", () => {
         "forbid_dependency_change",
         "forbid_new_files",
         "file_immutable",
-        "file_must_change",
         "schema_check",
         "test_must_pass",
       ].sort(),
     );
     expect(byId.get("file_immutable")!.executor).toBe("tool_deny");
-    expect(byId.get("file_must_change")!.executor).toBe("phase_end");
+    expect(byId.has("file_must_change")).toBe(false);
+    // "değişmesin" isteğinin doğru kapısı açıklamada söylenir.
+    expect(byId.get("file_immutable")!.description).toContain("olduğu gibi kalmasını söylüyorsa doğru kapı budur");
     expect(byId.get("schema_check")!.executor).toBe("phase_end");
     expect(byId.get("forbid_new_files")!.executor).toBe("tool_deny");
     expect(byId.get("forbid_dependency_change")!.executor).toBe("tool_deny");

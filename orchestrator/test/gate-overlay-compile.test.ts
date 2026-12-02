@@ -281,7 +281,7 @@ describe("dosya sistemine dokunan bölüm", () => {
       const baselines = await computeBaselines(
         [
           { gate_id: "file_immutable", params: { path: "src/app.ts" } },
-          { gate_id: "file_must_change", params: { path: "src/yeni.ts" } },
+          { gate_id: "file_immutable", params: { path: "src/yeni.ts" } },
         ],
         root,
       );
@@ -447,6 +447,34 @@ describe("mahkeme: bütünlük kaydı ve doğrulanmış geri yükleme", () => {
     await persistOverlay(proot, ov("iter1-100") as never);
     const r = await loadVerifiedOverlayFromDisk(proot, "iter1-100");
     expect(r.status).toBe("ok");
+  });
+
+  // Prompt 142 (koşu 134): yarıda kalmış yinelemenin kaydı sözlükten kaldırılmış file_must_change seçimi taşıyabilir.
+  it("(c) kaldırılmış kapı içeren eski kayıt yüklenir (INVALID değil); seçim ayıklanır ve 'retired' olarak raporlanır", async () => {
+    const old = {
+      ...ov("iter1-100"),
+      selections: [
+        { gate_id: "file_immutable", params: { path: "a.ts" } },
+        { gate_id: "file_must_change", params: { path: "src/pages/HomePage.jsx" } },
+      ],
+      baselines: { "a.ts": null, "src/pages/HomePage.jsx": "abc" },
+    };
+    await persistOverlay(proot, old as never);
+    const r = await loadVerifiedOverlayFromDisk(proot, "iter1-100");
+    expect(r.status).toBe("ok");
+    if (r.status === "ok") {
+      expect(r.overlay.selections).toEqual([{ gate_id: "file_immutable", params: { path: "a.ts" } }]);
+      expect(r.retired).toEqual([{ gate_id: "file_must_change", params: { path: "src/pages/HomePage.jsx" } }]);
+    }
+    // Dosyanın kendisi değişmez (bütünlük kaydı geçerli kalır).
+    expect(JSON.parse(await readFile(overlayCurrentPath(proot), "utf-8")).selections).toHaveLength(2);
+  });
+
+  it("kaldırılmış kapı yoksa 'retired' boş ve overlay aynen", async () => {
+    await persistOverlay(proot, ov("iter1-100") as never);
+    const r = await loadVerifiedOverlayFromDisk(proot, "iter1-100");
+    expect(r.status === "ok" ? r.retired : null).toEqual([]);
+    expect(r.status === "ok" ? r.overlay.selections : null).toEqual([{ gate_id: "file_immutable", params: { path: "a.ts" } }]);
   });
 
   it("KURCALAMA: dosya sonradan değiştirilirse yükleme INVALID (ajan .mycl'e yazabilir — kayda güvenilir)", async () => {

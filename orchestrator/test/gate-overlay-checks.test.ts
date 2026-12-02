@@ -69,8 +69,8 @@ const noCmdSuite: OverlayCheckDeps = {
 
 describe("olay adları", () => {
   it("gate kimliği → tire ayraçlı olay adı; sonek pass/fail", () => {
-    expect(overlayGateEvent("file_must_change", false)).toBe("overlay-file-must-change-fail");
-    expect(overlayGateEvent("file_must_change", true)).toBe("overlay-file-must-change-pass");
+    expect(overlayGateEvent("file_immutable", false)).toBe("overlay-file-immutable-fail");
+    expect(overlayGateEvent("file_immutable", true)).toBe("overlay-file-immutable-pass");
     expect(overlayGateEvent("schema_check", false)).toBe("overlay-schema-check-fail");
     expect(overlayGateEvent("forbid_dependency_change", false)).toBe(
       "overlay-forbid-dependency-change-fail",
@@ -78,54 +78,16 @@ describe("olay adları", () => {
   });
 });
 
-describe("file_must_change", () => {
-  it("dosya DEĞİŞTİ → geçer", async () => {
-    await fs.writeFile(join(root, "a.ts"), "yeni\n");
-    const r = await runOverlayChecks(
-      overlay([{ gate_id: "file_must_change", params: { path: "a.ts" } }], { "a.ts": sha("eski\n") }),
-      state(),
-    );
-    expect(r[0].passed).toBe(true);
-    expect(r[0].event).toBe("overlay-file-must-change-pass");
-  });
-
-  it("dosya AYNI kaldı → başarısız", async () => {
+// Prompt 142: file_must_change sözlükten kaldırıldı; yürütücüsü de silindi. Eski kayıttan gelen seçim yüklemede ayıklanır
+// (gate-overlay-compile testi); yürütücüye ulaşırsa (beklenmez) hiçbir sonuç üretmez — düşüş YOK.
+describe("file_must_change (kaldırıldı)", () => {
+  it("(c) yürütücü bu seçim için düşüş üretmez", async () => {
     await fs.writeFile(join(root, "a.ts"), "eski\n");
     const r = await runOverlayChecks(
       overlay([{ gate_id: "file_must_change", params: { path: "a.ts" } }], { "a.ts": sha("eski\n") }),
       state(),
     );
-    expect(r[0].passed).toBe(false);
-    expect(r[0].event).toBe("overlay-file-must-change-fail");
-    expect(r[0].detail).toContain("unchanged");
-  });
-
-  it("taban çizgisi null + dosya ARTIK VAR → geçer (yaratılması bekleniyordu)", async () => {
-    await fs.writeFile(join(root, "yeni.ts"), "x\n");
-    const r = await runOverlayChecks(
-      overlay([{ gate_id: "file_must_change", params: { path: "yeni.ts" } }], { "yeni.ts": null }),
-      state(),
-    );
-    expect(r[0].passed).toBe(true);
-  });
-
-  it("taban çizgisi null + dosya HÂLÂ YOK → başarısız", async () => {
-    const r = await runOverlayChecks(
-      overlay([{ gate_id: "file_must_change", params: { path: "yeni.ts" } }], { "yeni.ts": null }),
-      state(),
-    );
-    expect(r[0].passed).toBe(false);
-    expect(r[0].detail).toContain("file still absent");
-  });
-
-  it("taban çizgisi HİÇ YOK → doğrulanamaz → başarısız (fail-closed)", async () => {
-    await fs.writeFile(join(root, "a.ts"), "x\n");
-    const r = await runOverlayChecks(
-      overlay([{ gate_id: "file_must_change", params: { path: "a.ts" } }], {}),
-      state(),
-    );
-    expect(r[0].passed).toBe(false);
-    expect(r[0].detail).toContain("baseline missing");
+    expect(r).toEqual([]);
   });
 });
 
@@ -370,7 +332,6 @@ describe("kapsam + tekrarlanabilirlik", () => {
     await fs.writeFile(join(root, "package.json"), "{}\n");
     const ov = overlay(
       [
-        { gate_id: "file_must_change", params: { path: "a.ts" } },
         { gate_id: "file_immutable", params: { path: "c.ts" } },
         { gate_id: "forbid_dependency_change", params: {} },
       ],

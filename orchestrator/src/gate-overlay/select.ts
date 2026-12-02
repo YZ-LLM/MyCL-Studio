@@ -140,6 +140,20 @@ export function validateParams(
 }
 
 /**
+ * Prompt 142: sözlükten KALDIRILMIŞ kapılar → neden. Model önerirse derleme bu gerekçeyle reddeder; diskte saklı eski bir
+ * kayıtta (yarıda kalmış yinelemenin `current.json`'u) bulunursa yükleme onu görünür biçimde atlar (`dropRetiredSelections`).
+ *
+ * `file_must_change` (koşu 134): "uygulama bu dosyaya dokunacak" TAHMİNİYDİ. İstek "ana sayfa olduğu gibi kalsın" dediği hâlde
+ * seçici `src/pages/HomePage.jsx` için "değişmeli" seçti (gerekçe "değişmesin" diyordu); uygulama doğru biçimde dokunmadı, kapı
+ * düştü ve bütün iş baştan koştu. Denemelerde 1 geçiş, 1 sahte düşüş. "İş gerçekten yapıldı mı" korumasını
+ * `decideTaskCompletion`'ın gerçek iş kanıtı kuralı taşır; "dosyaya dokunulmasın" için doğru kapı `file_immutable`.
+ */
+export const RETIRED_GATES: Readonly<Record<string, string>> = {
+  file_must_change:
+    "uygulamanın hangi dosyaya dokunacağına dair bir tahmindi ve doğru işi düşürdü; bir dosyanın değişmemesi isteniyorsa file_immutable kullan",
+};
+
+/**
  * Yol biçimi kontrolü: boş değil, göreli, `..` yok, ters bölü yok.
  * Sorun varsa gerekçe, yoksa null döner.
  */
@@ -182,9 +196,6 @@ const CONTEXT_RULES: Readonly<Record<string, ContextRule>> = {
     ctx.projectFiles.has(params.path)
       ? null
       : `dondurulacak dosya projede yok: ${params.path}`,
-  // Dosya HENÜZ olmayabilir: iterasyon onu yaratacaksa bu "değişti" sayılır.
-  // Bu yüzden yalnız yol biçimi aranır, varlık aranmaz.
-  file_must_change: () => null,
   // Şema referansı gerçek bir dosya olmalı; target üretilecek/değişecek dosyadır,
   // henüz var olmayabilir.
   schema_check: (params, ctx) =>
@@ -225,6 +236,11 @@ export function validateSelection(
   pool: GatePool,
   ctx: OverlayContext,
 ): SelectionResult {
+  // 0) Sözlükten KALDIRILMIŞ kapı (prompt 142): bilinmeyen kimlik reddiyle aynı yol, ama gerekçe neden kaldırıldığını söyler.
+  const retired = RETIRED_GATES[sel.gate_id];
+  if (retired !== undefined) {
+    return { ok: false, code: "unknown_gate", reason: `bu gate sözlükten kaldırıldı: ${sel.gate_id} — ${retired}` };
+  }
   // 1) Sözlük — kapalı liste dışında hiçbir şey uygulanmaz (AD-1).
   const entry = pool.gates.find((g) => g.gate_id === sel.gate_id);
   if (!entry) {

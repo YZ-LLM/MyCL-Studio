@@ -33,7 +33,7 @@ export interface OverlayCheckOutcome {
   message: string;
 }
 
-/** SAF: gate kimliğinden denetim olayı adı (`file_must_change` → `overlay-file-must-change-fail`). */
+/** SAF: gate kimliğinden denetim olayı adı (`file_immutable` → `overlay-file-immutable-fail`). */
 export function overlayGateEvent(gateId: string, passed: boolean): string {
   return `overlay-${gateId.split("_").join("-")}-${passed ? "pass" : "fail"}`;
 }
@@ -47,23 +47,6 @@ async function sha256File(path: string): Promise<string | null> {
 }
 
 // ───────────────────────── SAF karar çekirdekleri ─────────────────────────
-
-/**
- * SAF: "değişmeliydi" kararı. baseline `undefined` = taban çizgisi HİÇ alınmamış → doğrulanamaz
- * → fail (kanıtsız geçmek yasak). Silinmiş dosya da bir DEĞİŞİKLİKTİR (hash → null).
- */
-export function decideFileMustChange(
-  baseline: string | null | undefined,
-  current: string | null,
-): { passed: boolean; reason: string } {
-  if (baseline === undefined) {
-    return { passed: false, reason: "baseline missing (cannot verify)" };
-  }
-  if (current === baseline) {
-    return { passed: false, reason: current === null ? "file still absent" : "unchanged" };
-  }
-  return { passed: true, reason: current === null ? "deleted" : "changed" };
-}
 
 /** SAF: "değişmemeliydi" kararı (dedektif kanat — Bash ile yan yoldan değişimi yakalar). */
 export function decideFileImmutable(
@@ -289,22 +272,8 @@ export async function runOverlayChecks(
   let dependencyLockChecked = false;
 
   for (const sel of overlay.selections) {
-    if (sel.gate_id === "file_must_change") {
-      const rel = sel.params.path ?? "";
-      const d = decideFileMustChange(overlay.baselines[rel], await sha256File(join(root, rel)));
-      results.push(
-        outcome(
-          sel.gate_id,
-          d.passed,
-          `${rel}: ${d.reason}`,
-          d.passed
-            ? `✅ Gate: "${rel}" bu iterasyonda değişti.`
-            : `❌ Gate: "${rel}" değişmesi gerekiyordu ama değişmedi (${d.reason}).`,
-        ),
-      );
-      continue;
-    }
-
+    // Prompt 142: `file_must_change` sözlükten kaldırıldı; diskteki eski kayıtlardan gelen seçim yüklemede ayıklanır
+    // (`dropRetiredSelections`, görünür not) — buraya ulaşmaz.
     if (sel.gate_id === "file_immutable") {
       const rel = sel.params.path ?? "";
       const d = decideFileImmutable(overlay.baselines[rel], await sha256File(join(root, rel)));

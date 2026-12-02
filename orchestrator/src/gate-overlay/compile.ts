@@ -28,6 +28,7 @@ import {
   dedupeSelections,
   parseOverlayProposal,
   DEPENDENCY_MANIFEST_FILES,
+  RETIRED_GATES,
   validateSelection,
 } from "./select.js";
 import type {
@@ -229,8 +230,10 @@ export function buildOverlayPrompt(
     "3. params must match the gate's shape exactly: every required key present, every value a",
     "   string, no extra keys.",
     "4. Paths are project-relative: no leading slash, no '..' segment, no backslash. They must",
-    "   exist in the project inventory, with one exception: file_must_change.path may name a file",
-    "   the iteration is expected to create.",
+    "   exist in the project inventory, with one exception: schema_check.target may name a file the",
+    "   iteration is expected to produce (its schema_ref must exist).",
+    "   Do not guess which files the implementation will touch: no gate can require a file to change.",
+    "   If the task says a file or screen must stay as it is, the gate for that is file_immutable.",
     "   forbid_dependency_change locks the dependency manifests that ALREADY exist. If the inventory says",
     "   `Dependency manifests present: (none)` and lists no manifest in a subdirectory, do not select it:",
     "   there is nothing to lock, and the implementer must be able to create the project's first manifest.",
@@ -443,7 +446,7 @@ export async function computeBaselines(
   const targets = new Set<string>();
   let dependencyLock = false;
   for (const sel of accepted) {
-    if (sel.gate_id === "file_immutable" || sel.gate_id === "file_must_change") {
+    if (sel.gate_id === "file_immutable") {
       if (sel.params.path) targets.add(sel.params.path);
     }
     if (sel.gate_id === "forbid_dependency_change") dependencyLock = true;
@@ -602,7 +605,8 @@ async function recordOverlayIntegrity(
 }
 
 export type OverlayDiskStatus =
-  | { status: "ok"; overlay: CompiledOverlay }
+  /** `retired`: sözlükten kaldırılmış kapı seçimleri (prompt 142) — overlay'den AYIKLANDI; çağıran görünür yazar. */
+  | { status: "ok"; overlay: CompiledOverlay; retired: AcceptedSelection[] }
   | { status: "absent" }
   | { status: "stale"; foundKey: string }
   | { status: "invalid"; reason: string };
@@ -648,7 +652,22 @@ export async function loadVerifiedOverlayFromDisk(
           : "içerik hash'i bütünlük kaydıyla eşleşmiyor — dosya değiştirilmiş olabilir",
     };
   }
-  return { status: "ok", overlay };
+  const { overlay: kept, retired } = dropRetiredSelections(overlay);
+  return { status: "ok", overlay: kept, retired };
+}
+
+/**
+ * SAF (prompt 142): diskte saklı (sözlük değişmeden önce derlenmiş) bir overlay'deki KALDIRILMIŞ kapı seçimlerini ayıklar.
+ * Bütünlük denetimi ham dosya üzerinde yapıldıktan SONRA uygulanır (dosya değişmez, yalnız bellekteki kopya). Kayıt
+ * "doğrulanamadı" sayılıp akışı durdurmaz; çağıran ayıklananları sohbete ve iz kaydına yazar (sessiz düşüş yok).
+ */
+export function dropRetiredSelections(overlay: CompiledOverlay): { overlay: CompiledOverlay; retired: AcceptedSelection[] } {
+  const retired = overlay.selections.filter((s) => RETIRED_GATES[s.gate_id] !== undefined);
+  if (retired.length === 0) return { overlay, retired };
+  return {
+    overlay: { ...overlay, selections: overlay.selections.filter((s) => RETIRED_GATES[s.gate_id] === undefined) },
+    retired,
+  };
 }
 
 /**

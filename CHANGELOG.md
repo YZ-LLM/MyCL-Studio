@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **refactor(yineleme kapıları): `file_must_change` kapı sözlüğünden kaldırıldı — tahmine dayalıydı, doğru bir işi düşürüp bütün işi
+  baştan koşturdu (prompt 142).** Koşu 134'te istek açıkça "Ana sayfadaki hayvan ve randevu listeleri olduğu gibi kalsın" dedi; seçici
+  `file_must_change` + `src/pages/HomePage.jsx` seçti, gerekçesi "Ana sayfanın değişmediğini doğrulamak için…" (anlam ters). Akış
+  PASS bitti, uygulama ana sayfaya doğru biçimde dokunmadı; akış sonu denetimi `overlay-file-must-change-fail: … unchanged` verdi,
+  iş "done" olmadı ve "deneme 2/3" ile baştan koştu (yeni koşu "Sahipler sayfası kırık" varsayımıyla dört davranış değişikliği
+  onayı istedi). Bütün deneme kayıtlarında bu kapının sonucu: 1 geçiş, 1 sahte düşüş. Seçim gerekçeleri tahmin içeriyordu (bağlantı
+  başka dosyaya da konabilir).
+  - Silinen mekanizma (kural 15): `assets/gate-pool.json` girişi, `select.ts` bağlam kuralı, `compile.ts` seçici kuralındaki
+    istisna cümlesi ve taban çizgisi dalı, `checks.ts` yürütücüsü (`decideFileMustChange`). "İş gerçekten yapıldı mı" korumasını
+    `decideTaskCompletion`'ın gerçek iş kanıtı kuralı (bu yinelemede yazma olayı) taşır. "Dosyaya dokunulmasın" için doğru kapı
+    `file_immutable`: sözlük açıklamasına ("istek bir dosyanın olduğu gibi kalmasını söylüyorsa doğru kapı budur") ve seçici
+    kurallarına ("no gate can require a file to change … the gate for that is file_immutable") yazıldı. İnceleme notu: seçici
+    kuralındaki yol istisnası `schema_check.target`'a taşındı (üretilecek dosya olabilir; doğrulayıcı zaten öyle) — eski istisna
+    yalnız `file_must_change`'i anıyordu ve silinince kural "her yol var olmalı" diye okunuyordu.
+  - Geriye uyum (kural 4): `RETIRED_GATES` (`select.ts`; kimlik → neden). Model önerirse derleme bilinmeyen kapı reddiyle aynı
+    yoldan, "bu gate sözlükten kaldırıldı: …" gerekçesiyle reddeder. Diskte saklı eski kayıt (yarıda kalmış yinelemenin
+    `current.json`'u) bütünlük denetiminden sonra yüklenir; saf `dropRetiredSelections` emekli seçimleri bellekteki kopyadan ayıklar
+    (dosya ve bütünlük kaydı değişmez), `loadVerifiedOverlayFromDisk` onları `retired` olarak döner; iki açılış/devam yolu
+    (`restoreOverlayForResume`, `ensureOverlayForBootResume`) seçim başına tek satır sohbet notu ve `overlay-gate-retired` olayı
+    yazar. Kayıt "doğrulanamadı" sayılmaz, akış durmaz.
+  - Davranış değişimi (kural 14): öteki kapılar (`file_immutable`, `forbid_new_files`, `forbid_dependency_change`,
+    `schema_check`, `test_must_pass`), derleme ve doğrulama akışı, araç anı muhafızı, akış sonu tamamlanma kuyruğu ve
+    `decideTaskCompletion` aynen. Testler: sözlük 5 kapı; öneri gerekçeyle reddediliyor; eski kayıt yükleniyor ve seçim
+    atlanıyor, düşüş üretmiyor; öteki kapıların testleri (yol biçimi testleri `file_immutable`'a taşındı) aynen. README'nin
+    iterasyon kapıları paragrafı güncellendi.
+
 - **fix(hüküm): sonradan tamamen onarılan regresyon açık kapı düşüşü sayılmasın (prompt 141).** Koşu 133'te Faz 11'in kapı içi
   düzeltmesi (kopya test kodunu ortak yardımcıya taşıma) iki testi bozdu: `regression-guard-fail` (faz 11), mahkeme
   `mahkeme-escalate-accept-continue`. Faz 14 aynı testlerde düştü, kapı içi düzeltme yardımcıyı onardı: `unit-pass`,

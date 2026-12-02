@@ -5984,6 +5984,29 @@ function expectedOverlayKey(): string {
   return `iter${runtime.state?.iteration_count ?? 1}-${runtime.state?.iteration_started_at ?? 0}`;
 }
 
+/**
+ * Prompt 142: diskte saklı eski bir yineleme kapısı kaydında sözlükten KALDIRILMIŞ bir kapı seçimi vardı
+ * (`dropRetiredSelections` ayıkladı). Kayıt doğrulanamadı sayılmaz, akış durmaz; ama atlama sessiz de olmaz: seçim başına
+ * tek satır sohbet notu ve `overlay-gate-retired` iz kaydı.
+ */
+async function reportRetiredOverlaySelections(retired: readonly { gate_id: string; params: Record<string, string> }[]): Promise<void> {
+  if (!runtime.state) return;
+  for (const sel of retired) {
+    const target = Object.values(sel.params).join(", ");
+    emitChatMessage(
+      "system",
+      `ℹ️ Bu yinelemenin kayıtlı kapılarından \`${sel.gate_id}\`${target ? ` (${target})` : ""} sözlükten kaldırıldı — denetlenmeden atlanıyor; öteki kapılar aynen geçerli.`,
+    );
+    await appendAuditModule(runtime.state.project_root, {
+      ts: Date.now(),
+      phase: runtime.state.current_phase as PhaseId,
+      event: "overlay-gate-retired",
+      caller: "mycl-orchestrator",
+      detail: `${sel.gate_id} ${target}`.slice(0, 200),
+    }).catch((e) => log.warn("orchestrator", "overlay-gate-retired iz kaydı yazılamadı", e));
+  }
+}
+
 async function restoreOverlayForResume(taskText: string): Promise<boolean> {
   if (!runtime.state) return false;
   const root = runtime.state.project_root;
@@ -5994,6 +6017,7 @@ async function restoreOverlayForResume(taskText: string): Promise<boolean> {
   switch (disk.status) {
     case "ok":
       setActiveOverlay(disk.overlay);
+      await reportRetiredOverlaySelections(disk.retired);
       log.info("orchestrator", "overlay resume ile geri yüklendi (doğrulandı)", {
         key: disk.overlay.iteration_key,
         selections: disk.overlay.selections.length,
@@ -6042,6 +6066,7 @@ async function ensureOverlayForBootResume(): Promise<boolean> {
   switch (disk.status) {
     case "ok":
       setActiveOverlay(disk.overlay);
+      await reportRetiredOverlaySelections(disk.retired);
       emitChatMessage(
         "system",
         `🛡️ Kesintiden dönüş: bu iterasyonun gate'leri geri yüklendi (${disk.overlay.selections.length} seçim).`,
@@ -6931,7 +6956,7 @@ async function projectHasUiFiles(root: string): Promise<boolean> {
  * İTERASYON GATE OVERLAY KAPISI (Faz C) — pipeline sonunda, gerçek-app doğrulama kapısının
  * KARDEŞİ olarak, emitVerificationSummary/onTaskMaybeComplete ÖNCESİNDE çağrılır.
  *
- * Burada iki iş yapılır: (1) phase_end gate'leri (file_must_change / test_must_pass /
+ * Burada iki iş yapılır: (1) phase_end gate'leri (test_must_pass /
  * schema_check) denetlenir; (2) tool_deny gate'lerinin DEDEKTİF kanadı (file_immutable /
  * forbid_dependency_change) taban çizgisiyle karşılaştırılır — kanca yalnız yazma araçlarını
  * görür, Bash ile yan yoldan yapılan değişikliği ancak bu yakalar.

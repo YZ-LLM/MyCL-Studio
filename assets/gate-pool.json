@@ -4,7 +4,7 @@
     {
       "gate_id": "file_immutable",
       "version": 1,
-      "description": "Belirtilen dosya bu iterasyon boyunca değiştirilemez.",
+      "description": "Belirtilen dosya bu iterasyon boyunca değiştirilemez; istek bir dosyanın olduğu gibi kalmasını söylüyorsa doğru kapı budur.",
       "params_schema": {
         "type": "object",
         "properties": {
@@ -14,20 +14,6 @@
         "additionalProperties": false
       },
       "executor": "tool_deny"
-    },
-    {
-      "gate_id": "file_must_change",
-      "version": 1,
-      "description": "Belirtilen dosya değişmeden iterasyon tamamlanamaz.",
-      "params_schema": {
-        "type": "object",
-        "properties": {
-          "path": { "type": "string" }
-        },
-        "required": ["path"],
-        "additionalProperties": false
-      },
-      "executor": "phase_end"
     },
     {
       "gate_id": "schema_check",

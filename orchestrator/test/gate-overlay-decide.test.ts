@@ -125,7 +125,7 @@ describe("buildGuardRules", () => {
   });
 
   it("tool_deny seçimi YOKSA null (kanca da kanarya da eklenmez)", () => {
-    expect(buildGuardRules(overlay([{ gate_id: "file_must_change", params: { path: "a.ts" } }]), "/p")).toBeNull();
+    expect(buildGuardRules(overlay([{ gate_id: "test_must_pass", params: { test_ref: "a.test.ts" } }]), "/p")).toBeNull();
     expect(buildGuardRules(null, "/p")).toBeNull();
   });
 
