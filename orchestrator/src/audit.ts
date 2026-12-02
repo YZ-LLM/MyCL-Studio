@@ -481,6 +481,54 @@ export async function readAuditLogTail(
 }
 
 /**
+ * Prompt 152: denetim kaydının İLK geçerli olayının zaman damgası (projenin MyCL'deki ilk kaydı; kayıt yalnız eklenir, hiç
+ * kırpılmaz). Yalnız dosyanın başı okunur. Dosya yoksa `undefined`; başka okuma hatası fırlatır (çağıran görünür yazar).
+ */
+export async function readFirstAuditTimestamp(projectRoot: string): Promise<number | undefined> {
+  const p = auditPath(projectRoot);
+  let fh;
+  try {
+    fh = await fs.open(p, "r");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new AuditError(`audit open failed: ${String(err)}`);
+  }
+  try {
+    // Satır satır, parça parça okunur (inceleme bulgusu: sabit 64 KB ilk satırı uzun olan kayıtta yaşı hep "bilinmiyor"
+    // yapardı). En çok 4 MB; ilk geçerli olay bulununca durur.
+    const CHUNK = 64 * 1024;
+    const MAX = 4 * 1024 * 1024;
+    let pos = 0;
+    let carry = "";
+    const firstTs = (line: string): number | undefined => {
+      if (!line.trim()) return undefined;
+      try {
+        const ts = (JSON.parse(line) as { ts?: unknown }).ts;
+        if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) return ts;
+      } catch {
+        // bozuk satır → sonraki satır (readAuditLog ile aynı tolerans)
+      }
+      return undefined;
+    };
+    while (pos < MAX) {
+      const buf = Buffer.alloc(CHUNK);
+      const { bytesRead } = await fh.read(buf, 0, CHUNK, pos);
+      if (bytesRead === 0) return firstTs(carry);
+      pos += bytesRead;
+      const parts = (carry + buf.subarray(0, bytesRead).toString("latin1")).split("\n");
+      carry = parts.pop() ?? "";
+      for (const raw of parts) {
+        const ts = firstTs(Buffer.from(raw, "latin1").toString("utf-8"));
+        if (ts !== undefined) return ts;
+      }
+    }
+    return undefined;
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
  * Tüm audit history'sini okur. Bozuk satırlar atlanır (warn'a düşer).
  */
 export async function readAuditLog(projectRoot: string): Promise<AuditEvent[]> {

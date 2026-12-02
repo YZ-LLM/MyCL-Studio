@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **feat(Faz 11, Faz 17): proje 6 aylık olunca devreye girsinler (prompt 152).** Ümit'in açık kararı: "11 ve 17 koşullu olsun.
+  proje yaşı 6 ay olduğunda devreye girsinler." Gerekçe (denemeler): Faz 11 genç projede yalnız test dosyalarındaki tekrarı
+  yakaladı (koşu 133, 143; 3,5 dk ve bir regresyon); Faz 17'nin `nuclei` taraması her koşuda ~1,5 dk sürdü ve 108-143 arasında
+  hiç bulgu vermedi.
+  - Yaş = projenin MyCL'deki ilk kaydı: denetim kaydının ilk geçerli olayının zamanı (`readFirstAuditTimestamp`, `audit.ts`;
+    kayıt yalnız eklenir, hiç kırpılmaz; parça parça okunur). Karar saf `projectAgeDecision` (`mechanical-skip-signal.ts`): ilk
+    kayıttan 6 takvim ayı (UTC, ay sonu sıkıştırılır: 31 Ağustos + 6 ay = 28 Şubat). Kayıt okunamazsa yaş bilinmiyor → genç
+    sayılır, ileti ve log bunu söyler (kural 4).
+  - Genç projede akış içindeki Faz 11 ve 17 var olan atlama yoluyla atlanır: `phase-11-skipped` / `phase-17-skipped` (ayrıntı
+    `project_age<6mo age=<gün|unknown>`) + `phase-N-complete`, sohbette tek satır ("… bu faz proje 6 aylık olunca devreye
+    girer"). Faz 11'de profil `simplify` komutu ve kopya kod ölçümü birlikte atlanır. Faz 17'de atlanan yalnız taramadır: gerçek
+    uygulama doğrulaması, akış özeti, tamamlanma kuyruğu, `pipeline_end` döngüden sonra bugünkü gibi koşar.
+  - Hüküm: Faz 17 yaş atlaması nötr (`isSecuritySkip`; `skip_unless=` gibi). Doğrulama özeti ayrı satır yazar ("⏭ Atlandı (proje
+    6 aylık olunca devreye girer): …") — "geçti" sayılmaz, "araç kurulu değil" sarı satırına düşmez, iş açılmaz. Süre tahmini
+    (149) iki fazı 0 sayar ve "Atlanacak" satırında gösterir (akışla aynı yaş işlevi).
+  - Elle koşturma: kenar çubuğundan bilerek başlatılan Faz 11 ya da 17 (`handleRunPhase` advance) genç projede de koşar — bir
+    kez, aynı yinelemede (kapsam dışı faza tıklamanın kapsama eklenmesiyle aynı ilke). 🛡️ Güvenlik Taraması butonu etkilenmez.
+  - İnceleme bulguları (düzeltildi): (1) kenar çubuğu tıklaması da akış döngüsünden geçtiği için ilk sürüm onu da atlıyordu →
+    kullanıcı isteği bir kez geçerli. (2) Eskiden Faz 11/17 koşunca geri alma noktası temizlenirdi; yaş atlaması da temizler
+    (`disarmRollback`). (3) Özet satırı yanlış gerekçe ("araç kurulu değil") yazıyordu → ayrı satır. (4) Ay sonu taşması
+    (31 Ağustos → 3 Mart) ve 64 KB'tan uzun ilk satırın yaşı hep "bilinmiyor" yapması giderildi.
+  - Davranış değişimi (kural 14): yalnız 6 aydan genç projede akış içindeki iki faz atlanır; olgun projede hesap ve atlama
+    kuralları aynen (`skip_unless`, `mechanicalGateShouldRun`). Açılıştaki `finish` dalı ve `lastOutcomeByPhase` atlamayı bugünkü
+    kurallarla okur (`phase-17-complete` yazılır). Yeni modül yok (kural 15): var olan atlama karar modülü ve denetim okuyucusu
+    genişledi. README'nin Faz 11 ve Faz 17 satırları güncellendi.
+
 - **fix(Faz 11): kopya kod ölçümü test dosyalarını saymasın; ölçüm ürün kodu içindir (prompt 151).** Koşu 143: Faz 11
   `simplify-agnostic-fail` "kopya kod 70 satır arttı (temel 0 → 70)" — tekrarlanan bloklar iki test dosyasındaydı (entegrasyon
   testi ile bağımsız düşman testi, kasıtlı olarak ayrı ajan ve ayrı dosya, aynı kurulum kodu). Düzeltici yalnız bu iki dosyayı

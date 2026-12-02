@@ -55,6 +55,7 @@ import {
   readCosts,
   readAuditLog,
   readAuditLogTail,
+  readFirstAuditTimestamp,
   wasPipelineCompleted,
 } from "./audit.js";
 import {
@@ -245,7 +246,16 @@ import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
 import { runLayerCostReport } from "./layer-cost-report.js";
-import { mechanicalGateShouldRun, mechanicalSkipText, realAppStepEligible, specSignalMatches } from "./mechanical-skip-signal.js";
+import {
+  AGE_GATED_PHASES,
+  PROJECT_AGE_SKIP_PREFIX,
+  mechanicalGateShouldRun,
+  mechanicalSkipText,
+  projectAgeDecision,
+  projectAgeSkipText,
+  realAppStepEligible,
+  specSignalMatches,
+} from "./mechanical-skip-signal.js";
 import { generateGuideShots } from "./guide-shots.js";
 import { promoteVisualBaseline } from "./visual-regression.js";
 import {
@@ -1030,6 +1040,14 @@ let _resumePhaseAfterAbort: PhaseId | null = null;
  * tek satır uyarı bile çıkmadan. Bu bayrak, hedef faz GERÇEKTEN başlayana kadar yaşar.
  */
 let _userRedirectPending: PhaseId | null = null;
+/**
+ * Prompt 152 (inceleme bulgusu): kullanıcının kenar çubuğundan bilerek başlattığı yaşa bağlı faz (11/17) genç projede de koşar —
+ * kapsam dışı faza tıklamanın kapsama eklenmesiyle aynı ilke (kullanıcı niyeti). Yalnız aynı yinelemede ve bir kez geçerli.
+ */
+let _userRequestedAgeGatedPhase: { phase: number; iterKey: string } | null = null;
+function ageGateIterKey(st: State): string {
+  return `${st.project_root}|${st.iteration_count ?? 1}|${st.iteration_started_at ?? 0}`;
+}
 
 /** Hata imzası: faz + lastFailReason'ın ilk ~160 char'ı (sayılar normalize → port/pid/ts gürültüsü eşleşmeyi bozmasın). */
 function failSignature(n: PhaseId, ctrl?: FailReasonHolder): string {
@@ -1074,6 +1092,7 @@ async function emitVerificationSummary(state: State): Promise<void> {
   const passed: string[] = [];
   const skipped: string[] = []; // araç yok/stub/bozuk → GERÇEK boşluk, sarı uyar
   const notApplicable: string[] = []; // stack bu boyuta genuinely sahip değil → nötr (YZLLM 2026-07-01)
+  const ageDeferred: string[] = []; // prompt 152: proje 6 aylık olunca devreye girecek boyutlar (bu koşuda atlandı)
   // Araç kurulumuyla OTO-ÇÖZÜLEBİLİR atlamalar (YZLLM 2026-07-24: "aracı eklemeye karar vermesi
   // gerekiyordu ve ekleyip çalıştırması gerekiyordu") — kullanıcıya "bilerek kabul et veya aracı ekle"
   // deyip DURMAK yerine karar verilir: kuyruğa "aracı kur + gate'i gerçekten koştur" işi açılır.
@@ -1092,6 +1111,9 @@ async function emitVerificationSummary(state: State): Promise<void> {
     // "atlandı", eksik lint aracının kurulum işi aynen açılır); ek kontroller yine koşar ve bulguları fazı düşürür.
     if (skip && covered && extrasCoverMainDimension(n)) {
       passed.push(`${dim} (${String(covered.detail ?? "alt taramalar")})`);
+    } else if (skip && String(skip.detail ?? "").startsWith(PROJECT_AGE_SKIP_PREFIX)) {
+      // Prompt 152: bilerek ertelenen faz — "araç kurulu değil" gerekçesiyle sarı satıra düşmez, iş açmaz; "geçti" de sayılmaz.
+      ageDeferred.push(dim);
     } else if (skip) {
       const reason = skip.detail ? String(skip.detail).split(" ")[0] : "";
       const label = `${dim}${reason ? ` (${reason})` : ""}`;
@@ -1147,6 +1169,9 @@ async function emitVerificationSummary(state: State): Promise<void> {
   if (notApplicable.length) {
     // Nötr ton — uyarı DEĞİL. Stack bu boyuta sahip değil (ör. JS projesinde ts-prune) → "geçti sayılmaz" korkutması yanlış.
     lines.push(`➖ Uygulanamaz: ${notApplicable.join(", ")} — bu stack/proje türü için geçerli değil (eksiklik değil).`);
+  }
+  if (ageDeferred.length) {
+    lines.push(`⏭ Atlandı (proje 6 aylık olunca devreye girer): ${ageDeferred.join(", ")} — bu koşuda kontrol edilmedi.`);
   }
   if (skipped.length) {
     lines.push(
@@ -1898,13 +1923,40 @@ async function specAcceptanceCriteriaCount(state: State): Promise<number> {
 }
 
 /**
+ * Prompt 152: projenin yaşı (denetim kaydının ilk olayı → şimdi). Kayıt okunamazsa yaş bilinmiyor → genç sayılır (fazlar
+ * atlanır; ileti bunu söyler) ve log'a yazılır — sessiz değil (kural 4).
+ */
+async function projectAgeStatus(projectRoot: string): Promise<{ run: boolean; ageDays: number | undefined }> {
+  let firstTs: number | undefined;
+  try {
+    firstTs = await readFirstAuditTimestamp(projectRoot);
+  } catch (e) {
+    log.warn("orchestrator", "proje yaşı: denetim kaydı okunamadı — yaş bilinmiyor, genç sayılıyor", { error: String(e) });
+    firstTs = undefined;
+  }
+  return projectAgeDecision(firstTs, Date.now());
+}
+
+/** Prompt 152: yaş nedeniyle atlanacaksa denetim ayrıntısı ve ileti; olgun projede `null` (faz bugünkü gibi koşar). */
+async function projectAgeSkipFor(projectRoot: string, phase: number): Promise<{ detail: string; message: string } | null> {
+  const age = await projectAgeStatus(projectRoot);
+  return age.run ? null : projectAgeSkipText(phase, age.ageDays);
+}
+
+/**
  * Prompt 149: tahminde atlanacak fazlar — akışın kendi kapsam kararıyla aynı (`phaseScopeDecision`: veritabanı var ve şema yoksa
  * Faz 7 kapsam dışında olsa da koşar) ve arayüzsüz projede Faz 5. Kapsam henüz onaylanmadıysa önerilen kapsam kullanılır.
  */
 async function estimateSkipSet(state: State): Promise<Set<number>> {
   const scope = state.needed_phases ?? state.needed_phases_proposed;
   const skip = new Set<number>();
+  // Prompt 152: genç projede Faz 11 ve 17 atlanır → tahminde 0 ve "Atlanacak" satırında (akışın kendi kararıyla aynı işlev).
+  const age = await projectAgeStatus(state.project_root);
   for (const p of ESTIMATE_PHASES) {
+    if (AGE_GATED_PHASES.has(p) && !age.run) {
+      skip.add(p);
+      continue;
+    }
     if (p === 5 && state.skip_ui_phases === true) {
       skip.add(p);
       continue;
@@ -8861,23 +8913,37 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // projede arayüz kurduysa (uiBuiltByPipeline) ya da (has_web_target'ta) proje türü web/api ise faz koşar.
       // Şartname sözcükleri yalnız ek olumlu işaret: tek başına atlatmaz. Karar saf işlevde (mechanicalGateShouldRun).
       const skipUnless = spec.mechanical_config.skip_unless;
-      const specSignal = await shouldRunMechanical(state.project_root, skipUnless);
-      const needsUiEvidence = !specSignal && (skipUnless === "has_ui" || skipUnless === "has_web_target");
-      const ok = mechanicalGateShouldRun({
-        skipUnless,
-        specSignal,
-        uiBuiltByPipeline: needsUiEvidence ? await uiBuiltByPipeline(state) : false,
-        projectType: state.project_type,
-      });
+      // Prompt 152 (Ümit'in kararı): Faz 11 ve Faz 17 proje 6 aylık olunca devreye girer. Genç projede bugünkü atlama yolu
+      // (atlama + tamamlanma olayı, tek satır) kullanılır; Faz 17'de atlanan yalnız sızma taramasıdır — akış sonu işleri
+      // (gerçek uygulama doğrulaması, özet, `pipeline_end`) döngüden çıkınca bugünkü gibi koşar.
+      const userAsked =
+        _userRequestedAgeGatedPhase !== null &&
+        _userRequestedAgeGatedPhase.phase === next &&
+        _userRequestedAgeGatedPhase.iterKey === ageGateIterKey(state);
+      if (userAsked) _userRequestedAgeGatedPhase = null; // bir kez tüketilir
+      const ageSkip = AGE_GATED_PHASES.has(next) && !userAsked ? await projectAgeSkipFor(state.project_root, next) : null;
+      const specSignal = ageSkip ? false : await shouldRunMechanical(state.project_root, skipUnless);
+      const needsUiEvidence = !ageSkip && !specSignal && (skipUnless === "has_ui" || skipUnless === "has_web_target");
+      const ok =
+        !ageSkip &&
+        mechanicalGateShouldRun({
+          skipUnless,
+          specSignal,
+          uiBuiltByPipeline: needsUiEvidence ? await uiBuiltByPipeline(state) : false,
+          projectType: state.project_type,
+        });
       if (!ok) {
         log.info("orchestrator", "mechanical phase skipped (gate)", {
           phase: next,
-          reason: spec.mechanical_config.skip_unless,
+          reason: ageSkip ? ageSkip.detail : spec.mechanical_config.skip_unless,
         });
         const skipEvent =
           spec.required_audits.find((e) => e.endsWith("-skipped")) ??
           `phase-${next}-skipped`;
-        const skipText = mechanicalSkipText(next, skipUnless, state.project_type);
+        const skipText = ageSkip ?? mechanicalSkipText(next, skipUnless, state.project_type);
+        // İnceleme bulgusu: eskiden Faz 11 ve 17 koşunca (sonuç ne olursa olsun) geri alma noktası temizlenirdi; yaş atlaması
+        // da temizler — aksi halde önceki bir fazın noktası akış sonundan sonra kalıp sonraki işte yanlış geri almaya yol açabilir.
+        if (ageSkip) disarmRollback();
         await appendAuditModule(state.project_root, {
           ts: Date.now(),
           phase: next,
@@ -11737,6 +11803,10 @@ async function handleRunPhase(
       "system",
       `🚀 **Faz ${phaseId}** başlatılıyor — akış ilerleyecek.`,
     );
+    // Prompt 152: kullanıcının bilerek başlattığı yaşa bağlı faz genç projede de koşar (bir kez, bu yinelemede).
+    _userRequestedAgeGatedPhase = AGE_GATED_PHASES.has(phaseId)
+      ? { phase: phaseId, iterKey: ageGateIterKey(runtime.state) }
+      : null;
     // v15.7 (2026-05-26): Kullanıcı tıkladığı faz scope dışındaysa scope'a
     // ekle. Aksi takdirde isPhaseSkippedByScope true döner ve faz otomatik
     // atlanır — kullanıcı niyetine aykırı. Önceki zorunlu faz kontrolü

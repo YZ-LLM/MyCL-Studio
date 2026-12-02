@@ -6,7 +6,7 @@
 // PARTIAL'dır. Saf → test edilebilir; harness.mjs bunu audit event'leriyle çağırır.
 
 import type { AuditEvent } from "./types.js";
-import { isNonUiProjectType } from "./mechanical-skip-signal.js";
+import { isNonUiProjectType, PROJECT_AGE_SKIP_PREFIX } from "./mechanical-skip-signal.js";
 
 export type Verdict = "PASS" | "PARTIAL" | "FAIL";
 
@@ -85,6 +85,8 @@ function isSecuritySkip(e: AuditEvent): boolean {
   if (e.phase === 17) {
     const d = String(e.detail ?? "");
     if (d.startsWith("skip_unless=")) return false;
+    // Prompt 152: genç projede (6 aydan küçük) Faz 17 bilerek koşmaz (Ümit'in kararı) → kapsam kaynaklı, NÖTR.
+    if (d.startsWith(PROJECT_AGE_SKIP_PREFIX)) return false;
     if (d === "no_dev_server" || d === "unsupported_platform" || d === "unchanged_since_last_scan")
       return false;
     // 2026-11-28 (prompt 30): uygulama açılamadı → boşluk `app-open-unavailable` olayıyla (realAppSkipped) BİR kez

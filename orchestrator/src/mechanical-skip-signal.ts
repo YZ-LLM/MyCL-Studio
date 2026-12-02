@@ -123,3 +123,39 @@ export function mechanicalGateShouldRun(input: {
   }
   return false;
 }
+
+/**
+ * Prompt 152 (Ümit'in açık kararı: "11 ve 17 koşullu olsun. proje yaşı 6 ay olduğunda devreye girsinler."). Faz 11
+ * (Sadeleştirme) genç projede yalnız testlerdeki kasıtlı tekrarı yakaladı (koşu 133, 143); Faz 17'nin sızma taraması her koşuda
+ * ~1,5 dk sürüp 108-143 arasında hiç bulgu vermedi. Yaş = projenin MyCL'deki İLK kaydı (denetim kaydının ilk olayı) ile şimdi
+ * arasındaki süre. Kullanıcının kenar çubuğundan bilerek başlattığı faz ve güvenlik taraması düğmesi bundan etkilenmez.
+ */
+export const AGE_GATED_PHASES: ReadonlySet<number> = new Set([11, 17]);
+export const PROJECT_MATURE_MONTHS = 6;
+/** Atlama ayrıntısının öneki (hüküm ve özet bu önekle tanır). */
+export const PROJECT_AGE_SKIP_PREFIX = "project_age<6mo";
+
+/**
+ * SAF: proje olgun mu (ilk kayıttan bu yana en az 6 takvim ayı, UTC). İlk kayıt bilinmiyorsa genç sayılır (`run: false`,
+ * `ageDays: undefined`) — çağıran bunu görünür yazar.
+ */
+export function projectAgeDecision(firstTs: number | undefined, now: number): { run: boolean; ageDays: number | undefined } {
+  if (firstTs === undefined || !Number.isFinite(firstTs) || firstTs <= 0) return { run: false, ageDays: undefined };
+  // Ay sonu sıkıştırması (inceleme bulgusu): 31 Ağustos + 6 ay = 28 Şubat (3 Mart'a taşmaz).
+  const d = new Date(firstTs);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth() + PROJECT_MATURE_MONTHS;
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const mature = Date.UTC(y, m, Math.min(d.getUTCDate(), lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+  return { run: now >= mature, ageDays: Math.max(0, Math.floor((now - firstTs) / 86_400_000)) };
+}
+
+/** SAF: yaş nedeniyle atlanan fazın denetim ayrıntısı ve tek satırlık sohbet iletisi. */
+export function projectAgeSkipText(phase: number, ageDays: number | undefined): { detail: string; message: string } {
+  const detail = `${PROJECT_AGE_SKIP_PREFIX} age=${ageDays ?? "unknown"}`;
+  const why =
+    ageDays === undefined
+      ? "proje yaşı bilinmiyor (denetim kaydının ilk olayı okunamadı)"
+      : `proje ${ageDays} günlük`;
+  return { detail, message: `⏭ Faz ${phase} atlandı — ${why}; bu faz proje 6 aylık olunca devreye girer.` };
+}

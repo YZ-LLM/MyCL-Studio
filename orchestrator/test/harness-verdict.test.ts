@@ -226,6 +226,8 @@ describe("computeVerdict · Faz 17 sızma testi atlaması", () => {
       "no_dev_server",
       "unsupported_platform",
       "unchanged_since_last_scan",
+      "project_age<6mo age=12", // prompt 152: genç projede bilerek koşmaz
+      "project_age<6mo age=unknown",
     ]) {
       const v = computeVerdict(base([{ ts: 2, phase: 17, event: "phase-17-skipped", detail }]), {
         deliverableExists: true,
