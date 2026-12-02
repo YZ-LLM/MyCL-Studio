@@ -243,7 +243,7 @@ import { Phase3Controller } from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
 import { resolveRiskFixTarget } from "./risk-fix-routing.js";
 import { Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
-import { blankScreenGate, Phase6Controller, runtimeErrorGate } from "./phase-6.js";
+import { blankScreenGate, isPhase6ApproveCommand, Phase6Controller, runtimeErrorGate } from "./phase-6.js";
 import { stampPhaseCompletion } from "./phase-complete.js";
 import {
   ensureDevServerForReview,
@@ -4660,6 +4660,36 @@ async function handleUserMessageInner(text: string): Promise<void> {
   }
   if (isPlanMode()) {
     await handlePlanModeMessage(text);
+    return;
+  }
+
+  // FAZ 6 ONAY KOMUTU (prompt 140; koşu 129, 128, 124, 120, 107): Faz 6 iletisi kullanıcıya onay için BİREBİR `tamam` /
+  // `devam et` / `onayla` yazdırır. Model bu sözcüğü sohbetteki başka satırlara bağlayıp `cancel_pipeline` (129),
+  // `run_maintenance` (128), `revise_ui`, `develop_new_or_iter`, `chat` üretti; 139A'nın bağlam satırı yetmedi. Bu, "orkestratör
+  // her zaman LLM'e sorsun" kuralına BİLİNÇLİ ve DAR istisnadır: niyet tahmini değil, MyCL'in kendi yazdırdığı komutun birebir
+  // karşılığı. Yalnız park varken, açık soru yokken (korumalı soru kuralına dokunulmaz) ve ileti BİREBİR komutken; onay ajanın
+  // `approve_ui` kararıyla AYNI yoldan işlenir (boş ekran ve çalışma zamanı hatası onay kapıları aynen). Ek sözcüklü onay,
+  // değişiklik isteği, soru, yeni iş ve `iptal`/`vazgeç` (yıkıcı → ajan yolu ve onay sorusu) eskisi gibi ajana gider.
+  if (
+    runtime.state.pending_ui_review === true &&
+    runtime.state.current_phase === 6 &&
+    getActiveAskq() === null &&
+    !flowRunningElsewhere() && // ajan yolunun tek akış denetimiyle eşit: akış koşuyorsa ajan yolu görünür reddeder
+    isPhase6ApproveCommand(text)
+  ) {
+    await appendAuditModule(runtime.state.project_root, {
+      ts: Date.now(),
+      phase: 6,
+      event: "phase-6-approve-command",
+      caller: "user",
+      detail: text.slice(0, 60),
+    }).catch(() => {});
+    const approveOutcome: DispatchOutcome = {
+      handled: false,
+      action: "approve_ui",
+      intent: { kind: "approve_ui", reasoning: "(phase-6 approve command) kullanıcı Faz 6 onay komutunu birebir yazdı" },
+    };
+    await executeDispatchedIntent(text, approveOutcome);
     return;
   }
 

@@ -201,6 +201,28 @@ export class Phase6Controller {
 }
 
 /**
+ * Prompt 140 (koşu 129; 128, 124, 120, 107): Faz 6 iletisi kullanıcıya onay için BİREBİR şu üç komutu yazdırır. Park
+ * varken bu komutlardan biri birebir yazılınca onay orkestratör modeline sorulmadan işlenir — niyet tahmini değil, MyCL'in
+ * kendi yazdırdığı komutun karşılığı. Kullanıcıya yazdırılmayan sözcük (ör. "ok", "devam") EKLENMEZ.
+ */
+export const PHASE6_APPROVE_COMMANDS: readonly string[] = ["tamam", "devam et", "onayla"];
+
+/**
+ * SAF: ileti, normalleştirildikten sonra (baş/son boşluk ve sondaki noktalama atılır, iç boşluklar teke iner, Türkçe küçük
+ * harf) Faz 6 onay komutlarından biriyle BİREBİR aynı mı? Ek sözcük ("tamam ama butonu büyüt") eşleşmez.
+ */
+export function isPhase6ApproveCommand(text: string): boolean {
+  const norm = text
+    .trim()
+    // İleti komutları satır içi kod olarak gösterir (`tamam`); kopyalanınca gelen ters tırnak ve tırnaklar sözcük değildir.
+    .replace(/^[`"'“”‘’\s]+/u, "")
+    .replace(/[`"'“”‘’\s.!?,;:…]+$/u, "")
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("tr-TR");
+  return PHASE6_APPROVE_COMMANDS.includes(norm);
+}
+
+/**
  * SAF: Faz 6 onayı geldi — boş ekran yüzünden bir kez teyit istenmeli mi?
  *
  * Boş bir ekran "gördüm ve beğendim" anlamına gelemez; çıplak onay bir kez geri çevrilir. Ama bu bir

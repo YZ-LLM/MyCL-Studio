@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **fix(Faz 6 onayı): inceleme park etmişken MyCL'in yazdırdığı üç onay komutu (`tamam` / `devam et` / `onayla`) birebir yazılınca
+  onay doğrudan işlensin; model yorumuna bırakılmasın (prompt 140).** Koşu 129'da Faz 6 parkında ilk "tamam" orkestratör modelince
+  `cancel_pipeline` sayıldı (model, Faz 1'de bir soruya verilen "iptal olarak işaretle" cevabını güncel istek sandı; yıkıcı karar
+  yalnız onay sorusu sayesinde uygulanmadı), ikincisi `ask_clarify`; mahkeme düzeltti, onay üç denemeye kaldı. Bu, 139A'nın
+  `pending_ui_review` bağlam satırı varken oldu; aynı sınıf 128'de akışı dondurdu, 124/120/107'de yanlış karar üretti. Faz 6 iletisi
+  ve README kullanıcıya bu üç komutu birebir yazdırıyor.
+  - Saf `isPhase6ApproveCommand` ve `PHASE6_APPROVE_COMMANDS` (`phase-6.ts`): baş/son boşluk, sondaki noktalama ve sarmalayan ters
+    tırnak/tırnaklar atılır (ileti komutları satır içi kod olarak gösterir), iç boşluklar teke iner, Türkçe küçük harf; yalnız
+    birebir `tamam`, `devam et`, `onayla` eşleşir. Kullanıcıya yazdırılmayan sözcük ("ok", "devam", "evet") eklenmedi.
+  - `handleUserMessageInner` (`index.ts`): plan modu kapısından sonra, orkestratör ajanından ÖNCE dar dal — park var
+    (`pending_ui_review` ve Faz 6), açık soru yok (korumalı soru kuralına dokunulmaz), başka akış koşmuyor (ajan yolunun tek akış
+    denetimiyle eşit; inceleme bulgusu) ve ileti birebir komut → `phase-6-approve-command` iz kaydı ve onay ajanın `approve_ui`
+    kararıyla AYNI yoldan (`executeDispatchedIntent` → `approve_ui`): boş ekran ve çalışma zamanı hatası onay kapıları aynen.
+  - Gerekçe: bu, kullanıcının "orkestratör her zaman LLM'e sorsun" kuralına BİLİNÇLİ ve DAR bir istisnadır — niyet tahmini değil,
+    MyCL'in kendi yazdırdığı komutun birebir karşılığı. Ek sözcüklü onay ("tamam ama butonu büyüt"), değişiklik isteği, soru, yeni
+    iş ve `iptal`/`vazgeç` (yıkıcı → ajan yolu ve onay sorusu) eskisi gibi ajana gider.
+  - Davranış değişimi (kural 14): park yokken "tamam" ajana gider; parkta ek sözcüklü ileti ajana gider; açık soru varken (ör.
+    açılıştaki model yükseltme sorusu) dal devreye girmez; 139A'nın bağlam satırı, `approve_ui` yolu ve iki onay kapısı aynen.
+    Ajan yolunun karar kaydı ve gerekçe satırı bu dalda yazılmaz (yerine iz kaydı; karar kaydını okuyan yok). README'nin Faz 6
+    satırı bunu söyler. Yeni modül yok.
+
 - **fix(ESLint iskeleti): MyCL'in ESLint iskeletinin paketleri iskeletin sınandığı uyumlu sürüm hatlarında sabit kalsın;
   `peerOptional` da bağlayıcı (prompt 139 B).** Koşu 128 ve 120'de `npm install` ERESOLVE ile düştü: `eslint ^9.7.0`
   (eslint-plugin-react 7.37.5'in eş bağımlılığı en çok ^9.7) ile `@eslint/js ^10.0.1` (`peerOptional eslint ^10`) birlikte
