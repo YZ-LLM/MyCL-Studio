@@ -68,7 +68,7 @@ Yeni bir katı kural konuşulduğunda buraya ekle (tek doğruluk kaynağı budur
 
 Bu projede her anlamlı kod/davranış değişikliğinden sonra **`npm run check`** koş.
 Tek doğruluk kaynağı [scripts/check.sh](scripts/check.sh): build + test + frontend
-typecheck + sızıntı + eski-iddia taraması. Detay: [dev.md](dev.md).
+typecheck + sızıntı + eski-iddia taraması. Detay: [docs/kurulum-ve-gelistirme.md](docs/kurulum-ve-gelistirme.md#geliştirme).
 
 - Gerçek zorlayıcı **CI**'dır ([.github/workflows/check.yml](.github/workflows/check.yml)) —
   her push'ta sunucuda koşulsuz çalışır; ben (AI) onu çağırmayı atlasam bile devreye girer.
