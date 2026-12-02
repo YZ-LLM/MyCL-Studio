@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **fix(uçtan uca test kuralı): MyCL'in yazdırdığı testler öğeleri tam eşleşmeyle bulsun; sonraki özellik eski testi bozmasın
+  (prompt 150).** Koşu 142: ilk yinelemenin testi `getByLabel('Owner name')` kullandı; sonraki yinelemede eklenen arama kutusunun
+  etiketi de "owner name" içerdi → bulucu iki öğeyle eşleşti, eski test Faz 16'da düştü (`e2e-fail`), düzeltici `{ exact: true }`
+  ekledi; mahkeme, düzeltme ve yeniden denetim ~3,5 dk. Aynı sınıf 130, 138 ve 141'de de görüldü.
+  - `E2E_UNIQUE_DATA_RULES`'a (`playwright-setup.ts`) "EXACT LOCATORS" maddesi: denetimler ve alanlar tam sabit etiket, ad ya da
+    metinle bulunur (`getByLabel`/`getByRole`/`getByText` için `exact: true` ya da eşdeğeri), mümkünse testin kendi bölümüne
+    daraltılır. İnceleme bulgusu: madde uygulamanın sabit etiketleriyle sınırlandı — testin kendi ürettiği tekil değeri uzun bir
+    metnin içinde aramak için alt dize eşleşmesi doğrudur (tam eşleşme orada yanlış düşüş verirdi).
+  - Davranış değişimi (kural 14): var olan veri kuralları (128, 131, 138 maddeleri) bayt bayt aynı ve aynı sırada; madde sona
+    eklendi. Beş çağrı yeri (Faz 5 rötuşu, Faz 8 kapı düzeltmesi, Faz 16 kapı oto düzeltmesi, doğrulama/hata doğrulaması/onarım
+    istemleri) aynı sabiti kullandığı için yeni madde hepsine gider; çağrı yerleri değişmedi. Yeni modül yok (kural 15). README'deki
+    uçtan uca test kuralları cümlesine eklendi.
+
 - **feat(süre tahmini): iş başında faz başına süre tahmini, iş sonunda tahmin–gerçek karşılaştırması, kayıtlardan öğrenme
   (prompt 149).** Ümit'in açık isteği ve onayı (kural 15 istisnası): "faz 3 ya da faz 4 de yapılacak işin her adımının zaman
   maliyetini de söylese harika olurdu … faz 17 bitince de zaman maliyetleri tuttu mu ona bakarız … spesifik rapor tutar … o

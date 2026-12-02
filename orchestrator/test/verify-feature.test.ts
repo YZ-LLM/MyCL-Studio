@@ -365,6 +365,21 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
       expect(p).toContain("AGGREGATE / EXTREME claims over shared data");
     }
   });
+  it("prompt 150 (koşu 142): bulucular tam eşleşme kullanır ve testin kendi bölümüne daraltılır; doğrulama, hata doğrulaması ve onarım istemleri taşır", () => {
+    expect(E2E_UNIQUE_DATA_RULES).toContain("- **EXACT LOCATORS:** Find controls and fields by their FULL fixed label, name or text, not a substring");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("when checking the test's OWN generated unique value inside longer text, a substring match is fine.");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("`getByLabel(name, { exact: true })`");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("narrow the locator to the test's own section of the page");
+    // yeni madde 138 maddesinden sonra eklendi (öteki çağrı yerleri aynı sabiti import eder — yukarıdaki 128 testi)
+    expect(E2E_UNIQUE_DATA_RULES.indexOf("AGGREGATE / EXTREME claims")).toBeLessThan(E2E_UNIQUE_DATA_RULES.indexOf("EXACT LOCATORS"));
+    for (const p of [
+      buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false),
+      buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {}),
+      buildRepairContext("Error: boom"),
+    ]) {
+      expect(p).toContain("EXACT LOCATORS");
+    }
+  });
   it("hata doğrulamasının onarımı test verisini de düzeltebilir (doğruluk beklentisi zayıflatılmaz)", () => {
     const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
     expect(vf).toContain("or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.");
