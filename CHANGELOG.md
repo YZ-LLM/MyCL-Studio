@@ -1,5 +1,42 @@
 ## 2026-11-28
 
+- **fix(Faz 3, Faz 6): Faz 5 kapsam dışıyken arayüz onaydan sonra değişirse inceleme bir kez daha istenir; brifin faz listesi
+  uygulananla aynı (prompt 167).** Koşu 148: "randevuya ücret alanı + listede ücret + toplam" isteğinde brif Faz 5'i ve 6'yı
+  "atlanacak" gösterdi; Faz 6 var olan arayüzü gösterip 21:52:55'te onay aldı, Faz 8 21:56'da `HomePage.jsx`'i değiştirdi →
+  değişen arayüz hiç incelenmedi (kural 9'un amacı). Aynı desen 6 istekte daha. **Yeni modül yok:** var olan kapı
+  sıkılaştırıldı (`phase-3.ts`, Faz 3 şablonu, `phase-6.ts`, `git.ts`, `index.ts`).
+  - Kaynağında önleme: Faz 3 şablonu (`assets/templates/phase-03-brief.md`) ve `write_brief` açıklaması — istek kullanıcının
+    arayüzde GÖRECEĞİ ya da YAZACAĞI yeni/farklı bir şey getiriyorsa (alan, sütun, düğme, metin, toplam, doğrulama iletisi) Faz 5
+    gerekir; "yalnız şema değişikliği" görünen hiçbir şey değişmiyorsa. "En küçük küme" kuralı korunur.
+  - Gösterilen = uygulanan: `MANDATORY_PHASES` artık 6 ve 8'i içerir; brifin listesi tek kuraldan (`briefPhaseLists`,
+    `phaseOutOfScope`): yalnız Faz 5 ve 7 "atlanacak" görünebilir, arayüzsüz projede Faz 6 nedeniyle ("arayüzsüz proje").
+    Kapsam kaydı (`needed_phases`) da 6 ve 8'i taşır (kenar çubuğu yalnız 5/7'yi soluklaştırır; tahminin atlama kümesi aynı).
+  - Kesin emniyet: Faz 6'dan çıkarken onay anının proje ağacı `refs/mycl/ui-review-base`'e kaydedilir (165'in anlık görüntü
+    yolu; kullanıcının deposuna dokunulmaz; `ui_review_base` bu isteğe bağlı). Faz 9 bitip Faz 10 başlamadan şimdiki ağaçla
+    karşılaştırılır (yazma olaylarına güvenilmez). Sınıflama saf `classifyUiImpact`: sayfa birimine bağlanan dosya (`resolveUnits`,
+    içe aktarma grafiğiyle) ya da biçim/işaretleme/bileşen/sunucu şablonu dosyası arayüzdür; testler, kaynak olmayan dizinler (166)
+    ve belgeler sayılmaz; çözücü kullanılamazsa kaynak dosya "sınıflandırılamadı". Karar saf `uiReReviewDecision`: Faz 5 kapsam
+    dışı + arayüz değişti / sınıflandırılamadı / ölçülemedi → Faz 6 BİR KEZ yeniden açılır (`phase-6-reopened
+    neden=ui-changed-after-review files=<n>`; sohbet "Arayüz, onayından sonra değişti: … Yeniden incele."; uygulama açılır,
+    erişilebilirlik ve görsel rapor yeniden üretilir, park). Onayda (`advanceAfterUiReview`) Faz 7-9 yeniden koşmaz, Faz 10'a
+    geçilir; görsel taban o onayda da yükseltilir (inceleme bulgusu). Faz 5 koştuysa yalnız ölçüm: `ui-changed-after-review
+    files=<n> reopened=false`.
+  - Kullanıcının rötuş isteği kapsam dışı Faz 5'i ATLATMAZ (`tweakOverridesScope`) — önceden var olan boşluk: Faz 5 kapsam
+    dışıyken Faz 6'daki "değiştir" isteği Faz 5 atlandığı için Faz 6'ya girerken düşüyordu; yeniden açılan incelemede de boşa
+    giderdi. Aynısı Faz 0'ın arayüz düzeltmesi ve Faz 9'un arayüz risk düzeltmesi için de geçerli (onlar da artık uygulanır).
+  - Davranış değişimi (kural 14), dallar: Faz 5 koşan istek → aynen + ölçüm olayı. Faz 5 kapsam dışı, onaydan sonra arayüz
+    değişmedi → aynen, ikinci park yok. Faz 5 kapsam dışı, arayüz değişti → yeni tek park. "Hiçbir şey sorma" → Faz 6 bugünkü gibi
+    otomatik geçer (`never_ask_auto_review`, rapor gösterilir), sonra Faz 10. Yabancı projede bütünleştirme kipi
+    (`phase-6-skipped-integrate`) ve arayüzsüz proje (`skip_ui_phases`) → karar "none", aynen. Hata düzeltme akışları
+    (`fix_return`; akış bu istekte Faz 17'ye vardıktan sonraki Faz 0 düzeltmeleri) → aynen. Sürdürme: park sırasında yeniden
+    başlatmada `pending_ui_review` + `current_phase 6` Faz 6'ya döner, `ui_rereview` durumda olduğu için onay yine Faz 10'a gider.
+    Bilinen sınır: yeniden açılan Faz 6 yüklenirken (park bayrağı kurulmadan) kapanırsa açılış kendiliğinden sürmez, `devam`
+    gerekir (düzeltme akışlarında da var olan durum). Hüküm ikinci `phase-6-complete`ten etkilenmez. Faz göstergesi: Faz 9 →
+    Faz 6 → Faz 10. Faz 3 kapsam cevabı hafızası: önerilen kümeye 6 ve 8 eklendiği için eski kayıtlar bir kez eşleşmez. Bilinen
+    sınırlar: sayfa grafiğine bağlanmayan `.js` içinde JSX (ör. `src/App.js`) ve `src/` dışı ön yüz kökleri arayüz
+    sayılmayabilir; yalnız silinen arayüz dosyası (değişiklik olmadan) sayılmaz.
+  - README'nin Faz 6 satırı ve `docs/fazlar.md` (Faz 3 kapsam kuralı, Faz 6) güncellendi.
+
 - **fix(kapsam, yoklama): derleme çıktısı "bu istekte değişenler" kapsamına girmesin; küçültülmüş satır bozulmasın (prompt
   166).** Koşu 148: yoklama `dist/assets/index-BSy4IF8g.js:1` (küçültülmüş paket, tek satır) üzerinde `strict-eq-flip` denedi,
   testler onu yüklemediği için "kaçtı" → iki boşa güçlendirme turu (42 + 22 sn) ve iki yanlış `tdd-tests-weak`; aynı liste Faz

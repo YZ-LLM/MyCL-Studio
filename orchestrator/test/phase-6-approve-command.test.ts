@@ -22,7 +22,8 @@ describe("(a) isPhase6ApproveCommand — yalnız MyCL'in yazdırdığı üç kom
   });
   it("komut listesi Faz 6 iletisinin kullanıcıya yazdırdığı listeyle aynı", () => {
     expect([...PHASE6_APPROVE_COMMANDS]).toEqual(["tamam", "devam et", "onayla"]);
-    expect(p6).toContain("• Beğendiysen → `tamam` / `devam et` / `onayla` → Faz 7'e geçeriz.");
+    // Prompt 167: hedef faz yeniden açılan incelemede Faz 10 (metin şablon dizesi; komut listesi aynı)
+    expect(p6).toContain("• Beğendiysen → \\`tamam\\` / \\`devam et\\` / \\`onayla\\` → ${");
   });
 });
 

@@ -28,6 +28,9 @@ const RUNTIME_ERROR_WINDOW_MS = 10 * 60_000;
 import type { PhaseDeps } from "./phase-deps.js";
 import { ensureDevServerForReview } from "./smoke-test.js";
 import type { State } from "./types.js";
+import { hasSourceExt, isCosmeticFile, isTestPath } from "./file-classify.js";
+import { isExcludedScopePath } from "./git.js";
+import type { ResolvedUnit } from "./fix/route-resolver.js";
 
 /**
  * Görsel önce/sonra raporunu kur (SALT-RAPOR; ASLA throw etmez — a11y deseni). Önceki Faz 6
@@ -162,7 +165,10 @@ export class Phase6Controller {
         "\n\n" +
         visualReport +
         "\n\nUI'yi inceledikten sonra composer'a yaz:\n" +
-        "• Beğendiysen → `tamam` / `devam et` / `onayla` → Faz 7'e geçeriz.\n" +
+        // Prompt 167: yeniden açılan incelemenin onayında akış Faz 10'a geçer (Faz 7-9 kod kesinleşmeden önce koştu).
+        `• Beğendiysen → \`tamam\` / \`devam et\` / \`onayla\` → ${
+          this.state.ui_rereview?.pending && this.state.ui_rereview.ts === this.state.iteration_started_at ? "Faz 10'a" : "Faz 7'e"
+        } geçeriz.\n` +
         "• Değişiklik istiyorsan → ne istediğini doğal cümleyle yaz (örn. _\"butonun rengini koyulaştır\"_) → Faz 5'da uygulanır.\n" +
         "• İptal etmek istiyorsan → `iptal` / `vazgeç` → pipeline durur.",
     );
@@ -249,4 +255,66 @@ export type RuntimeErrorGate = { kind: "confirm-needed"; count: number } | { kin
 export function runtimeErrorGate(state: { ui_review_runtime_errors?: number }): RuntimeErrorGate {
   const n = state.ui_review_runtime_errors ?? 0;
   return n > 0 ? { kind: "confirm-needed", count: n } : { kind: "accept" };
+}
+
+// ───────── Prompt 167: arayüz onayından SONRA arayüz değişti mi ─────────
+// Kanıt (koşu 148 ve 6 istek daha): Faz 5 kapsam dışı bırakılınca Faz 6 var olan arayüzü gösterip onay alıyor, arayüz sonra
+// Faz 8'de değişiyordu (`HomePage.jsx` onaydan 3 dk sonra) → değişen arayüz hiç incelenmiyordu (kural 9'un amacı).
+
+/**
+ * Bileşen, işaretleme ve sunucu tarafı şablon dosyaları (arayüzü doğrudan oluşturur). Stack'e özel yol yok; uzantı kümesi
+ * (inceleme bulgusu: sunucu şablonları da — EJS, Pug, Handlebars, ERB, Jinja, Nunjucks, Liquid, Mustache, Razor, Twig, Blade).
+ */
+const UI_COMPONENT_EXTS = [
+  ".jsx", ".tsx", ".vue", ".svelte", ".astro",
+  ".ejs", ".pug", ".jade", ".hbs", ".handlebars", ".mustache", ".erb", ".j2", ".jinja", ".jinja2", ".njk",
+  ".liquid", ".cshtml", ".razor", ".twig", ".blade.php",
+];
+
+/**
+ * SAF: onaydan sonra değişen dosyaları sınıfla. Testler ve kaynak olmayan dizinler (166) sayılmaz. Arayüz: dosya bir sayfa
+ * birimine bağlanıyorsa (`resolveUnits`, içe aktarma grafiğiyle paylaşılan dosyalar dahil) ya da biçim/işaretleme/bileşen
+ * dosyasıysa (`isCosmeticFile` — belge ve düz metin hariç — ve bileşen uzantıları). Çözücü kullanılamadıysa (`units` null)
+ * arayüz sayılmayan kaynak dosyası "sınıflandırılamadı" olur (kuşkuda yeniden aç).
+ */
+export function classifyUiImpact(
+  files: readonly string[],
+  units: readonly ResolvedUnit[] | null,
+): { ui: string[]; other: string[]; unclassified: string[] } {
+  const pageFiles = new Set((units ?? []).filter((u) => u.type === "page").flatMap((u) => u.files));
+  const out = { ui: [] as string[], other: [] as string[], unclassified: [] as string[] };
+  for (const f of files) {
+    if (isTestPath(f) || isExcludedScopePath(f)) continue;
+    const lower = f.toLowerCase();
+    const markup = (isCosmeticFile(f) && !/\.(md|markdown|txt)$/.test(lower)) || UI_COMPONENT_EXTS.some((e) => lower.endsWith(e));
+    if (pageFiles.has(f) || markup) out.ui.push(f);
+    else if (units === null && hasSourceExt(f)) out.unclassified.push(f);
+    else out.other.push(f);
+  }
+  return out;
+}
+
+export type UiReReview = "reopen" | "measure" | "none";
+
+/**
+ * SAF (prompt 167): Faz 9 bitip Faz 10 başlamadan önceki denetim noktasının kararı.
+ * - Arayüzsüz proje, yabancı projede bütünleştirme kipi, bu istekte onay kaydı yok, hata düzeltme akışı → "none" (bugünkü gibi).
+ * - Faz 5 KOŞTU ve onaydan sonra arayüz dosyası değişti → "measure" (yalnız kayıt; yeniden açma yok).
+ * - Faz 5 kapsam dışı ve onaydan sonra arayüz değişti, sınıflandırılamayan kaynak değişti ya da değişenler ölçülemedi →
+ *   "reopen" (istek başına bir kez). "Hiçbir şey sorma" kipinde de "reopen" — Faz 6 orada bugünkü gibi otomatik geçer.
+ */
+export function uiReReviewDecision(i: {
+  skipUi: boolean;
+  foreign: boolean;
+  reviewed: boolean;
+  fixFlow: boolean;
+  phase5OutOfScope: boolean;
+  alreadyReopened: boolean;
+  impact: { ui: number; unclassified: number } | "unknown";
+}): UiReReview {
+  if (i.skipUi || i.foreign || !i.reviewed || i.fixFlow) return "none";
+  if (!i.phase5OutOfScope) return i.impact !== "unknown" && i.impact.ui > 0 ? "measure" : "none";
+  const touched = i.impact === "unknown" || i.impact.ui > 0 || i.impact.unclassified > 0;
+  if (!touched || i.alreadyReopened) return "none";
+  return "reopen";
 }

@@ -56,7 +56,7 @@ npm run tauri dev
 | 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları, süre tahminini ve model planını önerir. |
 | 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. |
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
-| 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler. |
+| 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |
 | 7 | Veritabanı Tasarımı | Veritabanı şemasını tasarlar. |
 | 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar. |
 | 9 | Risk İncelemesi | Riskleri inceler, düzeltilmesi gerekenleri hemen düzeltir. |

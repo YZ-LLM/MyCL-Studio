@@ -278,8 +278,16 @@ import { Phase2Controller } from "./phase-2.js";
 import { Phase3Controller } from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
 import { resolveRiskFixTarget } from "./risk-fix-routing.js";
-import { Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
-import { blankScreenGate, isPhase6ApproveCommand, Phase6Controller, runtimeErrorGate } from "./phase-6.js";
+import { isUiTweakRun, Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
+import {
+  blankScreenGate,
+  classifyUiImpact,
+  isPhase6ApproveCommand,
+  Phase6Controller,
+  runtimeErrorGate,
+  uiReReviewDecision,
+} from "./phase-6.js";
+import { resolveUnits } from "./fix/route-resolver.js";
 import { stampPhaseCompletion } from "./phase-complete.js";
 import {
   ensureDevServerForReview,
@@ -400,7 +408,15 @@ import { reviewMergedModules, formatReview } from "./module-parallel/review.js";
 import { runParallelModules } from "./module-parallel/dispatch.js";
 import { makeScopedCodegenWorker } from "./module-parallel/worker.js";
 import { candidatesToModules, judgeBatch, MAX_BATCH } from "./task-batch.js";
-import { isGitRepo, isWorkingTreeClean, getChangedFiles, ensureLocalGitRepo, recordIterationBase } from "./git.js";
+import {
+  changedSinceIterationBase,
+  ensureLocalGitRepo,
+  getChangedFiles,
+  isGitRepo,
+  isWorkingTreeClean,
+  recordIterationBase,
+  recordUiReviewBase,
+} from "./git.js";
 import { realAppGateDecision, buildRealAppVerifyMarker, decideFullDevelopGate } from "./realapp-gate-signal.js";
 import { setAgentTraceRoot } from "./agent-trace.js";
 import { buildTouchpointSummary } from "./fix/touch-map.js";
@@ -2144,6 +2160,127 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
     log.warn("orchestrator", "süre tahmini karşılaştırması/kaydı başarısız", { error: String(e) });
     emitChatMessage("system", "⚠️ Süre tahmini karşılaştırması ya da kaydı yapılamadı (kayıt okunamadı/yazılamadı) — akış sonucu etkilenmez.");
   }
+}
+
+/** Prompt 167: Faz 6 onayından sonra hangi faza geçilecek (yeniden açılan incelemede Faz 10, değilse Faz 7). */
+function uiReviewPendingRereview(): boolean {
+  const st = runtime.state;
+  return !!st?.ui_rereview?.pending && st.ui_rereview.ts === st.iteration_started_at;
+}
+function uiReviewNextText(): string {
+  return uiReviewPendingRereview() ? "Faz 10'a" : "Faz 7'e";
+}
+
+/**
+ * Prompt 167: Faz 6 onayından sonra ilerleme. Yeniden açılan incelemenin onayında Faz 7-9 YENİDEN koşmaz (kod zaten kesinleşti):
+ * işaret temizlenir ve Faz 10'a geçilir. Değilse bugünkü gibi Faz 7'ye.
+ */
+async function advanceAfterUiReview(): Promise<void> {
+  if (runtime.state && uiReviewPendingRereview()) {
+    runtime.state = { ...runtime.state, ui_rereview: { ts: runtime.state.ui_rereview!.ts, pending: false }, updated_at: Date.now() };
+    await saveState(runtime.state);
+    // İnceleme bulgusu: görsel taban terfisi `advanceToNextPhase(6)` içinde yalnız Faz 6'dan geçişte yapılır; yeniden açılan
+    // incelemenin onayında da (kullanıcının onayladığı güncel görünüm) yeni taban olsun.
+    await promoteVisualBaseline(runtime.state.project_root);
+    await advanceToNextPhase(9);
+    return;
+  }
+  await advanceToNextPhase(6);
+}
+
+/**
+ * Prompt 167: Faz 6'dan çıkarken onay anının proje ağacını kaydeder (arayüzlü, MyCL projesi, istek başlamış). Kaydedilemezse
+ * neden durumda kalır ve görünür yazılır; denetim noktası güvenli tarafta yeniden açar.
+ */
+async function recordUiReviewBaseIfNeeded(state: State): Promise<State> {
+  const ts = state.iteration_started_at;
+  if (state.skip_ui_phases || state.origin === "foreign" || ts === undefined) return state;
+  const r = await recordUiReviewBase(state.project_root, ts);
+  const base = r.ok ? { ts, ref: r.ref } : { ts, error: r.reason };
+  if (!r.ok) {
+    emitChatMessage("system", `ℹ️ Arayüz onayı anındaki proje durumu kaydedilemedi (${r.reason}) — onaydan sonraki arayüz değişikliği güvenli tarafta ele alınacak.`);
+  }
+  const cur = runtime.state ?? state;
+  runtime.state = { ...cur, ui_review_base: base, updated_at: Date.now() };
+  await saveState(runtime.state);
+  return runtime.state;
+}
+
+/**
+ * Prompt 167: Faz 9 bitip Faz 10 başlamadan önceki denetim noktası. Onay anının ağacı ile şimdiki ağaç karşılaştırılır (yazma
+ * olaylarına güvenilmez — Bash ile yazılan dosya görünmezdi); değişenler saf `classifyUiImpact` ile sınıflanır, karar saf
+ * `uiReReviewDecision`. "reopen" → kayıt + sohbet + işaret, true döner (çağıran Faz 6'ya döner). "measure" → yalnız kayıt.
+ */
+async function maybeReopenUiReview(state: State): Promise<boolean> {
+  const ts = state.iteration_started_at;
+  const base = state.ui_review_base;
+  const reviewed = ts !== undefined && base?.ts === ts;
+  let fixFlow = !!state.fix_return;
+  if (!fixFlow && reviewed) {
+    // Akış bu istekte zaten bitmişse (Faz 17), bu geçiş bir hata düzeltme akışıdır — bugünkü gibi Faz 6 yeniden açılmaz.
+    const ev = await readAuditLog(state.project_root).catch(() => [] as Awaited<ReturnType<typeof readAuditLog>>);
+    fixFlow = ev.some((e) => e.event === "phase-17-complete" && (e.ts ?? 0) >= (ts ?? 0));
+  }
+  let impact: { ui: number; unclassified: number } | "unknown" = { ui: 0, unclassified: 0 };
+  let shown: string[] = [];
+  let why = "";
+  const skip = state.skip_ui_phases === true || state.origin === "foreign" || !reviewed || fixFlow;
+  if (!skip) {
+    if (!base?.ref) {
+      impact = "unknown";
+      why = base?.error ?? "onay anı kaydı yok";
+    } else {
+      const r = await changedSinceIterationBase(state.project_root, base.ref);
+      if (!r.ok) {
+        impact = "unknown";
+        why = r.reason;
+      } else {
+        const units = r.files.length > 0 ? await resolveUnits(state.project_root, r.files).catch(() => null) : [];
+        const c = classifyUiImpact(r.files, units);
+        impact = { ui: c.ui.length, unclassified: c.unclassified.length };
+        shown = [...c.ui, ...c.unclassified];
+      }
+    }
+  }
+  const decision = uiReReviewDecision({
+    skipUi: state.skip_ui_phases === true,
+    foreign: state.origin === "foreign",
+    reviewed,
+    fixFlow,
+    phase5OutOfScope: phaseOutOfScope(5, state.needed_phases),
+    alreadyReopened: state.ui_rereview?.ts === ts,
+    impact,
+  });
+  if (decision === "none") return false;
+  const n = impact === "unknown" ? 0 : impact.ui + impact.unclassified;
+  if (decision === "measure") {
+    await appendAuditModule(state.project_root, {
+      ts: Date.now(),
+      phase: 9,
+      event: "ui-changed-after-review",
+      caller: "mycl-orchestrator",
+      detail: `files=${n} reopened=false`,
+    }).catch((e) => log.warn("orchestrator", "ui-changed-after-review yazılamadı", e));
+    return false;
+  }
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase: 6,
+    event: "phase-6-reopened",
+    caller: "mycl-orchestrator",
+    detail: `neden=ui-changed-after-review files=${impact === "unknown" ? `unknown (${why.slice(0, 80)})` : n}`,
+  }).catch((e) => log.warn("orchestrator", "phase-6-reopened yazılamadı", e));
+  const list = shown.slice(0, 6).join(", ") + (shown.length > 6 ? ` (+${shown.length - 6})` : "");
+  emitChatMessage(
+    "system",
+    impact === "unknown"
+      ? `🔁 Arayüz onayından sonra neyin değiştiği ölçülemedi (${why}) — güvenli tarafta kalıyorum: arayüzü yeniden incele.`
+      : `🔁 Arayüz, onayından sonra değişti: ${list}. Yeniden incele.`,
+  );
+  const cur = runtime.state ?? state;
+  runtime.state = { ...cur, ui_rereview: { ts: ts!, pending: true }, updated_at: Date.now() };
+  await saveState(runtime.state);
+  return true;
 }
 
 /**
@@ -5502,9 +5639,9 @@ async function executeAgentDecision(
           await saveState(runtime.state);
           emitChatMessage(
             "system",
-            "✅ Faz 6 onaylandı (bildirdiğin yeni iş varsa kuyruğa eklendi) — Faz 7'e geçiliyor.",
+            `✅ Faz 6 onaylandı (bildirdiğin yeni iş varsa kuyruğa eklendi) — ${uiReviewNextText()} geçiliyor.`,
           );
-          await advanceToNextPhase(6);
+          await advanceAfterUiReview();
         } else {
           // reask: onay net değil → yeni iş kuyrukta, UI incelemesi kararını TEKRAR sor (iş park'ta kalır).
           // YZLLM 2026-06-17: "UI'yi onayla" derken UI tarayıcıda AÇIK olmalı. Bu reask yolu (controller DEĞİL)
@@ -5516,7 +5653,7 @@ async function executeAgentDecision(
           if (dev.ok) {
             emitChatMessage(
               "system",
-              "👀 Bildirdiklerin kuyruğa eklendi. Bu işin UI'sini onaylıyor musun → `tamam` (Faz 7'e geçeriz) · düzeltme istersen yaz · `iptal` ile durdur.",
+              `👀 Bildirdiklerin kuyruğa eklendi. Bu işin UI'sini onaylıyor musun → \`tamam\` (${uiReviewNextText()} geçeriz) · düzeltme istersen yaz · \`iptal\` ile durdur.`,
             );
           } else {
             // 2026-11-28 (koşu 34/35, inceleme): uygulama açılamıyorsa açılmamış arayüze onay İSTENMEZ — Faz 6'nın
@@ -5959,8 +6096,8 @@ async function executeDispatchedIntent(
     // Arayüz onaylandı → durumda kalmış bir rötuş isteği varsa artık geçersizdir (yalnız eski kayıtlarda
     // görülür: Faz 6'ya girişte zaten düşürülüyor). İstek yoksa hiçbir şey yapmaz.
     await dropStaleUiTweak(6 as PhaseId);
-    emitChatMessage("system", "✅ Faz 6 onaylandı — Faz 7'e geçiliyor.");
-    await advanceToNextPhase(6);
+    emitChatMessage("system", `✅ Faz 6 onaylandı — ${uiReviewNextText()} geçiliyor.`);
+    await advanceAfterUiReview();
     return;
   }
   if (outcome.action === "revise_ui") {
@@ -8380,6 +8517,20 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       break;
     }
 
+    // Prompt 167: Faz 6 onayından çıkarken onay anının ağacı kaydedilir; Faz 9 bitip Faz 10 başlamadan arayüz onaydan sonra
+    // değişti mi bakılır (Faz 5 kapsam dışıysa Faz 6 bir kez yeniden açılır; koştuysa yalnız ölçülür).
+    if (cur === 6 && next === 7) {
+      state = await recordUiReviewBaseIfNeeded(state);
+    }
+    if (cur === 9 && next === 10) {
+      const reopen = await maybeReopenUiReview(state);
+      state = runtime.state ?? state;
+      if (reopen) {
+        cur = 5 as PhaseId; // PHASE_TRANSITIONS[5] = 6 → Faz 6'nın var olan yolu (uygulama açılır, rapor, park)
+        continue;
+      }
+    }
+
     state = { ...state, current_phase: next };
     // v15.10 stack stale-detection fix: greenfield'de state OLUŞUMUNDA dizin boş
     // olduğu için detectStack "unknown" döner; codegen (Faz 5/8) manifest'i
@@ -8470,7 +8621,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // (5/6/7/8) kapsam dışında ise sessizce atlanır + audit event.
     // Prompt 94: Faz 2 "veritabanı var" dediyse ve şema henüz yoksa Faz 7 kapsam listesinden bağımsız koşar
     // (saf `phaseScopeDecision`; şema kaynağı `db-schema-check` ile aynı yerlerden — `collectSchemaFiles`).
-    const scopeDecision = isPhaseSkippedByScope(state, next)
+    // Prompt 167: kullanıcının Faz 6'da istediği arayüz değişikliği (rötuş isteği) varken Faz 5 kapsam kuralıyla ATLANMAZ —
+    // eskiden kapsam dışı Faz 5 atlanıyor, istek Faz 6'ya girerken düşüyordu (yeniden açılan incelemede "değiştir" boşa giderdi).
+    const tweakOverridesScope = next === 5 && isUiTweakRun(state);
+    const scopeDecision = isPhaseSkippedByScope(state, next) && !tweakOverridesScope
       ? phaseScopeDecision({
           phaseId: next,
           neededPhases: state.needed_phases,
@@ -8872,9 +9026,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         });
         emitChatMessage(
           "system",
-          "🤖 Hiçbir şey sorma modu: Faz 6 UI incelemesi otomatik onaylandı (yukarıdaki erişilebilirlik raporu görünür) — Faz 7'e geçiliyor.",
+          `🤖 Hiçbir şey sorma modu: Faz 6 UI incelemesi otomatik onaylandı (yukarıdaki erişilebilirlik raporu görünür) — ${uiReviewNextText()} geçiliyor.`,
         );
-        await advanceToNextPhase(6);
+        await advanceAfterUiReview();
         return;
       }
       state = { ...state, ...p6.statePatch, pending_ui_review: true };

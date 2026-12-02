@@ -598,6 +598,13 @@ export interface State {
   iteration_base_ref?: string;
   iteration_base_ts?: number;
   /**
+   * Prompt 167: Faz 6 arayüz onayı anındaki proje ağacı (`refs/mycl/ui-review-base`; `ts` = bu isteğin `iteration_started_at`).
+   * Kaydedilemediyse `ref` yok, `error` var (denetim noktası güvenli tarafta yeniden açar).
+   */
+  ui_review_base?: { ts: number; ref?: string; error?: string };
+  /** Prompt 167: onaydan sonra arayüz değişti → Faz 6 bu istekte yeniden açıldı (`ts`); `pending` onaya kadar (onayda Faz 10'a geçilir). */
+  ui_rereview?: { ts: number; pending: boolean };
+  /**
    * Phase 6'de kullanıcı UI tweak isterse Claude `request_ui_tweak` tool'una
    * verdiği description burada saklanır. Outer loop Phase 5'ya döner; Phase 5
    * tweak mode'da bu alanı okur ve statePatch'inde temizler.

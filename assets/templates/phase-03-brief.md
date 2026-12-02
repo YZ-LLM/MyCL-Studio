@@ -20,20 +20,29 @@ brief that Phase 4 (Spec Writing) can consume mechanically.
 3. List stakeholders the system serves and any explicit constraints
    (regulatory, language, platform).
 4. Decide the **iteration scope** — which optional pipeline phases this
-   request actually requires. Mandatory phases (4 spec, 9-17 quality gates)
-   always run. Optional phases are 5 (UI codegen), 6 (UI review), 7 (DB
-   design), 8 (TDD codegen). Pick the MINIMUM set that fulfills the intent:
-   - Pure UI tweak (CSS, button text, modal behavior) → `[5, 6]`
-   - DB schema change only (add table/column) → `[7, 8]`
-   - Backend logic change, no UI/DB → `[8]`
-   - Full new feature with UI + DB + logic → `[5, 6, 7, 8]`
+   request actually requires. Phases 4 (spec), 6 (UI review — in a project
+   with a UI), 8 (TDD codegen) and 9-17 (quality gates) ALWAYS run. Only 5
+   (UI codegen) and 7 (DB design) can be left out. Pick the MINIMUM set
+   that fulfills the intent:
+   - If the request brings anything NEW or DIFFERENT that the user will SEE
+     or TYPE in the UI — a new field, column, button, label/text, total,
+     validation message — Phase 5 IS required, even when the main work is
+     database or logic. "DB schema change only" means nothing visible
+     changes at all.
+   - Pure UI tweak (CSS, button text, modal behavior) → `[5]`
+   - DB schema change only, nothing visible changes → `[7]`
+   - DB change that the user sees or types (e.g. a new field in a form and
+     a list) → `[5, 7]`
+   - Backend logic change, nothing visible changes → `[]`
+   - Full new feature with UI + DB + logic → `[5, 7]`
    - Doc-only / config-only change → `[]`
    Be conservative — skipping a phase the user needs forces them to start
    over. Skipping a phase they DON'T need saves them 5-15 minutes.
 5. Output via **write_brief** tool. Call exactly ONCE.
 6. Then call **request_brief_approval** with a 2-3 sentence elevator pitch
-   that ALSO names the optional phases you chose (e.g., "UI değişikliği
-   olduğu için sadece Faz 5 ve 6 çalışacak").
+   that ALSO names the optional phases you chose (e.g., "arayüzde yeni alan
+   görüneceği için Faz 5 çalışacak; veritabanı değişmediği için Faz 7
+   atlanacak").
 
 ## Hard constraints
 

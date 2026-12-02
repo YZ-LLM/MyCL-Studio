@@ -15,6 +15,7 @@ import {
 } from "./escalation.js";
 import { lastDiscoveredModels } from "./model-discovery.js";
 import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
+import { phaseOutOfScope } from "./resume-decision.js";
 import { findModel, modelForTier } from "./model-catalog.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, appendDecision } from "./audit.js";
@@ -61,7 +62,7 @@ const TOOL_WRITE_BRIEF: ToolDef = {
         type: "array",
         items: { type: "integer", enum: [5, 6, 7, 8] },
         description:
-          "Which OPTIONAL phases this iteration requires. Mandatory phases (4 spec, 9 risk, 10 lint, 11 simplify, 12 perf, 13 sec, 14 unit, 15 integ, 16 e2e, 17 pentest) always run. Optional: 5 (UI codegen), 6 (UI review), 7 (DB design), 8 (TDD codegen). Pick the minimum set that fulfills the user intent: a tiny UI tweak needs only [5,6]; a DB-only schema change needs [7,8]; a backend logic change needs [8]; a full feature needs all four.",
+          "Which OPTIONAL phases this iteration requires. Phases 4 (spec), 6 (UI review, in a project with a UI), 8 (TDD codegen) and 9-17 (risk + quality gates) ALWAYS run; only 5 (UI codegen) and 7 (DB design) can be left out. Pick the minimum set that fulfills the user intent. If the request brings anything new or different that the user will SEE or TYPE in the UI (a new field, column, button, label/text, total, validation message), Phase 5 IS required even when the main work is database or logic; 'DB schema change only' means nothing visible changes. Examples: a tiny UI tweak needs [5]; a DB change the user never sees needs [7]; a DB change shown in a form or list needs [5,7]; a backend logic change with nothing visible needs []; a full feature needs [5,7].",
       },
       needed_optional_phases_reason: {
         type: "string",
@@ -140,15 +141,17 @@ function phasePlanMarkdown(b: BriefData, fixed: boolean, config?: MyclConfig, st
   return `## Faz model planı\n\n${[...rows, ...notes].join("\n") || "- (plan yok — bugünkü seçim)"}\n`;
 }
 
-const MANDATORY_PHASES = [4, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+// Prompt 167: gösterilen = uygulanan. Akış yalnız Faz 5 ve 7'yi kapsam dışı bırakabilir (`phaseOutOfScope`); Faz 6 (arayüzlü
+// projede) ve Faz 8 her zaman koşar → zorunlu listede (eskiden brif onları "atlanacak" gösterebiliyordu).
+const MANDATORY_PHASES = [4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 const OPTIONAL_PHASE_LABELS: Record<number, string> = {
   5: "Faz 5 — UI Yapımı",
-  6: "Faz 6 — UI İnceleme",
   7: "Faz 7 — Veritabanı Tasarımı",
-  8: "Faz 8 — TDD Uygulama",
 };
 const MANDATORY_PHASE_LABELS: Record<number, string> = {
   4: "Faz 4 — Spec Yazımı",
+  6: "Faz 6 — UI İnceleme",
+  8: "Faz 8 — TDD Uygulama",
   9: "Faz 9 — Risk İncelemesi",
   10: "Faz 10 — Lint",
   11: "Faz 11 — Sadeleştirme",
@@ -164,25 +167,42 @@ const MANDATORY_PHASE_LABELS: Record<number, string> = {
  * LLM needed_optional_phases'i invalid (duplicate, out-of-range) dönerse
  * dedupe + filter; tüm zorunlu fazları ekle; sıralı dön.
  */
-function computeNeededPhases(optional: number[]): number[] {
-  const validOptional = Array.from(
-    new Set(optional.filter((p) => p === 5 || p === 6 || p === 7 || p === 8)),
-  );
+/**
+ * SAF (prompt 167): brifte "çalışacak" ve "atlanacak" fazlar — akışın kapsam kuralıyla (`phaseOutOfScope`) aynı kaynak: yalnız
+ * Faz 5 ve 7 kapsam dışı kalabilir; arayüzsüz projede Faz 6 sınıflandırıcıyla atlanır (nedeniyle gösterilir).
+ */
+export function briefPhaseLists(
+  optional: number[],
+  skipUi: boolean,
+): { running: number[]; skipped: Array<{ phase: number; why: string }> } {
+  const needed = computeNeededPhases(optional);
+  const running = needed.filter((p) => !(skipUi && p === 6));
+  const skipped: Array<{ phase: number; why: string }> = [];
+  for (const p of [5, 6, 7]) {
+    if (p === 6) {
+      if (skipUi) skipped.push({ phase: 6, why: "atlanacak — arayüzsüz proje" });
+      continue;
+    }
+    if (phaseOutOfScope(p, needed)) skipped.push({ phase: p, why: "atlanacak" });
+  }
+  return { running, skipped };
+}
+
+export function computeNeededPhases(optional: number[]): number[] {
+  // Prompt 167: yalnız 5 ve 7 seçimliktir; 6 ve 8 zorunlu listede (model yine de yazarsa zararsız, tekrar edilmez).
+  const validOptional = Array.from(new Set(optional.filter((p) => p === 5 || p === 7)));
   const all = [...MANDATORY_PHASES, ...validOptional];
   return Array.from(new Set(all)).sort((a, b) => a - b);
 }
 
-function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig, state?: State): string {
-  const needed = computeNeededPhases(b.needed_optional_phases);
-  const neededLines = needed.map((p) => {
+export function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig, state?: State): string {
+  const { running, skipped } = briefPhaseLists(b.needed_optional_phases, state?.skip_ui_phases === true);
+  const neededLines = running.map((p) => {
     const label = MANDATORY_PHASE_LABELS[p] ?? OPTIONAL_PHASE_LABELS[p] ?? `Faz ${p}`;
     const mandatory = MANDATORY_PHASES.includes(p) ? " *(zorunlu)*" : "";
     return `- ${label}${mandatory}`;
   });
-  const skipped = [5, 6, 7, 8].filter((p) => !needed.includes(p));
-  const skippedLines = skipped.map(
-    (p) => `- ~~${OPTIONAL_PHASE_LABELS[p]}~~ (atlanacak)`,
-  );
+  const skippedLines = skipped.map((s) => `- ~~${MANDATORY_PHASE_LABELS[s.phase] ?? OPTIONAL_PHASE_LABELS[s.phase]}~~ (${s.why})`);
 
   return `# ${b.title}
 
@@ -358,7 +378,7 @@ export class Phase3Controller {
       });
       // ADR: bu iterasyonun kapsam kararı + gerekçesi (otomatik, non-blocking).
       try {
-        const skipped = [5, 6, 7, 8].filter((p) => !proposed.includes(p));
+        const skipped = [5, 7].filter((p) => !proposed.includes(p)); // prompt 167: yalnız 5 ve 7 seçimlik
         await appendDecision(this.state.project_root, {
           ts: Date.now(),
           phase: 3,

@@ -850,6 +850,26 @@ export async function recordIterationBase(
   projectRoot: string,
   iterationTs: number,
 ): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
+  return recordWorkTreeRef(projectRoot, ITERATION_BASE_REF, `MyCL iteration base ${iterationTs}`);
+}
+
+/** Prompt 167: Faz 6 arayüz onayı anındaki proje ağacı (onaydan sonra arayüz değişti mi). */
+export const UI_REVIEW_BASE_REF = "refs/mycl/ui-review-base";
+
+/** Prompt 167: onay anının ağacını kaydeder (istek tabanıyla aynı yol; kullanıcının deposuna dokunulmaz). */
+export async function recordUiReviewBase(
+  projectRoot: string,
+  iterationTs: number,
+): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
+  return recordWorkTreeRef(projectRoot, UI_REVIEW_BASE_REF, `MyCL UI review base ${iterationTs}`);
+}
+
+/** Şimdiki ağacı (geçici indeksle) MyCL kimliğiyle ebeveynsiz bir commit nesnesine sarar ve verilen özel ref altına yazar. */
+async function recordWorkTreeRef(
+  projectRoot: string,
+  refName: string,
+  message: string,
+): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
   try {
     if (!(await isGitRepo(projectRoot))) return { ok: false, reason: "git deposu değil" };
   } catch (e) {
@@ -858,10 +878,10 @@ export async function recordIterationBase(
   const snap = await snapshotWorkTree(projectRoot);
   if ("error" in snap) return { ok: false, reason: snap.error };
   try {
-    const ct = await runGit(projectRoot, [...MYCL_GIT_IDENTITY, "commit-tree", snap.tree, "-m", `MyCL iteration base ${iterationTs}`]);
+    const ct = await runGit(projectRoot, [...MYCL_GIT_IDENTITY, "commit-tree", snap.tree, "-m", message]);
     if (ct.code !== 0) return { ok: false, reason: `git commit-tree exit ${ct.code}: ${ct.stderr.slice(0, 120)}` };
     const ref = ct.stdout.trim();
-    const up = await runGit(projectRoot, ["update-ref", ITERATION_BASE_REF, ref]);
+    const up = await runGit(projectRoot, ["update-ref", refName, ref]);
     if (up.code !== 0) return { ok: false, reason: `git update-ref exit ${up.code}: ${up.stderr.slice(0, 120)}` };
     const ls = await runGit(projectRoot, ["ls-tree", "-r", "--name-only", snap.tree]);
     const files = ls.code === 0 ? ls.stdout.split("\n").filter((l) => l.trim()).length : 0;
