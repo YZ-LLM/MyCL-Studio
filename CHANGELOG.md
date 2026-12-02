@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **chore(belge): kullanılmayan üç md dosyası silindi (prompt 156).** Silmeden önce her biri doğrulandı (`git grep`, CHANGELOG
+  ve `prototypes/` hariç): `KOD-ANALIZ-RAPORU.md` ve `MISSIONS-ENJEKSIYON-RAPORU.md` (kök; 2026-06-07 tarihli tek seferlik
+  inceleme ve öneri raporları) hiçbir dosyada anılmıyor. `assets/templates/phase-scan.md` ("Hata Ara" şablonu) Tauri paketine
+  `assets/templates/**/*` glob'uyla giriyordu ama hiçbir kod onu yüklemiyor: şablon adı ve istediği `report_scan_findings`
+  aracı kaynakta, testte ve betikte yok; şablonlar ada göre tek tek okunuyor. `müfettiş.md` kaldı (`communication-guide.ts`
+  çalışırken okuyor). Çalışma zamanı kodu değişmedi. `CLAUDE.md`'deki kırık `dev.md` bağlantısı bu commit'te değişmedi:
+  proje talimat dosyası Ümit'in kararına bırakıldı.
+
 - **docs(README): README iki A4'e indi; ayrıntılar `docs/` altına olduğu gibi taşındı (prompt 154).** Ümit'in isteği: "githubda
   readme de çok fazla detay vermişiz. sayfadaki resime dokunmadan detayları sil yazıdan … 2 sayfa a4 gibi olsun en fazla".
   - README ~16.900 sözcükten ~740 sözcüğe indi: MyCL Studio nedir, ne yapar, kurulum ve ilk çalıştırma, 17 fazın tek satırlık
