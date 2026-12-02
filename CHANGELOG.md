@@ -1,5 +1,46 @@
 ## 2026-11-28
 
+- **feat(Faz 8): test geçerliliği yoklaması kesin kurallarla çalışır ve sonuç doğurur (prompt 161).** Ümit'in açık isteği:
+  kesin kapıların baktığı testleri de model yazıyor, test zayıfsa kapı yeşil yanar ama iş yapılmamış olur ("MyCL koda bilerek
+  küçük bir bozukluk koyar; testler kırmızıya dönmüyorsa test işe yaramıyor" — "ok"). Kanıt (MyCL'in kayıtları):
+  `mutation-probe-not-run` 100 kez (hepsi "geçerli tek-örnek davranışsal mutasyon üretilemedi"), `mutation-probe-caught` 58,
+  `tdd-tests-weak` 0. **Yeni modül yok:** var olan `test-validity.ts` genişledi; `git.ts`'e satır aralığı okuyucusu
+  (`getChangedLineNumbers`, `parseAddedLines`) eklendi.
+  - Bozukluğu model değil KESİN kurallar üretir (`deterministicMutations`, dil bağımsız satır üstü metin): `===`↔`!==`,
+    `==`↔`!=`, ` < `↔` >= `, ` > `↔` <= ` (iki yanı boşluklu — `Array<T>`, `=>` bozulmaz), `true`↔`false`, `True`↔`False`,
+    `&&`↔`||`, ` and `↔` or `, tek başına duran tam sayı N → N+1. Satır başına en çok bir bozukluk, kural sırası sabit. Aday
+    olmayanlar: boş, yorum (blok yorum dahil), dize içi (satırlar arası `` ` ``/`"""`/`'''` dizeleri ve belge yorumları dahil;
+    dosya düzeyinde tek tarayıcı `fileCodeMasks`), düzenli ifade değişmezi, TypeScript `interface`/`type` bildirimi, içe
+    aktarma, günlük satırı (`console`, `logger`, `logging`, `LOG`, `fmt.Print…`, `println!` …). Stack'e özel kural yok.
+  - Adaylar BU İŞTE eklenen/değişen üretim satırları (`git diff -U0`, sabit önekler; izlenmeyen dosyanın bütün satırları; git
+    yoksa değişen dosyanın bütün satırları). Bozukluk satır numarasıyla uygulanır ("dosyada tam bir kez geçmeli" kısıtı kalktı).
+  - En çok 3 deneme, dosyalara yayılarak, kesin sırayla (dosya adı, satır); her biri uygula → test → geri al (try/finally).
+    Derleme/sözdizimi hatasıyla biten deneme "yakalandı" SAYILMAZ, sıradaki adaya geçilir — ayırt etme çıktı üzerinde
+    sezgisel (`looksLikeCompileError`: SyntaxError, error TS…, Go `dosya.go:satır:sütun:` ve `[build failed]`, Maven
+    "COMPILATION ERROR", Rust `error[E…]` …); kurallar sözdizimini korumak için kuruldu, en güvenli yol "yakalandı saymamak".
+    Süre: ilk sonuç veren denemenin süresi taban; ilk koşu 60 sn'den uzunsa tek deneme (kayıtta `slow_suite=1try`), toplam
+    tabanın yaklaşık 3 katını geçmez.
+  - Model önerisi YEDEK: yalnız kurallar hiç aday üretmezse (o da bu işte değişen dosyalarla sınırlı); öneri satır numaralı
+    bozukluğa çevrilip aynı yoldan uygulanır.
+  - Sonuç doğurur: kaçan bozukluk varsa TEK test güçlendirme turu (var olan kapı içi düzeltme `runGateAutofix`; test düzeneğini
+    gevşetme reddi aynen): dosya, satır, değişiklik ve "testi yaz/güçlendir, üretim kodunu bu satır için değiştirme". Tur
+    tutarsa MyCL takımı koşar: yeşilse `tdd-green` yeniden yazılır ve AYNI bozukluklar yeniden denenir; kırmızıysa turun
+    değişikliği yedekten geri alınır. Hâlâ kaçıyorsa `tdd-tests-weak` + görünür uyarı; faz KİLİTLENMEZ, döngü yok.
+  - Kayıt: her deneme `mutation-probe-attempt` (dosya:satır, kural, sonuç), özet `mutation-probe-summary tried= caught=
+    survived= source=rules|model`; sohbette tek satır özet. Katman raporu özet olayını da koşu izi sayar.
+  - İnceleme bulguları (düzeltildi): (1) yeni iz olayları Faz 8 kapısının "son 10 olay" penceresinden yeşil çapayı itip yeşil
+    takımı düşürebiliyordu → pencere son test sonucuna KADAR olan olaylardır (sonrası MyCL'in güven katmanı izleri); sonrasında
+    olay yoksa eskisiyle aynı. (2) Tutmayan tur (yarıda kalan, kurulumu düşen, durdurulan) düzenlemeleri doğrulanmadan kapıya
+    gidiyordu → yedek varsa her zaman geri alınır (Write/Bash ile yazılan dosyalar dahil); geri alınamazsa `tdd-unverified`
+    (kapı düşer, görünür). (3) Tur yeni bir geri alma noktası kurduysa kaldırılır (önceden kurulmuşa dokunulmaz). (4) İlk maske
+    tek satırlık şablon dizesi ya da belge yorumundan sonra dosyanın geri kalanını gizliyordu → kendi tırnak durumunu izleyen
+    tek tarayıcı. (5) Git farkı başlığında sekme ve kullanıcının önek ayarı anahtarı bozuyordu.
+  - Davranış değişimi (kural 14), bugünkü dallar → yeni karşılık: aday dosya yok → aynı (`mutation-probe-not-run` + ileti);
+    dosya okunamadı → kural yolu atlar, yedek yolda aynı not; öneri yok → `source: none`, aynı ileti; yakalandı →
+    `mutation-probe-caught` aynen (+ özet olayı); kaçtı → artık tek güçlendirme turu, sonra `tdd-tests-weak` + uyarı (eskisi gibi
+    faz geçer); koşu hatası → deneme "error", sonuç veren yoksa "koşmadı" iletisi. Yoklamanın koştuğu geçişler değişmedi: yalnız
+    MyCL'in kendi koştuğu takım yeşilse, ana ve düzeltme geçişlerinde. `docs/kapilar-ve-hukum.md` ve `docs/fazlar.md` güncellendi.
+
 - **feat(Faz 9): risk incelemesi kodu yazan Faz 8 modelinden farklı bir modelle koşar (prompt 160).** Ümit'in açık isteği (kural
   15): "farklı aileden seçeriz ya da farklı model seçeriz. hiç bişey yapamazsa bi alt ya da üst versiyon numarasını seçer
   mycl." Kendi kendini denetleme denetim değildir; varsayılanda `tdd-codegen` ve `risk-review` ikisi de güçlü sınıfa, yani aynı

@@ -18,7 +18,14 @@ import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
-import { probeTestValidity } from "./test-validity.js";
+import {
+  mutationAttemptDetail,
+  mutationFixRequest,
+  probeTestValidity,
+  runLineMutations,
+  summarizeMutationProbe,
+  type LineMutation,
+} from "./test-validity.js";
 import { attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
 import { gateFixReproExemptPhase } from "./resume-decision.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
@@ -32,7 +39,7 @@ import {
   isRuntimeProdFile,
 } from "./file-classify.js";
 import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
-import { fileExistsAtRef, getChangedFiles, getDiffSinceRef } from "./git.js";
+import { fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -41,6 +48,7 @@ import {
   snapshotAttemptStart,
   snapshotForFixAttempt,
   restoreSnapshotWithReport,
+  restoreSnapshot,
   describeSnapshot,
   peekRollback,
   disarmRollback,
@@ -2369,7 +2377,14 @@ export class Phase8Controller {
     // Final full-suite: son 10 event içinde en az 1 tdd-green olmalı
     // (Bash test komutu + Claude'un final run'ı). Daha sıkı versiyon
     // pipeline-aware Bash event ekleyebilir; v15.2.4 minimal.
-    const last10 = p9.slice(-10);
+    // Prompt 161 (inceleme bulgusu): pencere SON TEST SONUCUNA kadar olan olaylardır. Ondan sonrakiler MyCL'in güven katmanının
+    // izleridir (test geçerliliği yoklaması denemeleri, güçlendirme turunun düzenlemeleri, düşman testi) — yeşil çapayı
+    // pencereden itip yeşil takımı "son koşu yok" diye düşürmesinler. Son sonuç olayından önceki olaylar aynen sayılır.
+    const lastResultIdx = (() => {
+      for (let k = p9.length - 1; k >= 0; k--) if (RESULT_EVENTS.has(p9[k]!.event)) return k;
+      return p9.length - 1;
+    })();
+    const last10 = p9.slice(0, lastResultIdx + 1).slice(-10);
     const finalSuiteRun = last10.some((e) => e.event === "tdd-green");
 
     log.info("phase-8", "gate evaluate", {
@@ -2866,44 +2881,171 @@ export class Phase8Controller {
     }
     const changed = gate.candidates;
     emitChatMessage("system", "🧬 Test geçerliliği probu — kodu küçük bozup testlerin gerçekten yakaladığını doğruluyorum…");
-    const r = await probeTestValidity({
+    // Prompt 161: bozukluklar KESİN kurallarla, bu işte eklenen/değişen satırlardan (git farkı; git yoksa dosyanın bütün satırları).
+    const changedLines = await getChangedLineNumbers(this.state.project_root, this.state.fix_checkpoint_ref, changed).catch(
+      (e: unknown) => {
+        log.warn("phase-8", "değişen satırlar okunamadı — dosyaların bütün satırları aday", e);
+        return null;
+      },
+    );
+    const run = await probeTestValidity({
       config: this.config,
       projectRoot: this.state.project_root,
       testCmd,
       candidateFiles: changed,
+      changedLines,
       runCmd: (c) => this.runCmdResult(c),
     });
-    if (r.checked && !r.caught) {
-      await appendAudit(this.state.project_root, {
-        ts: Date.now(),
-        phase: 8,
-        event: "tdd-tests-weak",
-        caller: "mycl-orchestrator",
-        detail: `mutation NOT caught in ${r.file} — tests may be shallow/false-green`,
-      });
+    for (const a of run.attempts) await this.recordProbeTrace("mutation-probe-attempt", mutationAttemptDetail(a));
+    const sum = summarizeMutationProbe(run);
+    if (sum.meaningful === 0) {
+      // Prob KOŞAMADI ya da hiçbir deneme sonuç vermedi (aday yok, öneri yok, derleme hatası, dosya değişti, koşu hatası).
+      // "🧬 başlıyor" ilan edildi → GÖRÜNÜR (KATI#4). Tanı olayı `mutation-probe-not-run` (kapı son TEST SONUCUNA bakar).
+      const note = run.attempts.length === 0 ? run.note : `denemelerin hiçbiri sonuç vermedi (${sum.outcomeText})`;
+      await this.recordProbeTrace("mutation-probe-not-run", note);
       emitChatMessage(
         "system",
-        `⚠️ Test geçerliliği UYARISI: \`${r.file}\` küçük bir davranış bozumunda testler HÂLÂ geçti — testler o davranışı ` +
-          "gerçekten sınamıyor olabilir (sahte yeşil riski). Faz 9 risk incelemesi bunu ele alır.",
+        `ℹ️ Test geçerliliği probu KOŞMADI (${note}) — testlerin bozulan davranışı GERÇEKTEN yakaladığı bu koşuda doğrulanmadı.`,
       );
-    } else if (r.checked && r.caught) {
-      // POZİTİF İZ (2026-09-10): eskiden temiz koşu hiç kayıt bırakmıyordu → "koştu ve temiz" ile
-      // "hiç koşmadı" ayırt edilemiyordu. Katman raporu da bu yüzden ölü katmanı "koşmadı" diye
-      // gösterip 3 ay boyunca kimseyi uyandırmadı.
-      await this.recordProbeTrace("mutation-probe-caught", `${r.file}: mutasyon yakalandi`);
-      emitChatMessage("system", `✅ Test geçerliliği: testler bozulan davranışı yakaladı (${r.file}) — koruma gerçek.`);
-    } else {
-      // !checked: prob KOŞAMADI (mutate-edilebilir dosya yok / okunamadı / geçerli mutasyon üretilemedi / prob hatası).
-      // "🧬 başlıyor" ilan edildi ama sessiz kalırsa kullanıcı geçerliliğin doğrulandığını SANIR → GÖRÜNÜR kıl (KATI#4).
-      // NOT: audit event YAZILMAZ — bu blok tdd-green SONRASI koşuyor (runIntegrityAnchor:1124); phase-8 audit'ine
-      // tanı-event'i eklemek gate'in `lastEvent==="tdd-green"` kontrolünü kırar (layer-cost-report:55-58 aynı kararı
-      // belgeliyor). Görünürlük yalnız chat mesajıyla (kullanıcı görür; gate akışı temiz kalır).
-      await this.recordProbeTrace("mutation-probe-not-run", r.note);
-      emitChatMessage(
-        "system",
-        `ℹ️ Test geçerliliği probu KOŞMADI (${r.note}) — testlerin bozulan davranışı GERÇEKTEN yakaladığı bu koşuda doğrulanmadı.`,
-      );
+      return;
     }
+    await this.recordProbeTrace("mutation-probe-summary", sum.summaryDetail);
+    emitChatMessage("system", sum.chatLine);
+    if (sum.survived.length === 0) {
+      // POZİTİF İZ (2026-09-10): "koştu ve temiz" ile "hiç koşmadı" ayırt edilsin (katman raporu).
+      await this.recordProbeTrace("mutation-probe-caught", `${sum.caught} yakalandi (${run.source})`);
+      return;
+    }
+    // Prompt 161: sonuç doğursun — yakalanmayan bozukluk için TEK test güçlendirme turu, sonra aynı bozukluklar yeniden.
+    const still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);
+    if (still.length === 0) {
+      await this.recordProbeTrace("mutation-probe-caught", "guclendirme turundan sonra hepsi yakalandi");
+      emitChatMessage("system", "✅ Test geçerliliği: güçlendirme turundan sonra testler bozulan davranışların hepsini yakaladı.");
+      return;
+    }
+    // Hâlâ kaçıyor: bugünkü gibi uyarı + kayıt; faz KİLİTLENMEZ (eşdeğer bozukluk yanlış alarmı olabilir; döngü yok).
+    const where = still.map((m) => `${m.file}:${m.line}`).join(", ");
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: "tdd-tests-weak",
+      caller: "mycl-orchestrator",
+      detail: `mutation NOT caught in ${where} — tests may be shallow/false-green`.slice(0, 300),
+    });
+    emitChatMessage(
+      "system",
+      `⚠️ Test geçerliliği UYARISI: ${where} satırlarındaki küçük davranış bozumlarında testler HÂLÂ geçti — testler o ` +
+        "davranışı gerçekten sınamıyor olabilir (sahte yeşil riski). Faz 9 risk incelemesi bunu ele alır.",
+    );
+  }
+
+  /**
+   * Prompt 161: yakalanmayan bozukluklar için TEK test güçlendirme turu (var olan kapı içi düzeltme yolu `runGateAutofix`;
+   * test düzeneğini gevşeten düzeltme orada reddedilir). Tur tutarsa MyCL test takımını koşar: yeşilse `tdd-green` yeniden
+   * yazılır (kapının son test sonucu doğru kalır) ve AYNI bozukluklar yeniden denenir; kırmızıysa turun değişikliği yedekten
+   * geri alınır (takım tur öncesi yeşil hâline döner). Dönen: hâlâ yakalanmayan bozukluklar.
+   */
+  private async strengthenTestsForSurvivors(
+    testCmd: string,
+    survived: ReadonlyArray<{ file: string } & LineMutation>,
+  ): Promise<Array<{ file: string } & LineMutation>> {
+    if (this.userAborted) return [...survived];
+    emitChatMessage(
+      "system",
+      `🔧 Test geçerliliği: ${survived.length} bozukluk hiçbir testi düşürmedi — testleri güçlendirmek için tek düzeltme turu başlıyor.`,
+    );
+    // İnceleme bulgusu: kapı içi düzeltme kendi yedeğini geri alma noktası olarak KURAR (ilk kurulan kazanır). Bu tur yeni bir
+    // nokta kurduysa tur bitince kaldırılır — ana geçişin sonraki bir düşüşü bu ara yedeğe dönmesin. Önceden kurulmuş bir
+    // nokta (düzeltme dizisinin) varsa dokunulmaz.
+    const rollbackBefore = peekRollback();
+    try {
+      return await this.strengthenTurn(testCmd, survived);
+    } finally {
+      if (rollbackBefore === null && peekRollback() !== null) disarmRollback();
+    }
+  }
+
+  private async strengthenTurn(
+    testCmd: string,
+    survived: ReadonlyArray<{ file: string } & LineMutation>,
+  ): Promise<Array<{ file: string } & LineMutation>> {
+    const fix = await runGateAutofix(this.state, this.config, 8, "Faz 8 test validity (mutation probe)", mutationFixRequest(survived), undefined, {
+      onBackend: (b) => {
+        this.appFixBackend = b;
+        if (this.userAborted) b.abort();
+      },
+    });
+    this.appFixBackend = null;
+    const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fix.editedFiles) : null;
+    if (!fixHeld(fix, inst) || this.userAborted) {
+      // İnceleme bulgusu: tutmayan turun (yarıda kalan, kurulumu düşen ya da durdurulan) düzenlemeleri MyCL'in koşmadığı kodla
+      // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
+      // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
+      // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
+      const needRestore = fix.snapshot !== undefined && !fix.loosened?.length;
+      const restored = fix.loosened?.length
+        ? fix.loosenedRestored !== false
+        : needRestore
+          ? await restoreSnapshot(fix.snapshot!, this.state.project_root).catch(() => false)
+          : true;
+      await this.recordProbeTrace(
+        "mutation-probe-fix-not-held",
+        (fix.loosened?.length ? "test duzenegi gevsetildi (reddedildi)" : "duzeltme tutmadi") +
+          (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
+      );
+      if (!restored) {
+        emitChatMessage("system", "🔴 Tutmayan test güçlendirme turunun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.");
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "tdd-unverified",
+          caller: "mycl-orchestrator",
+          detail: "mutation test-strengthening turn did not hold and could not be reverted — suite state unverified",
+        });
+      }
+      return [...survived];
+    }
+    const res = await this.runCmdResult(testCmd);
+    if (res.code !== 0) {
+      // Tur takımı kırdı → turun değişikliği geri alınır; takım tur öncesi yeşil hâlinde (son test sonucu tdd-green kalır).
+      const restored = fix.snapshot ? await restoreSnapshot(fix.snapshot, this.state.project_root).catch(() => false) : false;
+      await this.recordProbeTrace("mutation-probe-fix-reverted", restored ? "guclendirme takimi kirdi, geri alindi" : "geri alinamadi");
+      emitChatMessage(
+        "system",
+        restored
+          ? "⚠️ Test güçlendirme turu test takımını kırdı — turun değişikliği geri alındı."
+          : "🔴 Test güçlendirme turu test takımını kırdı ve değişiklik geri ALINAMADI — test takımı şu an kırmızı olabilir.",
+      );
+      if (!restored) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "tdd-red",
+          caller: "mycl-orchestrator",
+          detail: "final suite after mutation test-strengthening turn: red, revert failed",
+        });
+      }
+      return [...survived];
+    }
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: "tdd-green",
+      caller: "mycl-orchestrator",
+      detail: "final suite (MyCL anchor) after mutation test-strengthening turn: green",
+    });
+    const retry = await runLineMutations({
+      projectRoot: this.state.project_root,
+      testCmd,
+      mutations: survived,
+      runCmd: (c) => this.runCmdResult(c),
+    });
+    for (const a of retry.attempts) await this.recordProbeTrace("mutation-probe-attempt", `retry ${mutationAttemptDetail(a)}`);
+    // Yeniden denemede sonuç vermeyen (değişmiş/geçersiz/hata) bozukluk "yakalandı" sayılmaz → kaçan sayılır (güvenli taraf).
+    return survived.filter((m) => {
+      const a = retry.attempts.find((x) => x.file === m.file && x.line === m.line);
+      return !a || a.outcome !== "caught";
+    });
   }
 
   /**

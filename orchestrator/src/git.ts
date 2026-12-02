@@ -15,7 +15,7 @@
 //     bunu görmeli — hata GİZLENMEZ.
 
 import { spawn } from "node:child_process";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { safeEnv } from "./safe-env.js";
 import { ensureGitignoreEntry } from "./gitignore-util.js";
@@ -691,4 +691,59 @@ export async function createWorktree(
 export async function removeWorktree(projectRoot: string, wtPath: string): Promise<void> {
   await runGit(projectRoot, ["worktree", "remove", "--force", wtPath]).catch(() => undefined);
   await runGit(projectRoot, ["worktree", "prune"]).catch(() => undefined);
+}
+
+/**
+ * SAF (prompt 161): `git diff -U0` çıktısından eklenen/değişen satır numaraları (yeni dosyadaki, 1 tabanlı) — dosya başına.
+ * Hunk başlığı `@@ -a,b +c,d @@`: c..c+d-1 (d yoksa 1; d=0 yalnız silme → satır yok).
+ */
+export function parseAddedLines(diff: string): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  let file: string | null = null;
+  for (const line of diff.split("\n")) {
+    const f = /^\+\+\+ (?:b\/)?(.+?)\t?$/.exec(line);
+    if (f) {
+      file = f[1] === "/dev/null" ? null : f[1]!;
+      continue;
+    }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (h && file) {
+      const start = Number(h[1]);
+      const count = h[2] === undefined ? 1 : Number(h[2]);
+      const set = out.get(file) ?? new Set<number>();
+      for (let i = 0; i < count; i++) set.add(start + i);
+      out.set(file, set);
+    }
+  }
+  return out;
+}
+
+/**
+ * Prompt 161: bu işte eklenen/değişen satırlar (yalnız verilen dosyalar). `since` geçerli sha ise o, değilse HEAD'e karşı;
+ * izlenmeyen (yeni) dosyanın bütün satırları. Git yoksa ya da komut düşerse null → çağıran bütün satırları aday sayar.
+ */
+export async function getChangedLineNumbers(
+  projectRoot: string,
+  since: string | undefined,
+  files: readonly string[],
+): Promise<Map<string, Set<number>> | null> {
+  if (files.length === 0) return new Map();
+  const base = since && /^[0-9a-f]{4,40}$/i.test(since) ? since : "HEAD";
+  // Önekler sabit (kullanıcının `diff.mnemonicPrefix`/`noprefix` ayarı anahtarı bozmasın); dış fark aracı yok (inceleme bulgusu).
+  const diff = await runGit(projectRoot, [
+    "-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+    "--relative", base, "--", ...files,
+  ]);
+  if (diff.code !== 0) return null;
+  const out = parseAddedLines(diff.stdout);
+  const untracked = await runGit(projectRoot, ["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "--", ...files]);
+  if (untracked.code !== 0) return null;
+  for (const raw of untracked.stdout.split("\n")) {
+    const f = raw.trim();
+    if (!f) continue;
+    const text = await readFile(join(projectRoot, f), "utf-8").catch(() => null);
+    if (text === null) continue;
+    out.set(f, new Set(text.split("\n").map((_, i) => i + 1)));
+  }
+  return out;
 }

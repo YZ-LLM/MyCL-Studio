@@ -58,7 +58,8 @@ const LAYER_INVENTORY: LayerDef[] = [
     // Kısıtın kökü Faz 8 kapısının "son OLAY" kontrolüydü; kapı "son TEST SONUCU"na çevrilince tanı
     // olayı yazmak serbest kaldı. `tdd-unverified` KASITLI hariç — ayrı bir Faz 8 sinyali.
     id: "mutation-probe", name: "Mutasyon/test geçerliği probu", phase: 8, kind: "llm",
-    events: ["tdd-tests-weak", "mutation-probe-caught", "mutation-probe-not-run"],
+    // Prompt 161: özet olayı da koşunun izidir (kesin kurallarla yoklama).
+    events: ["tdd-tests-weak", "mutation-probe-caught", "mutation-probe-not-run", "mutation-probe-summary"],
     findingEvents: ["tdd-tests-weak"],
     purpose: "yeşil testler gerçekten kırılmayı yakalıyor mu (mutasyon hayatta kalırsa testler zayıf)",
   },
