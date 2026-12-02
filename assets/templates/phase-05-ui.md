@@ -171,7 +171,8 @@ task as an **extension** of that work, not a green-field rewrite.
      AYNI uyumlu ana sürüm hattında tut. En
      güncel sürüm öteki paketlerle uyumsuzsa uyumlu hattın en yenisini seç (ör. `npm view
      <paket>@^<ana> version`). Her paketi ayrı ayrı en güncel sürümle yazmak kurulumu çakıştırır
-     (ör. `eslint ^9` yanında `@eslint/js ^10` → ERESOLVE).
+     (ör. `eslint ^9` yanında `@eslint/js ^10` → ERESOLVE). `peerOptional` da BAĞLAYICIDIR: isteğe
+     bağlı eş bağımlılık olarak yazılan paket projede varsa sürümü o aralığa uymalıdır.
    - **Import ettiğin her paket package.json'da OLMALI.** En sık bug: kodda
      `import { PrismaClient } from "@prisma/client"` yazıp paketi `dependencies`'e
      EKLEMEMEK → kurulumdan sonra `Cannot find module` → dev-server çöker. Yazmadan
@@ -184,6 +185,14 @@ task as an **extension** of that work, not a green-field rewrite.
      `eslint-plugin-react-hooks`, TypeScript projesinde `typescript-eslint` (React kodu varsa ayrıca
      `eslint-plugin-react-hooks`), başka çatıda o çatının resmî ESLint eklentisi — Phase 10 (ayar aşağıda).
      Projede TypeScript kaynak dosyası varsa (ör. JSX arayüz ve TS sunucu) `typescript-eslint` de eklenir.
+   - **İskeletin sürüm hatları SABİTTİR** (aşağıdaki üç ayar — JavaScript React, TypeScript ve karışık — ESLint 9
+     düz ayarı için yazıldı): `eslint` `^9`, `@eslint/js` `^9` (ikisi AYNI ana hatta; `@eslint/js`
+     10'un `eslint ^10` eş bağımlılığı var), `eslint-plugin-react` `^7` (eş bağımlılığı en çok `eslint ^9.7`
+     — bu yüzden ESLint 10'a geçilmez), `eslint-plugin-react-hooks` `^7`, `typescript-eslint` `^8`, `globals`
+     `^17` (2026-12-02'de `npm view <paket>@<sürüm> peerDependencies` ile doğrulandı). Bu paketlerin sürümünü
+     ezberden ya da "en güncel"den değil bu hatların en yenisinden seç (`npm view <paket>@^<ana> version`).
+     Projede bu paketler zaten bu hatlardaysa dokunma; daha eski bir hattaysa (ör. kod haritasından gelen
+     eski `package.json`) bu hatlara çek.
    - `vitest` — Phase 14/15 (zaten varsa dokunma; yalnız sürümü aşağıdaki asgarinin altındaysa yükselt)
    - **Asgari sürümler (Vite/Vitest kullanan projede):** `vite` `^6.4.4` ya da yenisi, `vitest` `^3.2.6` ya da
      yenisi; dolaylı `tinypool` için paket yöneticisinin sürüm zorlama alanına `"tinypool": "^2.1.2"` (npm ve bun:

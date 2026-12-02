@@ -28,6 +28,17 @@ describe("bağımlılık sürümü salt okuma sorgusundan (prompt 134)", () => {
     expect(p8).toContain("on the SAME compatible major line");
     expect(p8).toContain("pick the newest version of the compatible line");
   });
+  it("prompt 139 B (koşu 128, 120): ESLint iskeletinin sürüm hatları sabit; peerOptional da bağlayıcı", () => {
+    expect(p5).toContain("**İskeletin sürüm hatları SABİTTİR**");
+    expect(p5).toContain("`eslint` `^9`, `@eslint/js` `^9` (ikisi AYNI ana hatta;");
+    expect(p5).toContain("`eslint-plugin-react` `^7` (eş bağımlılığı en çok `eslint ^9.7`");
+    expect(p5).toContain("`eslint-plugin-react-hooks` `^7`, `typescript-eslint` `^8`, `globals`\n     `^17`");
+    expect(p5).toContain("bu hatların en yenisinden seç (`npm view <paket>@^<ana> version`)");
+    expect(p5).toContain("`peerOptional` da BAĞLAYICIDIR");
+    expect(p8).toContain("`peerOptional` is BINDING too");
+    // İskelet ayarı hâlâ ESLint 9 düz ayarı (hatlar ona göre yazıldı).
+    expect(p5).toContain("ESLint 9 düz ayarında");
+  });
   it("(b) Faz 5'te sorgu kurulum yasağının açık istisnası", () => {
     expect(p5).toContain("komutu ÇALIŞTIRMA. (TEK İSTİSNA: aşağıdaki salt okuma sürüm sorgusu — kurulum değildir.)");
     expect(p5).toContain("Bu sorgu kurulum DEĞİLDİR; kurulum yine MyCL'in işidir.");

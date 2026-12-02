@@ -617,7 +617,8 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
   plugin) on the SAME compatible major line. If the latest version is incompatible with the
   others, pick the newest version of the compatible line (e.g. `npm view <package>@^<major>
   version`). Writing each package separately at its latest version makes the install conflict
-  (e.g. `eslint ^9` next to `@eslint/js ^10` → ERESOLVE).
+  (e.g. `eslint ^9` next to `@eslint/js ^10` → ERESOLVE). `peerOptional` is BINDING too: if a
+  package listed as an optional peer is present in the project, its version must satisfy that range.
 - For each Bash test run, use a clear timeout (max 60s).
 - **Final full-suite run mandatory**: before declaring done, run the complete
   test suite once. The orchestrator audits the final Bash test command.

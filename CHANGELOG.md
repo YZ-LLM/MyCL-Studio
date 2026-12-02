@@ -1,5 +1,23 @@
 ## 2026-11-28
 
+- **fix(ESLint iskeleti): MyCL'in ESLint iskeletinin paketleri iskeletin sınandığı uyumlu sürüm hatlarında sabit kalsın;
+  `peerOptional` da bağlayıcı (prompt 139 B).** Koşu 128 ve 120'de `npm install` ERESOLVE ile düştü: `eslint ^9.7.0`
+  (eslint-plugin-react 7.37.5'in eş bağımlılığı en çok ^9.7) ile `@eslint/js ^10.0.1` (`peerOptional eslint ^10`) birlikte
+  yazılmıştı. 128'de ajan 137'nin kuralına uyup `npm view @eslint/js@10.0.1 peerDependencies` ve `npm view @eslint/js@9 version`
+  koştu, yine de `^10.0.1` yazdı: `peerOptional`'ı bağlayıcı saymadı. İskeletin ayarı MyCL'in sabit varlığı; hangi hat için
+  yazıldığını şablon bilir.
+  - `phase-05-ui.md` devDependencies listesine: iskeletin üç ayarı (JavaScript React, TypeScript, karışık) ESLint 9 düz ayarı için
+    yazıldı; hatlar `eslint` `^9`, `@eslint/js` `^9`, `eslint-plugin-react` `^7` (eş bağımlılığı en çok `eslint ^9.7`),
+    `eslint-plugin-react-hooks` `^7`, `typescript-eslint` `^8`, `globals` `^17` (2026-12-02'de `npm view <paket>@<sürüm>
+    peerDependencies` ile doğrulandı: react `^3…^9.7`, react-hooks `…^9.0.0||^10.0.0`, typescript-eslint `^8.57.0||^9.0.0||^10.0.0`;
+    `@eslint/js` 9.39.5 ve `globals` 17'nin eş bağımlılığı yok). Ajan bu paketlerin sürümünü bu hatların en yenisinden seçer
+    (`npm view <paket>@^<ana> version`); projede bu hatlardaysa dokunmaz, daha eski bir hattaysa (kod haritasından gelen eski
+    `package.json`) bu hatlara çeker (inceleme notu).
+  - 137'nin uyum cümlesine (`phase-05-ui.md`, `phase-08-tdd.md`): `peerOptional` da bağlayıcıdır; isteğe bağlı eş bağımlılık olarak
+    yazılan paket projede varsa sürümü o aralığa uymalıdır.
+  - Davranış değişimi (kural 14): yalnız şablon metni. 134'ün sorgu kuralı, 137'nin uyum kuralı, Faz 5 kurulum yasağının istisnası,
+    asgari sürümler maddesi ve iskelet ayarlarının kendisi aynen. README'nin Faz 5 satırı bunu söyler. Yeni modül yok.
+
 - **fix(orkestratör bağlamı): Faz 6 incelemesi beklerken "tamam" her zaman arayüz onayı anlaşılsın (prompt 139 A).** Koşu 128'de
   Faz 6 park etmişken sürücü dört kez "tamam" yazdı; orkestratör sırayla `chat` ("ESLint yardımcı paketini 9.x serisine düşürme
   talebini not ettim"), `run_maintenance` (MyCL reddetti: "önce incelemeyi bitir"), `chat` ve ancak dördüncüde `approve_ui` verdi:
@@ -8,7 +26,8 @@
   (prompt 114), Faz 6 parkı için yoktu.
   - `renderContextSection` (`orchestrator-agent/context-builder.ts`): anlık görüntüye `pending_ui_review` (`state.pending_ui_review`)
     eklendi; park varken `pending_env_block` deseniyle satır: Faz 6 incelemesi cevap bekliyor; "tamam/devam et/onayla" =
-    `approve_ui`, değişiklik isteği = `revise_ui`, "iptal/vazgeç" = `cancel_pipeline`; sohbette daha önce görünen düzeltme ve rötuş
+    `approve_ui`, arayüz değişikliği isteği = `revise_ui` (işlevsel/arka uç kusuru ve alakasız iş için sistem promptunun
+    kuralları geçerli; inceleme bulgusu), "iptal/vazgeç" = `cancel_pipeline`; sohbette daha önce görünen düzeltme ve rötuş
     istekleri uygulandı ve kapandı, onay sözcükleri onları onaylamaz, `chat` / `run_maintenance` / yeni iş başlatmaz. Kararı yine
     model verir (orkestratör her zaman modele sorar); yalnız bağlam doğrulaştı.
   - Davranış değişimi (kural 14): yalnız park varken bir bağlam satırı eklenir. `pending_env_block` satırı, korumalı soru kuralı ve
