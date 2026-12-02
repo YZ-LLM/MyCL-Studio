@@ -45,7 +45,9 @@ const DOMAIN_TO_PLAN_PHASE: Record<string, number> = { "tdd-codegen": 8, "risk-r
  * seçimleriyle koşar; düşman testi ana modeli kullanır) — ucuz sınıfa inemezler. Güvenlik düzeltmesi Faz 13'ün işidir: plan
  * orada ucuz derse dengeliye çekilir. Faz 8 ucuz + düşük olamaz.
  */
-const PLAN_TIER_FLOOR: Record<number, ModelTier> = { 13: "balanced" };
+// Prompt 158 (koşu 146): Faz 9 ucuz + düşükle 10 dk 48 sn sürdü ve 0/2 bulgu doğruladı (önceki koşularda 1-5 dk, gerçek bulgu) →
+// risk incelemesi yargı işidir (bulucu ve çürütücü dalgaları dahil), dengelinin altına inemez.
+const PLAN_TIER_FLOOR: Record<number, ModelTier> = { 9: "balanced", 13: "balanced" };
 
 export interface PhaseModelPlanItem {
   phase: number;
@@ -152,6 +154,22 @@ export function planItemForDomain(
  * yok: her faz kendi iş-türüne uygun model+eforla TEK seferde çalışır. config KRAL: tier→model config'ten,
  * efor config'ten. Tek choke-point — fazlar bunu çağırır (imza korundu; _state artık kullanılmıyor).
  */
+/**
+ * SAF (prompt 158): planın uygulanan eforu — plan eforu kullanıcının efor ayarını (iş türüne göre `selectEffortForTask`)
+ * AŞMAZ. Plan iletisi ve `model-plan-applied` aynı değeri kullanır (gösterilen = uygulanan).
+ */
+export function appliedPlanEffort(item: PhaseModelPlanItem, config: MyclConfig, domain: string): { effort: string; capped: boolean } {
+  const task: TaskKind = DOMAIN_TO_TASK[domain] ?? "codegen";
+  const cap = selectEffortForTask(task, config.claude_code_flags.effort);
+  const capped = EFFORT_ORDER[item.effort]! > (EFFORT_ORDER[cap] ?? 4);
+  return { effort: capped ? cap : item.effort, capped };
+}
+
+/** Plan uygulanan fazın domain'i (Faz 8 → tdd-codegen, Faz 9 → risk-review). */
+export function planDomainOfPhase(phase: number): string | undefined {
+  return Object.entries(DOMAIN_TO_PLAN_PHASE).find(([, p]) => p === phase)?.[0];
+}
+
 export function escalatedModelEffort(
   state: State,
   config: MyclConfig,
@@ -164,8 +182,7 @@ export function escalatedModelEffort(
   const item = planItemForDomain(state, config, domain);
   if (item) {
     const pm = modelForTier(item.tier, config.selected_models.model_tiers);
-    const planEffort = EFFORT_ORDER[item.effort]! <= (EFFORT_ORDER[effort] ?? 4) ? item.effort : effort;
-    return { modelId: pm.id, modelLabel: pm.label, effort: planEffort, planned: true, planTier: item.tier };
+    return { modelId: pm.id, modelLabel: pm.label, effort: appliedPlanEffort(item, config, domain).effort, planned: true, planTier: item.tier };
   }
   const m = selectModelForTask(task, config.selected_models.model_tiers);
   // NOT: `m.fromCatalog` BİLEREK taşınmıyor. Katalog dışı model uyarısı config yüklenirken ve ayar

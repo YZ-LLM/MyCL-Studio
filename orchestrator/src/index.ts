@@ -217,7 +217,7 @@ import {
   failedPhasesOf,
   sharedRecordsForRun,
 } from "./cost-forecast.js";
-import { PLAN_APPLIED_PHASES, planAppliedFromEvents } from "./escalation.js";
+import { appliedPlanEffort, PLAN_APPLIED_PHASES, planAppliedFromEvents, planDomainOfPhase } from "./escalation.js";
 import { countAcceptanceCriteria } from "./phase-8.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
@@ -2040,8 +2040,14 @@ function emitPhaseModelPlan(state: State, cfg: MyclConfig): void {
   const effortTr: Record<string, string> = { low: "düşük", medium: "orta", high: "yüksek" };
   const rows = plan.items.map((i) => {
     const applied = PLAN_APPLIED_PHASES.has(i.phase) && !fixed;
+    // Prompt 158: gösterilen efor = uygulanan efor. Plan eforu kullanıcının efor ayarını aşamaz; kısıldıysa ileti söyler.
+    const domain = planDomainOfPhase(i.phase);
+    const eff = applied && domain ? appliedPlanEffort(i, cfg, domain) : { effort: i.effort, capped: false };
+    const effortText = eff.capped
+      ? `${effortTr[i.effort]} → ${effortTr[eff.effort] ?? eff.effort} (Ayarlar'daki efor sınırı)`
+      : effortTr[i.effort];
     return (
-      `• Faz ${i.phase}: ${tierTr[i.tier]} · ${effortTr[i.effort]}${applied ? " (uygulanır)" : ""}` +
+      `• Faz ${i.phase}: ${tierTr[i.tier]} · ${effortText}${applied ? " (uygulanır)" : ""}` +
       (i.adjusted ? ` — ${i.adjusted}` : "")
     );
   });

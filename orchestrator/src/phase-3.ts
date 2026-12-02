@@ -3,7 +3,15 @@
 // Faz 2'nin enriched intent_summary'sini alır, tag/stakeholder/constraint
 // yapısına dökerek `.mycl/brief.md` üretir ve onaylatır.
 
-import { escalatedModelEffort, PLAN_APPLIED_PHASES, PLAN_EFFORTS, PLAN_TIERS, resolvePhaseModelPlan } from "./escalation.js";
+import {
+  appliedPlanEffort,
+  escalatedModelEffort,
+  PLAN_APPLIED_PHASES,
+  PLAN_EFFORTS,
+  PLAN_TIERS,
+  planDomainOfPhase,
+  resolvePhaseModelPlan,
+} from "./escalation.js";
 import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
 import { findModel, modelForTier } from "./model-catalog.js";
 import { readFile } from "node:fs/promises";
@@ -65,7 +73,11 @@ const TOOL_WRITE_BRIEF: ToolDef = {
         description:
           "Model CLASS + effort for EVERY phase that will run in this iteration (mandatory phases + the optional ones you chose). " +
           "Pick by the work each phase does for THIS request, the user's preference and the history in the first message. " +
-          "Fixed floors MyCL enforces: Phase 8 can not be cheap + low; Phase 13 (security fixes) can not be cheap.",
+          // Prompt 158: kayıtsız ucuzlatma yok (koşu 146: Faz 9 ucuz + düşükle beş kat yavaşladı).
+          "If the history has NO result for a phase with a given class/effort, KEEP today's default for that phase (strong " +
+          "for Phases 8 and 9); move a phase to a cheaper class ONLY when the history shows that phase passing first time " +
+          "with that class. " +
+          "Fixed floors MyCL enforces: Phase 8 can not be cheap + low; Phases 9 and 13 can not be cheap.",
         items: {
           type: "object",
           required: ["phase", "tier", "effort", "reason"],
@@ -106,14 +118,20 @@ const TIER_TR: Record<string, string> = { strong: "güçlü", balanced: "dengeli
 const EFFORT_TR: Record<string, string> = { low: "düşük", medium: "orta", high: "yüksek" };
 
 /** Prompt 153: brifteki faz planı bölümü (alt sınırlar uygulanmış hâli; geçersiz satırlar notta). */
-function phasePlanMarkdown(b: BriefData, fixed: boolean): string {
+function phasePlanMarkdown(b: BriefData, fixed: boolean, config?: MyclConfig): string {
   const plan = resolvePhaseModelPlan(b.phase_model_plan, computeNeededPhases(b.needed_optional_phases));
-  const rows = plan.items.map(
-    (i) =>
-      `- Faz ${i.phase}: ${TIER_TR[i.tier]} · ${EFFORT_TR[i.effort]} — ${i.reason}` +
+  const rows = plan.items.map((i) => {
+    const applied = PLAN_APPLIED_PHASES.has(i.phase) && !fixed;
+    // Prompt 158: gösterilen efor = uygulanan efor (Ayarlar'daki efor sınırı sohbet satırıyla aynı işlevden).
+    const domain = planDomainOfPhase(i.phase);
+    const eff = applied && domain && config ? appliedPlanEffort(i, config, domain) : { effort: i.effort, capped: false };
+    const effortText = eff.capped ? `${EFFORT_TR[i.effort]} → ${EFFORT_TR[eff.effort] ?? eff.effort} (Ayarlar'daki efor sınırı)` : EFFORT_TR[i.effort];
+    return (
+      `- Faz ${i.phase}: ${TIER_TR[i.tier]} · ${effortText} — ${i.reason}` +
       (i.adjusted ? ` *(${i.adjusted})*` : "") +
-      (PLAN_APPLIED_PHASES.has(i.phase) && !fixed ? " *(uygulanır)*" : " *(yalnız kayıt)*"),
-  );
+      (applied ? " *(uygulanır)*" : " *(yalnız kayıt)*")
+    );
+  });
   const notes = plan.notes.map((n) => `- ⚠️ ${n}`);
   return `## Faz model planı\n\n${[...rows, ...notes].join("\n") || "- (plan yok — bugünkü seçim)"}\n`;
 }
@@ -150,7 +168,7 @@ function computeNeededPhases(optional: number[]): number[] {
   return Array.from(new Set(all)).sort((a, b) => a - b);
 }
 
-function briefToMarkdown(b: BriefData, planFixed = false): string {
+function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig): string {
   const needed = computeNeededPhases(b.needed_optional_phases);
   const neededLines = needed.map((p) => {
     const label = MANDATORY_PHASE_LABELS[p] ?? OPTIONAL_PHASE_LABELS[p] ?? `Faz ${p}`;
@@ -189,7 +207,7 @@ ${skippedLines.length > 0 ? `### Atlanacak opsiyonel fazlar\n\n${skippedLines.jo
 
 ${b.needed_optional_phases_reason}
 
-${phasePlanMarkdown(b, planFixed)}`;
+${phasePlanMarkdown(b, planFixed, config)}`;
 }
 
 export class Phase3Controller {
@@ -243,6 +261,8 @@ export class Phase3Controller {
       "Model classes available now:",
       ...tiers,
       `User preference: ${pref} (speed = cheaper/faster where quality is not at risk; quality = stronger where in doubt).`,
+      // Prompt 158: uygulanan efor kullanıcının efor ayarını aşamaz — Faz 3 bunu bilerek seçsin.
+      `User effort setting: ${this.config.claude_code_flags.effort ?? "max"} — the applied effort of a phase can not exceed it.`,
       "History (same stack, same iteration kind; first-pass = gate passed without a failure):",
       ...history.map((h) => `- ${h}`),
     ].join("\n");
@@ -297,7 +317,7 @@ export class Phase3Controller {
       production: this.spec.production_config,
       betas: this.config.claude_code_flags.betas,
       artifactRenderer: (input) =>
-        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed"),
+        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed", this.config),
     });
 
     const outcome = await this.base.run();

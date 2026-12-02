@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **fix(faz model planı): Faz 9 dengelinin altına inmesin; gösterilen efor uygulananla aynı; kayıtsız ucuzlatma yok (prompt
+  158).** Koşu 146 (planın ilk gerçek koşusu): Faz 3 "Faz 9: ucuz · düşük" dedi, Faz 9 `model-plan-applied tier=cheap
+  effort=low` ile 10 dk 48 sn sürdü ve 0/2 bulgu doğruladı (önceki altı koşuda 1-5 dk, gerçek bulgu). Faz 8 planı "dengeli ·
+  orta" gösterildi ama `effort=low` uygulandı; koşu 22 dakikada hükümsüz kesildi.
+  - Alt sınır: Faz 9 (risk incelemesi; bulucu ve çürütücü dalgaları dahil) `balanced` altına inemez — var olan `adjusted`
+    notuyla görünür düzeltme (`PLAN_TIER_FLOOR`). Faz 8 ve Faz 13 alt sınırları aynen.
+  - Faz 8 efor farkı (kod yolu gezildi): plan eforu kullanıcının efor ayarını aşamaz (153'ün bilinçli kuralı;
+    `selectEffortForTask` ile aynı ilke); "orta" plan "düşük" ayarla kısılıyordu ama sohbetteki plan satırı ham plan eforunu
+    gösteriyordu. Kısılma artık tek saf işlevde (`appliedPlanEffort`): `escalatedModelEffort` (çağrı eforu ve
+    `model-plan-applied` ayrıntısı) ve plan iletisi aynı değeri kullanır; kısıldıysa satır "orta → düşük (Ayarlar'daki efor
+    sınırı)" der; brifteki plan bölümü de aynı işlevi kullanır (inceleme bulgusu). Koşu 146'daki "düşük"ün ayardan geldiği hipotezdir (ayar dosyası okunmadı); başka bir yol bulunmadı. Faz 3'e
+    giden girdilere kullanıcının efor ayarı eklendi.
+  - Faz 3 talimatı: kayıtta bir faz için o sınıf/eforla sonuç yoksa bugünkü varsayılan korunur (Faz 8 ve 9 için güçlü); daha
+    ucuz sınıfa ancak kayıt o fazın o sınıfla ilk seferde geçtiğini gösteriyorsa inilir.
+  - Davranış değişimi (kural 14): plan yokken ve "Sabit" ayarda seçim aynen; plan eforu ayarı aşmadığında uygulanan efor aynen.
+    `docs/modeller-ve-sure.md` güncellendi.
+
 - **feat(dil): `turkish` ayarı (varsayılan AÇIK) — çevirmen atlanır, MyCL bütün modellerle Türkçe konuşur (prompt 157).**
   Ümit'in açık isteği (kural 15 istisnası): "mycl de bi ayar koy. turkish: on olsun default. bu ayar on ise translator katmanı
   atlanır. bütün modellerle türkçe konuşur mycl". Ölçüm: çevirmen koşu başına 6-33 çağrı (20 sn-2 dk); koşu 127'de çeviri

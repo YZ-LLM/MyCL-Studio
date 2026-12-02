@@ -7,7 +7,9 @@ import { type ConfigFile, type MyclConfig, resolveSelectedModels } from "../src/
 import { failedPhasesOf, sharedRecordsForRun, summarizeModelHistory, type SharedPhaseDuration } from "../src/cost-forecast.js";
 import {
   escalatedModelEffort,
+  appliedPlanEffort,
   PLAN_APPLIED_EVENT,
+  planDomainOfPhase,
   PLAN_APPLIED_PHASES,
   planAppliedDetail,
   planAppliedFromEvents,
@@ -42,8 +44,9 @@ describe("resolvePhaseModelPlan — doğrulama ve sabit alt sınırlar", () => {
     expect(r.items.find((i) => i.phase === 8)).toMatchObject({ tier: "balanced", effort: "low" });
     expect(r.items.find((i) => i.phase === 8)?.adjusted).toContain("Faz 8 ucuz + düşük olamaz");
     expect(r.items.find((i) => i.phase === 13)).toMatchObject({ tier: "balanced", adjusted: "alt sınır: cheap → balanced" });
-    expect(r.items.find((i) => i.phase === 9)).toMatchObject({ tier: "cheap", effort: "high" });
-    expect(r.items.find((i) => i.phase === 9)?.adjusted).toBeUndefined();
+    // prompt 158 (koşu 146): Faz 9 da dengelinin altına inemez
+    expect(r.items.find((i) => i.phase === 9)).toMatchObject({ tier: "balanced", effort: "high", adjusted: "alt sınır: cheap → balanced" });
+    expect(resolvePhaseModelPlan([{ phase: 9, tier: "strong", effort: "low", reason: "" }], phases).items[0]?.adjusted).toBeUndefined();
     // ucuz + orta Faz 8'de serbest
     expect(resolvePhaseModelPlan([{ phase: 8, tier: "cheap", effort: "medium", reason: "" }], phases).items[0]).toMatchObject({ tier: "cheap" });
   });
@@ -90,6 +93,28 @@ describe("escalatedModelEffort — plan yalnız Faz 8 ve 9'da uygulanır", () =>
     const fixed = cfg({ phase_plan_mode: "fixed" });
     expect(escalatedModelEffort(st, fixed, "tdd-codegen")).toEqual(escalatedModelEffort({} as State, fixed, "tdd-codegen"));
     expect(planItemForDomain(st, fixed, "tdd-codegen")).toBeUndefined();
+  });
+  it("prompt 158: gösterilen efor = uygulanan efor (ayar sınırı tek işlevde; ileti ve olay aynı değeri kullanır)", () => {
+    const item = { phase: 8, tier: "balanced" as const, effort: "medium" as const, reason: "" };
+    expect(appliedPlanEffort(item, cfg({}, "low"), "tdd-codegen")).toEqual({ effort: "low", capped: true });
+    expect(appliedPlanEffort(item, cfg({}, "max"), "tdd-codegen")).toEqual({ effort: "medium", capped: false });
+    expect(escalatedModelEffort(st, cfg({}, "low"), "tdd-codegen").effort).toBe(appliedPlanEffort(item, cfg({}, "low"), "tdd-codegen").effort);
+    expect(planDomainOfPhase(8)).toBe("tdd-codegen");
+    expect(planDomainOfPhase(9)).toBe("risk-review");
+    expect(planDomainOfPhase(4)).toBeUndefined();
+    const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
+    expect(idx).toContain("const eff = applied && domain ? appliedPlanEffort(i, cfg, domain) : { effort: i.effort, capped: false };");
+    expect(idx).toContain("(Ayarlar'daki efor sınırı)");
+    // brifteki plan bölümü de aynı işlevden
+    const p3 = readFileSync(new URL("../src/phase-3.ts", import.meta.url), "utf-8");
+    expect(p3).toContain("const eff = applied && domain && config ? appliedPlanEffort(i, config, domain) : { effort: i.effort, capped: false };");
+  });
+  it("prompt 158: kayıt yokken Faz 3 varsayılanı korur; ucuzlatma yalnız kayıtta ilk seferde geçme varsa", () => {
+    const p3 = readFileSync(new URL("../src/phase-3.ts", import.meta.url), "utf-8");
+    expect(p3).toContain("If the history has NO result for a phase with a given class/effort, KEEP today's default for that phase");
+    expect(p3).toContain("move a phase to a cheaper class ONLY when the history shows that phase passing first time");
+    expect(p3).toContain("Phases 9 and 13 can not be cheap.");
+    expect(p3).toContain("the applied effort of a phase can not exceed it.");
   });
   it("plan başka yinelemenin ise kullanılmaz; plan eforu kullanıcının efor ayarını aşmaz", () => {
     const stale = { ...st, iteration_started_at: 999 } as State;
