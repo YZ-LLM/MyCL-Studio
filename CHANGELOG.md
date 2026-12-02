@@ -1,5 +1,41 @@
 ## 2026-11-28
 
+- **feat(faz bütçesi): her fazın bir üst süre bütçesi var; aşılınca faz görünür biçimde ve son kanıtla düşer, iş kendiliğinden Faz
+  1'den yeniden koşmaz (prompt 146).** Yeni mekanizma — kural 15'in istisnası: Ümit açıkça istedi ("her fazın max timeout kaç
+  olmalıdır düşün. her faz ayrı iş yapıyor"). Yalnız tek tek çağrıların sınırı vardı (cli-run/cli-session sessizlik 10 dk + duvar
+  saati 30 dk, hata analizi ve düşman testi 15 dk); fazın bütününe bütçe yoktu, düzeltme + mahkeme + hata analizi zincirleri
+  sınırsız uzuyordu (koşu 116: Faz 8 düşüşleri 17/31/34 dk, iş 2 saatte bitmedi; koşu 138: Faz 16 33 dk; koşu 123: Faz 13 ~17 dk).
+  Hiçbir var olan modül faz bütününün süresini taşımıyordu (maliyet kovası her girişte sıfırlanır ve boşta beklemeyi ayıramaz) →
+  yeni modül `phase-budget.ts`.
+  - Tablo (dk; 108-138 sağlıklı p90'ın yaklaşık üç katı): F1 8, F2 4, F3 2, F4 6, F5 25, F7 6, F8 30, F9 10, F10 5, F11 5, F12 6,
+    F13 15, F14 5, F15 5, F16 10, F17 8; Faz 6 bütçesiz (kural 9).
+  - Ölçüm: fazın her girişi bir dilim — girişten bir sonraki faz girişine ya da dış akışın durmasına kadar (ikisi de dilimi ŞİMDİ
+    kapatır), işe ait soru bekleme süresi düşülerek; dilimler toplanır (faza geri dönüş aynı bütçeye sayılır, araya giren mahkeme ve
+    hata analizi düşen fazın diliminde sayılır). Denetim O AN KOŞAN dilimi ölçer (Faz 9'un risk düzeltmesi Faz 5/8 denetleyicisini
+    koştursa da ölçülen Faz 9'dur); koşan dilim yoksa (kenar çubuğundan tek faz, açılış sonrası) denetim yok. Soru bekleme
+    (`ipc.ts` `askqWaitTotalMs`) soru yığınından türetilir: işe ait açık soru bulunduğu aralıklar; işten bağımsız soru (açılıştaki
+    model yükseltme sorusu; park tanımıyla aynı ölçüt) sayılmaz. Brifin ötesinde karar: dilimler arasındaki boşta bekleme (Faz 6
+    incelemesi, LLM erişim beklemesi, işletim sistemi engeli parkı) sayılmaz — duvar saatiyle ölçülseydi bu parklardan sonra faza
+    dönüşte bütçe anında aşılmış sayılırdı.
+  - Karar noktaları: `failPhase` (hesap/ortam hatası, işletim sistemi engeli parkı ve keşif bütçesi durmalarından SONRA; döngü
+    kırıcı, mahkeme, hata analizi ve yeniden deneme zincirinden ÖNCE), Faz 13'ün kendi analiz yolu, kapı yolundaki mahkeme +
+    kapı içi düzeltme koşulu ve `runGateAutofix`'in kendisi (Faz 5, Faz 8 uygulama denetimi, Faz 13 döngüsü — `index.ts`
+    açılışta kaydettiği denetimle; kayıt yoksa, ör. birim testleri, bugünkü davranış). Aşılmışsa yenisi başlamaz: "Faz N süre
+    bütçesini aştı: X dk (bütçe Y dk); son durum: …" (son kapı çıktısı/neden), `phase-budget-exceeded`, iş kuyruğa deneme
+    tavanıyla döner (`returnTaskToPending` `noAutoRetry`; otomatik yeniden deneme yok, "Tekrar Dene" iletisi).
+  - İnceleme bulguları (iki tur): ilk tasarım faz dışından gelen denetimde eski dilimin bütün duvar saatini sayıp risk düzeltmesini
+    yanlış reddediyordu → koşan dilim modeli; yeniden deneme kapama bayrağı kuyruksuz akışta sonraki ilgisiz işe sızıyordu → yalnız
+    kuyruk işi/küme varken kurulur, iş başlarken temizlenir, paralel küme de deneme tavanına çekilir; soru bekleme sayacı proje
+    değişiminde ve açık model yükseltme sorusunda takılıyordu → yığından türetilir; failPhase sonrası mahkeme ve analiz süresi
+    kayboluyordu → dilim bir sonraki girişte ŞİMDİ kapanır; döngü dışında açılan Faz 1 dilimi Faz 1 ilerlemeden bitince açık
+    kalıyordu → `runDevelopIteration` ve `restartPhase1WithIntent` sonunda kapanır; yeniden giriş reddi fazın son düşüş nedenini
+    kanıt olarak gösterir.
+  - Davranış değişimi (kural 14): bütçe içindeki fazlarda hiçbir şey değişmez; çağrı başına sınırlar, kanıt taşıyan fazlarda
+    kabul ederek devam etme yasağı, sahte yeşil korumaları ve 145'in gevşetme reddi aynen; "hiçbir şey sorma" kipinde de geçerli;
+    Faz 6 parkı etkilenmez. Bilinen sınırlar: sayım bellektedir (MyCL yeniden başlarsa sıfırlanır); bir çağrının içindeki uzun
+    bekleme (o çağrı sürerken) dilime sayılır. `env-block-park.test.ts` çağrı metni güncellendi. README'ye "Faz süre bütçeleri"
+    bölümü eklendi.
+
 - **fix(Faz 9): risk düzeltmeleri şartname istemedikçe ürüne hız sınırı ve sessiz liste kesmesi eklemesin (prompt 145 B).** Veteriner
   projesinin ilk yinelemesinde (koşu 129; istek "Giriş yok" diyen yerel bir klinik uygulaması) Faz 9'un risk düzeltmesi yazma uçlarına
   IP başına `WRITE_MAX_PER_WINDOW = 20` / `WRITE_WINDOW_MS = 60_000` (aşınca 429) ve listelere sayfalamasız `ORDER BY name LIMIT ?`

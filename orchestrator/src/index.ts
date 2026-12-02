@@ -132,7 +132,9 @@ import { collectSchemaFiles } from "./db-schema-rules.js";
 import { decideTaskCompletion, lateFixRecheckStep } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
+  askqWaitTotalMs,
   beginPhaseCost,
+  registerWorkIndependentAskq,
   clearActiveAskq,
   emit,
   emitAskq,
@@ -265,6 +267,15 @@ import { Phase7Controller } from "./phase-7.js";
 import { Phase8Controller, backendOutputTail } from "./phase-8.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
+import {
+  fmtMin,
+  phaseBudgetActiveStatus,
+  phaseBudgetBegin,
+  phaseBudgetExceededNow,
+  phaseBudgetPause,
+  registerPhaseBudgetGuard,
+  resetPhaseBudgets,
+} from "./phase-budget.js";
 import { RISK_FIX_HARDENING_BOUNDARY } from "./phase-9-debate-review.js";
 import { getSpecSectionMarkdown } from "./relevance/injectors.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
@@ -1766,6 +1777,8 @@ async function ensureAutonomousContinuation(reason: string): Promise<void> {
 // Son terminal-dur nedeni (tek seferlik) — reconcile'ın jenerik orphan notu yerine SOMUT rehberlik
 // last_fail'e taşınsın (mahkeme MEDIUM 2026-07-18: 'farklı yaklaşım' notu tam gerektiği anda eziliyordu).
 let _pendingStopReason: string | null = null;
+/** Prompt 146: iş süre bütçesi aşıldığı için durdu → kuyruğa dönerken deneme tavanına çekilir (kendiliğinden yeniden koşmaz). */
+let _pendingNoAutoRetry = false;
 
 /**
  * Prompt 64 (koşu 54): hata analizi Claude'a AĞ üzerinden ulaşamadı → var olan erişim beklemesi (kredi, limit, 529 ve müfettiş
@@ -1847,6 +1860,53 @@ function dropStaleUserAbort(why: string): void {
       `ℹ️ ${why}; Faz ${resume}'e yönlendirme uygulanmadı, akış normal sürüyor. Hâlâ istiyorsan Faz ${resume}'i yeniden iste.`,
     );
   }
+}
+
+/** Prompt 146: faz bütçesi izleyicisinin yineleme anahtarı (aynı yinelemede fazın her girişi aynı bütçeye sayılır). */
+function phaseBudgetIterKey(): string {
+  return `${runtime.state?.project_root ?? ""}#${runtime.state?.iteration_count ?? 1}-${runtime.state?.iteration_started_at ?? 0}`;
+}
+
+/**
+ * Prompt 146: karar noktasında fazın süre bütçesi aşıldıysa yeni bir analiz/mahkeme/deneme BAŞLATMAZ; faz görünür nedenle ve
+ * son kanıtla düşer (`phase-budget-exceeded`), iş kendiliğinden yeniden koşmaz. Aşılmadıysa false (bugünkü yol aynen).
+ */
+// Prompt 146: fazların içindeki karar noktaları (ör. runGateAutofix) bütçeyi bu denetimle sorar. Kayıt modül yüklenirken yapılır;
+// denetim yalnız çağrıldığında `runtime`'ı okur.
+registerPhaseBudgetGuard(() => (runtime.state ? phaseBudgetActiveStatus(Date.now(), askqWaitTotalMs()) : null));
+// Prompt 146: işten bağımsız açık soru (açılıştaki model yükseltme sorusu) soru beklemesi sayılmaz — park tanımıyla aynı ölçüt.
+registerWorkIndependentAskq((id) => isWorkIndependentAskqId(id));
+
+/** Prompt 146: fazın son düşüş nedeni (yeniden giriş reddinde "son durum" kanıtı olarak gösterilir). */
+const _lastFailReasonByPhase = new Map<number, string>();
+
+async function failIfPhaseBudgetExceeded(n: PhaseId, evidence: string): Promise<boolean> {
+  // Ölçülen O AN KOŞAN fazdır (genelde n); koşan dilim yoksa (akış dışı çağrı) bütçe denetimi yok.
+  const b = phaseBudgetExceededNow();
+  if (!b || !runtime.state) return false;
+  n = b.phase as PhaseId;
+  const last = evidence.replace(/\s+/g, " ").trim().slice(0, 600);
+  emitChatMessage(
+    "error",
+    `⏱️ Faz ${n} süre bütçesini aştı: ${fmtMin(b.elapsedMs)} dk (bütçe ${fmtMin(b.budgetMs)} dk); son durum: ${last || "(kanıt yok)"}\n` +
+      "Yeni bir düzeltme, mahkeme ya da hata analizi başlatmıyorum; faz düştü. İş kendiliğinden yeniden koşmayacak — " +
+      '"Tekrar Dene" ile yeniden başlatabilirsin.',
+  );
+  emitPhaseChanged(n, n, "error");
+  await appendAuditModule(runtime.state.project_root, {
+    ts: Date.now(),
+    phase: n,
+    event: "phase-budget-exceeded",
+    caller: "mycl-orchestrator",
+    detail: `elapsed=${Math.round(b.elapsedMs / 1000)}s budget=${Math.round(b.budgetMs / 1000)}s | ${last.slice(0, 300)}`,
+  }).catch((e) => log.warn("orchestrator", "phase-budget-exceeded iz kaydı yazılamadı", e));
+  // İnceleme bulgusu: bayrak YALNIZ kuyruk işi (ya da paralel küme) varken kurulur — kuyruksuz akışta sonraki ilgisiz bir işin
+  // durmasına sızmasın; uzlaştırma bayrağı tüketir.
+  if (runtime.currentTaskId || runtime.currentBatch) {
+    _pendingStopReason = `Faz ${n} süre bütçesi aşıldı (${fmtMin(b.elapsedMs)}/${fmtMin(b.budgetMs)} dk): ${last.slice(0, 120)}`;
+    _pendingNoAutoRetry = true;
+  }
+  return true;
 }
 
 async function failPhase(
@@ -2067,6 +2127,11 @@ async function failPhase(
     );
     return; // STOP — deep-solve/mahkeme/advance YOK (boşa döngü + boş-niyet ilerletme önlenir).
   }
+  // Prompt 146: KARAR NOKTASI — fazın süre bütçesi aşıldıysa döngü kırıcı, mahkeme, hata analizi ve yeniden deneme zinciri
+  // BAŞLAMAZ; faz son kanıtla dürüstçe düşer, iş kendiliğinden yeniden koşmaz. Hesap/ortam hatası, işletim sistemi engeli parkı
+  // ve keşif bütçesi durması yukarıda kendi yollarıyla döndü (yeni iş başlatmadıkları için bütçe onları ezmez).
+  _lastFailReasonByPhase.set(n, (ctrl?.lastFailReason ?? message).slice(0, 600));
+  if (await failIfPhaseBudgetExceeded(n, ctrl?.lastFailReason ?? message)) return;
   // Merdiven KALDIRILDI (YZLLM 2026-06-16 "merdiven kullanmıcaz"): fail'de model yükseltme + aynı-fazı-tekrar YOK.
   // (Canlı kanıt: E2BIG yanlış-pozitifinde 3 tur boşa tırmandı.) Her faz iş-türüne uygun modelle TEK seferde çalışır
   // (escalatedModelEffort). Ortam/abort/API hataları yukarıda zaten return etti; geriye kalan gerçek proje/kod
@@ -2805,6 +2870,8 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
   cancelLlmOutageWait(); // eski projenin bekle-ve-devam zamanlayıcısı yeni projede ateşlenemez
   _lastDevelopText = null; // MAHKEME CRITICAL (2026-07-18): eski projenin iş metni yeni projeye SIZAMAZ
   _pendingStopReason = null;
+  _pendingNoAutoRetry = false;
+  resetPhaseBudgets(); // prompt 146: eski projenin faz bütçesi sayımı taşınmaz
   runtime.pendingDast = null;
   runtime.pendingFullTest = null;
   runtime.pendingMaintenance = null;
@@ -3445,6 +3512,8 @@ async function restartPhase1WithIntent(intentText: string): Promise<void> {
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 advanceToNextPhase loop'u DIŞINDA çalışır → cost-bucket'ı
   // burada set et ki Faz 1 token+süresi de çizelgeye yazılsın (flush'u sonraki faz geçişinde loop yapar).
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
+  phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
+  try {
   const result = await runController(p1, () => p1.run(intentText), "Niyet toplanıyor");
   if (result === "complete") {
     await recordRungOutcome(1, true);
@@ -3461,6 +3530,11 @@ async function restartPhase1WithIntent(intentText: string): Promise<void> {
     await advanceToNextPhase(1);
   } else {
     await failPhase(1, p1);
+  }
+  } finally {
+    // Prompt 146 (inceleme bulgusu): Faz 1 dilimi dış akış döngüsü DIŞINDA açılır; Faz 1 ilerlemeden biterse (düşüş, erişim
+    // beklemesi, istisna) dilim burada kapanır — yoksa boşta bekleme Faz 1'e sayılırdı.
+    if (_pipelineDepth === 0) phaseBudgetPause(Date.now(), askqWaitTotalMs());
   }
 }
 
@@ -5618,6 +5692,7 @@ async function executeDispatchedIntent(
     cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
     _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
     _pendingStopReason = null;
+    _pendingNoAutoRetry = false;
       // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
     // pending_ui_tweak / pending_backend_fix orphan kalmasın. Aksi halde
     // sonraki user_message handleCommandDirect "askq cevabı bekliyor"
@@ -6299,6 +6374,8 @@ async function runDevelopIteration(
   if (uiTweakStaleOnEnter(runtime.state, 1)) await dropStaleUiTweak(1 as PhaseId);
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 loop DIŞINDA → cost-bucket'ı burada set et (flush sonraki geçişte).
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
+  phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
+  try {
   runtime.lastPhase1Intent = text; // iter=1 Faz 1'i pürüzsüz tekrar koşmak için (canlı niyet)
   const result = await runController(p1, () => p1.run(text), "Niyet toplanıyor");
   log.info("orchestrator", "phase 1 end", { result });
@@ -6320,6 +6397,11 @@ async function runDevelopIteration(
     await advanceToNextPhase(1);
   } else {
     await failPhase(1, p1);
+  }
+  } finally {
+    // Prompt 146 (inceleme bulgusu): Faz 1 dilimi dış akış döngüsü DIŞINDA açılır; Faz 1 ilerlemeden biterse (düşüş, erişim
+    // beklemesi, istisna) dilim burada kapanır — yoksa boşta bekleme Faz 1'e sayılırdı.
+    if (_pipelineDepth === 0) phaseBudgetPause(Date.now(), askqWaitTotalMs());
   }
 }
 
@@ -6591,8 +6673,23 @@ async function tryStartTaskBatch(): Promise<boolean> {
  * talimatı verilir. Tavan (MAX_TASK_AUTO_RETRIES) dolunca otomatik seçim durur ama iş kuyrukta GÖRÜNÜR
  * bekler (kaybolmaz; sonsuz döngü/token yakımı da yok). 'dropped' YALNIZ kullanıcı iptalinde kalır.
  */
-async function returnTaskToPending(projectRoot: string, taskId: string, failNote: string): Promise<number> {
+async function returnTaskToPending(
+  projectRoot: string,
+  taskId: string,
+  failNote: string,
+  opts: { noAutoRetry?: boolean } = {},
+): Promise<number> {
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
+  // Prompt 146: fazın süre bütçesi aşıldı → iş kendiliğinden baştan koşmaz (deneme tavanına çekilir, kuyrukta görünür bekler);
+  // kullanıcı "Tekrar Dene" ile yeniden başlatır.
+  if (opts.noAutoRetry) {
+    await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: failNote.slice(0, 200) });
+    emitChatMessage(
+      "system",
+      `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
+    );
+    return MAX_TASK_AUTO_RETRIES;
+  }
   // LLM KESİNTİSİ BEKLENİYORKEN deneme SAYILMAZ (YZLLM 2026-07-23 canlı log): iki kanal da kapalıyken
   // başarısız olan koşum İŞİN suçu değil — uzun pencerede (7 güne dek) saatlik yoklamalar 3 denemeyi eritip
   // reset açıldığında devam edecek iş bırakmazdı. Erişim dönünce gerçek başarısızlıklar yine normal sayılır.
@@ -6635,6 +6732,7 @@ async function startNextPendingTask(): Promise<boolean> {
   }
   // Mahkeme düzeltmesi (2026-07-30): resume bilgisi TÜKETİLİR — iş başladıktan sonra kalırsa, ileride
   // başka bir nedenle kuyruğa dönen aynı iş bayat fazdan sürmeye çalışırdı. 0 = "resume yok" (decide >1 ister).
+  _pendingNoAutoRetry = false; // prompt 146: önceki bir duruştan kalmış bayrak bu işe sızmasın
   await patchTask(root, next.id, {
     status: "running",
     started_at: Date.now(), // süre görünürlüğü (YZLLM 2026-07-13)
@@ -7295,6 +7393,7 @@ async function releaseTaskOfOtherProject(activeRoot: string): Promise<boolean> {
   runtime.currentTaskId = null;
   if (_drainTaskId === id) _drainTaskId = null;
   _pendingStopReason = null;
+  _pendingNoAutoRetry = false;
   // Eski proje klasörü silinmişse yeniden yaratma (kuyruk yazımı klasörü kurar).
   if (existsSync(pathJoin(oldRoot, ".mycl"))) {
     await patchTask(oldRoot, id, {
@@ -7351,7 +7450,9 @@ async function reconcileAndDrainTasks(): Promise<void> {
         // Somut STOP nedeni varsa (ensureAutonomousContinuation bıraktı) onu taşı — jenerik not ezmesin.
         const stopReason = _pendingStopReason ?? "pipeline iş tamamlanmadan durdu (terminal hata/kesinti)";
         _pendingStopReason = null;
-        await returnTaskToPending(root, id, stopReason);
+        const noAutoRetry = _pendingNoAutoRetry; // prompt 146: süre bütçesi aşımı → otomatik yeniden deneme yok
+        _pendingNoAutoRetry = false;
+        await returnTaskToPending(root, id, stopReason, { noAutoRetry });
         // KESİNTİ AYRIMI (YZLLM kararı 2026-07-30): sağlayıcı kapalı olduğu için duraklamışsak ortada
         // TERMİNAL HATA YOK — iterasyon durumunu (faz/niyet/spec) SİLMEK 23 kez spec'i baştan ürettirdi.
         // Kesintide durumu koru + işe "hangi fazda kaldı" yaz; erişim dönünce oradan sürer.
@@ -7416,14 +7517,20 @@ async function reconcileAndDrainTasks(): Promise<void> {
         if (isPipelineParked()) break;
         const batch = runtime.currentBatch;
         runtime.currentBatch = null;
+        // Prompt 146 (inceleme bulgusu): küme süre bütçesi aşıldığı için durduysa işler kendiliğinden yeniden koşmaz.
+        const batchNoAutoRetry = _pendingNoAutoRetry;
+        _pendingNoAutoRetry = false;
+        if (batchNoAutoRetry) _pendingStopReason = null;
         for (const tid of batch.taskIds) {
           _batchFailedIds.add(tid);
-          await patchTask(root, tid, { status: "pending" });
+          await patchTask(root, tid, batchNoAutoRetry ? { status: "pending", attempts: MAX_TASK_AUTO_RETRIES } : { status: "pending" });
         }
         await emitQueueChangedFor(root);
         emitChatMessage(
           "system",
-          "⚠️ Paralel küme tamamlanmadan durdu — işler kuyruğa geri kondu, SIRALI işlenecek (kayıp yok).",
+          batchNoAutoRetry
+            ? '⏸️ Paralel küme süre bütçesi aşıldığı için durdu — işler kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK; "Tekrar Dene" ile yeniden başlatabilirsin.'
+            : "⚠️ Paralel küme tamamlanmadan durdu — işler kuyruğa geri kondu, SIRALI işlenecek (kayıp yok).",
         );
       }
       if (!_drainActive) break; // aktif drain oturumu yok → yalnız orphan uzlaştırıldı
@@ -7618,6 +7725,7 @@ export async function advanceToNextPhase(from: PhaseId): Promise<void> {
     _pipelineDepth--;
     if (_pipelineDepth === 0) {
       _activeFlow = null;
+      phaseBudgetPause(Date.now(), askqWaitTotalMs()); // prompt 146: akış durdu → koşan dilim kapanır (boşta bekleme sayılmaz)
       if (_boundaryRedirect !== null) {
         const t = _boundaryRedirect;
         _boundaryRedirect = null;
@@ -8097,6 +8205,15 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // Spec var — controller başlat. Token kovasını bu faz için aç (turn'ler
     // recordTokenUsage üzerinden buraya akar; bir sonraki loop başında flush).
     beginPhaseCost(next, state.iteration_count ?? 1);
+    phaseBudgetBegin(phaseBudgetIterKey(), next, Date.now(), askqWaitTotalMs()); // prompt 146: fazın yeni dilimi
+    // Prompt 146: karar noktası — fazın yeniden denenmesi (aynı yinelemede yeniden giriş) bütçe zaten aşılmışsa BAŞLAMAZ.
+    if (
+      await failIfPhaseBudgetExceeded(
+        next,
+        `yeniden denenmeden önce bütçe zaten aşılmıştı; son düşüş: ${_lastFailReasonByPhase.get(next) ?? "(kayıt yok)"}`,
+      )
+    )
+      return;
     if (next === 2) {
       // Prompt 98: sınıflandırıcı kullanıcının kendi metnini de görsün (istenen dil özette düşse bile kaynakta).
       const p2 = new Phase2Controller({ state, config: cfg, spec, userRequestText: await currentTaskIntentText(state.project_root) });
@@ -8936,6 +9053,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           // korunur → sonsuz fix döngüsü yine önlenir; yalnız "daha güçlü modelle tekrar dene" basamağı kaldırıldı.
           secMaxedOut = true;
         }
+        // Prompt 146: karar noktası — Faz 13'ün kendi analiz yolu failPhase'den geçmez; bütçe aşıldıysa analiz başlamaz.
+        if (await failIfPhaseBudgetExceeded(13 as PhaseId, outcome.stderr)) return;
         if (runtime.state && runtime.config && !secMaxedOut) {
           const analysis13 = await analyzeAndAskError(
             runtime.state,
@@ -9072,7 +9191,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         outcome.kind === "fail" &&
         spec.type === "mechanical" &&
         autoAnswerSuggested() && // Oto-cevap açıkken otomatik düzelt; kapalıyken aşağıdaki failPhase askq açar
-        !gateAutofixTried.has(next)
+        !gateAutofixTried.has(next) &&
+        phaseBudgetExceededNow() === null // prompt 146: bütçe aşıldıysa mahkeme ve düzeltme başlamaz → failPhase düşürür
       ) {
         gateAutofixTried.add(next);
         // ⚖️ MAHKEME (YZLLM 2026-06-21, "fix kararlarını da bilim adamları versin"): müfettiş gate-bulgusunu

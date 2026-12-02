@@ -245,10 +245,12 @@ export function getOpenAskqIds(): string[] {
 export function clearActiveAskq(id?: string): void {
   if (!id) {
     askqStack.length = 0;
+    syncAskqWait();
     return;
   }
   const idx = askqStack.findIndex((a) => a.id === id);
   if (idx >= 0) askqStack.splice(idx, 1);
+  syncAskqWait();
 }
 
 /**
@@ -266,7 +268,31 @@ export function emitAskqResolved(id: string): void {
     activePhaseCost.askqWaitMs += Date.now() - activePhaseCost.currentAskqEmitTs;
     activePhaseCost.currentAskqEmitTs = undefined;
   }
+
   emit("askq_resolved", { id });
+}
+
+// Prompt 146: süreç boyu toplam soru bekleme (ms) — yığında İŞE AİT açık bir soru bulunduğu aralıkların toplamı (faz bütçesi
+// bundan düşer). Yığının kendi durumundan türetilir: her ekleme/düşme/silme `syncAskqWait` çağırır (proje değişimindeki toplu
+// temizlik ve yığın tavanından düşen soru dahil; inceleme bulgusu). İşten bağımsız sorular (açılıştaki model yükseltme sorusu
+// gibi; boru hattını park etmez) sayılmaz — tanımı index.ts kaydeder.
+let _askqWaitTotalMs = 0;
+let _workAskqOpenSince: number | null = null;
+let _isWorkIndependentAskq: (id: string) => boolean = () => false;
+export function registerWorkIndependentAskq(pred: (id: string) => boolean): void {
+  _isWorkIndependentAskq = pred;
+  syncAskqWait();
+}
+function syncAskqWait(nowMs: number = Date.now()): void {
+  const workOpen = askqStack.some((a) => !_isWorkIndependentAskq(a.id));
+  if (workOpen && _workAskqOpenSince === null) _workAskqOpenSince = nowMs;
+  else if (!workOpen && _workAskqOpenSince !== null) {
+    _askqWaitTotalMs += Math.max(0, nowMs - _workAskqOpenSince);
+    _workAskqOpenSince = null;
+  }
+}
+export function askqWaitTotalMs(nowMs: number = Date.now()): number {
+  return _askqWaitTotalMs + (_workAskqOpenSince !== null ? Math.max(0, nowMs - _workAskqOpenSince) : 0);
 }
 
 /**
@@ -441,6 +467,7 @@ export function emitAskq(opts: {
   // YZLLM 2026-06-17: askq emit anını aktif faz-kovasına yaz → cevap gelince bekleme
   // süresi hesaplanıp faz süresinden düşülür. Faz-dışı emit'te kova yok → no-op.
   if (activePhaseCost) activePhaseCost.currentAskqEmitTs = Date.now();
+  syncAskqWait(); // prompt 146: işe ait açık soru varken geçen süre faz bütçesinden düşülür
   emit("askq", opts);
   // never-ask otonom-cevap fallback (mod kapalıysa hook yok/erken-return → byte-aynı). En SONDA: snapshot + stack hazır.
   _autonomousAskqHook?.(snapshot);

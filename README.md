@@ -133,6 +133,16 @@ Katmanların modelleri "İş-seviyesi modelleri" alanından seçilir. Ayarlar'da
 
 Çevirmen modeli Ayarlar'da kilitli görünür ("🔒 Sabit"). Tasarım paneli "create-only" olarak sabittir (yeni proje ve karmaşık işlerde açılır), Agent Teams kapalıdır. Bu iki ayar her yüklemede zorlanır, arayüzden değiştirilemez. Yeni bir iş her zaman Faz 1'den akışa girer; modülleri paralel yazdırıp Faz 1-9'u atlayan eski "Çoklu Ajan Seçimi" yolu kaldırıldı.
 
+### Faz süre bütçeleri
+
+Her fazın bir üst süre bütçesi vardır (dakika; sağlıklı koşuların p90'ının yaklaşık üç katı, [phase-budget.ts](orchestrator/src/phase-budget.ts)):
+
+| Faz | 1 | 2 | 3 | 4 | 5 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Bütçe (dk) | 8 | 4 | 2 | 6 | 25 | 6 | 30 | 10 | 5 | 5 | 6 | 15 | 5 | 5 | 10 | 8 |
+
+Faz 6'nın bütçesi yoktur (kullanıcının incelemesini bekler); otomatik taramalarının kendi sınırları aynen geçerlidir. Süre fazın her girişinden bir sonraki faz girişine ya da akışın durmasına kadar ölçülür ve girişler toplanır: kapı içi düzeltme, mahkeme, hata analizi ve düzeltme için faza geri dönüş aynı bütçeye sayılır; kullanıcının işe ait bir soruya cevap beklediği süre ve girişler arasındaki boşta bekleme (Faz 6 incelemesi, LLM erişim beklemesi, işletim sistemi engeli parkı) sayılmaz. Denetim yalnız karar noktalarında ve o an koşan faz için yapılır — yeni bir kapı içi düzeltme, mahkeme, hata analizi ya da fazın yeniden denenmesi başlamadan hemen önce; koşan bir çağrı ortasında kesilmez (çağrının kendi sınırı vardır). Bütçe aşılmışsa yenisi başlamaz: faz "Faz N süre bütçesini aştı: X dk (bütçe Y dk); son durum: …" iletisiyle ve son kanıtla düşer, `phase-budget-exceeded` yazılır, iş kendiliğinden baştan koşmaz (kuyrukta görünür bekler; "Tekrar Dene" ile yeniden başlatılır). "Hiçbir şey sorma" kipinde de geçerlidir. Hesap, ortam ve işletim sistemi engeli durmaları bütçeden önce kendi yollarıyla ele alınır. Sayım bellektedir; MyCL yeniden başlarsa sıfırlanır.
+
 ## Doğrulama kapıları
 
 Faz 10 ile 17 arası mekanik fazlardır: model çağrılmaz, MyCL hedef projede komut çalıştırır ve sonucu kendisi okur ([mechanical-runner.ts](orchestrator/src/base/mechanical-runner.ts)). Her fazın ana komutu projenin stack profilinden (`assets/profiles`) alınır ([phase-registry.ts](orchestrator/src/phase-registry.ts)). Komut proje kökünde, 120 saniye zaman aşımıyla ve süzülmüş ortam değişkenleriyle koşar. Kapılar her zaman bütün projeyi tarar. Taramayı yalnız değişen dosyalara daraltan düzenek (`lint_scoped`, `test_scoped` ve ek taramalardaki `{files}` şablonları) kodda durur ama kapalıdır: değişen dosya listesi hiç doldurulmaz.

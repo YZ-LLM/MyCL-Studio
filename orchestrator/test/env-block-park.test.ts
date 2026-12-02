@@ -49,7 +49,7 @@ describe("(a) koşu 88 dizisi: park kurulu, kuyrukta başka bekleyen iş var", (
     const rec = slice("async function reconcileAndDrainTasks(): Promise<void> {", "// ⚡ Aktif paralel küme");
     const parkCheck = rec.indexOf("if (isPipelineParked()) break; // kullanıcı cevabı bekleniyor → dur");
     expect(parkCheck).toBeGreaterThan(0);
-    expect(rec.indexOf("await returnTaskToPending(root, id, stopReason);")).toBeGreaterThan(parkCheck);
+    expect(rec.indexOf("await returnTaskToPending(root, id, stopReason, { noAutoRetry });")).toBeGreaterThan(parkCheck); // prompt 146: çağrı seçenek taşır
     expect(rec.indexOf('event: "iteration-state-reset"')).toBeGreaterThan(parkCheck);
   });
   it("kuyruğa bağlı olmayan akışta uzlaştırma yeni iş başlatmaz, bekleyen iş varsa bir kez söyler", () => {

@@ -1793,7 +1793,9 @@ export class Phase8Controller {
           ? `post-fix install failed: ${inst.cmd} — ${inst.reason}`
           : fix.loosened?.length
             ? `in-phase fix refused: it loosened the test harness (${fix.loosened.join("; ").slice(0, 200)})`
-            : "in-phase fix did not complete";
+            : fix.budgetExceeded
+              ? "in-phase fix not started: the phase time budget was exceeded"
+              : "in-phase fix did not complete";
       await audit("phase-8-app-check-autofix-result", `unresolved ${why}`);
       emitChatMessage("system", `⚠️ Faz 8 uygulama bütünlüğü düzeltmesi tutmadı (${why}) — normal hata yoluna düşülüyor.`);
       return { ok: false, reason: `${m.text}\n[${why}]` };

@@ -14,6 +14,7 @@ import { log } from "./logger.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
 import { getChangedFiles } from "./git.js";
+import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { isTestPath } from "./file-classify.js";
 import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
@@ -36,6 +37,8 @@ export interface GateAutofixResult {
   loosened?: string[];
   /** Prompt 145: reddedilen düzeltmenin değişikliği geri alındı mı (yedek yok ya da geri yükleme düştüyse false). */
   loosenedRestored?: boolean;
+  /** Prompt 146: fazın süre bütçesi aşıldığı için düzeltme BAŞLATILMADI (`ran` false; kapı düşmüş kalır, failPhase dürüst düşürür). */
+  budgetExceeded?: boolean;
 }
 
 // ───────── Test düzeneğini gevşeten düzeltme (prompt 145) ─────────
@@ -274,6 +277,15 @@ export async function runGateAutofix(
     courtEscalated?: boolean;
   } = {},
 ): Promise<GateAutofixResult> {
+  // Prompt 146: karar noktası — KOŞAN fazın süre bütçesi aşıldıysa yeni bir kapı içi düzeltme BAŞLAMAZ (görünür; failPhase düşürür).
+  const budget = phaseBudgetExceededNow();
+  if (budget) {
+    emitChatMessage(
+      "system",
+      `⏱️ Faz ${budget.phase} süre bütçesini aştı (${fmtMin(budget.elapsedMs)} dk / bütçe ${fmtMin(budget.budgetMs)} dk) — Faz ${phaseId} için yeni bir düzeltme denemesi başlatmıyorum.`,
+    );
+    return { ran: false, editedFiles: [], budgetExceeded: true };
+  }
   const editedFiles = new Set<string>();
   let snapshot: FixSnapshot | undefined;
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
