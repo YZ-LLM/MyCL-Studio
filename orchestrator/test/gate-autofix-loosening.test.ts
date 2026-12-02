@@ -34,8 +34,7 @@ describe("detectTestHarnessLoosening — reddedilen düzeltmeler", () => {
     ).toHaveLength(1);
     expect(detectTestHarnessLoosening([{ rel: "test/a.spec.js", before: "", after: "this.retries(4);" }])).toHaveLength(1);
     expect(
-      detectTestHarnessLoosening([{ rel: "tests/test_x.py", before: "", after: "@pytest.mark.flaky(reruns=3)
-def test_x(): pass" }]),
+      detectTestHarnessLoosening([{ rel: "tests/test_x.py", before: "", after: "@pytest.mark.flaky(reruns=3)\ndef test_x(): pass" }]),
     ).toHaveLength(1);
     expect(detectTestHarnessLoosening([{ rel: "vitest.config.ts", before: "test: {}", after: "test: { retry: 2 }" }])).toHaveLength(1);
     expect(detectTestHarnessLoosening([{ rel: "package.json", before: '{"jest":{}}', after: '{"jest":{"retries": 2}}' }])).toHaveLength(1);
@@ -95,7 +94,7 @@ describe("kablolama (runGateAutofix ortak yol) ve talimat", () => {
     expect(check).toBeGreaterThan(run);
     expect(src).toContain("await restoreSnapshotWithReport(snapshot, state.project_root)");
     expect(src).toContain('event: "gate-autofix-loosening-refused",');
-    expect(src).toContain("return { ran: false, editedFiles: [], loosened, ...(snapshot ? { snapshot } : {}) };");
+    expect(src).toContain("return { ran: false, editedFiles: [], loosened, loosenedRestored: restored?.ok === true, ...(snapshot ? { snapshot } : {}) };");
     expect(src).toContain('event: "gate-autofix-loosening-unverified",');
     // İnceleme bulgusu: Write/Bash ile yapılan değişiklik de görülür (yedeğe göre değişen dosyalar)
     expect(src).toContain("for (const f of await getChangedFiles(projectRoot, snapshot.ref)");

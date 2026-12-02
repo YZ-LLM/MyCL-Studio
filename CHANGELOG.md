@@ -1,5 +1,11 @@
 ## 2026-11-28
 
+- **test(kapı içi düzeltme): 145A'nın test dosyası ayrıştırılabilsin (prompt 147).** `gate-autofix-loosening.test.ts` CI'da
+  `[PARSE_ERROR] Unterminated string` (37:80) ile düşüyordu: çift tırnaklı dizide ham satır sonu vardı; dosya hiç ayrıştırılamadığı
+  için iddiaları hiç koşmadı. Satır sonu `\n` kaçışıyla yazıldı; bütün test dosyaları (270) ayrıştırma için tarandı, başka yok.
+  İddialar ilk kez koşacağı için okumayla değerlendirildi: biri 145A'daki inceleme düzeltmesinden (`loosenedRestored`) sonra bayat
+  kalmıştı, kodun güncel satırına göre düzeltildi. Çalışma zamanı kodu değişmedi.
+
 - **feat(faz bütçesi): her fazın bir üst süre bütçesi var; aşılınca faz görünür biçimde ve son kanıtla düşer, iş kendiliğinden Faz
   1'den yeniden koşmaz (prompt 146).** Yeni mekanizma — kural 15'in istisnası: Ümit açıkça istedi ("her fazın max timeout kaç
   olmalıdır düşün. her faz ayrı iş yapıyor"). Yalnız tek tek çağrıların sınırı vardı (cli-run/cli-session sessizlik 10 dk + duvar
