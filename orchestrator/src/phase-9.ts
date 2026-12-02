@@ -324,7 +324,7 @@ export class Phase9Controller {
       phase: 9,
       event: "phase-9-tech-debt-scan",
       caller: "mycl-orchestrator",
-      detail: `scanned=${techDebt.scannedCount} findings=${techDebt.totalFindings}${techDebt.truncated ? " (truncated)" : ""}`,
+      detail: `scanned=${techDebt.scannedCount} findings=${techDebt.totalFindings}${techDebt.truncated ? " (truncated)" : ""} base=${techDebt.base ?? "head"}`,
     });
 
     // Layer C (davranış-onayı): bu iterasyonda ONAYLANAN davranış değişikliği var ama HİÇ `.feature`

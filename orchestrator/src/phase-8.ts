@@ -86,7 +86,7 @@ import {
   type GateTechDebtScan,
 } from "./phase-9-tech-debt.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
-import { computeChangedScope } from "./fix/scope.js";
+import { computeChangedScope, resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
 import { readdir } from "node:fs/promises";
@@ -2853,6 +2853,7 @@ export class Phase8Controller {
       this.state.project_root,
       this.state.fix_checkpoint_ref,
       this.state.iteration_started_at,
+      this.state, // prompt 165: taban sırası düzeltme checkpoint'i → istek tabanı → HEAD
     ).catch((e: unknown) => {
       log.warn("phase-8", "mutasyon adayları hesaplanamadı", e);
       return null;
@@ -2882,12 +2883,16 @@ export class Phase8Controller {
     const changed = gate.candidates;
     emitChatMessage("system", "🧬 Test geçerliliği probu — kodu küçük bozup testlerin gerçekten yakaladığını doğruluyorum…");
     // Prompt 161: bozukluklar KESİN kurallarla, bu işte eklenen/değişen satırlardan (git farkı; git yoksa dosyanın bütün satırları).
-    const changedLines = await getChangedLineNumbers(this.state.project_root, this.state.fix_checkpoint_ref, changed).catch(
-      (e: unknown) => {
-        log.warn("phase-8", "değişen satırlar okunamadı — dosyaların bütün satırları aday", e);
-        return null;
-      },
-    );
+    // Prompt 165: istek tabanı varsa satırlar istek başından bu yana (uzun ömürlü projede bütün satırlar "değişmiş" sayılmasın);
+    // yoksa bugünkü yol (düzeltme checkpoint'i ya da HEAD'e göre git farkı).
+    const work = resolveWorkBase(this.state).kind === "iteration" ? await workChangedFiles(this.state).catch(() => null) : null;
+    const changedLines =
+      work && work.base.kind === "iteration" && work.lines
+        ? work.lines
+        : await getChangedLineNumbers(this.state.project_root, this.state.fix_checkpoint_ref, changed).catch((e: unknown) => {
+            log.warn("phase-8", "değişen satırlar okunamadı — dosyaların bütün satırları aday", e);
+            return null;
+          });
     const run = await probeTestValidity({
       config: this.config,
       projectRoot: this.state.project_root,

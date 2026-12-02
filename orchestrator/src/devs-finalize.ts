@@ -76,7 +76,9 @@ export async function finalizeDevsArtifacts(state: State): Promise<FinalizeOutco
   }
 
   // değişen dosyalar → birimler (deterministik resolver). Boşsa tek "shared" birim.
-  const changed = await computeChangedScope(state.project_root, undefined, ts)
+  // Prompt 165: birimler bu istekte değişen dosyalardan (istek tabanı; yoksa bugünkü yol). Düzeltme checkpoint'i burada
+  // bilerek kullanılmaz (bugünkü gibi `since` yok) — birim çözümü isteğin tamamına bakar.
+  const changed = await computeChangedScope(state.project_root, undefined, ts, { ...state, fix_checkpoint_ref: undefined })
     .then((s) => s.files)
     .catch((e) => {
       // Beklenmedik throw'u sessiz []'e düşürmek (sessiz-fallback denetimi): değişen-dosya kümesi kaybolur →

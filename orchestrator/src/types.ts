@@ -591,6 +591,13 @@ export interface State {
    */
   iteration_started_at?: number;
   /**
+   * Prompt 165: istek tabanı — isteğin başladığı andaki proje ağacını saran commit nesnesi (sha; `refs/mycl/iteration-base`).
+   * "Bu istekte değişenler" bununla şimdiki ağacın farkıdır. `iteration_base_ts` `iteration_started_at` ile eşleşmezse taban
+   * başka bir isteğindir ve kullanılmaz (bayat taban sızmaz; her sıfırlama noktasında ayrıca temizlemeye gerek kalmaz).
+   */
+  iteration_base_ref?: string;
+  iteration_base_ts?: number;
+  /**
    * Phase 6'de kullanıcı UI tweak isterse Claude `request_ui_tweak` tool'una
    * verdiği description burada saklanır. Outer loop Phase 5'ya döner; Phase 5
    * tweak mode'da bu alanı okur ve statePatch'inde temizler.

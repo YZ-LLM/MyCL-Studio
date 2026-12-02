@@ -16,7 +16,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { hasSourceExt } from "./fix/evidence.js";
-import { getChangedFiles, isGitRepo } from "./git.js";
+import { isGitRepo } from "./git.js";
+import { workChangedFiles, workBaseLabel } from "./fix/scope.js";
 import { log } from "./logger.js";
 import {
   isTestPath,
@@ -45,6 +46,8 @@ export interface IterationTechDebt {
   truncated: boolean;
   /** Proje git deposu mu — false ise değişen-dosya kapsamı belirlenemez (dürüst not). */
   gitAvailable: boolean;
+  /** Prompt 165: kapsamın tabanı (`phase-9-tech-debt-scan` ayrıntısı). */
+  base?: "fix-checkpoint" | "iteration" | "head";
 }
 
 // Devasa iterasyonda taramayı sınırla — aşımı render'da GÖRÜNÜR not edilir.
@@ -180,9 +183,14 @@ export async function collectIterationTechDebt(state: State): Promise<IterationT
     return { files: [], scannedFiles: [], scannedCount: 0, totalFindings: 0, since, truncated: false, gitAvailable: false };
   }
 
+  // Prompt 165: "bu iterasyonda değişen" = istek başından bu yana (istek tabanı); düzeltme checkpoint'i varsa o, ikisi de
+  // yoksa bugünkü yol (HEAD'e göre; görünür not). Eskiden HEAD ilk açılışta kaldığı için her istekte bütün proje taranıyordu.
   let changed: string[] = [];
+  let base: IterationTechDebt["base"] = "head";
   try {
-    changed = await getChangedFiles(root, since);
+    const w = await workChangedFiles(state);
+    changed = w.files;
+    base = workBaseLabel(w.base);
   } catch (err) {
     log.warn("phase-9-tech-debt", "getChangedFiles failed (non-fatal)", err);
   }
@@ -211,6 +219,7 @@ export async function collectIterationTechDebt(state: State): Promise<IterationT
     since,
     truncated,
     gitAvailable: true,
+    base,
   };
 }
 

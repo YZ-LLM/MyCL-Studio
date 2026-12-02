@@ -1,5 +1,43 @@
 ## 2026-11-28
 
+- **fix(kapsam): "bu istekte değişen dosyalar" isteğin başladığı andaki duruma göre; HEAD'e göre değil (prompt 165).** Kanıt
+  (MyCL'in kayıtları, `phase-9-tech-debt-scan` ile o istekte yazılan dosya sayısı): `veteriner-uzun-140` istek 7'de 26 dosya
+  tarandı, yazılan 1; `veteriner-sabit-129` istek 2-9'da hep 23-24 tarandı, yazılan 2-5; aynı bulgu sayısı her istekte
+  tekrarlandı. Kök: MyCL projeye yalnız bir kez commit atıyor ("MyCL baseline"); HEAD ilk açılışta kalıyor, sonradan yazılan
+  her şey kalıcı olarak "değişmiş ya da izlenmeyen" görünüyordu; `fix_checkpoint_ref` temiz ağaç istediği için oluşmuyordu.
+  **Yeni modül yok:** var olan `git.ts` ve `fix/scope.ts` genişledi.
+  - İstek tabanı: iterasyon damgası kesinleştiği an (Faz 1 yolu: yeni ve ilk iterasyon; tohumlanmış sistem işi) projenin O ANKİ
+    hâli bir git ağacı olarak kaydedilir: gerçek indeks geçici dosyaya kopyalanır (`GIT_INDEX_FILE`), `git add -A -- .` +
+    dışlamalar, dışlananlar geçici indeksten çıkarılır, `write-tree`, `commit-tree` (MyCL kimliği), `refs/mycl/iteration-base`.
+    Durumda `iteration_base_ref` + `iteration_base_ts` (`iteration_started_at` ile eşleşmezse taban kullanılmaz — bayat taban
+    sızmaz, sıfırlama noktalarında ayrıca temizleme gerekmez). Kayıt `iteration-base-recorded ref=<kısa sha> files=<n>`.
+    `phase_model_plan` gibi yineleme anahtarlı kopyalara taban taşınmadı (onlar planı eşleştirir; tabanın tüketicisi değiller).
+  - "Bu istekte değişenler" tek yerden (`workChangedFiles`, `changedSinceIterationBase`): taban ağacı ile şimdiki ağaç (aynı
+    yolla) karşılaştırılır → eklenen ve değişen dosyalar (silinenler hariç), eklenen/değişen satırlar (`parseAddedLines`).
+    Öncelik (`resolveWorkBase`, kod okunarak doğrulandı): düzeltme checkpoint'i (düzeltme yolu temiz ağaçta alır; yeni istek
+    başlatmaz; iterasyon başında ve akış sonunda temizlenir) → istek tabanı → HEAD. Taban yoksa ya da okunamazsa eski yol + sohbette
+    tek satır + `iteration-base-missing neden=…` (istek başına bir kez).
+  - Gizlilik ve güvenlik: ağaca `.env*`, `.mycl/`, `error_folder/`, `node_modules/`, Python ortamları (`.venv`, `venv`,
+    `site-packages`, `__pycache__`), yaygın sır dosyaları (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `credentials.json`,
+    `secrets.json`) ve `.gitignore`un dışladıkları girmez; kullanıcının izlediği `.env` de geçici indeksten çıkarılır. Geçici
+    indeks `finally` içinde silinir; HEAD, dallar, kullanıcının indeksi, çalışma ağacı, stash ve HEAD reflog'u değişmez (testle
+    ve gerçek git ile doğrulandı); kancalar çalışmaz (`core.hooksPath=/dev/null`). MyCL kullanıcının geçmişine commit atmaz.
+    Bilinen sınırlar: izlenmeyen dosyalar kullanıcının nesne deposuna nesne olarak yazılır (özel ref onları tutar;
+    `git push --mirror` özel ref'i de gönderir); projede hiç commit'i olmayan iç içe bir git deposu ya da üst deponun yok
+    saydığı proje dizini anlık görüntüyü düşürür → görünür not, eski yol.
+  - Tüketiciler (eski → yeni): **Faz 9** teknik borç taraması ve denetçilere verilen liste: HEAD'e göre fark (uzun ömürlü
+    projede bütün proje) → istek başından beri değişenler; `phase-9-tech-debt-scan` ayrıntısına `base=iteration|fix-checkpoint|
+    head`; değişen üretim dosyası yoksa bugünkü "taranacak değişen üretim dosyası yok" notu aynen. **devs-finalize** birimleri:
+    HEAD'e göre (her istekte bütün birimler "dokunuldu") → istek başından beri; dokunulmayan birimin `page-spec.md`'si artık her
+    istekte tazelenmez — birim başına birikimli belge, değişmeyen birimin belgesi zaten günceldir (okuyucu: `devs-spec-refresh`,
+    orkestratör ajanı). **Faz 8 yoklaması** adayları ve satırları: düzeltme geçişinde aynen; ana geçişte istek tabanından
+    (161'in "bu işte değişen satırlar"ı uzun ömürlü projede artık bütün satırlar değil). **Kapsamlı kapılar** (`index.ts`; bugün
+    kapalı) aynı tabanı kullanır. Yeni projenin ilk isteği: taban ilk durum → bütün dosyalar değişmiş (eskisiyle aynı). Commit
+    atan kullanıcının deposu: HEAD'e göre (istekten önceki kaydedilmemiş iş dahil) → yalnız istek başından beri.
+  - İnceleme bulguları (düzeltildi): anlık görüntü `post-index-change` kancasını tetikliyordu; yeni yol eski yolun Python ortamı
+    dışlamasını kaybediyordu (prompt 86); C kaçışlı dosya adları satır anahtarında eşleşmiyordu (`unquoteGitPath`); taban kaydı
+    sürerken değişen durum eziliyordu. `docs/kapilar-ve-hukum.md`, `docs/fazlar.md`, `docs/hafiza-ve-dosyalar.md` güncellendi.
+
 - **feat(Faz 8): test geçerliliği yoklaması kesin kurallarla çalışır ve sonuç doğurur (prompt 161).** Ümit'in açık isteği:
   kesin kapıların baktığı testleri de model yazıyor, test zayıfsa kapı yeşil yanar ama iş yapılmamış olur ("MyCL koda bilerek
   küçük bir bozukluk koyar; testler kırmızıya dönmüyorsa test işe yaramıyor" — "ok"). Kanıt (MyCL'in kayıtları):

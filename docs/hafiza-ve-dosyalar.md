@@ -35,7 +35,8 @@ Kullanıcı klasörü: macOS'ta `~/.mycl`; Linux'ta `$XDG_CONFIG_HOME/mycl`, tan
 
 | Yol | İçerik |
 |---|---|
-| `.mycl/state.json` | Projenin faz durumu |
+| `.mycl/state.json` | Projenin faz durumu; `iteration_base_ref` ve `iteration_base_ts` isteğin başladığı andaki proje ağacını gösterir (aşağıdaki özel ref) |
+| `refs/mycl/iteration-base` (projenin git deposunda) | İstek tabanı: isteğin başladığı andaki proje ağacını saran commit nesnesi. Geçici bir indeksle kurulur; HEAD'e, dallara, kullanıcının indeksine, çalışma dosyalarına ve stash'e dokunulmaz, kullanıcının geçmişine commit atılmaz. `.env*`, `.mycl/`, `error_folder/`, `node_modules/` ve `.gitignore`un dışladıkları girmez. "Bu istekte değişenler" bu ağaçla şimdiki ağacın farkıdır |
 | `.mycl/audit.log`, `history.log`, `decisions.jsonl`, `cost.jsonl` | Olay kaydı ([Hüküm ve denetim kaydı](kapilar-ve-hukum.md#hüküm-ve-denetim-kaydı)), sohbet geçmişi, Faz 4 kararları, maliyet kayıtları |
 | `.mycl/agent-memory.jsonl`, `agent-decisions.jsonl` | Proje hafızası; tekrarlanan konuyu bulmak için orkestratör kararları |
 | `.mycl/answer-memory.jsonl`, `clarify-log.jsonl` | Cevap hafızası; netleştirme soruları ve cevapları |

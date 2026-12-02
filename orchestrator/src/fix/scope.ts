@@ -10,8 +10,9 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { getChangedFiles } from "../git.js";
-import { readAuditLog } from "../audit.js";
+import { changedSinceIterationBase, getChangedFiles } from "../git.js";
+import { appendAudit, readAuditLog } from "../audit.js";
+import type { State } from "../types.js";
 import { log } from "../logger.js";
 import { emitChatMessage } from "../ipc.js";
 import { buildReverseImportGraph, getAffected } from "./dep-graph/index.js";
@@ -94,10 +95,14 @@ export async function computeChangedScope(
   projectRoot: string,
   since?: string,
   iterationStartTs?: number,
+  /** Prompt 165: verilirse taban `resolveWorkBase` sırasıyla (düzeltme checkpoint'i → istek tabanı → HEAD) seçilir. */
+  baseState?: Pick<State, "fix_checkpoint_ref" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
 ): Promise<ChangedScope> {
   let changed: string[] = [];
   try {
-    changed = await getChangedFiles(projectRoot, since);
+    changed = baseState
+      ? (await workChangedFiles({ project_root: projectRoot, ...baseState })).files
+      : await getChangedFiles(projectRoot, since);
   } catch (err) {
     log.warn("fix/scope", "getChangedFiles failed (non-fatal)", err);
   }
@@ -133,4 +138,78 @@ export async function computeChangedScope(
   }
 
   return { files: [...all], available: true, since };
+}
+
+// ───────── Prompt 165: "bu istekte değişenler" tabanı ─────────
+
+export type WorkBase =
+  | { kind: "fix-checkpoint"; ref: string }
+  | { kind: "iteration"; ref: string }
+  | { kind: "head"; reason: string };
+
+/**
+ * SAF: değişen kapsamın tabanı. Sıra: düzeltme checkpoint'i (geçerli sha; düzeltme başladığı andan beri — en dar ve en kesin,
+ * bugünkü davranış aynen) → istek tabanı (bu isteğe aitse) → HEAD (bugünkü yol; neden döner, çağıran görünür yazar).
+ */
+export function resolveWorkBase(
+  state: Pick<State, "fix_checkpoint_ref" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
+): WorkBase {
+  const fx = state.fix_checkpoint_ref;
+  if (fx && /^[0-9a-f]{4,40}$/i.test(fx)) return { kind: "fix-checkpoint", ref: fx };
+  if (state.iteration_started_at === undefined) return { kind: "head", reason: "istek başlangıcı yok" };
+  if (!state.iteration_base_ref) return { kind: "head", reason: "istek tabanı kaydedilmemiş" };
+  if (state.iteration_base_ts !== state.iteration_started_at) return { kind: "head", reason: "istek tabanı başka bir isteğe ait" };
+  return { kind: "iteration", ref: state.iteration_base_ref };
+}
+
+/** Kayıt ayrıntısı için tabanın kısa adı. */
+export function workBaseLabel(b: WorkBase): "fix-checkpoint" | "iteration" | "head" {
+  return b.kind;
+}
+
+const _baseNoted = new Set<string>();
+
+/**
+ * Prompt 165: istek tabanı kullanılamadı → bugünkü yol çalışır AMA görünür (kural 4): sohbete tek satır + denetim olayı
+ * `iteration-base-missing` — istek başına bir kez (birden çok tüketici aynı nedeni tekrar yazmasın).
+ */
+export async function noteIterationBaseMissing(projectRoot: string, iterationTs: number | undefined, reason: string): Promise<void> {
+  const key = `${projectRoot}|${iterationTs ?? 0}`;
+  if (_baseNoted.has(key)) return;
+  _baseNoted.add(key);
+  emitChatMessage(
+    "system",
+    `ℹ️ Bu istekte değişen dosyalar istek başındaki duruma göre hesaplanamadı (${reason}) — eski yol kullanılıyor (son kayda ya da denetim kaydına göre; önceki işler de "değişmiş" görünebilir).`,
+  );
+  await appendAudit(projectRoot, {
+    ts: Date.now(),
+    phase: 0,
+    event: "iteration-base-missing",
+    caller: "mycl-orchestrator",
+    detail: `neden=${reason}`.slice(0, 200),
+  }).catch((e: unknown) => log.warn("fix/scope", "iteration-base-missing yazılamadı", e));
+}
+
+/**
+ * Prompt 165: bu işte eklenen/değişen dosyalar (silinenler hariç) ve — istek tabanında — eklenen/değişen satırlar. Taban
+ * `resolveWorkBase` sırasıyla; istek tabanı okunamazsa görünür not + HEAD yolu. `lines` yalnız istek tabanında dolu (öteki
+ * yollarda çağıran `getChangedLineNumbers` kullanır).
+ */
+export async function workChangedFiles(
+  state: Pick<State, "project_root" | "fix_checkpoint_ref" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
+): Promise<{ files: string[]; lines: Map<string, Set<number>> | null; base: WorkBase }> {
+  const base = resolveWorkBase(state);
+  if (base.kind === "iteration") {
+    const r = await changedSinceIterationBase(state.project_root, base.ref);
+    if (r.ok) return { files: r.files, lines: r.lines, base };
+    await noteIterationBaseMissing(state.project_root, state.iteration_started_at, r.reason);
+    const head = { kind: "head" as const, reason: r.reason };
+    return { files: await getChangedFiles(state.project_root, undefined), lines: null, base: head };
+  }
+  if (base.kind === "head") await noteIterationBaseMissing(state.project_root, state.iteration_started_at, base.reason);
+  return {
+    files: await getChangedFiles(state.project_root, base.kind === "fix-checkpoint" ? base.ref : undefined),
+    lines: null,
+    base,
+  };
 }

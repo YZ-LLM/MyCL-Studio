@@ -15,7 +15,9 @@
 //     bunu görmeli — hata GİZLENMEZ.
 
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { copyFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { safeEnv } from "./safe-env.js";
 import { ensureGitignoreEntry } from "./gitignore-util.js";
@@ -52,14 +54,14 @@ interface SpawnResult {
  * git komutunu güvenli ortamla (safeEnv + LC_ALL=C) çalıştırır. Stdout/stderr
  * buffer'lanır; uzun çıktı sorun değil (commit log + stat çıktıları kısa).
  */
-function runGit(projectRoot: string, args: string[]): Promise<SpawnResult> {
+function runGit(projectRoot: string, args: string[], extraEnv?: Record<string, string>): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
     // YZLLM 2026-06-12 (ANSI-sınıfı sağlamlaştırma — regression-diff kökünün aynısı): `color.ui=always`
     // yapılandırması git çıktısına ANSI enjekte edip --stat/--name-only PARSE'ını (^-çapalı regex) sessizce
     // bozabilir. Non-TTY'de git zaten kapatır ama config'i ezerek GARANTİYE al ("ize/varsayıma güvenme").
     const child = spawn("git", ["-c", "color.ui=false", ...args], {
       cwd: projectRoot,
-      env: { ...safeEnv(), LC_ALL: "C" },
+      env: { ...safeEnv(), LC_ALL: "C", ...(extraEnv ?? {}) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const outChunks: Buffer[] = [];
@@ -701,6 +703,13 @@ export function parseAddedLines(diff: string): Map<string, Set<number>> {
   const out = new Map<string, Set<number>>();
   let file: string | null = null;
   for (const line of diff.split("\n")) {
+    const q = /^\+\+\+ "((?:[^"\\]|\\.)*)"\t?$/.exec(line);
+    if (q) {
+      // İnceleme bulgusu: satır sonu, sekme, tırnak ya da ters bölü içeren adları git C kaçışıyla tırnağa alır (quotepath=off olsa da).
+      const name = unquoteGitPath(q[1]!);
+      file = name.startsWith("b/") ? name.slice(2) : name;
+      continue;
+    }
     const f = /^\+\+\+ (?:b\/)?(.+?)\t?$/.exec(line);
     if (f) {
       file = f[1] === "/dev/null" ? null : f[1]!;
@@ -746,4 +755,159 @@ export async function getChangedLineNumbers(
     out.set(f, new Set(text.split("\n").map((_, i) => i + 1)));
   }
   return out;
+}
+
+// ───────── Prompt 165: İSTEK TABANI (bu istekte değişenler) ─────────
+// Kanıt: MyCL projeye yalnız bir kez commit atıyor ("MyCL baseline"); HEAD ilk açılışta kalıyor, sonradan yazılan her şey kalıcı
+// olarak "değişmiş ya da izlenmeyen" görünüyordu → Faz 9 her istekte bütün projeyi taradı (veteriner-uzun-140: istek 7'de
+// 26 dosya tarandı, yazılan 1). Artık istek başında projenin O ANKİ hâli bir git ağacı olarak kaydedilir ve "bu istekte
+// değişenler" bu ağaçla şimdiki ağacın farkıdır. HEAD'e, dallara, kullanıcının indeksine, çalışma dosyalarına ve stash'e
+// dokunulmaz: ağaç GEÇİCİ bir indeksle (`GIT_INDEX_FILE`) kurulur; commit nesnesi yalnız özel bir ref altında tutulur.
+
+/** İstek tabanının ref'i (dal değil; `git log`/`status`'ta görünmez; çöp toplama nesneyi silmez). */
+export const ITERATION_BASE_REF = "refs/mycl/iteration-base";
+
+/**
+ * Ağaca GİRMEYENLER (kullanıcının `.gitignore`u eksik olsa bile): sırlar, MyCL'in kendi dosyaları, hata klasörü, bağımlılıklar.
+ * `.gitignore`un dışladıkları `git add` tarafından zaten eklenmez.
+ */
+export const SNAPSHOT_EXCLUDES = [
+  ":(exclude,glob)**/.env",
+  ":(exclude,glob)**/.env.*",
+  ":(exclude,glob)**/.mycl/**",
+  ":(exclude,glob)**/error_folder/**",
+  ":(exclude,glob)**/node_modules/**",
+  // İnceleme bulguları: Python ortamları (eski yolun `isExcludedScopePath` dışlamasıyla aynı küme; prompt 86) ve yaygın sır
+  // dosyaları da kullanıcının nesne deposuna ve özel ref'e girmesin.
+  ":(exclude,glob)**/.venv/**",
+  ":(exclude,glob)**/venv/**",
+  ":(exclude,glob)**/site-packages/**",
+  ":(exclude,glob)**/__pycache__/**",
+  ":(exclude,glob)**/*.pem",
+  ":(exclude,glob)**/*.key",
+  ":(exclude,glob)**/*.p12",
+  ":(exclude,glob)**/*.pfx",
+  ":(exclude,glob)**/id_rsa*",
+  ":(exclude,glob)**/credentials.json",
+  ":(exclude,glob)**/secrets.json",
+];
+
+/** Anlık görüntü adımlarında deponun kancaları çalışmasın (`post-index-change` geçici indekste de tetikleniyordu). */
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
+/**
+ * Projenin şimdiki hâlinin ağacı (sha) — geçici indeksle. Gerçek indeks geçici dosyaya KOPYALANIR (değişmeyen dosyalar
+ * yeniden okunmasın), `git add -A -- . <dışlamalar>` ile güncellenir, dışlanan yollar geçici indeksten çıkarılır
+ * (`git rm --cached`), `git write-tree`. Geçici dosyalar `finally` içinde silinir. Başarısızsa null + neden.
+ */
+export async function snapshotWorkTree(projectRoot: string): Promise<{ tree: string } | { error: string }> {
+  const tmpIndex = join(tmpdir(), `mycl-index-${randomUUID()}`);
+  const env = { GIT_INDEX_FILE: tmpIndex };
+  try {
+    const idx = await runGit(projectRoot, ["rev-parse", "--git-path", "index"]);
+    if (idx.code !== 0) return { error: `git rev-parse exit ${idx.code}: ${idx.stderr.slice(0, 120)}` };
+    const realIndex = idx.stdout.trim();
+    const realAbs = isAbsolute(realIndex) ? realIndex : join(projectRoot, realIndex);
+    await copyFile(realAbs, tmpIndex).catch(() => undefined); // gerçek indeks yoksa (boş depo) boş başlar
+    const add = await runGit(projectRoot, [...NO_HOOKS, "add", "-A", "--", ".", ...SNAPSHOT_EXCLUDES], env);
+    if (add.code !== 0) return { error: `git add exit ${add.code}: ${add.stderr.slice(0, 120)}` };
+    // Kopyalanan gerçek indeksten gelen (izlenen) dışlanmış yollar da çıkar (ör. kullanıcının izlediği `.env`).
+    const rmc = await runGit(
+      projectRoot,
+      [...NO_HOOKS, "rm", "-r", "--cached", "-f", "-q", "--ignore-unmatch", "--", ...SNAPSHOT_EXCLUDES.map((x) => x.replace("(exclude,glob)", "(glob)"))],
+      env,
+    );
+    if (rmc.code !== 0) return { error: `git rm --cached exit ${rmc.code}: ${rmc.stderr.slice(0, 120)}` };
+    const wt = await runGit(projectRoot, [...NO_HOOKS, "write-tree"], env);
+    if (wt.code !== 0) return { error: `git write-tree exit ${wt.code}: ${wt.stderr.slice(0, 120)}` };
+    return { tree: wt.stdout.trim() };
+  } catch (e) {
+    return { error: String(e).slice(0, 160) };
+  } finally {
+    await rm(tmpIndex, { force: true }).catch(() => undefined);
+    await rm(`${tmpIndex}.lock`, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * İstek tabanını kaydeder: şimdiki ağaç → MyCL kimliğiyle commit nesnesi (`commit-tree`, ebeveynsiz) → `refs/mycl/iteration-base`.
+ * Git deposu değilse ya da bir adım düşerse neden döner (çağıran görünür yazar, eski yol çalışır).
+ */
+export async function recordIterationBase(
+  projectRoot: string,
+  iterationTs: number,
+): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
+  try {
+    if (!(await isGitRepo(projectRoot))) return { ok: false, reason: "git deposu değil" };
+  } catch (e) {
+    return { ok: false, reason: `git durumu okunamadı: ${String(e).slice(0, 100)}` };
+  }
+  const snap = await snapshotWorkTree(projectRoot);
+  if ("error" in snap) return { ok: false, reason: snap.error };
+  try {
+    const ct = await runGit(projectRoot, [...MYCL_GIT_IDENTITY, "commit-tree", snap.tree, "-m", `MyCL iteration base ${iterationTs}`]);
+    if (ct.code !== 0) return { ok: false, reason: `git commit-tree exit ${ct.code}: ${ct.stderr.slice(0, 120)}` };
+    const ref = ct.stdout.trim();
+    const up = await runGit(projectRoot, ["update-ref", ITERATION_BASE_REF, ref]);
+    if (up.code !== 0) return { ok: false, reason: `git update-ref exit ${up.code}: ${up.stderr.slice(0, 120)}` };
+    const ls = await runGit(projectRoot, ["ls-tree", "-r", "--name-only", snap.tree]);
+    const files = ls.code === 0 ? ls.stdout.split("\n").filter((l) => l.trim()).length : 0;
+    return { ok: true, ref, files };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
+}
+
+/**
+ * Tabandan bu yana EKLENEN ve DEĞİŞEN dosyalar (silinenler hariç) ve eklenen/değişen satır numaraları — taban commit'inin ağacı
+ * ile şimdiki ağaç (aynı yolla kurulur) karşılaştırılır; "izlenmeyen dosya" kavramı yok. Yollar `projectRoot`'a göreli.
+ * Taban nesnesi yoksa ya da bir adım düşerse neden döner.
+ */
+export async function changedSinceIterationBase(
+  projectRoot: string,
+  baseRef: string,
+): Promise<{ ok: true; files: string[]; lines: Map<string, Set<number>> } | { ok: false; reason: string }> {
+  if (!/^[0-9a-f]{40}$/i.test(baseRef)) return { ok: false, reason: "taban kimliği geçersiz" };
+  try {
+    const has = await runGit(projectRoot, ["cat-file", "-e", `${baseRef}^{commit}`]);
+    if (has.code !== 0) return { ok: false, reason: "taban nesnesi bulunamadı" };
+    const snap = await snapshotWorkTree(projectRoot);
+    if ("error" in snap) return { ok: false, reason: snap.error };
+    const common = ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "--relative"];
+    const names = await runGit(projectRoot, [...common, "--name-only", "-z", `${baseRef}^{tree}`, snap.tree]);
+    if (names.code !== 0) return { ok: false, reason: `git diff exit ${names.code}: ${names.stderr.slice(0, 120)}` };
+    // Eski yolla aynı kapsam dışlaması (MyCL dosyaları, Python ortamları …; `isExcludedScopePath`).
+    const files = names.stdout.split("\0").filter((f) => f.length > 0 && !isExcludedScopePath(f));
+    const diff = await runGit(projectRoot, [...common, "-U0", "--src-prefix=a/", "--dst-prefix=b/", `${baseRef}^{tree}`, snap.tree]);
+    if (diff.code !== 0) return { ok: false, reason: `git diff exit ${diff.code}: ${diff.stderr.slice(0, 120)}` };
+    const lines = parseAddedLines(diff.stdout);
+    for (const k of [...lines.keys()]) if (isExcludedScopePath(k)) lines.delete(k);
+    return { ok: true, files, lines };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
+}
+
+/** SAF: git'in C kaçışlı yolunu çözer (`\\n`, `\\t`, `\\"`, `\\\\`, sekizlik bayt `\\NNN` → UTF-8). */
+export function unquoteGitPath(s: string): string {
+  const bytes: number[] = [];
+  const map: Record<string, number> = { n: 10, t: 9, r: 13, '"': 34, "\\": 92, a: 7, b: 8, f: 12, v: 11 };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "\\" && i + 1 < s.length) {
+      const nx = s[i + 1]!;
+      if (/[0-7]/.test(nx) && /^[0-7]{3}$/.test(s.slice(i + 1, i + 4))) {
+        bytes.push(parseInt(s.slice(i + 1, i + 4), 8));
+        i += 3;
+        continue;
+      }
+      if (map[nx] !== undefined) {
+        bytes.push(map[nx]!);
+        i += 1;
+        continue;
+      }
+    }
+    for (const b of Buffer.from(ch, "utf-8")) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString("utf-8");
 }

@@ -400,7 +400,7 @@ import { reviewMergedModules, formatReview } from "./module-parallel/review.js";
 import { runParallelModules } from "./module-parallel/dispatch.js";
 import { makeScopedCodegenWorker } from "./module-parallel/worker.js";
 import { candidatesToModules, judgeBatch, MAX_BATCH } from "./task-batch.js";
-import { isGitRepo, isWorkingTreeClean, getChangedFiles, ensureLocalGitRepo } from "./git.js";
+import { isGitRepo, isWorkingTreeClean, getChangedFiles, ensureLocalGitRepo, recordIterationBase } from "./git.js";
 import { realAppGateDecision, buildRealAppVerifyMarker, decideFullDevelopGate } from "./realapp-gate-signal.js";
 import { setAgentTraceRoot } from "./agent-trace.js";
 import { buildTouchpointSummary } from "./fix/touch-map.js";
@@ -408,6 +408,7 @@ import { formatBlastRadius } from "./fix/dep-graph/index.js";
 import { MechanicalRunnerBase, collectToolGaps, extrasCoverMainDimension, isNotApplicableSkip, isToolInstallableSkip } from "./base/mechanical-runner.js";
 import {
   computeChangedScope,
+  noteIterationBaseMissing,
   shouldComputeScope,
   SCOPED_SKIP_PHASES,
 } from "./fix/scope.js";
@@ -2143,6 +2144,34 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
     log.warn("orchestrator", "süre tahmini karşılaştırması/kaydı başarısız", { error: String(e) });
     emitChatMessage("system", "⚠️ Süre tahmini karşılaştırması ya da kaydı yapılamadı (kayıt okunamadı/yazılamadı) — akış sonucu etkilenmez.");
   }
+}
+
+/**
+ * Prompt 165: istek tabanını kaydeder — projenin isteğin başladığı andaki hâli (geçici indeksle git ağacı → `refs/mycl/
+ * iteration-base`; HEAD, dallar, kullanıcının indeksi ve dosyaları değişmez). Bu isteğe ait taban zaten varsa dokunmaz
+ * (sürdürme). Kaydedilemezse bugünkü yol çalışır, nedeni görünür yazılır (istek başına bir kez).
+ */
+async function ensureIterationBase(): Promise<void> {
+  const st = runtime.state;
+  if (!st || st.iteration_started_at === undefined) return;
+  if (st.iteration_base_ref && st.iteration_base_ts === st.iteration_started_at) return;
+  const r = await recordIterationBase(st.project_root, st.iteration_started_at);
+  if (!r.ok) {
+    await noteIterationBaseMissing(st.project_root, st.iteration_started_at, r.reason);
+    return;
+  }
+  // Kayıt sürerken durum başka yoldan değişmiş olabilir → en güncel durumun üstüne yaz (inceleme bulgusu); istek değiştiyse yazma.
+  const cur = runtime.state;
+  if (!cur || cur.project_root !== st.project_root || cur.iteration_started_at !== st.iteration_started_at) return;
+  runtime.state = { ...cur, iteration_base_ref: r.ref, iteration_base_ts: st.iteration_started_at, updated_at: Date.now() };
+  await saveState(runtime.state);
+  await appendAuditModule(st.project_root, {
+    ts: Date.now(),
+    phase: st.current_phase,
+    event: "iteration-base-recorded",
+    caller: "mycl-orchestrator",
+    detail: `ref=${r.ref.slice(0, 12)} files=${r.files}`,
+  }).catch((e) => log.warn("orchestrator", "iteration-base-recorded yazılamadı", e));
 }
 
 /** Prompt 146: faz bütçesi izleyicisinin yineleme anahtarı (aynı yinelemede fazın her girişi aynı bütçeye sayılır). */
@@ -6598,6 +6627,7 @@ async function runDevelopIteration(
       updated_at: Date.now(),
     };
     await saveState(runtime.state);
+    await ensureIterationBase(); // prompt 165: istek tabanı (bu istekte değişenler)
     await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
       log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
     );
@@ -6637,6 +6667,8 @@ async function runDevelopIteration(
     runtime.state.iteration_started_at = iterTs;
     await saveState(runtime.state);
   }
+  // Prompt 165: istek tabanı — iterasyon damgası kesinleştiği anda (yeni iterasyon ve ilk-ever iterasyon buradan geçer).
+  await ensureIterationBase();
   await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
     log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
   );
@@ -9031,7 +9063,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         scopeComputed = true;
         try {
           // YZLLM 2026-06-12: iteration_started_at → git yoksa audit-tabanlı non-git scope (yalnız değişen dosyalar).
-          const sc = await computeChangedScope(state.project_root, state.fix_checkpoint_ref, state.iteration_started_at);
+          const sc = await computeChangedScope(state.project_root, state.fix_checkpoint_ref, state.iteration_started_at, state); // prompt 165
           if (sc.available && sc.files.length > 0) {
             state = {
               ...state,
