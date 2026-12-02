@@ -1,5 +1,7 @@
 ## 2026-11-28
 
+- **test(kaynak metni iddiaları): `iteration-base.test.ts` 170'in değiştirdiği satırı arıyordu (prompt 171).** Yoklamanın aday hesabı iddiası artık `codeText` üzerinden, değişken adından bağımsız bir kalıpla (`computeChangedScope`'a dördüncü girdi olarak durum verilir) bakıyor; ürün kodu değişmedi.
+
 - **feat(Faz 9, Faz 8): arayüz ve veritabanı düzeltmeleri tek geçişte; test güçlendirme kod kesinleşince bir kez (prompt 170).**
   Koşu 150'de Faz 9 altı "düzelt" kararını altı ayrı geçişte koştu (üç arayüz geçişi komşu satırlara) ve üç kod geçişinin
   her biri yoklamayı yeniden koşup iki kez güçlendirme turu açtı; koşu 149'da ana geçişin güçlendirmesi kod kesinleşmeden

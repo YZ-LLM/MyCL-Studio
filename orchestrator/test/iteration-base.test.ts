@@ -4,6 +4,7 @@
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { codeText } from "./helpers/source-text.js";
 import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -169,9 +170,12 @@ describe("resolveWorkBase — öncelik sırası", () => {
     const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
     expect(idx.match(/await ensureIterationBase\(\);/g)?.length).toBe(2);
     expect(idx).toContain("state.iteration_started_at, state); // prompt 165");
-    const p8 = readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
-    expect(p8).toContain("this.state, // prompt 165: taban sırası düzeltme checkpoint'i → istek tabanı → HEAD");
-    expect(p8).toContain("work && work.base.kind === \"iteration\" && work.lines");
+    // Prompt 171: değişken adına bağlı değil — yoklamanın aday hesabı durumu dördüncü girdi olarak verir (taban `resolveWorkBase`
+    // ile seçilir; davranışı yukarıdaki `computeChangedScope` testleri sınar), satırlar istek tabanındaysa oradan gelir.
+    const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
+    const cand = p8.slice(p8.indexOf("private async mutationCandidates("), p8.indexOf("private async runMutationProbe("));
+    expect(cand).toMatch(/computeChangedScope\( \w+\.project_root, \w+\.fix_checkpoint_ref, \w+\.iteration_started_at, \w+, \)/);
+    expect(p8).toContain('work && work.base.kind === "iteration" && work.lines');
     const p9 = readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8");
     expect(p9).toContain('base=${techDebt.base ?? "head"}');
     const df = readFileSync(new URL("../src/devs-finalize.ts", import.meta.url), "utf-8");
