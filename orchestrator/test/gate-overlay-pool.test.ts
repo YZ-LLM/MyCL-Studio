@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RETIRED_GATES } from "../src/gate-overlay/select.js";
 import { readFileSync, promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -83,7 +84,12 @@ describe("gerçek havuz dosyası", () => {
     expect(GATE_POOL_PATH).toBe(realPoolPath);
     const pool = await loadGatePool();
     expect(pool.pool_version).toBe(1);
-    expect(pool.gates).toHaveLength(6);
+    // Prompt 144: sabit sayı yerine içerik — sonraki bir silme bu testi sessizce kırmasın (142'de 6 → 5 kaldı, CI düştü).
+    const ids = pool.gates.map((g) => g.gate_id);
+    for (const retired of Object.keys(RETIRED_GATES)) expect(ids).not.toContain(retired);
+    expect([...ids].sort()).toEqual(
+      ["file_immutable", "forbid_dependency_change", "forbid_new_files", "schema_check", "test_must_pass"].sort(),
+    );
   });
 });
 

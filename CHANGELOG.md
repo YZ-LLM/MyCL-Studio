@@ -1,5 +1,10 @@
 ## 2026-11-28
 
+- **test(kapı sözlüğü): `loadGatePool` testi sabit "6 kapı" yerine havuzun gerçek içeriğini denetlesin (prompt 144).** 142'de
+  `file_must_change` silinince havuzda 5 kapı kaldı; `gate-overlay-pool.test.ts` hâlâ `toHaveLength(6)` bekliyordu ve CI düştü
+  (koşu 46880825033, `ba96218`). Beklenti artık `RETIRED_GATES` kimliklerinin havuzda OLMADIĞINI ve kalan kimlik listesini iddia
+  eder; sonraki bir silme sessizce değil, açık bir liste farkıyla görünür. Çalışma zamanı kodu değişmedi.
+
 - **fix(açılış): Faz 10-16 arasında bir mekanik faz yarıda kesilince açılışta iş Faz 1'den baştan başlamasın; o fazdan sürsün
   (prompt 143).** Koşu 134'ün yeniden koşusu Faz 12'nin ek taramaları sürerken kesildi: kayıtta `phase-12-skipped` (`missing_command
   npm run perf`), `bundle-budget-pass`, `db-schema-perf-pass`; ne `phase-12-covered-by-extras` ne `phase-12-complete`, durumda
