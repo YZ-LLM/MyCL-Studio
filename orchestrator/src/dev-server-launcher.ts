@@ -278,6 +278,42 @@ export async function waitForDevServer(
   return false;
 }
 
+// Prompt 148 (Ümit: "her projeyi kendi sekmesinde aç. chrome da bi sürü proje oldu açık. pc yoruluyor"): aynı MyCL
+// oturumunda aynı proje ve aynı adres (host:port) için tarayıcı bir kez açılır. Port değişirse (sunucu başka porta kalktı) eski
+// sekme ölü kalacağı için yeniden açılır. Bellekte işaret — yeni modül yok.
+const _openedBrowserTabs = new Set<string>();
+
+/** SAF: sekme anahtarı (proje kökü + adresin host:port'u; sorgu dizesi — ör. `?theme=dark` — anahtara girmez). */
+export function browserTabKey(projectRoot: string, url: string): string {
+  try {
+    return `${projectRoot}|${new URL(url).host}`;
+  } catch {
+    return `${projectRoot}|${url}`;
+  }
+}
+
+/**
+ * Bu oturumda bu proje için bu adreste sekme açılmadıysa açar (true), açıldıysa çağırmaz (false). `opener` çağıranın
+ * içe aktardığı `openBrowser`'dır (testteki sahte açıcı gerçek tarayıcıyı tetiklemesin).
+ */
+export function openProjectBrowserOnce(projectRoot: string, url: string, opener: (url: string) => void): boolean {
+  const k = browserTabKey(projectRoot, url);
+  if (_openedBrowserTabs.has(k)) return false;
+  _openedBrowserTabs.add(k);
+  opener(url);
+  return true;
+}
+
+/** Kullanıcının açık "uygulamayı aç" komutu her zaman açar; sonraki otomatik açmalar tekrar açmasın diye işaretlenir. */
+export function noteProjectBrowserOpened(projectRoot: string, url: string): void {
+  _openedBrowserTabs.add(browserTabKey(projectRoot, url));
+}
+
+/** Testler için: işaretleri sil. */
+export function resetOpenedBrowserTabs(): void {
+  _openedBrowserTabs.clear();
+}
+
 /**
  * Cross-platform tarayıcı açıcı. macOS=`open`, Linux=`xdg-open`, Windows=`start`.
  * Stdio ignore + unref — orchestrator'a bağlı kalmaz.

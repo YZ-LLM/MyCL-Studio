@@ -12,6 +12,7 @@ import {
   buildDevServerFailMessage,
   extractErrorLines,
   openBrowser,
+  openProjectBrowserOnce,
   killProcessGroupCounted,
   stopActiveDevServer,
 } from "./dev-server-launcher.js";
@@ -279,13 +280,16 @@ export async function restartDevServerSimple(
     if (opts.openBrowser === false) {
       emitChatMessage("system", `✅ Dev server hazır: http://localhost:${result.handle.port}.`);
     } else {
-      emitChatMessage(
-        "system",
-        `✅ Dev server hazır: http://localhost:${result.handle.port}. Tarayıcı açılıyor.`,
-      );
       // Faz 6 incelemesi DARK modda açılır (YZLLM: responsive+dark/light zorunlu). App `?theme=dark`'ı
       // okur (phase-05-ui mandate); desteklemeyen app param'ı yoksayar → zararsız.
-      openBrowser(`http://localhost:${result.handle.port}?theme=dark`);
+      // Prompt 148: aynı oturumda aynı proje ve adres için sekme zaten açıldıysa ikincisi açılmaz.
+      const opened = openProjectBrowserOnce(state.project_root, `http://localhost:${result.handle.port}?theme=dark`, openBrowser);
+      emitChatMessage(
+        "system",
+        opened
+          ? `✅ Dev server hazır: http://localhost:${result.handle.port}. Tarayıcı açılıyor.`
+          : `✅ Dev server hazır: http://localhost:${result.handle.port}. Uygulama bu oturumda tarayıcıda açılmıştı — sekmeyi yenilemen yeter (sekme kapandıysa: http://localhost:${result.handle.port}?theme=dark).`,
+      );
     }
     return { ok: true, port: result.handle.port, recentOutput: result.handle.recentOutput };
   }

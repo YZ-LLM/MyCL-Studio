@@ -230,7 +230,7 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     expect(cfg).not.toContain("testDir: './tests'");
     // .spec./.test. içermeyen ad → Vitest/Jest/Bun varsayılan desenleri toplamaz.
     const spec = await fs.readFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "utf-8");
-    expect(spec).toContain("// MyCL scaffold v16.0");
+    expect(spec).toContain("// MyCL scaffold v16.1");
     const inTests = await fs.access(join(projectRoot, "tests", "smoke.spec.ts")).then(() => true, () => false);
     expect(inTests).toBe(false);
   });
@@ -282,7 +282,7 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     const userCfg = "export default { testDir: './tests' };\n";
     await fs.writeFile(join(projectRoot, "playwright.config.ts"), userCfg, "utf-8");
     await fs.mkdir(join(projectRoot, "tests"), { recursive: true });
-    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.0 — x\nimport { test } from '@playwright/test';\n", "utf-8");
+    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.1 — x\nimport { test } from '@playwright/test';\n", "utf-8");
     const r = await ensurePlaywrightScaffold(projectRoot, 5173);
     expect(r.action).toBe("already");
     expect(await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8")).toBe(userCfg);
@@ -310,15 +310,15 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     const fs = await import("node:fs/promises");
     const specPath = join(projectRoot, "mycl-e2e", "smoke.e2e.ts");
     const cur = await fs.readFile(specPath, "utf-8");
-    expect(cur).toContain("// MyCL scaffold v16.0"); // önkoşul: güncel imza yazıldı
+    expect(cur).toContain("// MyCL scaffold v16.1"); // önkoşul: güncel imza yazıldı
     // Marker'ı eski sürüme düşür → imza hâlâ MyCL, sürüm eski → yenilenmeli.
-    await fs.writeFile(specPath, cur.replace("v16.0", "v15.7"), "utf-8");
+    await fs.writeFile(specPath, cur.replace("// MyCL scaffold v16.1", "// MyCL scaffold v15.7"), "utf-8");
 
     const r2 = await ensurePlaywrightScaffold(projectRoot, 5173);
     // Fix öncesi: isMyclScaffolded false → "already" (refresh atlanırdı). Fix sonrası: refresh.
     expect(r2.action).toBe("scaffolded");
     const refreshed = await fs.readFile(specPath, "utf-8");
-    expect(refreshed).toContain("// MyCL scaffold v16.0");
+    expect(refreshed).toContain("// MyCL scaffold v16.1");
     expect(refreshed).not.toContain("v15.7");
   });
 
@@ -398,12 +398,12 @@ test('smoke: app loads and has a non-empty title', async ({ page }) => {
 
     // Yeni içerik MyCL marker (güncel sürüm) + headless:false içermeli
     const refreshedConfig = await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8");
-    expect(refreshedConfig).toContain("MyCL scaffold v16.0");
+    expect(refreshedConfig).toContain("MyCL scaffold v16.1");
     expect(refreshedConfig).toContain("headless: false");
 
     // Yeni düzende smoke MyCL klasöründe; imza öncesi MyCL smoke'u (eski kod da üzerine yazıyordu) silinir.
     const refreshedSmoke = await fs.readFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "utf-8");
-    expect(refreshedSmoke).toContain("MyCL scaffold v16.0");
+    expect(refreshedSmoke).toContain("MyCL scaffold v16.1");
     expect(refreshedSmoke).toContain("consoleErrors");
     expect(await fs.access(join(projectRoot, "tests", "smoke.spec.ts")).then(() => true, () => false)).toBe(false);
   });
@@ -617,7 +617,9 @@ describe("readPlaywrightConfig", () => {
 describe("isScaffoldOutdated — yenileme ölçütü sürüm", () => {
   it("eski sürüm → true; güncel/yeni → false; imzasız ya da okunamayan sürüm → false", () => {
     expect(isScaffoldOutdated("// MyCL scaffold v15.9 — x")).toBe(true);
-    expect(isScaffoldOutdated("// MyCL scaffold v16.0 — x\nfarklı içerik")).toBe(false);
+    // Prompt 148: şablon değişti, sürüm 16.1 → 16.0 artık eski; güncel sürüm içeriği farklı olsa da yenilenmez.
+    expect(isScaffoldOutdated("// MyCL scaffold v16.0 — x")).toBe(true);
+    expect(isScaffoldOutdated("// MyCL scaffold v16.1 — x\nfarklı içerik")).toBe(false);
     expect(isScaffoldOutdated("// MyCL scaffold v17.2 — x")).toBe(false);
     expect(isScaffoldOutdated("// kullanıcı dosyası")).toBe(false);
     expect(isScaffoldOutdated("// MyCL scaffold vX — x")).toBe(false);

@@ -37,6 +37,7 @@ import {
   clipHeadTail,
   extractErrorLines,
   openBrowser,
+  openProjectBrowserOnce,
   stopActiveDevServer,
   waitForDevServer,
 } from "./dev-server-launcher.js";
@@ -1129,7 +1130,10 @@ export class Phase5Controller {
         "system",
         `✅ Dev server zaten port ${existing.p}'te çalışıyor (dışarıdan başlatılmış görünüyor) — onu kullanıyorum, yeniden başlatmıyorum.`,
       );
-      openBrowser(`http://localhost:${existing.p}`);
+      // Prompt 148: bu oturumda bu proje için sekme açıldıysa yeniden açılmaz (proje başına tek sekme).
+      if (!openProjectBrowserOnce(this.state.project_root, `http://localhost:${existing.p}`, openBrowser)) {
+        emitChatMessage("system", `ℹ️ Uygulama bu oturumda tarayıcıda açılmıştı — yeni sekme açmıyorum (sekme kapandıysa: http://localhost:${existing.p}).`);
+      }
       if (!isTweakMode) {
         try {
           await runVisualDesignAgent(this.state, existing.p, this.config);
@@ -1415,11 +1419,14 @@ export class Phase5Controller {
       );
     }
 
+    // Prompt 148: Faz 5'in ilk açılışı aynen (kural 8); aynı oturumda aynı proje ve adres için ikinci sekme açılmaz.
+    const opened = openProjectBrowserOnce(this.state.project_root, `http://localhost:${handle.port}`, openBrowser);
     emitChatMessage(
       "system",
-      `✅ Dev server hazır: http://localhost:${handle.port}. Tarayıcı açılıyor.`,
+      opened
+        ? `✅ Dev server hazır: http://localhost:${handle.port}. Tarayıcı açılıyor.`
+        : `✅ Dev server hazır: http://localhost:${handle.port}. Uygulama bu oturumda tarayıcıda açılmıştı — sekmeyi yenilemen yeter (sekme kapandıysa: http://localhost:${handle.port}).`,
     );
-    openBrowser(`http://localhost:${handle.port}`);
 
     // GÖRSEL TASARIM AJANI (YZLLM 2026-06-17): dev-server hazır → estetik rötuş (screenshot → vision-claude →
     // CSS güzelleştir). Faz 6 (kullanıcı incelemesi) ÖNCESİ → kullanıcı daha güzel bir başlangıç görür.

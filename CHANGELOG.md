@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(MyCL'in kendi dosyaları): her projede yeniden düşen iki kapı kaynağında düzeltildi; tarayıcıda proje başına tek sekme
+  (prompt 148).** Koşu 141'de (aynısı 125 ve 130'da) Faz 10 `code-quality-fail` MyCL'in kendi duman testi şablonunu yakaladı
+  (`mycl-e2e/smoke.e2e.ts`, `mycl-swallowed-error-js`: giriş beklemesindeki boş `catch` işleyicisi); düzeltici her projede aynı
+  satıra yorum ekliyor, ardından geç düzeltme yeniden denetimi koşuyordu (~1 dk). Faz 16 `e2e-fail` "Failed to load resource … 404":
+  giriş sayfasında simge yoktu, tarayıcının kendiliğinden istediği `/favicon.ico` 404 verdi; mahkeme + düzeltme ~4 dk, sonra Faz
+  10-16 yeniden koştu. Ümit: "her projeyi kendi sekmesinde aç. chrome da bi sürü proje oldu açık. pc yoruluyor."
+  - `playwright-setup.ts`: o işleyici kuralın kabul ettiği gerekçe yorumlu biçimde (`.catch(() => { /* best-effort: … */ })`); kural
+    ve taradığı yollar aynen. İskelet sürümü 16.0 → 16.1 (kodun kendi kuralı: şablon değişince artır) — uzun ömürlü projelerde v16.0
+    imzalı `smoke.e2e.ts` ve `playwright.config.ts` bir kez yenilenir (imzalı dosyadaki ajan düzenlemesi o tek seferde gider; imzasız
+    dosyaya dokunulmaz).
+  - `phase-05-ui.md` (stack bağımsız): giriş sayfası `<head>`'de simge bildirir — `<link rel="icon" href="data:,">` (ağ isteği yok;
+    temel CSP `img-src 'self' data:` zaten izin verir) ya da projede gerçekten var olan bir simge dosyası.
+  - Tek sekme (`dev-server-launcher.ts`, yeni modül yok): `openProjectBrowserOnce` — aynı MyCL oturumunda aynı proje ve adres
+    (host:port; sorgu dizesi sayılmaz) için tarayıcı bir kez açılır; port değişirse yeniden açılır. Faz 5'in iki açma yeri ve Faz 6
+    açıcısı (`restartDevServerSimple`) bunu kullanır (çağıranın içe aktardığı açıcı geçirilir; testteki sahte açıcı korunur);
+    açılmadığında ileti adresi verir ("sekme kapandıysa: …"; inceleme notu). "Uygulamayı aç" komutu her zaman açar ve işaretler.
+  - Davranış değişimi (kural 14): Faz 5 sonunda ilk açılış aynen (kural 8); Faz 6 incelemesi, arka plan tarayıcısı ölçümleri ve
+    yeniden başlatma ("tarayıcı yeniden açılmaz") aynen; kalite kuralı ve taradığı yollar aynen. `playwright-setup.test.ts`'in
+    sürüm beklentileri 16.1'e güncellendi (v16.0 artık eski sayılır). README'nin Faz 5 satırı bunu söyler.
+
 - **test(kapı içi düzeltme): 145A'nın test dosyası ayrıştırılabilsin (prompt 147).** `gate-autofix-loosening.test.ts` CI'da
   `[PARSE_ERROR] Unterminated string` (37:80) ile düşüyordu: çift tırnaklı dizide ham satır sonu vardı; dosya hiç ayrıştırılamadığı
   için iddiaları hiç koşmadı. Satır sonu `\n` kaçışıyla yazıldı; bütün test dosyaları (270) ayrıştırma için tarandı, başka yok.

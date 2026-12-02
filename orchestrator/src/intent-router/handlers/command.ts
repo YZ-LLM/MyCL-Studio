@@ -28,6 +28,7 @@ import { type MyclConfig } from "../../config.js";
 import {
   buildDevServerFailMessage,
   openBrowser,
+  noteProjectBrowserOpened,
   stripDepsBinPrefix,
   type DevServerAttempt,
 } from "../../dev-server-launcher.js";
@@ -641,7 +642,8 @@ async function runDevServer(
       "system",
       `✅ Dev server hazır: http://localhost:${handle.port} (komut=\`${usedCmd}\`). Tarayıcı açılıyor.`,
     );
-    openBrowser(`http://localhost:${handle.port}`);
+    openBrowser(`http://localhost:${handle.port}`); // kullanıcının açık komutu: her zaman açar
+    noteProjectBrowserOpened(state.project_root, `http://localhost:${handle.port}`); // prompt 148: sonraki otomatik açma tekrar açmasın
     await appendAudit(state.project_root, {
       ts: Date.now(),
       phase: 5,

@@ -401,7 +401,9 @@ export async function checkPlaywrightScaffold(
 // bugünkünden ESKİYSE yenilenir; sürümü güncel ama içeriği farklı dosya (ajan/kullanıcı düzenlemiş) korunur.
 // ŞABLON (config ya da smoke) DEĞİŞİNCE BU SÜRÜMÜ ARTIR — yoksa eski dosyalar yenilenmez.
 // v16.0: E2E dosyaları `mycl-e2e/*.e2e.ts`, smoke ağın susmasını beklemiyor.
-const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 0];
+// v16.1 (prompt 148): smoke'un giriş beklemesindeki boş catch işleyicisi gerekçe yorumlu oldu — MyCL'in kendi kalite kuralı
+// (`mycl-swallowed-error-js`) onu her projede Faz 10'da düşürüyordu; eski imzalı smoke dosyaları da yenilensin.
+const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 1];
 const MYCL_SCAFFOLD_MARKER = `// MyCL scaffold v${MYCL_SCAFFOLD_VERSION[0]}.${MYCL_SCAFFOLD_VERSION[1]}`;
 const MYCL_MARKER_PREFIX = "// MyCL scaffold v";
 const MYCL_MARKER_VERSION_RE = /\/\/ MyCL scaffold v(\d+)\.(\d+)/;
@@ -647,7 +649,7 @@ test('smoke: app loads (auth-aware) with content and no console errors', async (
     } else {
       await page
         .waitForURL((url) => !url.toString().includes(loginPath), { timeout: 15000 })
-        .catch(() => {});
+        .catch(() => { /* best-effort: the app may stay on the login path; the load-state wait below still guards */ });
     }
     await page.waitForLoadState('load', { timeout: 15000 });
   } else {
