@@ -16,6 +16,8 @@ import {
   decideSimplify,
   findDuplicateBlocks,
   findOrphanCandidates,
+  isMeasuredSourcePath,
+  isProductScopedBaseline,
   nextSimplifyBaseline,
   type SimplifyMeasurement,
   type SourceFile,
@@ -248,5 +250,59 @@ describe("nextSimplifyBaseline — iyileşme kalıcı, gerileme temele işlenmez
       nextSimplifyBaseline(measurement({ duplicateLines: 310 }), { duplicateLines: 300, totalLines: 900 })
         .duplicateLines,
     ).toBe(300);
+  });
+});
+
+describe("prompt 151 (koşu 143, 133): kopya kod ölçümü yalnız ürün kodu — test dosyaları sayılmaz", () => {
+  // 30 satırlık birebir aynı blok (MIN_DUPLICATE_LINES 25'i aşar)
+  const blok = Array.from({ length: 30 }, (_, i) => `const kurulum${i} = await hazirla("hayvan-${i}");`).join("\n");
+  const olcum = (paths: string[]) => {
+    const files = paths.map((path) => ({ path, content: blok })).filter((f) => isMeasuredSourcePath(f.path));
+    const blocks = findDuplicateBlocks(files);
+    return { filesScanned: files.length, totalLines: 0, duplicateLines: countDuplicateLines(blocks), duplicates: blocks, orphanCandidates: [] };
+  };
+  it("test dosyaları ve MyCL'in uçtan uca test klasörü ölçüme girmez (isTestPath tek ölçüt)", () => {
+    for (const p of [
+      "tests/integration/animalSameDayConflict.test.ts",
+      "tests/integration/animalSameDayConflict.adversarial.test.ts",
+      "src/__tests__/a.ts",
+      "app/test_models.py",
+      "mycl-e2e/bug-x.e2e.ts",
+      "mycl-e2e/helpers.ts",
+    ]) {
+      expect(isMeasuredSourcePath(p), p).toBe(false);
+    }
+    for (const p of ["src/routes/animals.ts", "app/models.py", "server/index.js"]) expect(isMeasuredSourcePath(p), p).toBe(true);
+  });
+  it("iki test dosyasındaki aynı kurulum kopya sayılmaz; ürün kodundaki aynı kopya sayılır ve toleransı aşınca düşürür", () => {
+    const testler = olcum(["tests/integration/a.test.ts", "tests/integration/a.adversarial.test.ts"]);
+    expect(testler.filesScanned).toBe(0);
+    expect(testler.duplicateLines).toBe(0);
+    const urun = olcum(["src/a.ts", "src/b.ts"]);
+    expect(urun.duplicateLines).toBe(60);
+    const karar = decideSimplify(urun, { duplicateLines: 0, totalLines: 100, scope: "product" });
+    expect(karar.kind).toBe("fail");
+    if (karar.kind === "fail") expect(karar.reasons[0]).toContain("kopya kod 60 satır arttı");
+  });
+  it("temel kapsamı: işaretsiz (eski, testleri de sayan) temel yeniden hesaplanır; işaretli temel kullanılır", () => {
+    expect(isProductScopedBaseline(undefined)).toBe(false);
+    expect(isProductScopedBaseline({ duplicateLines: 117, totalLines: 900 })).toBe(false);
+    expect(isProductScopedBaseline({ duplicateLines: 0, totalLines: 900, scope: "product" })).toBe(true);
+  });
+  it("kablolama: betik ürün dosyalarını ölçer, referanssız bilgi bütün dosyalardan, eski temel görünür notla yenilenir, temel işaretli yazılır", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync(new URL("../simplify-check.mjs", import.meta.url), "utf-8");
+    expect(src).toContain("const files = allFiles.filter((f) => rules.isMeasuredSourcePath(f.path));");
+    expect(src).toContain("orphanCandidates: rules.findOrphanCandidates(allFiles),");
+    expect(src).toContain("if (baseline !== undefined && !rules.isProductScopedBaseline(baseline)) {");
+    expect(src).toContain("test dosyalarını da sayıyordu");
+    expect(src).toContain('const next = { ...rules.nextSimplifyBaseline(measurement, baseline), scope: "product" };');
+    expect(src).toContain("${rebaselineNote}\\n`);");
+    // inceleme bulguları: göreli yol (kök "." iken ilk harfler kesilmesin), `null` temel = temel yok, yeniden hesaplanan temel
+    // yazılamazsa ölçülemedi (çıkış 3; kalıcı geçti değil)
+    expect(src).toContain('path: relative(projectRoot, full).split("\\\\").join("/"),');
+    expect(src).not.toContain("full.slice(projectRoot.length + 1)");
+    expect(src).toContain('if (!baseline || typeof baseline !== "object") baseline = undefined;');
+    expect(src.indexOf("if (rebaselined) {")).toBeGreaterThan(src.indexOf("simplify: temel yazılamadı"));
   });
 });

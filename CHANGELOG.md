@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(Faz 11): kopya kod ölçümü test dosyalarını saymasın; ölçüm ürün kodu içindir (prompt 151).** Koşu 143: Faz 11
+  `simplify-agnostic-fail` "kopya kod 70 satır arttı (temel 0 → 70)" — tekrarlanan bloklar iki test dosyasındaydı (entegrasyon
+  testi ile bağımsız düşman testi, kasıtlı olarak ayrı ajan ve ayrı dosya, aynı kurulum kodu). Düzeltici yalnız bu iki dosyayı
+  18 kez düzenledi (3,5 dk) ve koşuyu 20 dakikanın dışına itti; koşu 133'te aynı ölçüm test dosyalarında 117 satır buldu ve
+  düzeltme iki testi bozdu.
+  - `simplify-check.mjs`: kopya ölçümü yalnız ürün dosyalarında (`isMeasuredSourcePath`, `simplify-rules.ts`: MyCL'in tek test
+    ölçütü `isTestPath` + uçtan uca test klasörü `mycl-e2e/`; yeni desen listesi yok). `MYCL_E2E_DIR` tanımı saf
+    `file-classify.ts`'e taşındı, `playwright-setup.ts` yeniden dışa aktarır (tek tanım). Referanssız dosya bilgisi bugünkü gibi
+    bütün dosyalardan. Tolerans, ilk koşunun düşmemesi, azalmanın temele işlenmesi aynen. Hepsi test dosyasıysa "ürün kodu yok —
+    ölçülemedi" (çıkış 3; Faz 11 atlama notu buna göre).
+  - Temel dosyası (`simplify-baseline.json`): alanlar aynen, yeni yazılan temele `scope: "product"` eklenir. İşaretsiz (eski,
+    testleri de sayan) temel ilk koşuda ürün kodundan yeniden hesaplanır ve çıktıya görünür not düşer. Bilinen sınır: o geçiş
+    koşusunda büyüme denetimi koşmaz (ilk ölçüm gibi).
+  - İnceleme bulguları (düzeltildi): (1) Betiğin dosya yolu `full.slice(projectRoot.length + 1)` kök "." iken (Faz 11 böyle
+    çağırır) ilk iki harfi kesiyordu ("tests/a.ts" → "sts/a.ts"); önceden yalnız rapor metnini bozuyordu, artık test klasörü
+    ayrımını bozardı → `relative()`. (2) Yeniden hesaplanan temel yazılamazsa her koşu sıfırlar ve denetim hiç koşmazdı →
+    o durumda ölçülemedi (çıkış 3), "temiz" değil. (3) Temel dosyası `null` içerirse betik çöküyordu → bugünkü gibi "temel yok".
+  - Davranış değişimi (kural 14): profilin `simplify` ana komutu aynen; ürün kodundaki kopya bugünkü gibi ölçülür ve düşürür
+    (testle kanıtlandı). Yeni modül yok (kural 15). README'nin Faz 11 satırı güncellendi.
+
 - **fix(uçtan uca test kuralı): MyCL'in yazdırdığı testler öğeleri tam eşleşmeyle bulsun; sonraki özellik eski testi bozmasın
   (prompt 150).** Koşu 142: ilk yinelemenin testi `getByLabel('Owner name')` kullandı; sonraki yinelemede eklenen arama kutusunun
   etiketi de "owner name" içerdi → bulucu iki öğeyle eşleşti, eski test Faz 16'da düştü (`e2e-fail`), düzeltici `{ exact: true }`

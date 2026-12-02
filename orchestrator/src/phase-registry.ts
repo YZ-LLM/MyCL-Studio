@@ -350,7 +350,7 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
           name: "simplify-agnostic",
           cmd: `node "${securityToolPath("simplify-check.mjs")}" .`,
           tool_error_codes: [3], // ölçülemedi → atlama ("temiz" DEĞİL)
-          tool_error_note: "taranacak kaynak dosya bulunamadı, bu boyut ölçülemedi",
+          tool_error_note: "taranacak ürün kaynak dosyası bulunamadı (test dosyaları sayılmaz), bu boyut ölçülemedi",
         },
       ],
     },

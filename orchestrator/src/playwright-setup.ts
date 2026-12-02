@@ -245,7 +245,9 @@ const CONFIG_CANDIDATES = [
 // Playwright Vitest dosyalarını, Vitest de Playwright dosyasını topladı (iki koşucu birbirini kırdı).
 // Klasör adı ve `.e2e.` eki yaygın birim test koşucularının (Vitest/Jest/Bun/node --test/Mocha/Deno)
 // varsayılan desenlerine uymaz; MyCL ayar dosyası YALNIZ bu klasöre ve bu desene bakar.
-export const MYCL_E2E_DIR = "mycl-e2e";
+// Prompt 151: tanım saf sınıflandırma modülüne taşındı (Faz 11 kopya ölçümü de kullanır; tek tanım).
+export { MYCL_E2E_DIR } from "./file-classify.js";
+import { MYCL_E2E_DIR } from "./file-classify.js";
 
 /**
  * Prompt 128 (deneme 102): MyCL'in yazdırdığı uçtan uca testlerin veri kuralı (stack bağımsız). Uygulamanın kuralı "aynı tarih

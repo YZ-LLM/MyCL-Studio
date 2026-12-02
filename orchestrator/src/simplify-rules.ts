@@ -20,6 +20,8 @@
 // (perf-budget.ts'in kanıtlanmış deseni): ilk koşu temel kaydeder ve ASLA düşmez; sonraki koşular
 // yalnız BELİRGİN büyümede düşer. Ölçüm her koşuda görünür kalır.
 
+import { isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
+
 /** Bir kaynak dosya (yol + içerik). */
 export interface SourceFile {
   /** Proje köküne göreli yol, "/" ayraçlı. */
@@ -50,6 +52,25 @@ export interface SimplifyMeasurement {
 export interface SimplifyBaseline {
   duplicateLines: number;
   totalLines: number;
+  /**
+   * Prompt 151: "product" → temel yalnız ürün kodundan (test dosyaları hariç) ölçüldü. Alan yoksa temel eski ölçümdür (test
+   * dosyalarını da sayıyordu) ve bir kez görünür biçimde yeniden hesaplanır. Öteki alanlar aynen.
+   */
+  scope?: "product";
+}
+
+/**
+ * SAF (prompt 151, koşu 143 ve 133): kopya kod ölçümü ürün kodu içindir. Test dosyaları (MyCL'in tek test ölçütü `isTestPath`
+ * ve uçtan uca test klasörü) sayılmaz: bağımsız düşman testi kasıtlı olarak ayrı dosyada aynı kurulumu taşır; onu "kopya" diye
+ * düşürmek düzelticiyi testleri yeniden düzenlemeye itiyordu (koşu 143'te 3,5 dk; koşu 133'te iki test bozuldu).
+ */
+export function isMeasuredSourcePath(path: string): boolean {
+  return !isTestPath(path) && path !== MYCL_E2E_DIR && !path.startsWith(`${MYCL_E2E_DIR}/`);
+}
+
+/** SAF: kayıtlı temel bugünkü kapsamla (yalnız ürün kodu) mı ölçülmüş — değilse bir kez yeniden hesaplanır. */
+export function isProductScopedBaseline(b: SimplifyBaseline | undefined): boolean {
+  return b?.scope === "product";
 }
 
 export type SimplifyOutcome =

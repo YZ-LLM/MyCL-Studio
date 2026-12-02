@@ -128,7 +128,7 @@ describe("faz kaydı sözleşmesi", () => {
       .find((e) => e.name === "simplify-agnostic");
     expect(extra?.tool_error_codes).toContain(3);
     expect(toolErrorSkipMessage("simplify-agnostic", 3, extra?.tool_error_note)).toContain(
-      "taranacak kaynak dosya bulunamadı",
+      "taranacak ürün kaynak dosyası bulunamadı",
     );
   });
 

@@ -47,6 +47,9 @@ const TEST_PATH_PATTERNS: RegExp[] = [
   /(^|\/)spec\//,
 ];
 
+/** MyCL'in kendi uçtan uca test klasörü (tanım burada; `playwright-setup.ts` yeniden dışa aktarır). */
+export const MYCL_E2E_DIR = "mycl-e2e";
+
 /** Yol test/spec dosyası mı. node_modules → false (zaten elenir). */
 export function isTestPath(path: string): boolean {
   if (path.includes("node_modules")) return false;
