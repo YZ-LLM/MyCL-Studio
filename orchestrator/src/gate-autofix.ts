@@ -12,11 +12,14 @@ import type { ToolDef } from "./claude-api.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { buildProjectFacts } from "./project-facts.js";
-import { snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
+import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
+import { getChangedFiles } from "./git.js";
+import { isTestPath } from "./file-classify.js";
 import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
-import { isAbsolute, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
+import { readFile } from "node:fs/promises";
 import { managedAppInstruction } from "./tool-policy.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
@@ -29,6 +32,97 @@ export interface GateAutofixResult {
   editedFiles: string[];
   /** Düzeltmeden ÖNCE alınan yedek (prompt 49: tutmayan mahkeme yönlendirmeli deneme bununla geri alınır). */
   snapshot?: FixSnapshot;
+  /** Prompt 145: düzeltme test düzeneğini gevşettiği için REDDEDİLDİ (`ran` false). */
+  loosened?: string[];
+  /** Prompt 145: reddedilen düzeltmenin değişikliği geri alındı mı (yedek yok ya da geri yükleme düştüyse false). */
+  loosenedRestored?: boolean;
+}
+
+// ───────── Test düzeneğini gevşeten düzeltme (prompt 145) ─────────
+// CANLI KANIT (koşu 138): Faz 16 düştü; mahkeme "paralel çalıştırmaya özgü ortam sorunu … gerçek düzeltme test yapılandırmasında
+// (sıralı çalıştırma ya da test izolasyonu)" dedi, düzeltici yalnız `playwright.config.ts`'te `retries: 0` → `1` yaptı ve kapı
+// geçti: aralıklı düşüş görünmez oldu, neden yerinde kaldı. Talimattaki "testi atlama/zayıflatma" yasağı (GATE INTEGRITY) metindi;
+// artık düzenlenen dosyaların önceki hâliyle KESİN karşılaştırma yapılır — sahte yeşil önlemenin sıkılaştırılması, yeni kapı değil.
+
+/** Test çalıştırıcı ayar dosyası mı (Playwright, Vitest/Vite, Jest, pytest ve Python ortak ayar dosyaları)? */
+export function isTestRunnerConfigPath(rel: string): boolean {
+  const b = basename(rel);
+  return (
+    /^(?:playwright|vitest|vite|jest)\.config\.[cm]?[jt]s$/.test(b) ||
+    /^vitest\.workspace\.[cm]?[jt]s$/.test(b) ||
+    /^(?:pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|conftest\.py)$/.test(b) ||
+    b === "package.json"
+  );
+}
+
+/**
+ * Metindeki en büyük yeniden deneme sayısı; yoksa 0. `kind` "config" → ayar dosyası biçimleri (`retries: N`, JSON
+ * `"retries": N`, Vitest `retry: N`, pytest `--reruns N` / `reruns = N`); "test" → yalnız çerçevenin test dosyası içindeki
+ * biçimleri (Playwright `describe.configure({ retries: N })`, Jest `retryTimes(N)`, Mocha `this.retries(N)`, pytest
+ * `flaky(reruns=N)`) — test VERİSİNDEKİ sıradan `retry: 3` alanı sayılmasın.
+ */
+export function maxRetryCount(text: string, kind: "config" | "test" = "config"): number {
+  let max = 0;
+  const res =
+    kind === "config"
+      ? [
+          /\bretries"?\s*[:=]\s*(\d+)/g,
+          /\bretry"?\s*:\s*(\d+)/g,
+          /\bretryTimes\s*\(\s*(\d+)/g,
+          /--reruns[=\s]+(\d+)/g,
+          /\breruns\s*=\s*(\d+)/g,
+        ]
+      : [
+          /\.configure\s*\(\s*\{[^}]*\bretries\s*:\s*(\d+)/g,
+          /\bretryTimes\s*\(\s*(\d+)/g,
+          /\bthis\.retries\s*\(\s*(\d+)/g,
+          /\bflaky\s*\([^)]*\breruns\s*=\s*(\d+)/g,
+        ];
+  for (const re of res) for (const m of text.matchAll(re)) max = Math.max(max, Number(m[1]));
+  // Koşullu biçim: `retries: process.env.CI ? 2 : 0` — üçlü işlecin sayıları da sayılır.
+  if (kind === "config") {
+    for (const m of text.matchAll(/\bretries\s*[:=][^,\n}]*?\?\s*(\d+)\s*:\s*(\d+)/g)) max = Math.max(max, Number(m[1]), Number(m[2]));
+  }
+  return max;
+}
+
+/** Testi dışarıda bırakan işaret sayısı (`test.skip`/`.only`/`.fixme`, `xit`/`fit`, pytest `skip`/`xfail` işaretleri). */
+export function testExclusionMarkerCount(text: string): number {
+  const res = [
+    /\b(?:test|it|describe|suite|context)\.(?:skip|only|fixme)\b/g,
+    /(?<![.\w$])(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/g, // `model.fit(` / `fitAddon.fit(` sayılmaz
+    /@pytest\.mark\.(?:skip|skipif|xfail)\b/g,
+    /\bpytest\.(?:skip|xfail)\s*\(/g,
+    /@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/g,
+  ];
+  let n = 0;
+  for (const re of res) n += [...text.matchAll(re)].length;
+  return n;
+}
+
+/**
+ * SAF: düzeltmenin değiştirdiği dosyalardan test düzeneğini gevşetenler (gerekçe listesi; boşsa gevşetme yok).
+ * `before` null = düzeltme yarattı (0 sayılır). Ürün kodu, `workers: 1` gibi izolasyon değişiklikleri ve yeniden deneme
+ * azaltma gevşetme DEĞİLDİR.
+ */
+export function detectTestHarnessLoosening(changes: readonly { rel: string; before: string | null; after: string | null }[]): string[] {
+  const out: string[] = [];
+  for (const c of changes) {
+    const before = c.before ?? "";
+    const after = c.after ?? "";
+    const retryKind = isTestRunnerConfigPath(c.rel) ? "config" : isTestPath(c.rel) ? "test" : null;
+    if (retryKind) {
+      const b = maxRetryCount(before, retryKind);
+      const a = maxRetryCount(after, retryKind);
+      if (a > b) out.push(`${c.rel}: yeniden deneme ${b} → ${a}`);
+    }
+    if (isTestPath(c.rel) || isTestRunnerConfigPath(c.rel)) {
+      const b = testExclusionMarkerCount(before);
+      const a = testExclusionMarkerCount(after);
+      if (a > b) out.push(`${c.rel}: testi dışarıda bırakan işaret eklendi (skip/only/fixme/xfail; ${b} → ${a})`);
+    }
+  }
+  return out;
 }
 
 /**
@@ -217,6 +311,10 @@ export async function runGateAutofix(
     "- Do NOT disable lint rules, add `eslint-disable`/`ts-ignore`, or edit the gate/lint/tsconfig config to",
     "  ignore the failure. Do NOT lower thresholds or exclude files from the check.",
     "- The goal is a GENUINELY correct codebase, not a green checkmark. A suppressed/weakened gate is a failure.",
+    "- An intermittent failure (one that depends on parallel runs or shared data) is fixed by removing its CAUSE — test",
+    "  isolation, serial execution for the affected tests (e.g. workers: 1), unique test data — NEVER by adding or raising",
+    "  retries. MyCL compares your edit with the previous file: added/raised retries or skip/only/fixme/xfail is REJECTED",
+    "  and rolled back.",
     "- After fixing, STOP (no further tool calls). Do not run the linter yourself — the gate re-runs automatically.",
     "",
     // Prompt 128 (inceleme bulgusu): Faz 16 (uçtan uca) kapısının oto düzeltmesi mycl-e2e/ testlerine dokunabilir.
@@ -270,10 +368,77 @@ export async function runGateAutofix(
     opts.onBackend?.(backend);
     const outcome = await backend.run();
     log.info("gate-autofix", "focused fix done", { phaseId, kind: outcome.kind });
+    // Prompt 145: test düzeneğini gevşeten düzeltme REDDEDİLİR — değişiklik geri alınır, `ran: false` (kapı düşmüş kalır,
+    // çağıranların bugünkü "düzeltme koşmadı/tutmadı" yolu; görünür neden sohbette ve iz kaydında).
+    const { loosened, unverified } = await harnessLooseningOf(state.project_root, [...editedFiles], snapshot);
+    if (unverified.length > 0) {
+      // Sessiz geçiş yok (kural 4): önceki içerik okunamadı (yedek yok) → bu dosyalar karşılaştırılamadı; ret kanıtsız yapılmaz.
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: phaseId,
+        event: "gate-autofix-loosening-unverified",
+        caller: "mycl-orchestrator",
+        detail: unverified.join(", ").slice(0, 300),
+      }).catch((e) => log.warn("gate-autofix", "gevşetme denetimi iz kaydı yazılamadı", e));
+      emitChatMessage(
+        "system",
+        `ℹ️ Faz ${phaseId} düzeltmesinin test dosyası değişiklikleri yedek olmadığı için önceki hâlle karşılaştırılamadı (${unverified.join(", ").slice(0, 200)}) — yeniden deneme/test atlama denetimi bu dosyalarda yapılamadı.`,
+      );
+    }
+    if (loosened.length > 0) {
+      const restored = snapshot ? await restoreSnapshotWithReport(snapshot, state.project_root).catch(() => null) : null;
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: phaseId,
+        event: "gate-autofix-loosening-refused",
+        caller: "mycl-orchestrator",
+        detail: `${loosened.join(" | ").slice(0, 300)}${restored?.ok ? "" : " | GERI ALINAMADI"}`,
+      }).catch((e) => log.warn("gate-autofix", "gevşetme reddi iz kaydı yazılamadı", e));
+      emitChatMessage(
+        "system",
+        `⛔ Faz ${phaseId} düzeltmesi reddedildi: test düzeneğini gevşetti (${loosened.join("; ").slice(0, 300)}). ` +
+          "Yeniden deneme eklemek ya da testi atlamak düşüşü gizler, nedeni gidermez" +
+          (restored?.ok ? " — değişiklik geri alındı; kapı düşmüş kalıyor." : " — ⚠️ değişiklik GERİ ALINAMADI, elle bak; kapı düşmüş kalıyor."),
+      );
+      return { ran: false, editedFiles: [], loosened, loosenedRestored: restored?.ok === true, ...(snapshot ? { snapshot } : {}) };
+    }
     return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
   } catch (e) {
     log.warn("gate-autofix", "focused fix failed (non-fatal)", e);
     emitChatMessage("system", `⚠️ Faz ${phaseId} kendi içinde düzeltme denemesi hata verdi — normal akışa düşülüyor.`);
     return { ran: false, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
   }
+}
+
+/**
+ * Prompt 145: düzenlenen dosyaların önceki (yedek) ve şimdiki içeriğinden gevşetme gerekçeleri. Önceki içerik okunamazsa
+ * (yedek yok) o dosya karşılaştırılamaz ve `unverified`'a girer (çağıran görünür yazar) — ret yalnız KANITLA yapılır.
+ */
+async function harnessLooseningOf(
+  projectRoot: string,
+  editedFiles: readonly string[],
+  snapshot: FixSnapshot | undefined,
+): Promise<{ loosened: string[]; unverified: string[] }> {
+  const changes: { rel: string; before: string | null; after: string | null }[] = [];
+  const unverified: string[] = [];
+  // İnceleme bulgusu: CLI yolunda ajan Write ve Bash de kullanabilir; gözlemci yalnız Edit'i görür. Değişen dosyalar YEDEĞE
+  // göre de bulunur (git: referanstan beri değişen + izlenmeyen; kopya: yedekle içerik karşılaştırması) ve birleştirilir.
+  const candidates = new Set<string>(editedFiles.map((f) => (isAbsolute(f) ? relative(projectRoot, f) : f)));
+  if (snapshot?.method === "git" && snapshot.ref) {
+    for (const f of await getChangedFiles(projectRoot, snapshot.ref).catch(() => [] as string[])) candidates.add(f);
+  } else if (snapshot?.method === "copy") {
+    for (const f of (await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null)) ?? []) candidates.add(f);
+  }
+  for (const rel of candidates) {
+    if (!rel || rel.startsWith("..")) continue;
+    if (!isTestPath(rel) && !isTestRunnerConfigPath(rel)) continue; // ürün kodu → bu kontrolün konusu değil
+    const before = snapshot ? await readSnapshotFile(snapshot, projectRoot, rel) : undefined;
+    if (before === undefined) {
+      unverified.push(rel);
+      continue;
+    }
+    const after = await readFile(join(projectRoot, rel), "utf-8").catch(() => null);
+    changes.push({ rel, before, after });
+  }
+  return { loosened: detectTestHarnessLoosening(changes), unverified };
 }

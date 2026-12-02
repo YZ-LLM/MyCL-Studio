@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **fix(kapı içi düzeltme): düşen bir test kapısı test düzeneği gevşetilerek geçirilmesin — yeniden deneme ekleme/artırma ve testi
+  atlama düzeltme sayılmaz (prompt 145 A).** Koşu 138'de Faz 16 düştü; mahkeme "paralel test çalıştırmasına özgü bir ortam sorunu …
+  gerçek düzeltme test yapılandırmasında (rate limit artırımı, sıralı çalıştırma veya test izolasyonu)" dedi, düzeltici yalnız
+  `playwright.config.ts`'te `retries: 0` → `1` yaptı ("absorb the parallel-run flake … Stopping here") ve kapı geçti (33 dk): aralıklı
+  düşüş görünmez oldu, neden yerinde kaldı. Talimattaki "testi atlama/zayıflatma" yasağı yalnız metindi.
+  - `runGateAutofix` (`gate-autofix.ts`; Faz 5, Faz 8 uygulama denetimi, Faz 13, Faz 10-16 genel kapılar ve mahkeme düzeltmesi bu
+    ortak yoldan geçer): ajan durunca değişen test ve test çalıştırıcı ayar dosyaları yedekteki önceki hâlleriyle karşılaştırılır
+    (saf `detectTestHarnessLoosening`, `maxRetryCount`, `testExclusionMarkerCount`, `isTestRunnerConfigPath`). Ayar dosyasında
+    (`playwright|vitest|vite|jest.config.*`, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`, `package.json`)
+    `retries` / JSON `"retries"` / Vitest `retry` / `retryTimes` / `--reruns` / `reruns =` artarsa, test dosyasında çerçeve biçimleri
+    (`describe.configure({ retries })`, `retryTimes`, `this.retries`, `flaky(reruns=)`) artarsa ya da `skip`/`only`/`fixme`/`xit`/
+    `fit`/`xfail`/`@unittest.skip` işareti eklenirse düzeltme REDDEDİLİR: yedekten geri alınır, `ran: false` döner (çağıranların
+    bugünkü "düzeltme tutmadı" yolu; kapı düşmüş kalır), `gate-autofix-loosening-refused` iz kaydı ve görünür neden. İnceleme
+    bulguları: değişen dosyalar yalnız Edit gözlemcisinden değil yedeğe göre de bulunur (CLI yolunda ajan Write/Bash da kullanabilir:
+    git → referanstan beri değişen + izlenmeyen, kopya → içerik karşılaştırması); test verisindeki sıradan `retry: 3` ve
+    `model.fit(` sayılmaz; önceki içerik okunamazsa (yedek yok) `gate-autofix-loosening-unverified` ve sohbet notu (ret kanıtsız
+    yapılmaz); mahkeme iletisi ve Faz 8 iz kaydı nedeni ve geri almanın tutup tutmadığını söyler. Yedekten okuma için
+    `readSnapshotFile` (`fix-snapshot.ts`) ve `readFileAtRef` (`git.ts`).
+  - Düzelticiye giden talimata (GATE INTEGRITY): aralıklı (paralel çalışmaya ya da ortak veriye bağlı) düşüşte doğru düzeltme nedeni
+    gidermektir — test izolasyonu, etkilenen testler için sıralı çalıştırma (ör. `workers: 1`), tekil test verisi; yeniden deneme
+    eklemek değil; MyCL değişikliği önceki dosyayla karşılaştırır.
+  - Davranış değişimi (kural 14): yalnız gevşetme içeren düzeltme reddedilir. `workers: 1` / `fullyParallel: false` gibi izolasyon
+    değişikliği, yeniden deneme azaltma, ürün kodu düzeltmesi ve var olan işaretin aynen kalması bugünkü gibi geçer; GATE INTEGRITY
+    maddeleri aynen. Sahte yeşil önlemenin sıkılaştırılmasıdır, yeni kapı türü değil. README'nin "Kapı düşerse" maddesi bunu söyler.
+    Yeni modül yok.
+
 - **test(kapı sözlüğü): `loadGatePool` testi sabit "6 kapı" yerine havuzun gerçek içeriğini denetlesin (prompt 144).** 142'de
   `file_must_change` silinince havuzda 5 kapı kaldı; `gate-overlay-pool.test.ts` hâlâ `toHaveLength(6)` bekliyordu ve CI düştü
   (koşu 46880825033, `ba96218`). Beklenti artık `RETIRED_GATES` kimliklerinin havuzda OLMADIĞINI ve kalan kimlik listesini iddia

@@ -476,6 +476,22 @@ export async function fileExistsAtRef(projectRoot: string, ref: string, rel: str
   }
 }
 
+/**
+ * Prompt 145: dosyanın verilen commit'teki içeriği (UTF-8). Dosya o commit'te yoksa null; belirsizse (geçersiz ref, güvensiz
+ * yol, git hatası) undefined — çağıran "önceki içerik bilinmiyor" diye ele alır. Yol `fileExistsAtRef` ile aynı biçimde çözülür.
+ */
+export async function readFileAtRef(projectRoot: string, ref: string, rel: string): Promise<string | null | undefined> {
+  const exists = await fileExistsAtRef(projectRoot, ref, rel);
+  if (exists === null) return undefined;
+  if (exists === false) return null;
+  try {
+    const r = await runGit(projectRoot, ["show", `${ref}:./${rel}`]);
+    return r.code === 0 ? r.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Şimdiki HEAD commit'i (yoksa null). Kılavuz bayatlık damgası bunu ucuz karşılaştırma için kullanır. */
 export async function getHeadSha(projectRoot: string): Promise<string | null> {
   try {

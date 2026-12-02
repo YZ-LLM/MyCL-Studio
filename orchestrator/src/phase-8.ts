@@ -1788,7 +1788,12 @@ export class Phase8Controller {
     this.appFixBackend = null;
     const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fix.editedFiles) : null;
     if (!fixHeld(fix, inst) || this.userAborted) {
-      const why = inst?.kind === "failed" ? `post-fix install failed: ${inst.cmd} — ${inst.reason}` : "in-phase fix did not complete";
+      const why =
+        inst?.kind === "failed"
+          ? `post-fix install failed: ${inst.cmd} — ${inst.reason}`
+          : fix.loosened?.length
+            ? `in-phase fix refused: it loosened the test harness (${fix.loosened.join("; ").slice(0, 200)})`
+            : "in-phase fix did not complete";
       await audit("phase-8-app-check-autofix-result", `unresolved ${why}`);
       emitChatMessage("system", `⚠️ Faz 8 uygulama bütünlüğü düzeltmesi tutmadı (${why}) — normal hata yoluna düşülüyor.`);
       return { ok: false, reason: `${m.text}\n[${why}]` };

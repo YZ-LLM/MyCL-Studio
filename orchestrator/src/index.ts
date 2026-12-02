@@ -9234,7 +9234,11 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               : `⚖️ Mahkemenin gerekçesiyle yapılan düzeltme tutmadı (${reason})` +
                   (reverted
                     ? "; değişiklikler geri alındı, bugünkü yola dönülüyor."
-                    : courtFix?.editedFiles.length
+                    : courtFix?.loosened?.length
+                      ? courtFix.loosenedRestored
+                        ? "; düzeltme test düzeneğini gevşettiği için reddedildi ve geri alındı, bugünkü yola dönülüyor."
+                        : "; düzeltme test düzeneğini gevşettiği için reddedildi ama değişiklik GERİ ALINAMADI, bugünkü yola dönülüyor."
+                      : courtFix?.editedFiles.length
                       ? "; değişiklikler geri ALINAMADI (yedek yok ya da geri yükleme düştü), bugünkü yola dönülüyor."
                       : "; düzeltme dosya değiştirmedi, bugünkü yola dönülüyor."),
           );

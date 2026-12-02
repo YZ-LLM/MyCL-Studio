@@ -5,7 +5,7 @@
 import { cp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { isRuntimeProdFile } from "./file-classify.js";
-import { createCheckpoint, previewRestoreCheckpoint, restoreCheckpoint } from "./git.js";
+import { createCheckpoint, previewRestoreCheckpoint, readFileAtRef, restoreCheckpoint } from "./git.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { globalConfigDir } from "./paths.js";
@@ -182,6 +182,22 @@ export async function snapshotAttemptStart(projectRoot: string, nowTs: number): 
  */
 export async function snapshotForFixAttempt(projectRoot: string, nowTs: number): Promise<FixSnapshot> {
   return peekRollback() ?? (await snapshotBeforeAutofix(projectRoot, nowTs));
+}
+
+/**
+ * Prompt 145: düzeltmeden ÖNCEKİ içerik (yedekten). Dosya yedekte yoksa null (düzeltme yarattı); yedek yoksa ya da
+ * okunamıyorsa undefined (önceki içerik bilinmiyor — çağıran görünür biçimde "doğrulanamadı" der).
+ */
+export async function readSnapshotFile(snap: FixSnapshot, projectRoot: string, rel: string): Promise<string | null | undefined> {
+  if (snap.method === "git" && snap.ref) return readFileAtRef(projectRoot, snap.ref, rel);
+  if (snap.method === "copy" && snap.dir) {
+    try {
+      return await readFile(join(snap.dir, rel), "utf-8");
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
+    }
+  }
+  return undefined;
 }
 
 /** İçerik-karşılaştırmada tam-oku üst sınırı — büyük dosyada boyut-farkına düş (bellek koruması). */
