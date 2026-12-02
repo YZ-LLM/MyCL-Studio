@@ -443,6 +443,38 @@ export function appWholeFailureText(p: { lines: readonly string[]; devCommand: s
   ].join("\n");
 }
 
+/**
+ * SAF (prompt 170): yakalanmayan bozukluk varken test güçlendirme turu bu geçişte açılır mı? Güçlendirme kod kesinleşince bir
+ * kez: ana geçiş (düzeltme kipi değil) yalnız ölçer; Faz 9 dağıtımı kod geçişine kip verir ("final" → açılır, bu istekte zaten
+ * açıldıysa ölçer; "defer" → ölçer). Kip yoksa düzeltme geçişi (Faz 0 hata ya da kapı düzeltmesi) bugünkü gibi açar.
+ */
+export function probeStrengthenStep(p: {
+  isFixMode: boolean;
+  mode: "defer" | "final" | undefined;
+  doneThisRequest: boolean;
+}): { strengthen: true } | { strengthen: false; reason: string } {
+  if (p.mode === "final") {
+    return p.doneThisRequest ? { strengthen: false, reason: "bu istekte guclendirme zaten yapildi" } : { strengthen: true };
+  }
+  if (p.mode === "defer") return { strengthen: false, reason: "Faz 9 son kod gecisine ertelendi" };
+  return p.isFixMode ? { strengthen: true } : { strengthen: false, reason: "ana gecis: kod kesinlesince Faz 9 dagitiminda" };
+}
+
+/** SAF (prompt 170): bu isteğin güçlendirme durumu (`ts` başka isteğe aitse boş başlar). */
+export function probeStrengthenFor(
+  s: Pick<State, "probe_strengthen" | "iteration_started_at">,
+): { ts: number; pending: boolean; done: boolean; cmd?: string } {
+  const ts = s.iteration_started_at ?? 0;
+  return s.probe_strengthen && s.probe_strengthen.ts === ts ? { ...s.probe_strengthen } : { ts, pending: false, done: false };
+}
+
+/** SAF (prompt 170): ertelenen güçlendirmenin sohbet notu. */
+export function probeDeferNote(reason: string): string {
+  if (reason.startsWith("bu istekte")) return "bu istekte güçlendirme zaten yapıldı";
+  if (reason.startsWith("ana gecis")) return "kod kesinleşince Faz 9 düzeltmelerinin sonunda bir kez yapılacak";
+  return "Faz 9'un son kod düzeltmesinde yapılacak";
+}
+
 export function decideTddGate(i: TddGateInput): TddGateDecision {
   const byCoverage = !i.isFixMode && i.acIds.length > 0 && i.acCov.tagged;
   const measure: TddGreenMeasure = byCoverage ? "ac-kapsama" : "yeşil-sayısı";
@@ -1485,6 +1517,30 @@ export class Phase8Controller {
   private pendingFixNote = "";
   /** Fix modu (pending_backend_fix) — repro-first gate + checkpoint/rollback. */
   private isFixMode = false;
+  /** Prompt 170: sona eklenen güçlendirme geçişinde kip ("final"); yoksa `state.probe_strengthen_mode`. */
+  private probeModeOverride: "defer" | "final" | undefined = undefined;
+  /** Prompt 170 inceleme bulgusu: tek faz koşusu (arkasından Faz 9 gelmez) bugünkü gibi kendi geçişinde güçlendirir. */
+  private probeStandalone = false;
+  /** Prompt 170: güçlendirme turu tutmadı ve değişikliği geri alınamadı (takım doğrulanmamış). */
+  private strengthenLeftUnverified = false;
+
+  /** Prompt 170: tek faz koşusu ("yalnız Faz 8") çağırır — güçlendirme ertelenmez (arkasından Faz 9 dağıtımı gelmez). */
+  strengthenInThisPass(): void {
+    this.probeStandalone = true;
+  }
+
+  /** Prompt 170: bu geçişin yoklama kipi (sona eklenen geçişte "final", dağıtımın kod geçişinde durumdan). */
+  private probeMode(): "defer" | "final" | undefined {
+    return this.probeModeOverride ?? this.state.probe_strengthen_mode;
+  }
+
+  /**
+   * Prompt 170 inceleme bulgusu: "final" yoklama bütün isteğin değişikliklerine bakar (düzeltme checkpoint'ine göre değil);
+   * yoksa ana geçişin kaçanları yalnız düzeltmelerin değiştirdiği satırlar denenerek "temiz" sayılabilirdi.
+   */
+  private probeScopeState(): State {
+    return this.probeMode() === "final" ? { ...this.state, fix_checkpoint_ref: undefined } : this.state;
+  }
   /** Prompt 75: düzeltme Faz 10+ kesin kapısının düşüşünden geldiyse düşen faz ("önce kırmızı" yerine kapının yeniden koşusu). */
   private gateFixFailedPhase: number | null = null;
   /** Fix öncesi git checkpoint ref'i (rollback hedefi). null → rollback yok. */
@@ -2849,11 +2905,12 @@ export class Phase8Controller {
   private async mutationCandidates(): Promise<ProbeGate> {
     const fromState = this.state.changed_scope?.files ?? [];
     if (fromState.length > 0) return decideMutationProbe(fromState, null);
+    const scope = this.probeScopeState();
     const sc = await computeChangedScope(
-      this.state.project_root,
-      this.state.fix_checkpoint_ref,
-      this.state.iteration_started_at,
-      this.state, // prompt 165: taban sırası düzeltme checkpoint'i → istek tabanı → HEAD
+      scope.project_root,
+      scope.fix_checkpoint_ref,
+      scope.iteration_started_at,
+      scope, // prompt 165: taban sırası düzeltme checkpoint'i → istek tabanı → HEAD
     ).catch((e: unknown) => {
       log.warn("phase-8", "mutasyon adayları hesaplanamadı", e);
       return null;
@@ -2885,11 +2942,12 @@ export class Phase8Controller {
     // Prompt 161: bozukluklar KESİN kurallarla, bu işte eklenen/değişen satırlardan (git farkı; git yoksa dosyanın bütün satırları).
     // Prompt 165: istek tabanı varsa satırlar istek başından bu yana (uzun ömürlü projede bütün satırlar "değişmiş" sayılmasın);
     // yoksa bugünkü yol (düzeltme checkpoint'i ya da HEAD'e göre git farkı).
-    const work = resolveWorkBase(this.state).kind === "iteration" ? await workChangedFiles(this.state).catch(() => null) : null;
+    const scope = this.probeScopeState();
+    const work = resolveWorkBase(scope).kind === "iteration" ? await workChangedFiles(scope).catch(() => null) : null;
     const changedLines =
       work && work.base.kind === "iteration" && work.lines
         ? work.lines
-        : await getChangedLineNumbers(this.state.project_root, this.state.fix_checkpoint_ref, changed).catch((e: unknown) => {
+        : await getChangedLineNumbers(scope.project_root, scope.fix_checkpoint_ref, changed).catch((e: unknown) => {
             log.warn("phase-8", "değişen satırlar okunamadı — dosyaların bütün satırları aday", e);
             return null;
           });
@@ -2919,11 +2977,32 @@ export class Phase8Controller {
     if (sum.survived.length === 0) {
       // POZİTİF İZ (2026-09-10): "koştu ve temiz" ile "hiç koşmadı" ayırt edilsin (katman raporu).
       await this.recordProbeTrace("mutation-probe-caught", `${sum.caught} yakalandi (${run.source})`);
+      // Yalnız bütün isteğe bakan ölçüm "kaçan yok" diyebilir; düzeltme geçişinin dar ölçümü ana geçişin kaçanlarını silmez.
+      if (!this.isFixMode || this.probeMode() === "final") this.setProbeStrengthen({ pending: false });
       return;
     }
-    // Prompt 161: sonuç doğursun — yakalanmayan bozukluk için TEK test güçlendirme turu, sonra aynı bozukluklar yeniden.
-    const still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);
-    if (still.length === 0) {
+    // Prompt 170: güçlendirme kod kesinleşince bir kez (koşu 149-150: kod geçişlerinin her birinde tur açıldı, ara geçişler aynı
+    // satırları yeniden değiştirdi). Ertelenen geçiş yalnız ölçer: kayıt ve uyarı bugünkü gibi, kaçan var işareti durumda kalır.
+    const step = probeStrengthenStep({
+      isFixMode: this.isFixMode || this.probeStandalone,
+      mode: this.probeMode(),
+      doneThisRequest: probeStrengthenFor(this.state).done,
+    });
+    let still: Array<{ file: string } & LineMutation>;
+    if (!step.strengthen) {
+      await this.recordProbeTrace("mutation-probe-strengthen-deferred", `${sum.survived.length} kacan; ${step.reason}`);
+      // Komut da saklanır: sona eklenen geçiş profilde komut yoksa ajanın koştuğu komutu kullanır (ana geçişteki gibi).
+      this.setProbeStrengthen({ pending: true, cmd: testCmd });
+      still = [...sum.survived];
+    } else {
+      // Prompt 161: sonuç doğursun — yakalanmayan bozukluk için TEK test güçlendirme turu, sonra aynı bozukluklar yeniden.
+      still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);
+      // Faz 9 dağıtımının güçlendirmesi bu istekte bir kez (sürdürmede yeniden açılmasın); durdurulan tur işaretlenmez.
+      // Dağıtım dışı geçişler (hata/kapı düzeltmesi, tek faz koşusu) işaretlemez — bugünkü gibi.
+      if (this.probeMode() === "final" && !this.userAborted) this.setProbeStrengthen({ done: true });
+      this.setProbeStrengthen({ pending: still.length > 0 });
+    }
+    if (step.strengthen && still.length === 0) {
       await this.recordProbeTrace("mutation-probe-caught", "guclendirme turundan sonra hepsi yakalandi");
       emitChatMessage("system", "✅ Test geçerliliği: güçlendirme turundan sonra testler bozulan davranışların hepsini yakaladı.");
       return;
@@ -2940,8 +3019,52 @@ export class Phase8Controller {
     emitChatMessage(
       "system",
       `⚠️ Test geçerliliği UYARISI: ${where} satırlarındaki küçük davranış bozumlarında testler HÂLÂ geçti — testler o ` +
-        "davranışı gerçekten sınamıyor olabilir (sahte yeşil riski). Faz 9 risk incelemesi bunu ele alır.",
+        "davranışı gerçekten sınamıyor olabilir (sahte yeşil riski). Faz 9 risk incelemesi bunu ele alır." +
+        (step.strengthen ? "" : ` Test güçlendirme bu geçişte açılmadı (${probeDeferNote(step.reason)}).`),
     );
+  }
+
+  /** Prompt 170: bu isteğin güçlendirme durumu; paylaşılan durum nesnesine ve statePatch'e (orkestratör kaydeder). */
+  private setProbeStrengthen(change: { pending?: boolean; done?: boolean; cmd?: string }): void {
+    const next = { ...probeStrengthenFor(this.state), ...change };
+    this.state.probe_strengthen = next;
+    this.statePatch = { ...this.statePatch, probe_strengthen: next };
+  }
+
+  /**
+   * Prompt 170: Faz 9 dağıtımının sona eklediği tek güçlendirme geçişi (hiç kod düzeltmesi yokken son yoklamada kaçan vardı).
+   * Ajan turu yok: MyCL test takımını koşar; yeşilse yoklamayı yeniden ölçer (aradaki arayüz geçişleri kodu değiştirmiş
+   * olabilir) ve kaçan için var olan tek güçlendirme turunu açar (üretim koduna dokunmama talimatı aynen). Takım kırmızıysa ya
+   * da komut yoksa güçlendirme açılmaz ve bu görünür yazılır.
+   */
+  async runDeferredTestStrengthening(): Promise<"complete" | "fail"> {
+    // Ana geçişteki gibi: önce profilin tam takımı, yoksa ölçümün koştuğu (ajanın) komut.
+    const cmd =
+      (await resolveMechanicalCmd({ type: "profile_key", key: "test" }, this.state)) ?? probeStrengthenFor(this.state).cmd ?? null;
+    if (!cmd) {
+      await this.recordProbeTrace("mutation-probe-not-run", "guclendirme gecisi: test komutu yok");
+      emitChatMessage("system", "ℹ️ Test güçlendirme geçişi koşmadı: çalıştırılabilir test komutu yok — kaçan bozukluklar açık kaldı.");
+      return "complete";
+    }
+    const res = await this.runCmdResult(cmd);
+    if (res.code !== 0) {
+      await this.recordProbeTrace("mutation-probe-not-run", "guclendirme gecisi: test takimi kirmizi");
+      emitChatMessage(
+        "system",
+        "⚠️ Test güçlendirme geçişi koşmadı: test takımı şu an kırmızı (bozukluk denemesi yalnız yeşil takımda anlamlı) — kaçan bozukluklar açık kaldı.",
+      );
+      return "complete";
+    }
+    this.probeModeOverride = "final";
+    this.strengthenLeftUnverified = false;
+    try {
+      await this.runMutationProbe(cmd);
+    } finally {
+      this.probeModeOverride = undefined;
+    }
+    // İnceleme bulgusu: bu geçişin arkasında Faz 8 kapısı yok. Tur takımı kırıp geri alınamadıysa sonuç "fail" (görünür;
+    // Faz 14 tam takımı yeniden koşar).
+    return this.strengthenLeftUnverified ? "fail" : "complete";
   }
 
   /**
@@ -2999,6 +3122,7 @@ export class Phase8Controller {
           (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
       );
       if (!restored) {
+        this.strengthenLeftUnverified = true;
         emitChatMessage("system", "🔴 Tutmayan test güçlendirme turunun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.");
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
@@ -3022,6 +3146,7 @@ export class Phase8Controller {
           : "🔴 Test güçlendirme turu test takımını kırdı ve değişiklik geri ALINAMADI — test takımı şu an kırmızı olabilir.",
       );
       if (!restored) {
+        this.strengthenLeftUnverified = true;
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
           phase: 8,

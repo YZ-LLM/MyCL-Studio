@@ -1,5 +1,45 @@
 ## 2026-11-28
 
+- **feat(Faz 9, Faz 8): arayüz ve veritabanı düzeltmeleri tek geçişte; test güçlendirme kod kesinleşince bir kez (prompt 170).**
+  Koşu 150'de Faz 9 altı "düzelt" kararını altı ayrı geçişte koştu (üç arayüz geçişi komşu satırlara) ve üç kod geçişinin
+  her biri yoklamayı yeniden koşup iki kez güçlendirme turu açtı; koşu 149'da ana geçişin güçlendirmesi kod kesinleşmeden
+  yapıldığı için boşa gitti. `dispatchRiskFixes` artık `planRiskFixPasses` (risk-fix-routing.ts, saf) ile plan kurar: önce
+  bütün arayüz bulguları tek Faz 5 rötuş geçişinde, sonra veritabanı bulguları tek Faz 7 geçişinde (numaralı liste, kapsam
+  sınırı ve sertleştirme sınırı bir kez; geçiş başına en çok 4 bulgu), sonra kod bulguları tek tek (her biri kendi "önce
+  kırmızı" kanıtıyla). `runMutationProbe` güçlendirmeyi `probeStrengthenStep` kararıyla açar: ana geçiş ve dağıtımın ara kod
+  geçişleri yalnız ölçer (`mutation-probe-strengthen-deferred`), son kod geçişi (`probe_strengthen_mode: "final"`) açar; hiç
+  kod düzeltmesi yokken son yoklamada kaçan varsa sona tek güçlendirme geçişi eklenir (`runDeferredTestStrengthening`: ajan
+  turu yok, takım yeşilse yoklama yeniden ölçülür, var olan tek güçlendirme turu). Durum `probe_strengthen` (bu isteğin
+  zamanıyla) kaçan var işaretini, "güçlendirme açıldı" işaretini ve ölçümün test komutunu taşır; durdurulan tur işaretlenmez. Yeni modül yok; iki durum alanı eklendi.
+  Davranış (önce → sonra):
+  - Tek arayüz ya da veritabanı bulgusu: tek geçiş, metin ve denetim satırı aynen → aynen.
+  - Birden çok arayüz bulgusu: bulgu başına geçiş → tek geçiş (en çok 4); denetim `Faz 5 (UI) <= N bulgu: …`, sohbet sayacı
+    "Risk 1, 3/6"; birleşik geçiş düşerse içindeki bulguların hepsi "açık bırakıldı" diye yazılır.
+  - Sıra: karar sırası → arayüz, veritabanı, kod. Kapsam dışı (arayüzsüz, veritabanısız) atlamalar aynen, görünür.
+  - Kod bulguları: tek tek → aynen; güçlendirme her kod geçişinde → yalnız son kod geçişinde.
+  - Hiç düzeltme yok, ana geçişte kaçan var: ana geçişte güçlendirme → Faz 9 sonunda tek geçiş. Kaçan yoksa → eskisi gibi
+    hiçbir şey yapılmaz. Son kod geçişi yoklamaya varamazsa (düştü, takım kırmızı, hata) ve kaçan bekliyorsa → aynı tek
+    geçiş sona eklenir (inceleme bulgusu). "Final" yoklama ve sona eklenen geçiş düzeltme noktasına göre değil bütün isteğin
+    değişikliklerine bakar; düzeltme geçişinin dar ölçümü ana geçişin kaçanlarını "temiz" diye silmez. Sona eklenen geçiş
+    profilde test komutu yoksa ana geçişin ölçümünde kullanılan (ajanın) komutu kullanır; arkasında Faz 8 kapısı olmadığı
+    için tur takımı kırıp geri alınamazsa görünür kırmızı ileti yazılır (Faz 14 tam takımı yeniden koşar).
+  - Tek başına koşturulan Faz 8 (yalnız bu fazı koş): arkasından Faz 9 gelmediği için güçlendirme ertelenmez → aynen.
+  - Bütün bulgular kapsam dışı atlanırsa: kapanış iletisi aynen yazılır.
+  - Kullanıcı durdurduysa: güçlendirme geçişi açılmaz ("durdurulduğun için açılmadı"), işaret açılmadı kalır, sürdürmede plan
+    yeniden kurulur; durdurulan tur "açıldı" diye işaretlenmez. Yabancı projede onay bulgu başına aynen; yalnız onaylananlar birleşir; hiçbiri onaylanmazsa
+    güçlendirme geçişi yine eklenebilir.
+  - Faz 9 dışındaki düzeltme geçişleri (Faz 0 hata düzeltmesi, kapı düzeltmesi `gateFixFailedPhase`): kip verilmez, bugünkü
+    gibi kendi geçişlerinde güçlendirir ve "açıldı" işaretini koymaz. "Son" sayılan geçiş yalnız Faz 9 dağıtımının son kod
+    geçişidir.
+  - Faz 8 kapısı (yeşil pencere son test sonucunda biter), `tdd-unverified`, geri alma yolları: aynen; ertelenen geçiş
+    `tdd-tests-weak` ve uyarıyı bugünkü gibi yazar.
+  - Sürdürme: işaretler her geçişten sonra kaydedilir (geçiş düşse de); yarıda kalan Faz 9 yeniden koşunca güçlendirme açıldıysa ikinci kez
+    açılmaz, açılmadıysa planı yeniden kurar (son kod geçişi ya da sona eklenen geçiş). Tek açık: süreç güçlendirme turunun
+    tam ortasında düşerse işaret kaydedilmemiş olabilir; güvenli taraf olarak tur bir kez daha açılabilir. Geçiş kipi
+    dağıtım başında, iptalde ve vazgeçmede temizlenir.
+  - Hipotez, doğrulanmadı: ana geçiş artık güçlendirmediği için Faz 9 incelemesi zayıf testleri daha sık görüp kod düzeltmesi
+    kararı verebilir.
+
 - **feat(düşman testi): ajana bu istekte değişen dosyalar hazır verilir (prompt 169).**
   Koşu 148-149'da ajan ilk yazmaya kadar 109-160 saniyeyi "neler değişti" aramasıyla geçirdi. `adversarialUserMessage` isteğe
   bağlı iki liste alır (üretim ve test dosyaları; ad sırası, her biri en çok 40 yol, fazlası "+N more", boşsa "none") ve

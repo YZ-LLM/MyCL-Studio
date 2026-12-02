@@ -605,6 +605,17 @@ export interface State {
   /** Prompt 167: onaydan sonra arayüz değişti → Faz 6 bu istekte yeniden açıldı (`ts`); `pending` onaya kadar (onayda Faz 10'a geçilir). */
   ui_rereview?: { ts: number; pending: boolean };
   /**
+   * Prompt 170: test güçlendirme bu istekte bir kez, kod kesinleşince (`ts` = bu isteğin `iteration_started_at`; başka isteğe
+   * aitse yok sayılır). `pending`: ertelenen son yoklamada kaçan bozukluk vardı; `done`: Faz 9 dağıtımında güçlendirme turu
+   * açıldı (sürdürmede ikinci kez açılmaz); `cmd`: ertelenen ölçümün test komutu (profilde komut yoksa sona eklenen geçiş kullanır).
+   */
+  probe_strengthen?: { ts: number; pending: boolean; done: boolean; cmd?: string };
+  /**
+   * Prompt 170: Faz 9 dağıtımının o anki kod geçişi için yoklama kipi (dağıtım koyar, geçiş bitince temizler). "final" →
+   * güçlendirme açılabilir; "defer" → yalnız ölçülür. Yoksa: ana geçiş ölçer, Faz 9 dışındaki düzeltme geçişleri bugünkü gibi.
+   */
+  probe_strengthen_mode?: "defer" | "final";
+  /**
    * Phase 6'de kullanıcı UI tweak isterse Claude `request_ui_tweak` tool'una
    * verdiği description burada saklanır. Outer loop Phase 5'ya döner; Phase 5
    * tweak mode'da bu alanı okur ve statePatch'inde temizler.

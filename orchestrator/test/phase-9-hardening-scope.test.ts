@@ -4,6 +4,7 @@
 // metnindedir; çürütücünün `conflicts_with_spec` hükmü bulguyu kesin yoldan öneriye çevirir.
 
 import { readFileSync } from "node:fs";
+import { codeText } from "./helpers/source-text.js";
 import { describe, expect, it } from "vitest";
 import {
   applyValidatorVerdict,
@@ -60,7 +61,8 @@ describe("kural metni bulucu, çürütücü, API şablonu ve düzeltme sınırı
     expect(RISK_FIX_HARDENING_BOUNDARY).toContain("do NOT add rate limiting / throttling");
     expect(RISK_FIX_HARDENING_BOUNDARY).toContain("unless the spec explicitly asks for it");
     const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
-    expect(idx).toContain("const fixText = detail + scopeBoundary + RISK_FIX_HARDENING_BOUNDARY;");
+    // Prompt 170: metin `riskFixPassText` ile kurulur (tek bulgu → `detail + sınır + sertleştirme sınırı` aynen).
+    expect(codeText(idx)).toContain("const fixText = riskFixPassText( items.map((it) => it.detail), scopeBoundary, RISK_FIX_HARDENING_BOUNDARY, );");
     expect(riskFixScopeBoundary("")).toBe("");
     expect(riskFixScopeBoundary("- Login")).toContain("SCOPE BOUNDARY — the spec's Out of Scope section:\n- Login");
   });

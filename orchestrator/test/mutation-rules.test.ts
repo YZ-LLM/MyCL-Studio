@@ -256,8 +256,9 @@ describe("özet, istek ve Faz 8 akışı", () => {
     expect(body.indexOf('event: "tdd-green",')).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
     expect(body.indexOf("mutations: survived,")).toBeGreaterThan(body.indexOf('event: "tdd-green",'));
     const probe = p8.slice(p8.indexOf("private async runMutationProbe("), p8.indexOf("private async strengthenTestsForSurvivors("));
-    expect(probe).toContain("const still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);");
-    expect(probe.indexOf('event: "tdd-tests-weak",')).toBeGreaterThan(probe.indexOf("const still ="));
+    // Prompt 170: güçlendirme yalnız `probeStrengthenStep` izin verince; ertelenen geçiş de kayıt ve uyarıyı yazar.
+    expect(probe).toContain("still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);");
+    expect(probe.indexOf('event: "tdd-tests-weak",')).toBeGreaterThan(probe.indexOf("still = await this.strengthenTestsForSurvivors("));
     expect(probe).toContain('await this.recordProbeTrace("mutation-probe-summary", sum.summaryDetail);');
     // yoklamanın koştuğu geçişler değişmedi: yalnız gerçek yeşil takımda, ana ve düzeltme geçişinde
     expect(p8).toContain("if (res.code === 0) {\n      await this.runMutationProbe(cmd);");

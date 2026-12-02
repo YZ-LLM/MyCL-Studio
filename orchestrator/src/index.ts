@@ -277,7 +277,14 @@ import { Phase1Controller } from "./phase-1.js";
 import { Phase2Controller } from "./phase-2.js";
 import { Phase3Controller } from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
-import { resolveRiskFixTarget } from "./risk-fix-routing.js";
+import {
+  planRiskFixPasses,
+  resolveRiskFixTarget,
+  riskFixCounter,
+  riskFixPassText,
+  type RiskFixPass,
+  type RoutedRiskFix,
+} from "./risk-fix-routing.js";
 import { isUiTweakRun, Phase5Controller, uiTweakStaleOnEnter } from "./phase-5.js";
 import {
   blankScreenGate,
@@ -306,7 +313,7 @@ import {
   type PlanProposal,
 } from "./plan-mode.js";
 import { Phase7Controller } from "./phase-7.js";
-import { Phase8Controller, backendOutputTail } from "./phase-8.js";
+import { Phase8Controller, backendOutputTail, probeStrengthenFor } from "./phase-8.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
 import {
@@ -6161,6 +6168,7 @@ async function executeDispatchedIntent(
         pending_ui_review: undefined,
         pending_env_block: undefined, // prompt 114: işletim sistemi engeli parkı iptalde düşer
         pending_backend_fix: undefined,
+        probe_strengthen_mode: undefined, // prompt 170: Faz 9 geçiş kipi iptalde düşer
         fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) iptalde düşer
         pending_realapp_verify: undefined,
         // 2026-11-28: iptal edilen düzeltmenin checkpoint'i sonraki ana Faz 8 geçişini düzeltme kipi sanmasın.
@@ -8225,14 +8233,15 @@ async function dispatchRiskFixes(
   const fixesAll = (decisions ?? []).filter(
     (d) => String(d.decision).trim().toLowerCase() === "fix",
   );
-  if (fixesAll.length === 0) return state;
+  // Prompt 170: önceki bir koşudan kalmış geçiş kipi (süreç geçişin ortasında düştüyse) bu dağıtıma sızmasın.
+  if (state.probe_strengthen_mode !== undefined) state = { ...state, probe_strengthen_mode: undefined };
 
   // YABANCI-YAZMA ONAY KAPISI (YZLLM 2026-07-08): entegre (foreign) projede risk-fix'ler VAR OLAN kodu OTONOM
   // değiştiriyor (oto-cevaptan bağımsız + behavior-consent foreign'de erken-return → bugün onaysız). Bu kapı,
   // her fix'in EDD'den dokunacağı mevcut davranışı gösterip kullanıcı onayı ister → yalnız onaylananlar uygulanır.
   // MyCL projede no-op (kapı origin!=="foreign"da items'ı aynen döndürür) → byte-aynı.
   let fixes = fixesAll;
-  if (state.origin === "foreign") {
+  if (state.origin === "foreign" && fixesAll.length > 0) {
     const items = fixesAll.map((f, i) => {
       const text = f.detail?.trim() || f.risk; // boş/whitespace detail → risk metnine düş (label/seed AYNI kaynak — mahkeme Major)
       return {
@@ -8251,38 +8260,41 @@ async function dispatchRiskFixes(
       caller: "mycl-orchestrator",
       detail: `risk-fix onayı: ${fixes.length}/${fixesAll.length} uygulanacak`,
     }).catch(() => {});
-    if (fixes.length === 0) return state; // hiçbiri onaylanmadı → yabancı kod korunuyor (kapı mesajı yazdı)
+    // hiçbiri onaylanmadı → yabancı kod korunuyor (kapı mesajı yazdı); kaçan bozukluk için test güçlendirmesi yine aşağıda.
   }
 
-  emitChatMessage(
-    "system",
-    `🔧 Faz 9 — ${fixes.length} risk "düzelt" işaretlendi; her birini ilgili fazda otomatik düzeltiyorum (UI→Faz 5, DB→Faz 7, kod→Faz 8).`,
-  );
+  if (fixes.length > 0) {
+    emitChatMessage(
+      "system",
+      `🔧 Faz 9 — ${fixes.length} risk "düzelt" işaretlendi; ilgili fazda otomatik düzeltiyorum (UI→Faz 5, DB→Faz 7, kod→Faz 8; arayüz ve veritabanı bulguları tek geçişte birleşir, kod bulguları tek tek).`,
+    );
+  }
 
   // 2026-11-28 (prompt 32): paralel risk düzeltme yolu (risk-fix-parallel.ts) SİLİNDİ — kopya hedefi projenin kendi
   // içindeydi (`.mycl/parallel-fixes`), Node bir klasörü kendi alt klasörüne kopyalamadığı için HER çağrıda hata verip
-  // bu seri yola düşüyordu (koşu 31/32/37/38: dokuz denemenin dokuzu). Davranış aynı: her risk tek tek düzeltilir.
-  const remainingFixes = fixes;
+  // bu seri yola düşüyordu (koşu 31/32/37/38: dokuz denemenin dokuzu).
   // 2026-11-29 (prompt 53): düzeltme şartnamenin kapsam dışı bıraktığı hiçbir şeyi eklemesin (koşu 48: "Giriş olmasın"
   // isteğine karşın risk düzeltmesi oturum çerezi ekledi). Sınır her düzeltme metnine eklenir; bölüm yoksa boş.
-  const outOfScope = await getSpecSectionMarkdown(state.project_root, "Out of Scope", currentSpecPath(state), {
-    full: true,
-  }).catch((e: unknown) => {
-    // Sessiz geçiş yok (kural 4): sınır okunamadıysa görünür yazılır; düzeltmeler sınırsız gider.
-    log.warn("orchestrator", "risk-fix: şartnamenin kapsam dışı bölümü okunamadı", { error: String(e) });
-    emitChatMessage(
-      "system",
-      "⚠️ Risk düzeltmesi: şartnamenin kapsam dışı bölümü okunamadı — düzeltmeler bu sınır olmadan gidiyor.",
-    );
-    return "";
-  });
+  const outOfScope =
+    fixes.length === 0
+      ? ""
+      : await getSpecSectionMarkdown(state.project_root, "Out of Scope", currentSpecPath(state), {
+          full: true,
+        }).catch((e: unknown) => {
+          // Sessiz geçiş yok (kural 4): sınır okunamadıysa görünür yazılır; düzeltmeler sınırsız gider.
+          log.warn("orchestrator", "risk-fix: şartnamenin kapsam dışı bölümü okunamadı", { error: String(e) });
+          emitChatMessage(
+            "system",
+            "⚠️ Risk düzeltmesi: şartnamenin kapsam dışı bölümü okunamadı — düzeltmeler bu sınır olmadan gidiyor.",
+          );
+          return "";
+        });
   const scopeBoundary = riskFixScopeBoundary(outOfScope);
-  for (let i = 0; i < remainingFixes.length; i++) {
-    const f = remainingFixes[i];
+  const total = fixes.length;
+  // Yönlendirme + kapsam koruması (saf helper); kapsam dışı olanlar bugünkü gibi görünür atlanır.
+  const routed: RoutedRiskFix[] = [];
+  fixes.forEach((f, i) => {
     const detail = (f.detail?.trim() || f.risk).slice(0, 2000);
-    // Prompt 145 B: hız sınırı / sessiz liste kesmesi sınırı her düzeltme metnine (şartnamede kapsam dışı bölümü olmasa da).
-    const fixText = detail + scopeBoundary + RISK_FIX_HARDENING_BOUNDARY; // ilgili faza giden metin (sohbet ve denetim satırları `detail`i gösterir)
-    // Saf yönlendirme + kapsam koruması (test edilebilir helper'da).
     const route = resolveRiskFixTarget(f.fix_phase, {
       skipUi: !!state.skip_ui_phases,
       noDb: state.has_database === false,
@@ -8297,73 +8309,158 @@ async function dispatchRiskFixes(
       emitChatMessage(
         "system",
         route.skipReason === "no-ui"
-          ? `⏭ Risk ${i + 1}/${remainingFixes.length} atlandı — UI riski ama proje UI içermiyor: ${detail.slice(0, 120)}`
-          : `⏭ Risk ${i + 1}/${remainingFixes.length} atlandı — DB riski ama proje veritabanı kullanmıyor: ${detail.slice(0, 120)}`,
+          ? `⏭ Risk ${i + 1}/${total} atlandı — UI riski ama proje UI içermiyor: ${detail.slice(0, 120)}`
+          : `⏭ Risk ${i + 1}/${total} atlandı — DB riski ama proje veritabanı kullanmıyor: ${detail.slice(0, 120)}`,
       );
-      continue;
+      return;
     }
-    const target = route.target;
-
+    routed.push({ index: i, detail, target: route.target });
+  });
+  // Prompt 170 (koşu 149-150): arayüz düzeltmeleri tek geçişte (en çok 4 bulgu), sonra veritabanı, sonra kod tek tek; test
+  // güçlendirme bu istekte bir kez, son kod geçişinde (kod yoksa ve kaçan bozukluk varsa sona eklenen tek geçişte).
+  const ps = probeStrengthenFor(state);
+  const passes = planRiskFixPasses(routed, { pendingSurvivors: ps.pending, alreadyStrengthened: ps.done });
+  // İnceleme bulgusu: son kod geçişi yoklamaya hiç varmazsa (düştü, takım kırmızı, hata) kaçanlar bekliyor olabilir → kod
+  // geçişlerinden sonra durum yeniden okunur; güçlendirme hâlâ açılmadıysa ve kaçan varsa tek güçlendirme geçişi eklenir.
+  let strengthenRan = false;
+  for (let k = 0; k <= passes.length; k++) {
+    let pass: RiskFixPass | undefined = passes[k];
+    if (pass === undefined) {
+      const now = probeStrengthenFor(state);
+      if (strengthenRan || !now.pending || now.done) break;
+      pass = { kind: "strengthen", target: 8 };
+    }
+    const target = pass.target;
     const fixSpec = getSpec(target);
     if (!fixSpec) {
       log.warn("orchestrator", "risk-fix: spec bulunamadı", { target });
+      if (pass.kind === "fix") {
+        emitChatMessage(
+          "system",
+          `⚠️ Risk ${riskFixCounter(pass.items, total)} düzeltilemedi — Faz ${target} tanımı bulunamadı; açık bırakıldı.`,
+        );
+      }
       continue;
     }
     const phaseName = target === 5 ? "Faz 5 (UI)" : target === 7 ? "Faz 7 (DB)" : "Faz 8 (kod)";
+    if (pass.kind === "strengthen") {
+      strengthenRan = true;
+      // İnceleme bulgusu: kullanıcı durdurduysa yeni güçlendirme turu açılmaz (yeni denetleyici durdurmayı bayat sayıp silerdi);
+      // işaret "açılmadı" kalır, sürdürmede plan yeniden kurulur.
+      if (isUserInitiatedAbort()) {
+        emitChatMessage("system", "⏸ Test güçlendirme geçişi durdurulduğun için açılmadı — sürdürünce yeniden planlanır.");
+        continue;
+      }
+      emitChatMessage("system", "🔧 Test güçlendirme → Faz 8: kod kesinleşti, kaçan bozukluklar için testler bir kez güçlendiriliyor.");
+      await appendAuditModule(state.project_root, {
+        ts: Date.now(),
+        phase: 9,
+        event: "risk-fix-dispatch",
+        caller: "mycl-orchestrator",
+        detail: `${phaseName} <= test güçlendirme`,
+      }).catch(() => {});
+      try {
+        // Yoklama bütün isteğe bakar (düzeltme checkpoint'i değil) — runDeferredTestStrengthening "final" kipinde koşar.
+        const ctrl = new Phase8Controller({ state, config: cfg, spec: fixSpec });
+        const sr = await runController(ctrl, () => ctrl.runDeferredTestStrengthening(), "Testler güçlendiriliyor — Faz 8");
+        state = { ...state, ...ctrl.statePatch };
+        if (sr !== "complete") {
+          emitChatMessage(
+            "system",
+            "🔴 Test güçlendirme geçişi test takımını doğrulanmamış bıraktı (değişiklik geri alınamadı) — Faz 14 tam takımı yeniden koşacak.",
+          );
+        }
+      } catch (err) {
+        log.error("orchestrator", "test güçlendirme geçişi hata", err);
+        emitChatMessage("system", `⚠️ Test güçlendirme geçişi hata verdi — kaçan bozukluklar açık kaldı: ${String(err).slice(0, 120)}`);
+      } finally {
+        runtime.state = state;
+        await saveState(state).catch((e) => log.warn("orchestrator", "risk-fix saveState fail", e));
+      }
+      continue;
+    }
+
+    const items = pass.items;
+    const counter = riskFixCounter(items, total);
+    const fixText = riskFixPassText(
+      items.map((it) => it.detail),
+      scopeBoundary,
+      RISK_FIX_HARDENING_BOUNDARY, // Prompt 145 B: hız sınırı / sessiz liste kesmesi sınırı (şartnamede bölüm olmasa da)
+    );
+    const many = items.length > 1;
     emitChatMessage(
       "system",
-      `🔧 Risk ${i + 1}/${remainingFixes.length} → ${phaseName} ile düzeltiliyor: ${detail.slice(0, 160)}`,
+      many
+        ? `🔧 Risk ${counter} → ${phaseName} ile tek geçişte düzeltiliyor (${items.length} bulgu):\n` +
+            items.map((it) => `${it.index + 1}. ${it.detail.slice(0, 120)}`).join("\n")
+        : `🔧 Risk ${counter} → ${phaseName} ile düzeltiliyor: ${items[0].detail.slice(0, 160)}`,
     );
     await appendAuditModule(state.project_root, {
       ts: Date.now(),
       phase: 9,
       event: "risk-fix-dispatch",
       caller: "mycl-orchestrator",
-      detail: `${phaseName} <= ${detail.slice(0, 120)}`,
+      detail: many
+        ? `${phaseName} <= ${items.length} bulgu: ${items.map((it) => it.detail.slice(0, 60)).join(" | ")}`.slice(0, 300)
+        : `${phaseName} <= ${items[0].detail.slice(0, 120)}`,
     }).catch(() => {});
 
-    // Hedefli-fix alanını set et — faz controller'ı bunu okuyup tüm-yeniden-yazma yerine tek fix yapar.
+    // Hedefli-fix alanını set et — faz controller'ı bunu okuyup tüm-yeniden-yazma yerine hedefli düzeltme yapar.
     if (target === 5) state = { ...state, pending_ui_tweak: fixText };
     else if (target === 7) state = { ...state, pending_db_fix: fixText };
-    else state = { ...state, pending_backend_fix: fixText };
+    else state = { ...state, pending_backend_fix: fixText, probe_strengthen_mode: pass.kind === "fix" && "strengthen" in pass ? pass.strengthen : "defer" };
     runtime.state = state;
 
+    let p8: Phase8Controller | null = null;
     try {
       const ctrl =
         target === 5
           ? new Phase5Controller({ state, config: cfg, spec: fixSpec })
           : target === 7
             ? new Phase7Controller({ state, config: cfg, spec: fixSpec })
-            : new Phase8Controller({ state, config: cfg, spec: fixSpec });
+            : (p8 = new Phase8Controller({ state, config: cfg, spec: fixSpec }));
       const r = await runController(ctrl, () => ctrl.run(), `Risk düzeltiliyor — ${phaseName}`);
       if (r === "complete") {
         state = { ...state, ...ctrl.statePatch };
-        emitChatMessage("system", `✅ Risk ${i + 1}/${remainingFixes.length} düzeltildi (${phaseName}).`);
+        emitChatMessage(
+          "system",
+          many ? `✅ Risk ${counter} düzeltildi (${phaseName}, ${items.length} bulgu tek geçişte).` : `✅ Risk ${counter} düzeltildi (${phaseName}).`,
+        );
       } else {
         emitChatMessage(
           "system",
-          `⚠️ Risk ${i + 1}/${remainingFixes.length} düzeltilemedi (${phaseName}) — açık bırakıldı, sonraki riske geçiyorum.`,
+          many
+            ? `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — geçişteki ${items.length} bulgunun hepsi açık bırakıldı, sonraki geçişe geçiyorum.`
+            : `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — açık bırakıldı, sonraki riske geçiyorum.`,
         );
       }
     } catch (err) {
       log.error("orchestrator", "risk-fix dispatch hata", err);
       emitChatMessage(
         "system",
-        `⚠️ Risk ${i + 1}/${remainingFixes.length} düzeltme hata verdi — açık bırakıldı: ${String(err).slice(0, 120)}`,
+        many
+          ? `⚠️ Risk ${counter} düzeltme hata verdi — geçişteki ${items.length} bulgunun hepsi açık bırakıldı: ${String(err).slice(0, 120)}`
+          : `⚠️ Risk ${counter} düzeltme hata verdi — açık bırakıldı: ${String(err).slice(0, 120)}`,
       );
     } finally {
+      // Prompt 170: güçlendirme işareti geçiş düşse de taşınır (açılan tur sürdürmede ikinci kez açılmasın).
+      if (p8 && (p8 as Phase8Controller).statePatch.probe_strengthen) {
+        state = { ...state, probe_strengthen: (p8 as Phase8Controller).statePatch.probe_strengthen };
+      }
       // Tek-seferlik tüketim: set ettiğim alanı her halükarda temizle (controller atlasa/patlasa bile sızmasın).
       if (target === 5) state = { ...state, pending_ui_tweak: undefined };
       else if (target === 7) state = { ...state, pending_db_fix: undefined };
-      else state = { ...state, pending_backend_fix: undefined };
+      else state = { ...state, pending_backend_fix: undefined, probe_strengthen_mode: undefined };
       runtime.state = state;
       await saveState(state).catch((e) => log.warn("orchestrator", "risk-fix saveState fail", e));
     }
   }
-  emitChatMessage(
-    "system",
-    `🔧 Faz 9 risk düzeltmeleri tamamlandı (${fixes.length} risk işlendi). Kalite kapıları (Faz 10+) değişiklikleri doğrulayacak.`,
-  );
+  if (fixes.length > 0) {
+    emitChatMessage(
+      "system",
+      `🔧 Faz 9 risk düzeltmeleri tamamlandı (${fixes.length} risk işlendi). Kalite kapıları (Faz 10+) değişiklikleri doğrulayacak.`,
+    );
+  }
   return state;
 }
 
@@ -8743,6 +8840,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           pending_ui_tweak: undefined,
           ui_tweak_count: undefined,
           pending_backend_fix: undefined,
+          probe_strengthen_mode: undefined, // prompt 170: Faz 9 geçiş kipi
           fix_return: undefined, // düzeltme dönüşü işareti (prompt 46)
           pending_migrations: undefined,
           pending_diagnostic: undefined,
@@ -12331,6 +12429,7 @@ async function runPhaseOnce(
       // EDD (foreign): mevcut-davranış haritasını codegen notuna kur (tek-koş yolu da bağlamı korur; MyCL'de no-op).
       await attachEddCodegenNote(state);
       const p = new Phase8Controller({ state, config: cfg, spec });
+      p.strengthenInThisPass(); // prompt 170: tek faz koşusunun arkasından Faz 9 dağıtımı gelmez → güçlendirme ertelenmez
       runtime.controller = p;
       try {
         result = String(await p.run());

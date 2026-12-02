@@ -42,3 +42,64 @@ export function resolveRiskFixTarget(
   }
   return { target, ...(assumedCode ? { assumedCode } : {}) };
 }
+
+/** Prompt 170: bir arayüz ya da veritabanı geçişinde en çok kaç bulgu birleşir (fazlası sıradaki geçişe). */
+export const RISK_FIX_GROUP_MAX = 4;
+
+/** Prompt 170: yönlendirilmiş bir "düzelt" kararı (`index` = onaylanmış düzeltme listesindeki sıra, 0 tabanlı). */
+export interface RoutedRiskFix {
+  index: number;
+  detail: string;
+  target: RiskFixTarget;
+}
+
+/**
+ * Prompt 170: Faz 9 dağıtımındaki tek geçiş. `fix`: o fazda düzeltilecek bulgular (arayüz ve veritabanında en çok
+ * `RISK_FIX_GROUP_MAX`, kodda her zaman tek). Kod geçişinde `strengthen`: "final" → yoklama kaçan bozukluk için test
+ * güçlendirme turunu açar; "defer" → yalnız ölçer. `strengthen` türü: hiç kod geçişi yokken sona eklenen tek güçlendirme geçişi.
+ */
+export type RiskFixPass =
+  | { kind: "fix"; target: 5 | 7; items: RoutedRiskFix[] }
+  | { kind: "fix"; target: 8; items: [RoutedRiskFix]; strengthen: "final" | "defer" }
+  | { kind: "strengthen"; target: 8 };
+
+/**
+ * SAF (prompt 170): geçiş planı. Sıra kesin: arayüz (Faz 5) → veritabanı (Faz 7) → kod (Faz 8) → güçlendirme. Arayüz ve
+ * veritabanı bulguları karar sırasıyla en çok `RISK_FIX_GROUP_MAX`'lık geçişlerde birleşir; kod bulguları tek tek kalır (her
+ * biri kendi "önce kırmızı" kanıtını taşısın). Test güçlendirme bu istekte bir kez: `alreadyStrengthened` değilse son kod
+ * geçişi "final"; hiç kod geçişi yoksa ve son yoklamada kaçan bozukluk varsa (`pendingSurvivors`) sona tek güçlendirme geçişi.
+ */
+export function planRiskFixPasses(
+  fixes: readonly RoutedRiskFix[],
+  opts: { pendingSurvivors: boolean; alreadyStrengthened: boolean },
+): RiskFixPass[] {
+  const passes: RiskFixPass[] = [];
+  for (const target of [5, 7] as const) {
+    const group = fixes.filter((f) => f.target === target);
+    for (let i = 0; i < group.length; i += RISK_FIX_GROUP_MAX) {
+      passes.push({ kind: "fix", target, items: group.slice(i, i + RISK_FIX_GROUP_MAX) });
+    }
+  }
+  const code = fixes.filter((f) => f.target === 8);
+  code.forEach((f, i) => {
+    const last = i === code.length - 1;
+    passes.push({ kind: "fix", target: 8, items: [f], strengthen: last && !opts.alreadyStrengthened ? "final" : "defer" });
+  });
+  if (code.length === 0 && opts.pendingSurvivors && !opts.alreadyStrengthened) passes.push({ kind: "strengthen", target: 8 });
+  return passes;
+}
+
+/**
+ * SAF (prompt 170): geçişe giden düzeltme metni. Tek bulgu → bugünkü metin aynen (`detail + sınır + sertleştirme sınırı`);
+ * birden çok → numaralı liste, sınır ekleri bir kez.
+ */
+export function riskFixPassText(details: readonly string[], scopeBoundary: string, hardeningBoundary: string): string {
+  if (details.length === 1) return details[0] + scopeBoundary + hardeningBoundary;
+  const list = details.map((d, i) => `${i + 1}. ${d}`).join("\n\n");
+  return `Fix ALL of the following ${details.length} findings in this one pass:\n\n${list}` + scopeBoundary + hardeningBoundary;
+}
+
+/** SAF (prompt 170): sohbet satırındaki bulgu numaraları ("Risk 1, 3/6"); `index` 0 tabanlı. */
+export function riskFixCounter(items: readonly { index: number }[], total: number): string {
+  return `${items.map((it) => it.index + 1).join(", ")}/${total}`;
+}
