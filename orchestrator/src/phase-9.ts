@@ -3,7 +3,15 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-10" yazıyordu).
 // Phase9Controller → Phase 9 = Risk review.
 
-import { escalatedModelEffort, PLAN_APPLIED_EVENT, planAppliedDetail } from "./escalation.js";
+import {
+  escalatedModelEffort,
+  PLAN_APPLIED_EVENT,
+  planAppliedDetail,
+  lastPhase8Writer,
+  resolveRiskReviewer,
+  reviewerChoiceLine,
+} from "./escalation.js";
+import { lastDiscoveredModels } from "./model-discovery.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, readAuditLog } from "./audit.js";
 import { checkConsentStaleArtifacts } from "./behavior-consent-gate.js";
@@ -340,10 +348,31 @@ export class Phase9Controller {
       );
     }
 
-    const escMe = escalatedModelEffort(this.state, this.config, "risk-review");
+    let escMe = escalatedModelEffort(this.state, this.config, "risk-review");
+    let reviewerSwapped = false;
+    // Prompt 160 (Ümit'in isteği): denetçi kodu yazan Faz 8 modelinden farklı olsun. Yalnız bu yinelemede Faz 8 kod yazdıysa
+    // (atlanmadıysa) uygulanır; bulucu ve çürütücü dalgaları bu modelle koşar, efor aynen. Seçim görünür + denetim kaydında.
+    const p8 = await phase8WroteCodeThisIteration(this.state);
+    if (p8.wrote) {
+      const r = resolveRiskReviewer(this.state, this.config, lastDiscoveredModels(), p8.writerId);
+      escMe = r.reviewer;
+      reviewerSwapped = r.reason !== "unchanged";
+      const line = reviewerChoiceLine(r);
+      if (line) emitChatMessage("system", line);
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 9,
+        event: "phase-9-reviewer-model",
+        caller: "mycl-orchestrator",
+        detail: `writer=${r.writerId} reviewer=${r.reviewer.modelId} reason=${r.reason}`,
+      });
+    }
     // Prompt 153: Faz 3 planı uygulandıysa görünür (model + efor).
     if (escMe.planned && escMe.planTier) {
-      emitChatMessage("system", `🧠 Risk incelemesi: **${escMe.modelLabel}** · efor ${escMe.effort} (Faz 3 planı)`);
+      emitChatMessage(
+        "system",
+        `🧠 Risk incelemesi: **${escMe.modelLabel}** · efor ${escMe.effort} (Faz 3 planı${reviewerSwapped ? "; denetçi kodu yazandan farklı seçildi" : ""})`,
+      );
       await appendAudit(this.state.project_root, {
         ts: Date.now(),
         phase: 9,
@@ -535,5 +564,23 @@ export class Phase9Controller {
     if (scopeLine) emitChatMessage("system", scopeLine);
     log.info("phase-9", "complete", { decisions: decisions.length });
     return "complete";
+  }
+}
+
+/**
+ * Prompt 160: bu yinelemede Faz 8 kod yazdı mı (tamamlanma olayı var, atlama olayı yok — kapsam dışı ya da atlanan işte denetçi
+ * kuralı uygulanmaz) ve hangi modelle (`phase-8-writer-model`; yoksa undefined → çağıran `tdd-codegen` çözümüne düşer).
+ * Kayıt yoksa (ENOENT → boş liste) Faz 8 koşmamış sayılır. Okuma HATASINDA kural uygulanır (güvenli taraf: denetçi farklı).
+ */
+async function phase8WroteCodeThisIteration(state: State): Promise<{ wrote: boolean; writerId?: string }> {
+  try {
+    const since = state.iteration_started_at ?? 0;
+    const ev = (await readAuditLog(state.project_root)).filter((e) => (e.ts ?? 0) >= since && e.phase === 8);
+    const wrote = ev.some((e) => e.event === "phase-8-complete") && !ev.some((e) => e.event.startsWith("phase-8-skipped"));
+    const writerId = lastPhase8Writer(ev);
+    return writerId ? { wrote, writerId } : { wrote };
+  } catch (err) {
+    log.warn("phase-9", "Faz 8 kaydı okunamadı — denetçi kuralı güvenli tarafta uygulanıyor", err);
+    return { wrote: true };
   }
 }

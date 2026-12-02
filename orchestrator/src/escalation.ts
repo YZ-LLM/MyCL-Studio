@@ -7,7 +7,15 @@
 //
 // Saf + deterministik (test edilebilir). Dosya adı tarihsel ("escalation") korundu — çoke-point imzası değişmedi.
 
-import { modelForTier, selectModelForTask, selectEffortForTask, type ModelTier, type TaskKind } from "./model-catalog.js";
+import {
+  describeModel,
+  MODEL_CATALOG,
+  modelForTier,
+  selectModelForTask,
+  selectEffortForTask,
+  type ModelTier,
+  type TaskKind,
+} from "./model-catalog.js";
 import type { State } from "./types.js";
 import type { MyclConfig } from "./config.js";
 
@@ -189,4 +197,147 @@ export function escalatedModelEffort(
   // kaydedilirken TEK yerden basılıyor (emitUnknownModelWarning); buradan da taşımak, hiçbir fazın
   // okumadığı ölü bir alan olurdu (mahkeme: yarım bağlanmış boru). Gerekirse tek satırla geri gelir.
   return { modelId: m.modelId, modelLabel: m.label, effort };
+}
+
+// ───────── Prompt 160 (Ümit'in isteği): Faz 9 denetçisi kodu yazan Faz 8 modelinden FARKLI ─────────
+// "farklı aileden seçeriz ya da farklı model seçeriz. hiç bişey yapamazsa bi alt ya da üst versiyon numarasını seçer mycl."
+// Kendi kendini denetleme denetim değildir. Yeni modül yok: var olan seçim hattında saf bir kural. Efor değişmez.
+
+export type ReviewerReason = "unchanged" | "other-family" | "other-model" | "adjacent-version" | "none-available";
+export interface PoolModel {
+  id: string;
+  tier: ModelTier;
+}
+
+/** SAF: model ailesi = kimlikteki ad (`claude-opus-4-8` → "opus", `claude-fable-5` → "fable"). */
+export function modelFamily(id: string): string {
+  return (id ?? "").toLowerCase().replace(/^claude-/, "").split(/[-_.]/)[0] ?? "";
+}
+
+/**
+ * SAF: denetçi modeli. Aday yazarla aynı değilse dokunulmaz. Aynıysa sırayla: (a) aynı sınıftan başka aile; (b) Faz 9 alt
+ * sınırını (`PLAN_TIER_FLOOR[9]`) çiğnemeyen başka ailenin herhangi bir modeli, en güçlü sınıftan başlayarak; (c) aynı ailenin
+ * başka sürümü (alt sınırı çiğnemeden, en güçlüden). Hiç aday yoksa aynı model ve "none-available" (çağıran görünür uyarır).
+ * Havuz sırası tercih sırasıdır (çağıran: kullanıcının ayarı → katalog → keşif).
+ */
+export function distinctReviewerModel(
+  writerId: string,
+  candidateId: string,
+  pool: readonly PoolModel[],
+): { id: string; reason: ReviewerReason } {
+  if (candidateId !== writerId) return { id: candidateId, reason: "unchanged" };
+  const floor = PLAN_TIER_FLOOR[9] ?? "balanced";
+  const tierOf = (id: string): ModelTier => pool.find((p) => p.id === id)?.tier ?? describeModel(id).tier;
+  const candTier = tierOf(candidateId);
+  const fam = modelFamily(writerId);
+  const others = pool.filter((p) => p.id !== writerId && TIER_RANK[p.tier] >= TIER_RANK[floor]);
+  const byStrength = (xs: PoolModel[]) => [...xs].sort((a, b) => TIER_RANK[b.tier] - TIER_RANK[a.tier]);
+  const a = others.find((p) => p.tier === candTier && modelFamily(p.id) !== fam);
+  if (a) return { id: a.id, reason: "other-family" };
+  const b = byStrength(others.filter((p) => modelFamily(p.id) !== fam))[0];
+  if (b) return { id: b.id, reason: "other-model" };
+  const c = byStrength(others.filter((p) => modelFamily(p.id) === fam))[0];
+  if (c) return { id: c.id, reason: "adjacent-version" };
+  return { id: writerId, reason: "none-available" };
+}
+
+/** Denetçi adayı havuzu: kullanıcının iş seviyesi modelleri → statik katalog → bu oturumda keşfedilenler (tekrar yok). */
+export function reviewerPool(
+  config: MyclConfig,
+  discovered: ReadonlyArray<{ id: string; tier?: ModelTier }> = [],
+): PoolModel[] {
+  const out: PoolModel[] = [];
+  const add = (id: string | undefined, tier: ModelTier | undefined) => {
+    if (!id || out.some((p) => p.id === id)) return;
+    out.push({ id, tier: tier ?? describeModel(id).tier });
+  };
+  const tiers = config.selected_models?.model_tiers ?? {};
+  for (const t of ["strong", "balanced", "cheap"] as const) add(tiers[t], t);
+  for (const m of MODEL_CATALOG) add(m.id, m.tier);
+  for (const d of discovered) add(d.id, d.tier);
+  return out;
+}
+
+/**
+ * Faz 9 denetçisinin çözümü: yazar = Faz 8'in bu yinelemede GERÇEKTEN kullandığı model (Faz 8'in yazdığı `phase-8-writer-model`
+ * olayı; düzeltme kipi planı kullanmadığı için plandan hesaplamak yanlış yazarı verebilirdi — inceleme bulgusu); olay yoksa
+ * `tdd-codegen` çözümü. Aday = `risk-review` çözümü. Efor değişmez.
+ * "Sabit" plan ayarında da uygulanır (Ümit'in isteği genel).
+ */
+export function resolveRiskReviewer(
+  state: State,
+  config: MyclConfig,
+  discovered: ReadonlyArray<{ id: string; tier?: ModelTier }> = [],
+  /** Faz 8'in GERÇEKTEN kullandığı model (`phase-8-writer-model` olayı); yoksa `tdd-codegen` çözümü. */
+  writerOverride?: string,
+): {
+  writerId: string;
+  reviewer: { modelId: string; modelLabel: string; effort: string; planned?: boolean; planTier?: ModelTier };
+  reason: ReviewerReason;
+} {
+  const writerId = writerOverride ?? escalatedModelEffort(state, config, "tdd-codegen").modelId;
+  const cand = escalatedModelEffort(state, config, "risk-review");
+  const pool = reviewerPool(config, discovered);
+  const pick = distinctReviewerModel(writerId, cand.modelId, pool);
+  if (pick.id === cand.modelId) return { writerId, reviewer: cand, reason: pick.reason };
+  const pickTier = pool.find((p) => p.id === pick.id)?.tier ?? describeModel(pick.id).tier;
+  return {
+    writerId,
+    // Plan uygulandıysa öğrenme kaydı gerçekten kullanılan sınıfı taşısın (inceleme ilkesi: kayıt = uygulanan).
+    reviewer: { ...cand, modelId: pick.id, modelLabel: describeModel(pick.id).label, ...(cand.planTier ? { planTier: pickTier } : {}) },
+    reason: pick.reason,
+  };
+}
+
+/** SAF: Faz 9 başlarken sohbete gidecek tek satır (değişmediyse null). */
+export function reviewerChoiceLine(r: { writerId: string; reviewer: { modelLabel: string }; reason: ReviewerReason }): string | null {
+  const writer = describeModel(r.writerId).label;
+  if (r.reason === "unchanged") return null;
+  if (r.reason === "none-available") {
+    return `⚠️ Faz 9 denetçisi: ${writer} — kodu yazan modelden farklı bir model bulunamadı, aynı modelle denetleniyor.`;
+  }
+  const why = r.reason === "other-family" ? "başka aile" : r.reason === "other-model" ? "başka model" : "aynı ailenin başka sürümü";
+  return `🔎 Faz 9 denetçisi: ${r.reviewer.modelLabel} — kodu yazan modelden (${writer}) farklı olsun diye seçildi (${why}).`;
+}
+
+/** SAF (prompt 160): plan iletisi ve brif için Faz 9 satırına eklenecek kısa not (gösterilen = uygulanan). Değişmediyse "". */
+export function reviewerPlanNote(r: { reviewer: { modelLabel: string }; reason: ReviewerReason }): string {
+  if (r.reason === "unchanged") return "";
+  if (r.reason === "none-available") return " — ⚠️ kodu yazandan farklı denetçi bulunamadı";
+  return ` — denetçi: ${r.reviewer.modelLabel} (kodu yazandan farklı)`;
+}
+
+/**
+ * Prompt 160: Faz 3 anında (plan henüz duruma yazılmadan da) Faz 9 denetçisinin notu. Faz 8 bu yinelemede çalışmayacaksa
+ * (planda yok) kural uygulanmaz → "".
+ */
+export function reviewerPlanNoteFor(
+  state: State,
+  config: MyclConfig,
+  items: readonly PhaseModelPlanItem[],
+  discovered: ReadonlyArray<{ id: string; tier?: ModelTier }> = [],
+): string {
+  if (!items.some((i) => i.phase === 8)) return "";
+  const withPlan: State = {
+    ...state,
+    phase_model_plan: {
+      iteration: state.iteration_count ?? 1,
+      ...(state.iteration_started_at !== undefined ? { iteration_started_at: state.iteration_started_at } : {}),
+      items: items.map((i) => ({ ...i })),
+    },
+  };
+  return reviewerPlanNote(resolveRiskReviewer(withPlan, config, discovered));
+}
+
+/** Prompt 160: Faz 8'in kodu yazdığı modeli bildiren denetim olayı (Faz 9 denetçisi bundan farklı seçilir). */
+export const PHASE8_WRITER_EVENT = "phase-8-writer-model";
+/** SAF: yinelemenin olaylarından Faz 8'in son kullandığı model (yoksa undefined). */
+export function lastPhase8Writer(events: ReadonlyArray<{ event: string; phase: number; detail?: unknown }>): string | undefined {
+  let id: string | undefined;
+  for (const e of events) {
+    if (e.phase !== 8 || e.event !== PHASE8_WRITER_EVENT) continue;
+    const m = /^model=(\S+)$/.exec(String(e.detail ?? ""));
+    if (m) id = m[1];
+  }
+  return id;
 }

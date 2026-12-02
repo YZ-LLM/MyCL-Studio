@@ -11,7 +11,9 @@ import {
   PLAN_TIERS,
   planDomainOfPhase,
   resolvePhaseModelPlan,
+  reviewerPlanNoteFor,
 } from "./escalation.js";
+import { lastDiscoveredModels } from "./model-discovery.js";
 import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
 import { findModel, modelForTier } from "./model-catalog.js";
 import { readFile } from "node:fs/promises";
@@ -118,7 +120,7 @@ const TIER_TR: Record<string, string> = { strong: "güçlü", balanced: "dengeli
 const EFFORT_TR: Record<string, string> = { low: "düşük", medium: "orta", high: "yüksek" };
 
 /** Prompt 153: brifteki faz planı bölümü (alt sınırlar uygulanmış hâli; geçersiz satırlar notta). */
-function phasePlanMarkdown(b: BriefData, fixed: boolean, config?: MyclConfig): string {
+function phasePlanMarkdown(b: BriefData, fixed: boolean, config?: MyclConfig, state?: State): string {
   const plan = resolvePhaseModelPlan(b.phase_model_plan, computeNeededPhases(b.needed_optional_phases));
   const rows = plan.items.map((i) => {
     const applied = PLAN_APPLIED_PHASES.has(i.phase) && !fixed;
@@ -129,7 +131,9 @@ function phasePlanMarkdown(b: BriefData, fixed: boolean, config?: MyclConfig): s
     return (
       `- Faz ${i.phase}: ${TIER_TR[i.tier]} · ${effortText} — ${i.reason}` +
       (i.adjusted ? ` *(${i.adjusted})*` : "") +
-      (applied ? " *(uygulanır)*" : " *(yalnız kayıt)*")
+      (applied ? " *(uygulanır)*" : " *(yalnız kayıt)*") +
+      // Prompt 160: Faz 9 denetçisi kodu yazandan farklı (plan iletisiyle aynı işlev).
+      (i.phase === 9 && config && state ? reviewerPlanNoteFor(state, config, plan.items, lastDiscoveredModels()) : "")
     );
   });
   const notes = plan.notes.map((n) => `- ⚠️ ${n}`);
@@ -168,7 +172,7 @@ function computeNeededPhases(optional: number[]): number[] {
   return Array.from(new Set(all)).sort((a, b) => a - b);
 }
 
-function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig): string {
+function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig, state?: State): string {
   const needed = computeNeededPhases(b.needed_optional_phases);
   const neededLines = needed.map((p) => {
     const label = MANDATORY_PHASE_LABELS[p] ?? OPTIONAL_PHASE_LABELS[p] ?? `Faz ${p}`;
@@ -207,7 +211,7 @@ ${skippedLines.length > 0 ? `### Atlanacak opsiyonel fazlar\n\n${skippedLines.jo
 
 ${b.needed_optional_phases_reason}
 
-${phasePlanMarkdown(b, planFixed, config)}`;
+${phasePlanMarkdown(b, planFixed, config, state)}`;
 }
 
 export class Phase3Controller {
@@ -317,7 +321,7 @@ export class Phase3Controller {
       production: this.spec.production_config,
       betas: this.config.claude_code_flags.betas,
       artifactRenderer: (input) =>
-        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed", this.config),
+        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed", this.config, this.state),
     });
 
     const outcome = await this.base.run();

@@ -64,7 +64,7 @@ import {
   verifyNoUnconsentedRegression,
   acceptRegressionsIntoBaseline,
 } from "./behavior-baseline.js";
-import { escalatedModelEffort, PLAN_APPLIED_EVENT, planAppliedDetail } from "./escalation.js";
+import { escalatedModelEffort, PHASE8_WRITER_EVENT, PLAN_APPLIED_EVENT, planAppliedDetail } from "./escalation.js";
 import { modelChoiceLineIfChanged } from "./model-catalog.js";
 import { log } from "./logger.js";
 import { substitute } from "./template-engine.js";
@@ -2099,6 +2099,14 @@ export class Phase8Controller {
       `🧠 Codegen: **${me.modelLabel}** · efor ${me.effort}${me.planned ? " (Faz 3 planı)" : ""}`,
     );
     if (codegenModelLine) emitChatMessage("system", codegenModelLine);
+    // Prompt 160: kodu yazan model kayda (Faz 9 denetçisi bundan farklı seçilir; düzeltme kipi dahil).
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: PHASE8_WRITER_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `model=${me.modelId}`,
+    });
     if (me.planned && me.planTier) {
       await appendAudit(this.state.project_root, {
         ts: Date.now(),

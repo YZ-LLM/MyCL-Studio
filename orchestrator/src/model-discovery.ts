@@ -82,6 +82,12 @@ export function parseDiscoveredModels(text: string): DiscoveredModel[] {
   return out;
 }
 
+/** Prompt 160: bu oturumda son keşfedilen modeller (Faz 9 denetçi adayı havuzunun son kaynağı). Keşif yoksa boş. */
+let _lastDiscovered: DiscoveredModel[] = [];
+export function lastDiscoveredModels(): readonly DiscoveredModel[] {
+  return _lastDiscovered;
+}
+
 /**
  * Güncel modelleri web aramasıyla keşfeder. claude CLI (WebSearch/WebFetch) gerekir; yoksa/başarısızsa [] döner
  * (caller statik kataloğa düşer). API key GEREKMEZ. Tek-atış, non-blocking caller.
@@ -94,6 +100,7 @@ export async function discoverModelsViaWeb(
   const cached = await readDiscoveryCache();
   if (cached) {
     log.info("model-discovery", "cache hit (günlük) — web-arama atlandı", { count: cached.length });
+    _lastDiscovered = cached;
     return cached;
   }
   const modelId = config.selected_models.orchestrator ?? config.selected_models.main;
@@ -105,6 +112,7 @@ export async function discoverModelsViaWeb(
         : await discoverViaApi(config, modelId);
     const models = parseDiscoveredModels(text);
     if (models.length > 0) await writeDiscoveryCache(models); // günlük cache'e yaz
+    _lastDiscovered = models;
     return models;
   } catch (e) {
     log.warn("model-discovery", "web keşif başarısız (statik katalog geçerli)", e);

@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **feat(Faz 9): risk incelemesi kodu yazan Faz 8 modelinden farklı bir modelle koşar (prompt 160).** Ümit'in açık isteği (kural
+  15): "farklı aileden seçeriz ya da farklı model seçeriz. hiç bişey yapamazsa bi alt ya da üst versiyon numarasını seçer
+  mycl." Kendi kendini denetleme denetim değildir; varsayılanda `tdd-codegen` ve `risk-review` ikisi de güçlü sınıfa, yani aynı
+  modele çözülüyordu. **Yeni modül yok:** kural var olan seçim hattında (`escalation.ts`) saf işlevler — `distinctReviewerModel`,
+  `reviewerPool`, `resolveRiskReviewer`, `modelFamily`.
+  - Kural: aday yazardan farklıysa dokunulmaz. Aynıysa (a) aynı sınıftan başka aile, (b) Faz 9 alt sınırını (dengeli)
+    çiğnemeyen başka ailenin en güçlü modeli, (c) aynı ailenin başka sürümü; hiç aday yoksa aynı model + görünür uyarı. Havuz
+    sırası: kullanıcının iş seviyesi modelleri → statik katalog → bu oturumda keşfedilenler (`lastDiscoveredModels`, var olan
+    keşfin sonucu; canlı çağrılabilirlik yoklaması yok).
+  - Yazar: Faz 8 kodu yazdığı modeli `phase-8-writer-model` olayıyla kaydeder (düzeltme kipi dahil); Faz 9 bunu okur, yoksa
+    `tdd-codegen` çözümü. Faz 8 o yinelemede atlandıysa kural uygulanmaz. İnceleme bulgusu: ilk sürüm yazarı plandan hesaplıyordu;
+    planı yok sayan düzeltme kipinde yanlış yazar çıkıp kural sessizce boşa düşebiliyordu.
+  - Kapsam: yalnız Faz 9'un bulucu ve çürütücü dalgaları ile API tek ajan yolu (aynı `escMe`); risk düzeltmesi ve Faz 13
+    dokunulmadı; efor aynen. Görünürlük: Faz 9 başında tek satır ("🔎 Faz 9 denetçisi: X — kodu yazan modelden (Y) farklı olsun
+    diye seçildi"), denetim olayı `phase-9-reviewer-model` (writer, reviewer, reason); Faz 3 plan iletisi ve brif Faz 9 satırında
+    aynı denetçiyi gösterir; plan uygulandıysa öğrenme kaydı denetçinin gerçek sınıfını taşır.
+  - Karar (kural 14): "Sabit" plan ayarında da kural uygulanır (Ümit'in isteği genel). Varsayılan ayarlarda Faz 9 artık Fable 5
+    ile koşar (güçlü sınıfta tek başka aile; katalog onu varsayılan yapmıyordu) — daha pahalı; belgede yazılı, istemeyen
+    Ayarlar'dan farklı güçlü model seçer. Plan yokken Faz 8 ve öteki fazların seçimi aynen.
+  - Ek: 158'den beri kaynakta olmayan bir test iddiası (`phase-model-plan.test.ts`, "uygulanır" koşulu) güncel koda göre
+    düzeltildi. `docs/modeller-ve-sure.md` ve README güncellendi.
+
 - **test(Türkçe kip): kural metni iddiaları satır kaydırmasından etkilenmesin (prompt 159).** CI'da `turkish-mode.test.ts`
   "NEVER glue two Turkish words with a hyphen" iddiası, kural metninde "hyphen" sonraki satıra kaydığı için düştü; kurala bakan
   yedi iddia boşlukları tekleştirilmiş metinde arar (`oneLine`). Kural metni ve ürün kodu değişmedi.

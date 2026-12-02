@@ -217,7 +217,13 @@ import {
   failedPhasesOf,
   sharedRecordsForRun,
 } from "./cost-forecast.js";
-import { appliedPlanEffort, PLAN_APPLIED_PHASES, planAppliedFromEvents, planDomainOfPhase } from "./escalation.js";
+import {
+  appliedPlanEffort,
+  PLAN_APPLIED_PHASES,
+  planAppliedFromEvents,
+  planDomainOfPhase,
+  reviewerPlanNoteFor,
+} from "./escalation.js";
 import { countAcceptanceCriteria } from "./phase-8.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
@@ -237,6 +243,7 @@ import {
   buildModelUpgradeAskq,
   discoverModelsViaWeb,
   isModelUpgradeAccepted,
+  lastDiscoveredModels,
   verifyModelCallable,
 } from "./model-discovery.js";
 import { ensureAgentSkills } from "./skills-setup.js";
@@ -2048,7 +2055,9 @@ function emitPhaseModelPlan(state: State, cfg: MyclConfig): void {
       : effortTr[i.effort];
     return (
       `• Faz ${i.phase}: ${tierTr[i.tier]} · ${effortText}${applied ? " (uygulanır)" : ""}` +
-      (i.adjusted ? ` — ${i.adjusted}` : "")
+      (i.adjusted ? ` — ${i.adjusted}` : "") +
+      // Prompt 160: Faz 9 denetçisi kodu yazandan farklı — gösterilen = uygulanan ("Sabit" ayarda da).
+      (i.phase === 9 ? reviewerPlanNoteFor(state, cfg, plan.items, lastDiscoveredModels()) : "")
     );
   });
   const notes = (plan.notes ?? []).map((n) => `⚠️ ${n}`);

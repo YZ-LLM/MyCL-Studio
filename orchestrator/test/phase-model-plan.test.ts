@@ -199,7 +199,9 @@ describe("ayarlar ve kablolama", () => {
     const p9 = readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8");
     for (const src of [p8Src(), p9]) expect(src).toContain("event: PLAN_APPLIED_EVENT,");
     // brif "uygulanır" işareti ayara bağlı
-    expect(p3).toContain('PLAN_APPLIED_PHASES.has(i.phase) && !fixed ? " *(uygulanır)*" : " *(yalnız kayıt)*"');
+    // prompt 158'den beri "uygulanır" koşulu tek değişkende (inceleme bulgusu: eski dize 158 sonrası kaynakta yoktu)
+    expect(p3).toContain("const applied = PLAN_APPLIED_PHASES.has(i.phase) && !fixed;");
+    expect(p3).toContain('(applied ? " *(uygulanır)*" : " *(yalnız kayıt)*")');
     const p8 = p8Src();
     expect(p8).toContain('escalatedModelEffort(this.state, this.config, this.isFixMode ? "tdd-fix" : "tdd-codegen")');
   });
