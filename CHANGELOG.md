@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(hüküm): sonradan tamamen onarılan regresyon açık kapı düşüşü sayılmasın (prompt 141).** Koşu 133'te Faz 11'in kapı içi
+  düzeltmesi (kopya test kodunu ortak yardımcıya taşıma) iki testi bozdu: `regression-guard-fail` (faz 11), mahkeme
+  `mahkeme-escalate-accept-continue`. Faz 14 aynı testlerde düştü, kapı içi düzeltme yardımcıyı onardı: `unit-pass`,
+  `phase-14-complete` (`gate_autofix_resolved`) ve `regression-guard-pass` "fix sonrası tam test geçti". `realapp-verify-pass`
+  geldi, iş "done" oldu, ama `pipeline_end` PARTIAL, `gateFailures: [11]`: `lastOutcomeByPhase` faz 11'i yalnız sonraki temiz bir
+  `phase-11-complete` ile kapatıyordu. Ürün doğruydu, hüküm yanlıştı.
+  - `lastOutcomeByPhase` (`harness-verdict.ts`): açık düşüş işaretlerinin HEPSİ `regression-guard-fail` olan faz, ondan SONRA (hangi
+    fazda yazılmış olursa olsun) gelen tam takım yeşil kanıtıyla çözülür ve `resolvedFailures`'a geçer. Kanıt: `regression-guard-pass`
+    + `REGRESSION_GUARD_GREEN_DETAIL` ("fix sonrası tam test geçti"; sabit `harness-verdict.ts`'te, `regression-guard.ts` onu yazar —
+    tek kaynak). "no-new" geçişi ("pre-existing N fail") çözmez: önceden kırık sayılan testler arasında o regresyon olabilir. Fazın
+    kendi kapısının düşüşü ya da kabul tamamlanması da açıksa faz açık kalır; yeşil kanıt düşüşten önce geldiyse çözüm sayılmaz;
+    faz yeniden düşerse yine açık.
+  - Brifin ötesinde karar: brif sonraki `unit-pass`'i de tam yeşil kanıt sayıyordu; sayılmadı. Faz 14 değişen dosyalara daraltılmış
+    koşabilir (`test_scoped`, `changed_scope`) ve olay bunu ayırt etmez (ayrıntı yalnız komut); regresyona uğrayan test kapsam
+    dışında kalıp sahte yeşil verebilirdi. Koşu 133'te kanıt zaten `regression-guard-pass`'ti; Faz 9 ve sonrasındaki her düzeltmeden
+    sonra regresyon koruması tam takımı koşar.
+  - Davranış değişimi (kural 14): yalnız regresyon dışında açık işareti olmayan faz için. Atlama, `covered-by-extras`, `accepted` ve
+    `unknown` tamamlanmalar, `soft_complete_after_fail`, fazın yeniden düşmesi ve temiz tamamlanmayla çözüm aynen; testle kanıtlandı.
+    README'nin hüküm bölümü bunu söyler. Yeni modül yok.
+
 - **fix(Faz 6 onayı): inceleme park etmişken MyCL'in yazdırdığı üç onay komutu (`tamam` / `devam et` / `onayla`) birebir yazılınca
   onay doğrudan işlensin; model yorumuna bırakılmasın (prompt 140).** Koşu 129'da Faz 6 parkında ilk "tamam" orkestratör modelince
   `cancel_pipeline` sayıldı (model, Faz 1'de bir soruya verilen "iptal olarak işaretle" cevabını güncel istek sandı; yıkıcı karar

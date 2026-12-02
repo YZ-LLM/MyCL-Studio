@@ -13,6 +13,7 @@ import { safeEnv } from "./safe-env.js";
 import { appendAudit } from "./audit.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
+import { REGRESSION_GUARD_GREEN_DETAIL } from "./harness-verdict.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
 import { baselineFromRun, regressionFailureText, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
@@ -120,7 +121,7 @@ export async function runRegressionGuard(
     caller: "mycl-orchestrator",
     detail:
       v.kind === "green"
-        ? "fix sonrası tam test geçti"
+        ? REGRESSION_GUARD_GREEN_DETAIL // prompt 141: hüküm bu ayrıntıyı tam takım yeşil kanıtı sayar (tek kaynak)
         : v.kind === "no-new"
           ? `no-regression (pre-existing ${v.preExisting} fail, fix added 0)`
           : v.kind === "new"

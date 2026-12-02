@@ -236,12 +236,20 @@ export function classifyCompletionDetail(phase: number, detail: string | undefin
 }
 
 /**
+ * Prompt 141: regresyon korumasının "tam takım yeşil" geçişinin ayrıntısı (`regression-guard.ts` bunu yazar; tek kaynak).
+ * "no-new" geçişi (`no-regression (pre-existing N fail, …)`) bu DEĞİLDİR: önceden kırık sayılan testler arasında regresyon olabilir.
+ */
+export const REGRESSION_GUARD_GREEN_DETAIL = "fix sonrası tam test geçti";
+
+/**
  * SAF (2026-11-28, prompt 28): her fazın bu yinelemedeki SON sonucu. Olaylar kayıt sırasıyla gezilir:
  * - Düşüş işareti: fazın `*-fail` olayı (bulgu olayları dahil: `adversarial-test-fail`, `regression-guard-fail`),
  *   ya da `accepted` / `unknown` sınıflı tamamlanma, ya da `soft_complete_after_fail` ayrıntılı herhangi bir `-complete`.
  * - Çözüm: son düşüşten SONRA fazın `clean` tamamlanması — o tamamlanmanın hemen önünde fazın atlaması
  *   (`phase-N-skipped`) yoksa. Atlamadan sonra gelen tamamlanma kapının geçtiğini kanıtlamaz; atlama o tamamlanmayla
  *   tüketilir, sonraki gerçek koşu yeniden sınar.
+ * - Prompt 141: açık düşüş işaretlerinin HEPSİ `regression-guard-fail` olan faz, ondan SONRA gelen tam takım yeşil kanıtıyla
+ *   (`regression-guard-pass` + `REGRESSION_GUARD_GREEN_DETAIL`, hangi fazda yazılmış olursa olsun) çözülür.
  * Çözülmemiş düşüş → `gateFailures`; çözülmüş → `resolvedFailures` (faz yeniden düşerse yine başarısız).
  */
 export function lastOutcomeByPhase(events: AuditEvent[]): {
@@ -286,6 +294,24 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
       const ran = new Set(String(e.detail ?? "").split(",").map((s) => s.trim()).filter(Boolean));
       if (open.has(e.phase) && marks && [...marks].every((m) => [...ran].some((n) => m === `${n}-fail`))) {
         skippedSince.delete(e.phase);
+      }
+      continue;
+    }
+    // Prompt 141 (koşu 133): Faz 11'in düzeltmesi iki testi bozdu (`regression-guard-fail`, faz 11), Faz 14'ün düzeltmesi onardı
+    // ve tam takım yeşile döndü ("fix sonrası tam test geçti"); faz 11 yalnız temiz bir `phase-11-complete` ile kapandığı için
+    // hüküm PARTIAL kaldı (ürün doğru). Açık düşüşe katılan HER işaret regresyonsa sonraki tam yeşil kanıt onu çözer. Fazın kendi
+    // kapısının düşüşü de açıksa faz açık kalır. "no-new" geçişi çözmez. `unit-pass` de çözmez (inceleme kararı, brifin ötesinde):
+    // Faz 14 değişen dosyalara daraltılmış koşabilir ve olay bunu ayırt etmez — regresyona uğrayan test kapsam dışında kalabilir.
+    if (e.event === "regression-guard-pass") {
+      if (e.detail === REGRESSION_GUARD_GREEN_DETAIL) {
+        for (const [ph, marks] of openMarks) {
+          const o = open.get(ph);
+          if (!o || marks.size === 0 || ![...marks].every((m) => m === "regression-guard-fail")) continue;
+          open.delete(ph);
+          openMarks.delete(ph);
+          skippedSince.delete(ph);
+          resolved.set(ph, o);
+        }
       }
       continue;
     }
