@@ -20,6 +20,8 @@ import { countAcceptanceCriteria } from "../src/phase-8.js";
 import { translate } from "../src/translator.js";
 
 const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
+/** Prompt 159: kural metninde satır kaydırması iddiayı bozmasın — boşluklar tekleştirilip aranır. */
+const oneLine = (t: string) => t.replace(/\s+/g, " ");
 
 describe("ayar", () => {
   it("varsayılan AÇIK (gerçek ayar DEFAULT_FEATURES üzerine birleşir); yalnız açık true Türkçe kip sayılır", () => {
@@ -49,12 +51,12 @@ describe("çevirmen tek geçit noktasında atlanır", () => {
 
 describe("ajan dil kuralı", () => {
   it("Türkçe kural: kullanıcıya görünen her metin Türkçe; ayrıştırılan yapılar İngilizce; İngilizce talimatları geçersiz kılar", () => {
-    expect(MAIN_AGENT_TURKISH_RULE).toContain("MUST be written in Turkish");
-    expect(MAIN_AGENT_TURKISH_RULE).toContain("OVERRIDES any other instruction");
-    expect(MAIN_AGENT_TURKISH_RULE).toContain('fields whose names end in "_en"');
-    expect(MAIN_AGENT_TURKISH_RULE).toContain("JSON keys and tool-input field names");
-    expect(MAIN_AGENT_TURKISH_RULE).toContain("IDs such as AC1, markers such as _Given:_/_When:_/_Then:_");
-    expect(MAIN_AGENT_TURKISH_RULE).toContain("NEVER glue two Turkish words with a hyphen");
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain("MUST be written in Turkish");
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain("OVERRIDES any other instruction");
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain('fields whose names end in "_en"');
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain("JSON keys and tool-input field names");
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain("IDs such as AC1, markers such as _Given:_/_When:_/_Then:_");
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain("NEVER glue two Turkish words with a hyphen");
   });
   it("kapalıyken bugünkü İngilizce kural ve hatırlatma aynen", () => {
     expect(mainAgentLanguageRule(false)).toBe(MAIN_AGENT_LANGUAGE_RULE);
@@ -89,7 +91,7 @@ describe("ajan dil kuralı", () => {
     expect(cg).toContain('turkish ? "Devam etmek için bir karar gerekiyor." : "A decision is needed to proceed."');
     expect(cg).toContain('turkish && defaultOpts\n        ? ["Devam et", "Dur"]');
     expect(cg).toContain('const options_en = rawOpts.length > 0 ? rawOpts : ["Proceed", "Stop"];');
-    expect(MAIN_AGENT_TURKISH_RULE).toContain('fixed\n  prefixes an instruction tells you to start a field with (e.g. "Out of scope:")');
+    expect(oneLine(MAIN_AGENT_TURKISH_RULE)).toContain('fixed prefixes an instruction tells you to start a field with (e.g. "Out of scope:")');
   });
   describe("CLI oturum hatırlatması", () => {
     beforeAll(() => setSandboxPolicy("off"));

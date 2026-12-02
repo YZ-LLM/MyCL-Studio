@@ -1,5 +1,9 @@
 ## 2026-11-28
 
+- **test(Türkçe kip): kural metni iddiaları satır kaydırmasından etkilenmesin (prompt 159).** CI'da `turkish-mode.test.ts`
+  "NEVER glue two Turkish words with a hyphen" iddiası, kural metninde "hyphen" sonraki satıra kaydığı için düştü; kurala bakan
+  yedi iddia boşlukları tekleştirilmiş metinde arar (`oneLine`). Kural metni ve ürün kodu değişmedi.
+
 - **fix(faz model planı): Faz 9 dengelinin altına inmesin; gösterilen efor uygulananla aynı; kayıtsız ucuzlatma yok (prompt
   158).** Koşu 146 (planın ilk gerçek koşusu): Faz 3 "Faz 9: ucuz · düşük" dedi, Faz 9 `model-plan-applied tier=cheap
   effort=low` ile 10 dk 48 sn sürdü ve 0/2 bulgu doğruladı (önceki altı koşuda 1-5 dk, gerçek bulgu). Faz 8 planı "dengeli ·
