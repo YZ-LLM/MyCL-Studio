@@ -962,6 +962,9 @@ function App() {
   const [currentModelTiers, setCurrentModelTiers] = useState<ModelTiers | undefined>(undefined);
   /** Plan modunda planı yazan model (boş string = varsayılan davranış). */
   const [currentPlanModel, setCurrentPlanModel] = useState<string>("");
+  // Prompt 153: Faz 3 faz planı kipi + tercihi (yoksa otomatik / denge).
+  const [currentPhasePlanMode, setCurrentPhasePlanMode] = useState<"auto" | "fixed">("auto");
+  const [currentPhasePlanPreference, setCurrentPhasePlanPreference] = useState<"speed" | "balance" | "quality">("balance");
   const [currentDesignWorkflow, setCurrentDesignWorkflow] = useState<DesignWorkflowMode | undefined>(undefined);
   const [currentAgentTeamsOptIn, setCurrentAgentTeamsOptIn] = useState<boolean | undefined>(undefined);
   const [currentCacheTtl, setCurrentCacheTtl] = useState<"5m" | "1h" | undefined>(undefined);
@@ -1051,6 +1054,8 @@ function App() {
         if (ev.data.backends) setCurrentBackends(ev.data.backends);
         if (ev.data.model_tiers) setCurrentModelTiers(ev.data.model_tiers);
         setCurrentPlanModel(ev.data.plan_model ?? "");
+        setCurrentPhasePlanMode(ev.data.phase_plan_mode ?? "auto");
+        setCurrentPhasePlanPreference(ev.data.phase_plan_preference ?? "balance");
         if (ev.data.design_workflow) setCurrentDesignWorkflow(ev.data.design_workflow);
         if (typeof ev.data.agent_teams_optin === "boolean")
           setCurrentAgentTeamsOptIn(ev.data.agent_teams_optin);
@@ -1140,10 +1145,16 @@ function App() {
     cacheTtl?: "5m" | "1h",
     // Yeni alanlar buraya değil, bu nesnenin İÇİNE eklenir — konumsal liste 10'a dayandı, 11.'si
     // sırası karışabilecek bir tuzak olurdu (YZLLM 2026-08-04).
-    opts?: { planModel?: string },
+    opts?: {
+      planModel?: string;
+      phasePlanMode?: "auto" | "fixed";
+      phasePlanPreference?: "speed" | "balance" | "quality";
+    },
   ) => {
     setSavingModels(true);
     if (typeof opts?.planModel === "string") setCurrentPlanModel(opts.planModel);
+    if (opts?.phasePlanMode) setCurrentPhasePlanMode(opts.phasePlanMode);
+    if (opts?.phasePlanPreference) setCurrentPhasePlanPreference(opts.phasePlanPreference);
     if (effort) setCurrentEffort(effort);
     if (backends) setCurrentBackends(backends);
     if (modelTiers) setCurrentModelTiers(modelTiers);
@@ -1164,6 +1175,8 @@ function App() {
         ...(cacheTtl ? { cache_ttl: cacheTtl } : {}),
         // Boş string BİLEREK gönderilir: "— varsayılan —" seçimi açık temizleme sinyalidir.
         ...(typeof opts?.planModel === "string" ? { plan_model: opts.planModel } : {}),
+        ...(opts?.phasePlanMode ? { phase_plan_mode: opts.phasePlanMode } : {}),
+        ...(opts?.phasePlanPreference ? { phase_plan_preference: opts.phasePlanPreference } : {}),
       },
     });
     // config_status sonrası modal kapanır
@@ -1491,6 +1504,8 @@ function App() {
       currentBackends={currentBackends}
       currentModelTiers={currentModelTiers}
       currentPlanModel={currentPlanModel}
+      currentPhasePlanMode={currentPhasePlanMode}
+      currentPhasePlanPreference={currentPhasePlanPreference}
       currentDesignWorkflow={currentDesignWorkflow}
       currentAgentTeamsOptIn={currentAgentTeamsOptIn}
       currentCacheTtl={currentCacheTtl}

@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **feat(Faz 3): her faz için model sınıfı ve efor planı; ilk sürümde Faz 8 ve Faz 9'da uygulanır (prompt 153).** Ümit'in
+  açık isteği ve onayı (kural 15 istisnası): "faz 3 hangi fazda hangi AI ı hangi eforda kullanmamız gerektiğini de düşünsün …
+  ayarlar kısmında belirlenen sabit seçimlerden kurtulmak istiyorum." Yeni modül yok: var olan `escalation.ts` (tek model/efor
+  seçim noktası), `phase-3.ts`, `cost-forecast.ts` (149'un ortak süre kaydı; yeni dosya açılmadı), `config.ts` ve ayarlar ekranı
+  genişledi.
+  - Seçim SINIF üzerinden: `strong` / `balanced` / `cheap` + efor `low` / `medium` / `high`. Sınıfın modeli var olan
+    `modelForTier` (ayardaki iş seviyesi modeli, yoksa katalog) çözer; yeni model çıkınca kod değişmez. Faz 3 bugünkü gibi güçlü
+    sınıfla koşar.
+  - Faz 3'ün `write_brief` aracına isteğe bağlı `phase_model_plan` (faz, sınıf, efor, tek cümle gerekçe). Faz 3'e girdi: sınıfların
+    bugünkü modelleri, kullanıcının tercihi (hız / denge / kalite) ve ortak kaydın aynı yığın + iş türü özeti
+    (`summarizeModelHistory`: faz · sınıf · efor başına koşu, ilk seferde geçme, medyan süre). Plan brifte ve sohbette (süre
+    tahmininin yanında) gösterilir, duruma yazılır (`phase_model_plan`, yineleme kapsamlı).
+  - Uygulama (ilk sürüm): yalnız Faz 8 (`tdd-codegen`) ve Faz 9 (`risk-review`) `escalatedModelEffort` üzerinden planı kullanır;
+    plan eforu kullanıcının efor ayarını aşmaz. Faz 8'in hata düzeltme kipi (`tdd-fix`) planı kullanmaz. Öteki fazlar için plan
+    yalnız gösterilir ve kaydedilir.
+  - Sabit alt sınırlar (saf `resolvePhaseModelPlan`, görünür düzeltme): Faz 8 ucuz + düşük olamaz; Faz 13 (güvenlik düzeltmesi)
+    ucuz olamaz. Mahkeme, hata analizi ve bağımsız düşman testi plandan beslenmez (kendi seçimleri; düşman testi ana model).
+    Geçersiz ya da eksik plan satırı → o faz bugünkü seçim ve görünür not. Bilinen sınır: sınıfın modeli için canlı "çağrılabilir
+    mi" yoklaması yapılmaz; model var olan ayar/katalog kuralıyla çözülür.
+  - Ayarlar: rol başına seçimler silinmedi. Yeni "Faz model planı": "Otomatik (Faz 3 seçer)" varsayılan, "Sabit" seçilirse plan
+    yalnız gösterilir; ek tercih hız / denge / kalite (`phase_plan_mode`, `phase_plan_preference`).
+  - Öğrenme: ortak süre kaydına (PASS akışlar) `first_pass` her faz için, plan uygulanan fazda `tier` + `effort` eklenir.
+  - İnceleme bulguları (düzeltildi): kayıt planı değil fazın gerçekten kullandığını yazar — Faz 8/9 planı uyguladığında
+    `model-plan-applied` olayı yazar (efor ayara göre kısılmış hâliyle), akış sonu kaydı bu olaylardan okur (ayar koşu sırasında
+    değişse ya da düzeltme kipi koşsa da doğru). Brif "uygulanır" işareti "Sabit" ayarda gösterilmez.
+  - Davranış değişimi (kural 14): plan yokken (Faz 3 atlandıysa, eski proje, başka yinelemenin planı, "Sabit" ayar) bütün
+    çağrılar bugünkü seçimle aynen (testle kanıtlandı); faz bütçesi, süre tahmini, maliyet kaydı, anahtar ve hesap davranışı aynen.
+    README'ye "Faz model planı" bölümü eklendi.
+
 - **feat(Faz 11, Faz 17): proje 6 aylık olunca devreye girsinler (prompt 152).** Ümit'in açık kararı: "11 ve 17 koşullu olsun.
   proje yaşı 6 ay olduğunda devreye girsinler." Gerekçe (denemeler): Faz 11 genç projede yalnız test dosyalarındaki tekrarı
   yakaladı (koşu 133, 143; 3,5 dk ve bir regresyon); Faz 17'nin `nuclei` taraması her koşuda ~1,5 dk sürdü ve 108-143 arasında

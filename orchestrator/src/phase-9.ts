@@ -3,7 +3,7 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-10" yazıyordu).
 // Phase9Controller → Phase 9 = Risk review.
 
-import { escalatedModelEffort } from "./escalation.js";
+import { escalatedModelEffort, PLAN_APPLIED_EVENT, planAppliedDetail } from "./escalation.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, readAuditLog } from "./audit.js";
 import { checkConsentStaleArtifacts } from "./behavior-consent-gate.js";
@@ -341,6 +341,17 @@ export class Phase9Controller {
     }
 
     const escMe = escalatedModelEffort(this.state, this.config, "risk-review");
+    // Prompt 153: Faz 3 planı uygulandıysa görünür (model + efor).
+    if (escMe.planned && escMe.planTier) {
+      emitChatMessage("system", `🧠 Risk incelemesi: **${escMe.modelLabel}** · efor ${escMe.effort} (Faz 3 planı)`);
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 9,
+        event: PLAN_APPLIED_EVENT,
+        caller: "mycl-orchestrator",
+        detail: planAppliedDetail(escMe.planTier, escMe.effort),
+      });
+    }
 
     // EDD (foreign, Faz 3): mevcut davranış zemini → risk incelemesi bir değişikliğin var olan bir davranışı bozup
     // bozmadığını mevcut haritaya karşı değerlendirir. HER İKİ yola da verilir (parite: CLI debate + API tek-ajan). "".

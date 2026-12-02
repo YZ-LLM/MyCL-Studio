@@ -3,7 +3,9 @@
 // Faz 2'nin enriched intent_summary'sini alır, tag/stakeholder/constraint
 // yapısına dökerek `.mycl/brief.md` üretir ve onaylatır.
 
-import { escalatedModelEffort } from "./escalation.js";
+import { escalatedModelEffort, PLAN_APPLIED_PHASES, PLAN_EFFORTS, PLAN_TIERS, resolvePhaseModelPlan } from "./escalation.js";
+import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
+import { findModel, modelForTier } from "./model-catalog.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, appendDecision } from "./audit.js";
 import type { ProductionBackend } from "./base/production-schema-controller.js";
@@ -56,6 +58,25 @@ const TOOL_WRITE_BRIEF: ToolDef = {
         description:
           "1-2 English sentences explaining WHY the chosen optional phases are sufficient (and why others are not needed). Orchestrator translates this to Turkish for UI display.",
       },
+      // Prompt 153 (Ümit'in isteği): faz başına model SINIFI + efor planı. Zorunlu değil: eksik ya da geçersiz plan → o faz
+      // bugünkü seçimle koşar (görünür not); akış durmaz.
+      phase_model_plan: {
+        type: "array",
+        description:
+          "Model CLASS + effort for EVERY phase that will run in this iteration (mandatory phases + the optional ones you chose). " +
+          "Pick by the work each phase does for THIS request, the user's preference and the history in the first message. " +
+          "Fixed floors MyCL enforces: Phase 8 can not be cheap + low; Phase 13 (security fixes) can not be cheap.",
+        items: {
+          type: "object",
+          required: ["phase", "tier", "effort", "reason"],
+          properties: {
+            phase: { type: "integer" },
+            tier: { type: "string", enum: [...PLAN_TIERS] },
+            effort: { type: "string", enum: [...PLAN_EFFORTS] },
+            reason: { type: "string", description: "One English sentence: why this class and effort fit this phase's work." },
+          },
+        },
+      },
     },
   },
 };
@@ -78,6 +99,23 @@ interface BriefData {
   constraints: string[];
   needed_optional_phases: number[];
   needed_optional_phases_reason: string;
+  phase_model_plan?: unknown;
+}
+
+const TIER_TR: Record<string, string> = { strong: "güçlü", balanced: "dengeli", cheap: "ucuz" };
+const EFFORT_TR: Record<string, string> = { low: "düşük", medium: "orta", high: "yüksek" };
+
+/** Prompt 153: brifteki faz planı bölümü (alt sınırlar uygulanmış hâli; geçersiz satırlar notta). */
+function phasePlanMarkdown(b: BriefData, fixed: boolean): string {
+  const plan = resolvePhaseModelPlan(b.phase_model_plan, computeNeededPhases(b.needed_optional_phases));
+  const rows = plan.items.map(
+    (i) =>
+      `- Faz ${i.phase}: ${TIER_TR[i.tier]} · ${EFFORT_TR[i.effort]} — ${i.reason}` +
+      (i.adjusted ? ` *(${i.adjusted})*` : "") +
+      (PLAN_APPLIED_PHASES.has(i.phase) && !fixed ? " *(uygulanır)*" : " *(yalnız kayıt)*"),
+  );
+  const notes = plan.notes.map((n) => `- ⚠️ ${n}`);
+  return `## Faz model planı\n\n${[...rows, ...notes].join("\n") || "- (plan yok — bugünkü seçim)"}\n`;
 }
 
 const MANDATORY_PHASES = [4, 9, 10, 11, 12, 13, 14, 15, 16, 17];
@@ -112,7 +150,7 @@ function computeNeededPhases(optional: number[]): number[] {
   return Array.from(new Set(all)).sort((a, b) => a - b);
 }
 
-function briefToMarkdown(b: BriefData): string {
+function briefToMarkdown(b: BriefData, planFixed = false): string {
   const needed = computeNeededPhases(b.needed_optional_phases);
   const neededLines = needed.map((p) => {
     const label = MANDATORY_PHASE_LABELS[p] ?? OPTIONAL_PHASE_LABELS[p] ?? `Faz ${p}`;
@@ -150,7 +188,8 @@ ${skippedLines.length > 0 ? `### Atlanacak opsiyonel fazlar\n\n${skippedLines.jo
 ### Gerekçe
 
 ${b.needed_optional_phases_reason}
-`;
+
+${phasePlanMarkdown(b, planFixed)}`;
 }
 
 export class Phase3Controller {
@@ -174,6 +213,39 @@ export class Phase3Controller {
 
   abort(): void {
     this.base?.abort();
+  }
+
+  /**
+   * Prompt 153: faz planı girdileri — sınıfların bugünkü modelleri (var olan ayar/katalog), kullanıcının tercihi ve ortak süre
+   * kaydının aynı yığın + iş türü özeti. Kayıt okunamazsa bunu söyler (sessiz değil).
+   */
+  private async phasePlanInputs(): Promise<string> {
+    const tiers = PLAN_TIERS.map((t) => {
+      const m = modelForTier(t, this.config.selected_models.model_tiers);
+      const blurb = findModel(m.id)?.blurb;
+      return `- ${t}: ${m.label}${blurb ? ` — ${blurb}` : ""}`;
+    });
+    const pref = this.config.selected_models.phase_plan_preference ?? "balance";
+    let history: string[];
+    try {
+      history = summarizeModelHistory(
+        await readSharedPhaseDurations(),
+        this.state.stack ?? "unknown",
+        iterationKindOf(this.state.iteration_count ?? 1),
+      );
+      if (history.length === 0) history = ["(no runs with a recorded class/effort yet for this stack and iteration kind)"];
+    } catch (err) {
+      log.warn("phase-3", "faz planı: ortak kayıt okunamadı", err);
+      history = ["(history could not be read)"];
+    }
+    return [
+      "## Inputs for phase_model_plan",
+      "Model classes available now:",
+      ...tiers,
+      `User preference: ${pref} (speed = cheaper/faster where quality is not at risk; quality = stronger where in doubt).`,
+      "History (same stack, same iteration kind; first-pass = gate passed without a failure):",
+      ...history.map((h) => `- ${h}`),
+    ].join("\n");
   }
 
   async run(): Promise<"complete" | "fail"> {
@@ -210,6 +282,7 @@ export class Phase3Controller {
       return "fail";
     }
     const escMe = escalatedModelEffort(this.state, this.config, "briefing");
+    const planInputs = await this.phasePlanInputs();
     this.base = createProductionSchemaBackend({
       tag: "phase-3",
       phaseId: 3,
@@ -219,11 +292,12 @@ export class Phase3Controller {
       modelId: escMe.modelId,
       effortOverride: escMe.effort,
       apiKey: this.config.api_keys.main,
-      initialUserMessage: "Begin Phase 3: write the engineering brief.",
+      initialUserMessage: `Begin Phase 3: write the engineering brief.\n\n${planInputs}`,
       tools: [TOOL_WRITE_BRIEF, TOOL_APPROVAL],
       production: this.spec.production_config,
       betas: this.config.claude_code_flags.betas,
-      artifactRenderer: (input) => briefToMarkdown(input as unknown as BriefData),
+      artifactRenderer: (input) =>
+        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed"),
     });
 
     const outcome = await this.base.run();
@@ -235,6 +309,14 @@ export class Phase3Controller {
       const optionalRaw = (outcome.writeInput.needed_optional_phases ?? []) as number[];
       const proposed = computeNeededPhases(optionalRaw);
       this.statePatch.needed_phases_proposed = proposed;
+      // Prompt 153: faz planı (alt sınırlar uygulanmış; yineleme kapsamlı). Geçersiz satırlar notta, o fazlar bugünkü seçimle.
+      const plan = resolvePhaseModelPlan(outcome.writeInput.phase_model_plan, proposed);
+      this.statePatch.phase_model_plan = {
+        iteration: this.state.iteration_count ?? 1,
+        ...(this.state.iteration_started_at !== undefined ? { iteration_started_at: this.state.iteration_started_at } : {}),
+        items: plan.items.map((i) => ({ ...i })),
+        ...(plan.notes.length > 0 ? { notes: plan.notes } : {}),
+      };
       log.info("phase-3", "needed phases proposed", { phases: proposed });
 
       await appendAudit(this.state.project_root, {

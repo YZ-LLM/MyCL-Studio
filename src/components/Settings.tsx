@@ -62,7 +62,11 @@ interface Props {
     designWorkflow?: DesignWorkflowMode,
     agentTeamsOptIn?: boolean,
     cacheTtl?: "5m" | "1h",
-    opts?: { planModel?: string },
+    opts?: {
+      planModel?: string;
+      phasePlanMode?: "auto" | "fixed";
+      phasePlanPreference?: "speed" | "balance" | "quality";
+    },
   ) => void;
   /** v15.8: rol başına backend (api/cli) mevcut değerleri — seçiciler için. */
   currentBackends?: AgentBackends;
@@ -96,6 +100,9 @@ interface Props {
   currentModelTiers?: ModelTiers;
   /** Plan modunda planı yazan model (boş = varsayılan). */
   currentPlanModel?: string;
+  /** Prompt 153: Faz 3 faz planı kipi ("auto" varsayılan) ve tercihi ("balance" varsayılan). */
+  currentPhasePlanMode?: "auto" | "fixed";
+  currentPhasePlanPreference?: "speed" | "balance" | "quality";
   /** v15.13: mevcut çok-ajanlı tasarım fan-out kapsamı. */
   currentDesignWorkflow?: DesignWorkflowMode;
   /** v15.13: mevcut Agent Teams müzakere opt-in. */
@@ -195,6 +202,8 @@ export function Settings({
   effort,
   currentModelTiers,
   currentPlanModel,
+  currentPhasePlanMode,
+  currentPhasePlanPreference,
   currentBackends,
   currentDesignWorkflow,
   currentAgentTeamsOptIn,
@@ -225,6 +234,10 @@ export function Settings({
   // v15.13 (auto-model + çok-ajanlı tasarım): iş-seviyesi model katmanları + tasarım flag'leri.
   const [modelTiersSel, setModelTiersSel] = useState<ModelTiers>(currentModelTiers ?? {});
   const [planModelSel, setPlanModelSel] = useState<string>(currentPlanModel ?? "");
+  const [phasePlanModeSel, setPhasePlanModeSel] = useState<"auto" | "fixed">(currentPhasePlanMode ?? "auto");
+  const [phasePlanPrefSel, setPhasePlanPrefSel] = useState<"speed" | "balance" | "quality">(
+    currentPhasePlanPreference ?? "balance",
+  );
   const setTier = (tier: keyof ModelTiers, v: string) =>
     setModelTiersSel((prev) => ({ ...prev, [tier]: v || undefined }));
   // SABİT (YZLLM 2026-06-22): bu 2 ayar kullanıcı-değiştirilemez (config read-force ezer). Setter YOK +
@@ -283,6 +296,10 @@ export function Settings({
   useEffect(() => {
     setPlanModelSel(currentPlanModel ?? "");
   }, [currentPlanModel]);
+  useEffect(() => {
+    setPhasePlanModeSel(currentPhasePlanMode ?? "auto");
+    setPhasePlanPrefSel(currentPhasePlanPreference ?? "balance");
+  }, [currentPhasePlanMode, currentPhasePlanPreference]);
 
   // Çevirmen modeli sabittir (aşağıda kilitli gösterilir) ve kullanıcı seçemez → kayıt için yalnız ana model gerekir;
   // boş çevirmen alanını orkestratör sabit modelle doldurur.
@@ -566,6 +583,36 @@ export function Settings({
                   katman). Onaylanan planı UYGULAYAN fazlar bundan etkilenmez — onlar her zamanki gibi
                   iş türlerinin katmanını kullanır.
                 </p>
+                <p style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--fg-dim)", margin: "8px 0 4px" }}>
+                  Faz model planı
+                </p>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <select
+                    value={phasePlanModeSel}
+                    onChange={(e) => setPhasePlanModeSel(e.target.value === "fixed" ? "fixed" : "auto")}
+                    style={{ flex: 1 }}
+                    data-testid="settings-phase-plan-mode"
+                  >
+                    <option value="auto">Otomatik (Faz 3 seçer)</option>
+                    <option value="fixed">Sabit (yukarıdaki seçimler)</option>
+                  </select>
+                  <select
+                    value={phasePlanPrefSel}
+                    onChange={(e) =>
+                      setPhasePlanPrefSel(e.target.value === "speed" ? "speed" : e.target.value === "quality" ? "quality" : "balance")
+                    }
+                    style={{ flex: 1 }}
+                    data-testid="settings-phase-plan-preference"
+                  >
+                    <option value="speed">Hız</option>
+                    <option value="balance">Denge</option>
+                    <option value="quality">Kalite</option>
+                  </select>
+                </div>
+                <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "4px 0 0" }}>
+                  🧠 Otomatik: Faz 3 her faz için model sınıfı (güçlü/dengeli/ucuz) ve efor seçer; sınıfın modeli yukarıdaki
+                  iş seviyesi seçiminden gelir. İlk sürümde yalnız Faz 8 ve Faz 9'da uygulanır. Sabit: bugünkü seçim aynen.
+                </p>
                 <p
                   style={{
                     fontSize: 11,
@@ -604,7 +651,7 @@ export function Settings({
                     designWorkflowSel,
                     agentTeamsOptInSel,
                     cacheTtlSel,
-                    { planModel: planModelSel },
+                    { planModel: planModelSel, phasePlanMode: phasePlanModeSel, phasePlanPreference: phasePlanPrefSel },
                   )
                 }
               >

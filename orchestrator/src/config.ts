@@ -145,6 +145,13 @@ export interface SelectedModels {
    * subagent_models[role] (açık override) > model_tiers[rolün tier'ı] > main.
    */
   model_tiers?: { strong?: string; balanced?: string; cheap?: string };
+  /**
+   * Prompt 153 (Ümit'in isteği): Faz 3'ün faz başına model sınıfı + efor planı. "auto" (varsayılan; alan yoksa da) → plan
+   * uygulanır (ilk sürümde Faz 8 ve 9). "fixed" → kullanıcının bugünkü rol/katman seçimi sabit kalır, plan yalnız gösterilir.
+   */
+  phase_plan_mode?: "auto" | "fixed";
+  /** Prompt 153: Faz 3'e girdi olarak verilen tek tercih (hız / denge / kalite). Yoksa denge. */
+  phase_plan_preference?: "speed" | "balance" | "quality";
 }
 
 export interface FeatureFlags {
@@ -521,6 +528,10 @@ export function resolveSelectedModels(file: ConfigFile): SelectedModels {
     ...(sel.plan_model ? { plan_model: sel.plan_model } : {}),
     ...(sel.subagent_models ? { subagent_models: sel.subagent_models } : {}),
     ...(sel.model_tiers ? { model_tiers: sel.model_tiers } : {}),
+    ...(sel.phase_plan_mode === "auto" || sel.phase_plan_mode === "fixed" ? { phase_plan_mode: sel.phase_plan_mode } : {}),
+    ...(sel.phase_plan_preference === "speed" || sel.phase_plan_preference === "balance" || sel.phase_plan_preference === "quality"
+      ? { phase_plan_preference: sel.phase_plan_preference }
+      : {}),
   };
 }
 
