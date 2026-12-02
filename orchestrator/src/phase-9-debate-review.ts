@@ -116,6 +116,30 @@ export function isScopeBlockedRisk(d: { decision: string; detail?: string }): bo
   return d.decision === "rule" && (d.detail ?? "").trim().toLowerCase().startsWith(OUT_OF_SCOPE_PREFIX.toLowerCase());
 }
 
+// ───────── İstenmemiş davranış değiştiren sertleştirme (prompt 145 B) ─────────
+// CANLI KANIT (koşu 129, "Giriş yok" diyen yerel klinik uygulaması): Faz 9'un risk düzeltmesi yazma uçlarına IP başına dakikada 20
+// yazma sınırı (aşınca 429) ve listelere sayfalamasız `LIMIT 1000` ekledi; kullanıcı ikisini de istemedi. Koşu 138'de testin eklediği
+// kayıt listede bulunamadı (hipotez: bu sınırlardan biri; doğrulanmadı). Hız sınırı ve sessiz liste kesmesi kullanıcının gördüğü
+// davranışı değiştirir → şartname ya da kullanıcı açıkça istemedikçe UYGULANMAZ, özette öneri olarak gösterilir. Kural istem
+// metnindedir (bulucu, çürütücü, API şablonu, düzeltme sınırı); çürütücünün `conflicts_with_spec` hükmü bulguyu kesin yoldan
+// (`applyValidatorVerdict`) öneriye çevirir. Desene dayalı kesin bir dönüşüm denendi ve inceleme bulgusuyla KALDIRILDI: bulgu
+// metnindeki "LIMIT 50", "all rows", "pagination", "429" gibi sözcükler SQL enjeksiyonu, veri kaybı ve "sessiz kesmeyi kaldır"
+// düzeltmelerini de öneriye çeviriyordu; şartnamenin kapsam bölümündeki dışlamalar ("sayfalama yok") istek sayılıyordu.
+
+/** Bulucu, çürütücü, API şablonu ve düzeltme sınırının paylaştığı kural metni (İngilizce; ajana gider). */
+export const HARDENING_SCOPE_RULE =
+  "Rate limiting / throttling (e.g. N requests per IP, HTTP 429) and silently capping list results (a LIMIT with no " +
+  "pagination) CHANGE what the user sees. Unless the user intent or the spec Scope EXPLICITLY asks for them (or says the app " +
+  "is multi-user / publicly reachable), they are NOT applied as a fix: report such a finding as decision 'rule', fix_phase " +
+  `'none', detail starting with "${OUT_OF_SCOPE_PREFIX}" — a recommendation for the user. If a list limit is genuinely required, ` +
+  "never truncate silently: it comes with pagination or a visible 'showing N of M'.";
+
+/** Prompt 145 B: risk düzeltmesine giden metne HER ZAMAN eklenen sınır (şartnamede kapsam dışı bölümü olmasa da). */
+export const RISK_FIX_HARDENING_BOUNDARY =
+  "\n\nBEHAVIOR BOUNDARY — do NOT add rate limiting / throttling (per-IP request caps, 429) or a list LIMIT without " +
+  "pagination unless the spec explicitly asks for it; a needed list limit must come with pagination or a visible 'showing N of M'. " +
+  "If the fix would need one of these, stop and write that instead.";
+
 /**
  * SAF (prompt 53): çürütücü hükmünü bulguya uygula. Gerçek değilse düşer (null). Gerçek ama önerilen çözüm şartnameyle
  * çelişiyorsa `fix` doğrulanmaz → `rule`'a döner (bulgu kaybolmaz; var olan veri biçimine en az dokunan yol), ayrıntı
@@ -188,7 +212,8 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     "(e.g. the spec says no login and the finding is 'no authentication'), can NOT be 'fix'. You may still report it, " +
     `as decision 'rule' with fix_phase 'none', and its detail MUST start with "${OUT_OF_SCOPE_PREFIX}" and name the conflict ` +
     "(e.g. \"Out of scope: the spec deliberately excludes login — …\").\n" +
-    "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) stay 'fix' as before.\n\n" +
+    "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) stay 'fix' as before.\n" +
+    `- ${HARDENING_SCOPE_RULE}\n\n` +
     "## For each finding classify:\n" +
     "- decision: 'fix' (must be addressed before shipping) or 'rule' (systemic — encode a convention so it's caught earlier).\n" +
     "- fix_phase: where the fix applies — 'ui' (Phase 5: component/page/styling), 'db' (Phase 7: schema/migration/index), " +
@@ -215,7 +240,8 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     "spec leaves OUT OF SCOPE, or act against an explicit request in the user intent? If so set conflicts_with_spec=true and " +
     "name the conflict; the finding is then NOT confirmed as a code fix (it is kept as a note for the user).\n" +
     "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) are NOT a spec conflict even if " +
-    "the spec defers a broad area (e.g. 'advanced validation'): fixing a defect in what IS built stays a code fix.\n\n" +
+    "the spec defers a broad area (e.g. 'advanced validation'): fixing a defect in what IS built stays a code fix.\n" +
+    `- ${HARDENING_SCOPE_RULE} If the proposed fix adds one of these and the spec does not ask for it, set conflicts_with_spec=true.\n\n` +
     scopeText +
     `## Claimed risk\nLens: ${f.axis}\nDecision: ${f.decision} | fix_phase: ${f.fix_phase} | severity: ${f.severity}\n` +
     `Risk: ${f.risk}\nEvidence claimed: ${f.detail ?? "(none)"}\n\n` +

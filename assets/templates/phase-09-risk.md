@@ -131,6 +131,12 @@ still report it, as `rule` with `fix_phase: none`, and its detail MUST start wit
 excludes login — …"). The user then decides whether to ask for it as a separate task. In-scope real
 defects (missing validation, unbounded input, swallowed errors, …) stay `fix` as before.
 
+Rate limiting / throttling (e.g. N requests per IP, HTTP 429) and silently capping list results (a LIMIT
+with no pagination) CHANGE what the user sees. Unless the user intent or the spec Scope EXPLICITLY asks for
+them (or says the app is multi-user / publicly reachable), they are NOT `fix`: report them as `rule` with
+`fix_phase: none` and a detail starting with "{{OUT_OF_SCOPE_PREFIX}}" — a recommendation for the user. If a
+list limit is genuinely required, never truncate silently: pagination or a visible "showing N of M".
+
 ## Hard constraints
 
 - Cap at 20 questions. Do NOT loop indefinitely.

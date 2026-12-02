@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **fix(Faz 9): risk düzeltmeleri şartname istemedikçe ürüne hız sınırı ve sessiz liste kesmesi eklemesin (prompt 145 B).** Veteriner
+  projesinin ilk yinelemesinde (koşu 129; istek "Giriş yok" diyen yerel bir klinik uygulaması) Faz 9'un risk düzeltmesi yazma uçlarına
+  IP başına `WRITE_MAX_PER_WINDOW = 20` / `WRITE_WINDOW_MS = 60_000` (aşınca 429) ve listelere sayfalamasız `ORDER BY name LIMIT ?`
+  (`LIST_MAX_ROWS = 1000`; aşan kayıtlar sessizce görünmez) ekledi; kullanıcı ikisini de istemedi. Koşu 138'de testin eklediği kayıt
+  listede bulunamadı (hipotez: bu sınırlardan biri; MyCL'in kanıtı ağ yanıtlarını taşımadığı için doğrulanmadı).
+  - Kural metni (`HARDENING_SCOPE_RULE`, `phase-9-debate-review.ts`): bulucu ve çürütücü istemlerine ve API yolunun şablonuna
+    (`phase-09-risk.md`) — hız sınırı/kısıtlama ve sessiz liste kesmesi kullanıcının gördüğünü değiştirir; niyet ya da şartnamenin
+    kapsamı açıkça istemedikçe (çok kullanıcılı / herkese açık yazılı değilse) `fix` değil, kapsam önekli `rule` (öneri); liste sınırı
+    gerçekten gerekiyorsa sayfalama ya da "N/M gösteriliyor" ile, sessiz kesme yasak. Risk düzeltmesine giden metne her zaman
+    `RISK_FIX_HARDENING_BOUNDARY` eklenir (şartnamede kapsam dışı bölümü olmasa da; `riskFixScopeBoundary` aynen).
+  - Kesinlik: çürütücünün `conflicts_with_spec` hükmü bulguyu var olan kesin yoldan (`applyValidatorVerdict`) kapsam önekli
+    `rule`'a çevirir; özetteki var olan "kapsam dışı" satırında görünür. İnceleme bulgusuyla KALDIRILAN deneme: bulgu metnine
+    desenle bakan kesin bir dönüşüm (ör. `LIMIT N`, "all rows", "pagination", "429") SQL enjeksiyonu, veri kaybı ve "sessiz kesmeyi
+    kaldır" düzeltmelerini de öneriye çeviriyor, şartnamenin Scope bölümündeki dışlamaları ("sayfalama yok", "çok kullanıcılı değil")
+    istek sayıyordu — güvenlik düzeltmesini bastırmak çözülen sorundan zararlı olduğu için kural metinde ve çürütücü hükmünde kaldı.
+  - Davranış değişimi (kural 14): Faz 9'un öteki risk sınıfları (doğrulama eksikleri, enjeksiyon, gizli bilgi, hata kaydı, girdi
+    boyutu) bugünkü gibi `fix`; şartname hız sınırı / sayfalama / çok kullanıcılı erişim isterse uygulanır; var olan kapsam dışı kuralı,
+    `riskFixScopeBoundary`, karar yolları ve özet satırı aynen. README'nin
+    Faz 9 satırı bunu söyler. Yeni modül yok.
+
 - **fix(kapı içi düzeltme): düşen bir test kapısı test düzeneği gevşetilerek geçirilmesin — yeniden deneme ekleme/artırma ve testi
   atlama düzeltme sayılmaz (prompt 145 A).** Koşu 138'de Faz 16 düştü; mahkeme "paralel test çalıştırmasına özgü bir ortam sorunu …
   gerçek düzeltme test yapılandırmasında (rate limit artırımı, sıralı çalıştırma veya test izolasyonu)" dedi, düzeltici yalnız

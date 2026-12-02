@@ -265,6 +265,7 @@ import { Phase7Controller } from "./phase-7.js";
 import { Phase8Controller, backendOutputTail } from "./phase-8.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
+import { RISK_FIX_HARDENING_BOUNDARY } from "./phase-9-debate-review.js";
 import { getSpecSectionMarkdown } from "./relevance/injectors.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
 import type { DispatchOutcome, IntentKind } from "./intent-router/types.js";
@@ -7717,7 +7718,8 @@ async function dispatchRiskFixes(
   for (let i = 0; i < remainingFixes.length; i++) {
     const f = remainingFixes[i];
     const detail = (f.detail?.trim() || f.risk).slice(0, 2000);
-    const fixText = detail + scopeBoundary; // ilgili faza giden metin (sohbet ve denetim satırları `detail`i gösterir)
+    // Prompt 145 B: hız sınırı / sessiz liste kesmesi sınırı her düzeltme metnine (şartnamede kapsam dışı bölümü olmasa da).
+    const fixText = detail + scopeBoundary + RISK_FIX_HARDENING_BOUNDARY; // ilgili faza giden metin (sohbet ve denetim satırları `detail`i gösterir)
     // Saf yönlendirme + kapsam koruması (test edilebilir helper'da).
     const route = resolveRiskFixTarget(f.fix_phase, {
       skipUi: !!state.skip_ui_phases,
