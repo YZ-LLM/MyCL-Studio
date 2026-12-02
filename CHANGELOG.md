@@ -1,5 +1,40 @@
 ## 2026-11-28
 
+- **feat(dil): `turkish` ayarı (varsayılan AÇIK) — çevirmen atlanır, MyCL bütün modellerle Türkçe konuşur (prompt 157).**
+  Ümit'in açık isteği (kural 15 istisnası): "mycl de bi ayar koy. turkish: on olsun default. bu ayar on ise translator katmanı
+  atlanır. bütün modellerle türkçe konuşur mycl". Ölçüm: çevirmen koşu başına 6-33 çağrı (20 sn-2 dk); koşu 127'de çeviri
+  kayması gerçek hata üretti ("gönderi" → "post"). Yeni modül yok: var olan `config.ts` (özellik bayrağı), `translator.ts`
+  ve `agent-language.ts` genişledi.
+  - Ayar: `features.turkish` (`DEFAULT_FEATURES` ile varsayılan `true`; `isTurkishMode` yalnız açık `true`'yu sayar), Ayarlar →
+    Özellikler → "🇹🇷 Türkçe".
+  - Açıkken `translate()` TEK geçit noktasında girdiyi aynen döner: model çağrısı, jeton ve çeviri olayı yok. Bütün 28 çağrı yeri
+    bu işlevden geçer (her iki yön).
+  - Ajanlar kullanıcıya görünen her metni Türkçe yazar: `MAIN_AGENT_TURKISH_RULE` var olan dil kuralının yerine geçer (kod
+    üretimi, soru cevap ve şema fabrikaları, Faz 0 CLI/SDK ve zorla yeniden deneme, CLI oturum hatırlatmaları). Kendi istemi
+    "İngilizce yaz" diyen ve kullanıcıya metin üreten ajanlara da eklenir: hata analizi, kalite denetimi, EDD davranış özeti
+    (yabancı yazma onayında gösteriliyor). Kural, istemdeki İngilizce talimatları (alan adı `_en` olsa da) geçersiz kılar.
+    İngilizce kalanlar: JSON anahtarları, şemanın karar sözcükleri, `AC` kimlikleri, `_Given:_/_When:_/_Then:_`, olay adları,
+    talimatın verdiği sabit önekler ("Out of scope:"), kod, yollar, test adları, commit mesajları. Çevirmenin biçim kuralları
+    (doğal sade Türkçe, tireli uydurma bileşik yok, teknik kısaltmalar aynen) kurala taşındı; `müfettiş.md`'nin tamamı her ajana
+    eklenmez (orkestratör onu zaten alıyor).
+  - İçerik dili kararları (madde 4): AC sayımı, AC kimlikleri ve `parseAcRecords` yalnız kodun bastığı İngilizce işaretlere
+    bakar → dilden bağımsız. Davranış onayı karşılaştırması Türkçe ölçütler arasında çalışır (testle kanıtlandı); önceki
+    İngilizce, yeni Türkçe spec (kipe geçiş) sözcük benzerliğiyle eşleşmez → değişen ölçüt "yeni" sayılırdı ve sessizce
+    sorulmazdı: `acLanguage` geçişi tanır, sohbete görünür not düşer (var olan testler korumaya devam eder). Kod haritası
+    senaryo araması ve ilgililik: ön sıralama İngilizce sözcüklere dayalı (Türkçe metinde ön sıralama zayıflar), son karar dil
+    modelinde — bilinen sınır. `features.md` ve ADR yaşayan belge ajanının kendi talimatıyla İngilizce kalır (kural o ajana
+    eklenmez). Anlama kontrolünün çeldiricileri gerçek ölçütlerle aynı dilde istenir (bugün kapı devre dışı).
+  - İnceleme bulguları (düzeltildi): Faz 0'ın SDK zorla yeniden denemesi ve EDD çözümleyicisi kuralı almıyordu; kod üretimi
+    sorusunun MyCL yedek metni ("A decision is needed", "Proceed/Stop") Türkçe kipte Türkçe gösterilir (ajana dönen değer aynen);
+    davranış onayına eklenen Türkçe durak sözcükleri kapalı kipte de İngilizce eşleşmeyi değiştirdiği için ("we've" → "ve")
+    geri alındı. Bilinen sınırlar: uygulamanın kendi ham hata satırları çevrilmeden gösterilir; hata analizinin nadir "kalan
+    bulgular" yedek çözüm metni İngilizce kalır; Türkçe spec metninde mekanik atlama sinyali sözlüğü bazı Türkçe çekimleri
+    kaçırabilir (yalnız olumlu işaret, yapısal yedekleri var); Faz 7 göç dosyası adı Türkçe açıklamada ASCII dışı harfleri atar.
+  - Davranış değişimi (kural 14): kapalıyken istemler, hatırlatmalar ve çevirmen bayt düzeyinde aynen (testle kanıtlandı);
+    cevap eşleştirme (seçenek sırası, önerilen cevap, serbest cevap), Faz 6 onay komutları (kullanıcının kendi metni), korumalı
+    sorular, otomatik cevap, süre tahmini, model planı ve kapılar çevirmene bağlı değil. `docs/modeller-ve-sure.md`,
+    `docs/fazlar.md` ve README güncellendi.
+
 - **chore(belge): kullanılmayan üç md dosyası silindi (prompt 156).** Silmeden önce her biri doğrulandı (`git grep`, CHANGELOG
   ve `prototypes/` hariç): `KOD-ANALIZ-RAPORU.md` ve `MISSIONS-ENJEKSIYON-RAPORU.md` (kök; 2026-06-07 tarihli tek seferlik
   inceleme ve öneri raporları) hiçbir dosyada anılmıyor. `assets/templates/phase-scan.md` ("Hata Ara" şablonu) Tauri paketine

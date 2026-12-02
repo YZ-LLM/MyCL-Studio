@@ -26,7 +26,7 @@ import { runPreD1UiProbe } from "./phase-0-ui-probe.js";
 import { runTurn, type ToolDef } from "./claude-api.js";
 import { runHypothesisFanout } from "./design-fanout.js";
 import { runHypothesisInvestigations } from "./hypothesis-investigation.js";
-import { backendForRole, type MyclConfig, cliMissingRemedy } from "./config.js";
+import { backendForRole, type MyclConfig, cliMissingRemedy, isTurkishMode } from "./config.js";
 import { ensureErrorCatalog } from "./errors-db.js";
 import { buildReverseImportGraph, getAffected } from "./fix/dep-graph/index.js";
 import { buildFixEvidence, extractFilePaths } from "./fix/evidence.js";
@@ -45,7 +45,7 @@ import {
   emitPhaseIdle,
   emitPhaseRunning,
 } from "./ipc.js";
-import { MAIN_AGENT_LANGUAGE_RULE } from "./agent-language.js";
+import { mainAgentLanguageRule } from "./agent-language.js";
 import { log } from "./logger.js";
 import { buildRelevantProjectContext } from "./relevance/injectors.js";
 import { substitute } from "./template-engine.js";
@@ -556,7 +556,8 @@ export class Phase0Controller {
                   "You completed investigation but ended with plain text instead of the required tool call. NOW call `report_root_cause` with ALL required fields:\n- `root_cause_en`: 1-2 sentences\n- `confidence`: \"high\" or \"uncertain\"\n- `fix_options`: ALWAYS 2-4 options\n- `recommended_index`: 0-based index of the option YOU would apply (it is AUTO-applied)\n- Each option needs `plan_kind`: \"ui-only\" / \"backend-only\" / \"full-stack\" / \"new-iteration\"\nOmitting any required field will fail. This is your ONLY remaining action.",
               },
             ],
-            system: systemPrompt,
+            // Prompt 157: zorla yeniden deneme de öteki D1 yollarıyla aynı dil kuralını alır (Türkçe kipte bulgular Türkçe).
+            system: systemPrompt + mainAgentLanguageRule(isTurkishMode(this.config)),
             model: modelChoice.modelId,
             role: "main",
             tools: [TOOL_REPORT_ROOT_CAUSE],
@@ -866,7 +867,7 @@ CEVABININ TAMAMI tek bir JSON bloğu olsun (blok DIŞINDA düz metin YAZMA): {"k
 Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
     emitClaudeStream({ sub: "init", text: "cli-phase-0-d1", model: modelId, cwd: this.state.project_root });
     const res = await runClaudeCli({
-      systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE, { ownServerAllowed: true }), // localBinding ile aynı rol
+      systemPrompt: withReadOnlyProject(sys + mainAgentLanguageRule(isTurkishMode(this.config)), { ownServerAllowed: true }), // localBinding ile aynı rol
       userMessage:
         'D1 — investigate with Read/Grep/Bash, then conclude by emitting the {"kind":"root_cause",...} JSON block (root_cause_en + 2-4 fix_options + recommended_index = 0-based index of the option YOU would apply; it is auto-applied).' +
         (contextSuffix ? `\n\n${contextSuffix}` : ""),
@@ -899,7 +900,7 @@ Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
         caller: "mycl-orchestrator",
       });
       const retry = await runClaudeCli({
-        systemPrompt: withReadOnlyProject(sys + MAIN_AGENT_LANGUAGE_RULE, { ownServerAllowed: true }), // localBinding ile aynı rol
+        systemPrompt: withReadOnlyProject(sys + mainAgentLanguageRule(isTurkishMode(this.config)), { ownServerAllowed: true }), // localBinding ile aynı rol
         userMessage:
           'You investigated but did NOT emit the required JSON block. Your ENTIRE reply MUST be ONE {"kind":"root_cause", root_cause_en, confidence, fix_options (2-4, each with plan_kind), recommended_index} JSON block and NOTHING else. Do minimal extra checking — give your best guess from what you already found. Omitting any field fails.' +
           (contextSuffix ? `\n\n${contextSuffix}` : ""),

@@ -10,7 +10,7 @@
 import { runReasoning } from "./llm-reasoning.js";
 import { selectModelForTask } from "./model-catalog.js";
 import { translate } from "./translator.js";
-import type { MyclConfig } from "./config.js";
+import { isTurkishMode, type MyclConfig } from "./config.js";
 import type { PhaseId } from "./types.js";
 import { log } from "./logger.js";
 
@@ -60,7 +60,10 @@ async function generateDistractors(
     "You generate PLAUSIBLE-BUT-FALSE acceptance criteria for a reading-comprehension check. Given a spec, write " +
     `${count} acceptance criteria that sound realistic for this kind of project but are NOT in the spec and are ` +
     "clearly different from the real ones (different feature/behavior). They must be believable yet wrong. Output " +
-    "ONLY a JSON array of exactly " + count + " short English strings, no other text. NEVER copy a real criterion.";
+    "ONLY a JSON array of exactly " + count +
+    // Prompt 157: Türkçe kipte gerçek ölçütler Türkçe → çeldiriciler aynı dilde olmalı (dil farkı doğru cevabı ele verirdi).
+    (isTurkishMode(config) ? " short strings in the SAME language as the real criteria (Turkish)" : " short English strings") +
+    ", no other text. NEVER copy a real criterion.";
   const user =
     `SPEC:\n${specMd.slice(0, 6000)}\n\nREAL acceptance criteria (do NOT reuse these):\n` +
     realAcs.map((a, i) => `${i + 1}. ${a}`).join("\n") +

@@ -66,6 +66,21 @@ export interface BehaviorChangeSet {
   origin: "mycl" | "foreign";
   /** Boş → hiç soru yok. */
   changes: BehaviorChange[];
+  /**
+   * Prompt 157: önceki ve güncel ölçütler farklı dilde (Türkçe kipe geçiş) → sözcük benzerliğiyle eşleşemezler; değişen
+   * ölçütler "yeni" sayılır ve sorulmaz. Çağıran bunu görünür yazar (sessiz kaçış yok).
+   */
+  languageShift?: boolean;
+}
+
+/**
+ * SAF (prompt 157): ölçüt kümesinin dili — ölçüt cümlelerinin en az yarısında Türkçeye özgü harf (çğıöşü) varsa "tr", yoksa
+ * "en". Boş küme → undefined. Türkçe kipe geçişte önceki İngilizce ve yeni Türkçe ölçüt kümesini ayırt etmek için yeter.
+ */
+export function acLanguage(acs: readonly AcRecord[]): "tr" | "en" | undefined {
+  if (acs.length === 0) return undefined;
+  const tr = acs.filter((a) => /[çğıöşüÇĞİÖŞÜ]/.test(`${a.statement} ${a.given ?? ""} ${a.when ?? ""} ${a.then ?? ""}`)).length;
+  return tr * 2 >= acs.length ? "tr" : "en";
 }
 
 export type ConsentDecision = "yes" | "no";
@@ -312,8 +327,12 @@ export async function computeBehaviorChangeSet(args: {
   if (!priorPath) return empty;
   const priorMd = await readFileOrNull(priorPath);
   if (priorMd == null) return empty;
-  const changes = diffBehaviors(parseAcRecords(priorMd), parseAcRecords(args.currentSpecMd));
-  return { ...empty, changes };
+  const prior = parseAcRecords(priorMd);
+  const current = parseAcRecords(args.currentSpecMd);
+  const changes = diffBehaviors(prior, current);
+  const pl = acLanguage(prior);
+  const cl = acLanguage(current);
+  return { ...empty, changes, ...(pl && cl && pl !== cl ? { languageShift: true } : {}) };
 }
 
 // ============================ I/O: onay kaydı deposu (append-only NDJSON) ============================

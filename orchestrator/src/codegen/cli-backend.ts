@@ -28,7 +28,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { MAIN_AGENT_LANGUAGE_REMINDER } from "../agent-language.js";
+import { mainAgentLanguageReminder } from "../agent-language.js";
+import { isTurkishMode } from "../config.js";
 import { guardSandboxOrWarn, sandboxSettingsArgs, needsLocalBinding } from "../agent-sandbox.js";
 import { isWriteTool } from "../gate-overlay/decide.js";
 import {
@@ -830,7 +831,7 @@ export class CliCodegenBackend implements CodegenBackend {
     // v15.12: user mesajına İngilizce-çıktı hatırlatması (recency, belt-and-suspenders).
     const args: string[] = [
       "-p",
-      `${opts.initialUserMessage}\n\n${MAIN_AGENT_LANGUAGE_REMINDER}`,
+      `${opts.initialUserMessage}\n\n${mainAgentLanguageReminder(isTurkishMode(opts.config))}`,
       "--append-system-prompt",
       cbm.systemPrompt,
       "--model",

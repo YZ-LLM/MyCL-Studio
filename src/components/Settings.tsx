@@ -85,12 +85,14 @@ interface Props {
     over_engineering_control?: boolean;
     advisor_enabled?: boolean;
     parallel_task_batching?: boolean;
+    turkish?: boolean;
   };
   onSaveFeatures?: (features: {
     playwright_enabled?: boolean;
     over_engineering_control?: boolean;
     advisor_enabled?: boolean;
     parallel_task_batching?: boolean;
+    turkish?: boolean;
   }) => void;
   /** Bağlam sadeleştirme doktoru: enjekte-bağlamı ölç + kesim öner (non-destructive; chat + .mycl raporu). */
   onRunContextTrim?: () => void;
@@ -749,6 +751,32 @@ export function Settings({
                 Pipeline özellikleri açıp kapatabilirsin. Kapalı özellikler
                 ilgili fazlarda atlanır.
               </p>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: 12,
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={features?.turkish ?? true}
+                  onChange={(e) => onSaveFeatures?.({ turkish: e.target.checked })}
+                  style={{ width: 18, height: 18 }}
+                  data-testid="settings-turkish"
+                />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 13, color: "var(--fg-bright)" }}>🇹🇷 Türkçe</div>
+                  <div style={{ fontSize: 11, color: "var(--fg-dim)", marginTop: 2 }}>
+                    Açıkken çevirmen atlanır, MyCL modellerle Türkçe konuşur. Kapalı: modeller İngilizce çalışır,
+                    araya çevirmen girer.
+                  </div>
+                </div>
+              </label>
               <label
                 style={{
                   display: "flex",

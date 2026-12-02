@@ -11,7 +11,7 @@
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { runTurn, type ApiMessage, type ToolDef } from "../claude-api.js";
-import type { MyclConfig } from "../config.js";
+import { isTurkishMode, type MyclConfig } from "../config.js";
 import {
   clearHistory,
   loadHistory,
@@ -461,19 +461,26 @@ export class CodegenBaseController {
    * production-schema askApproval ile aynı askq tesisatı; abort → ABORT_SENTINEL.
    */
   private async askUser(input: Record<string, unknown>): Promise<string> {
-    const question_en = String(input.question ?? "A decision is needed to proceed.");
+    // Prompt 157: Türkçe kipte çevirmen yok → ajan soruyu/seçenekleri boş bıraktığında MyCL'in kendi yedek metni de Türkçe
+    // gösterilir (ajana dönen cevap bugünkü gibi İngilizce yedek seçenek: "Proceed"/"Stop").
+    const turkish = isTurkishMode(this.opts.config);
+    const question_en = String(input.question ?? (turkish ? "Devam etmek için bir karar gerekiyor." : "A decision is needed to proceed."));
     const rawOpts = Array.isArray(input.options) ? input.options.map(String) : [];
+    const defaultOpts = rawOpts.length === 0;
     const options_en = rawOpts.length > 0 ? rawOpts : ["Proceed", "Stop"];
     const context_en = typeof input.context === "string" ? input.context : "";
 
     // EN → TR (ajan EN, kullanıcı TR görür). Translate fail → throw (fallback yok).
     const fullQ_en = context_en ? `${question_en}\n\n${context_en}` : question_en;
     const question_tr = (await translate(this.opts.config, fullQ_en, "en-to-tr")).text;
-    const options_tr = await Promise.all(
-      options_en.map((o) =>
-        translate(this.opts.config, o, "en-to-tr").then((r) => r.text || o),
-      ),
-    );
+    const options_tr =
+      turkish && defaultOpts
+        ? ["Devam et", "Dur"]
+        : await Promise.all(
+            options_en.map((o) =>
+              translate(this.opts.config, o, "en-to-tr").then((r) => r.text || o),
+            ),
+          );
 
     const askqId = randomUUID();
     // Oto-cevap (YZLLM 2026-06-15): açıksa codegen eskalasyon kararını UI'a göstermeden ilk

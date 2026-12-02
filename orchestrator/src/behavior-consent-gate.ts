@@ -212,6 +212,15 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
     iterationTs: state.iteration_started_at,
     currentSpecMd,
   });
+  if (set.languageShift) {
+    // Prompt 157: dil değişimi (Türkçe kipe geçiş) → ölçütler sözcük benzerliğiyle eşleşemez, değişen davranış bu yinelemede
+    // sorulamaz. Sessiz kaçış yok: görünür not; var olan testler (Faz 8 son koşusu, Faz 13, Faz 14) korumaya devam eder.
+    emitChatMessage(
+      "system",
+      "⚠️ Önceki spec ile bu spec farklı dilde (Türkçe kipe geçiş). Bu yinelemede var olan davranışlar yeni ölçütlerle " +
+        "karşılaştırılamadı, değişen davranış için onay sorulmadı; var olan testler korumaya devam ediyor.",
+    );
+  }
   if (set.changes.length === 0) return true;
 
   const yes: BehaviorChange[] = [];

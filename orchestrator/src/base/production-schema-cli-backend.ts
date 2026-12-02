@@ -12,7 +12,8 @@
 // (sadece Read/Grep/Glob/Bash araştırma). Abonelik (cli-session API key enjekte etmez).
 
 import { randomUUID } from "node:crypto";
-import { MAIN_AGENT_LANGUAGE_RULE } from "../agent-language.js";
+import { mainAgentLanguageRule } from "../agent-language.js";
+import { isTurkishMode } from "../config.js";
 import { coerceToSchema, extractKindBlock, schemaToSkeleton } from "../cli-json.js";
 import { runClaudeCliSession, type CliSessionTurnOpts } from "../cli-session.js";
 import { autoBackendPair } from "../cli-rate-limit.js";
@@ -101,6 +102,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
         systemPrompt: resume ? undefined : withReadOnlyProject(systemPrompt),
         modelId: opts.modelId,
         cwd: opts.state.project_root,
+        turkish: isTurkishMode(opts.config), // prompt 157: dil hatırlatması
         allowedTools: ["Read", "Grep", "Glob", "Bash"],
         disallowedTools: ["Write", "Edit", "NotebookEdit"],
         effort,
@@ -230,7 +232,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
  */
 export function createProductionSchemaBackend(opts: ProductionRunOpts): ProductionBackend {
   // v15.11: main ajan yalnız İngilizce yazar (genel kural, CLI+SDK). Çevirmen hariç.
-  opts = { ...opts, systemPrompt: opts.systemPrompt + MAIN_AGENT_LANGUAGE_RULE };
+  opts = { ...opts, systemPrompt: opts.systemPrompt + mainAgentLanguageRule(isTurkishMode(opts.config)) };
   // Auto Mode: simetrik çift-yön (limit yokken CLI birincil, limitliyse API birincil);
   // birincil KALICI başarısızsa diğerine kesintisiz geçer. claude yoksa → API.
   if (isAutoMode(opts.config, "main")) {

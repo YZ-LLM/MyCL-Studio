@@ -14,7 +14,8 @@ import { executeTool, TOOLS_CODEGEN, type ToolContext } from "../tool-handlers.j
 import { runClaudeCli } from "../cli-run.js";
 import { extractKindBlock } from "../cli-json.js";
 import { PURE_REASONING_DISALLOWED_TOOLS } from "../tool-policy.js";
-import { backendForRole, orchestratorApiKey, orchestratorModelId, type MyclConfig } from "../config.js";
+import { backendForRole, isTurkishMode, orchestratorApiKey, orchestratorModelId, type MyclConfig } from "../config.js";
+import { MAIN_AGENT_TURKISH_RULE } from "../agent-language.js";
 import { withClaudeStreamBanner } from "../ipc.js";
 import { log } from "../logger.js";
 import type { SourceUnit } from "./enumerate.js";
@@ -145,6 +146,9 @@ export async function analyzeUnitBatch(
   if (units.length === 0) return [];
   const model = orchestratorModelId(config.selected_models);
   const user = buildUserMessage(units);
+  // Prompt 157: Türkçe kipte (çevirmen yok) davranış özeti kullanıcıya da gösterilir (yabancı yazma onayı) → Türkçe yazılır;
+  // birim yolları ve JSON anahtarları kural gereği aynen. Kapalıyken istem bayt düzeyinde aynen.
+  const systemPrompt = SYSTEM_PROMPT + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : "");
   const useCli = backendForRole(config, "orchestrator") === "cli";
   // Banner sızıntısı fix (2026-07-13): init→stop tek primitifte → EDD bittiğinde/patladığında "Model çalışıyor"
   // BAYAT kalmaz (canlı cave5 bug'ının kökü: edd init yayıp stop/idle yaymıyordu).
@@ -152,8 +156,8 @@ export async function analyzeUnitBatch(
     { text: "edd-analyze", model, cwd: projectRoot },
     () =>
       useCli
-        ? runViaCli(projectRoot, model, SYSTEM_PROMPT, user)
-        : runViaApi(config, projectRoot, model, SYSTEM_PROMPT, user),
+        ? runViaCli(projectRoot, model, systemPrompt, user)
+        : runViaApi(config, projectRoot, model, systemPrompt, user),
   );
 
   const block = extractKindBlock(text, ["edd_units"]);

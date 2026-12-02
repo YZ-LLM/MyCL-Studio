@@ -18,7 +18,8 @@ import {
   type CodegenRunOpts,
 } from "../base/codegen-controller.js";
 import { CliCodegenBackend, isClaudeAvailable } from "./cli-backend.js";
-import { MAIN_AGENT_LANGUAGE_RULE, OVER_ENGINEERING_CONTROL_RULE } from "../agent-language.js";
+import { mainAgentLanguageRule, OVER_ENGINEERING_CONTROL_RULE } from "../agent-language.js";
+import { isTurkishMode } from "../config.js";
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
 import { backendForRole, isAutoMode, cliMissingRemedy } from "../config.js";
@@ -67,7 +68,7 @@ export function createCodegenBackend(opts: CodegenRunOpts): CodegenBackend {
   opts = {
     ...opts,
     systemPrompt:
-      opts.systemPrompt + MAIN_AGENT_LANGUAGE_RULE + (overEng ? OVER_ENGINEERING_CONTROL_RULE : ""),
+      opts.systemPrompt + mainAgentLanguageRule(isTurkishMode(opts.config)) + (overEng ? OVER_ENGINEERING_CONTROL_RULE : ""),
   };
   const eligible = CLI_ELIGIBLE_TAGS.has(opts.tag);
   // Auto Mode: simetrik çift-yön. CLI-uygun faz + claude varsa CLI↔SDK kesintisiz;

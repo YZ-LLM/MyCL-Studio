@@ -11,7 +11,7 @@
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { MAIN_AGENT_LANGUAGE_REMINDER } from "./agent-language.js";
+import { mainAgentLanguageReminder } from "./agent-language.js";
 import { guardSandboxOrWarn, readOnlyCapsFor, sandboxSettingsArgs } from "./agent-sandbox.js";
 import {
   overlaySettingsFor,
@@ -46,6 +46,8 @@ export interface CliSessionTurnOpts {
   systemPrompt?: string;
   modelId: string;
   cwd: string;
+  /** Prompt 157: Türkçe kip — ilk ve sonraki turların dil hatırlatması Türkçe kurala döner (yoksa bugünkü İngilizce). */
+  turkish?: boolean;
   allowedTools?: string[];
   /** ZORUNLU (cli-run.ts ile aynı gerekçe): `bypassPermissions` altında tek gerçek engel budur.
    *  `undefined` gelirse tur tam yetkiyle DEĞİL araçsız koşar (tool-policy.effectiveDisallowedTools). */
@@ -102,7 +104,7 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
   // v15.12: her main-ajan user mesajına İngilizce-çıktı hatırlatması (ilk + resume
   // + nudge). Recency: resume turlarında sistem prompt'u yeniden gönderilmez → tek
   // garanti bu. Çevirmen runClaudeCli kullanır (bunu DEĞİL) → yalnız main-ajan etkilenir.
-  const args: string[] = ["-p", `${opts.userMessage}\n\n${MAIN_AGENT_LANGUAGE_REMINDER}`];
+  const args: string[] = ["-p", `${opts.userMessage}\n\n${mainAgentLanguageReminder(opts.turkish === true)}`];
   if (opts.resume) {
     args.push("--resume", opts.sessionId);
   } else {

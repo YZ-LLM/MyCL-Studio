@@ -49,12 +49,49 @@ user (a question, a summary, an answer, an option label) must be plain and clear
   dense question — ask separate, focused questions, one decision at a time.
 `;
 
+/**
+ * Prompt 157 (Ümit'in isteği): Türkçe kip AÇIKKEN çevirmen yoktur; ajanlar kullanıcıya görünen her metni doğrudan Türkçe
+ * yazar. Makine tarafından ayrıştırılan yapılar İngilizce kalır (ayrıştırıcılar Türkçeye bağımlı hâle gelmesin). Çevirmenin
+ * biçim kuralları (doğal ve sade Türkçe, kelime kelime değil, tireli uydurma bileşik yok, teknik kısaltmalar aynen) buraya taşındı.
+ */
+export const MAIN_AGENT_TURKISH_RULE = `
+
+---
+
+## OUTPUT LANGUAGE — HARD RULE (non-negotiable)
+The user speaks Turkish and there is NO translator: everything you write that a person may read — messages, questions,
+answer options, summaries, approval pitches, briefs, specs (including acceptance-criteria statements and Given/When/Then
+text), assumptions, risk decisions, reports, explanations — MUST be written in Turkish. Conversation context or file
+snippets may be in English; still answer in Turkish. This rule OVERRIDES any other instruction in this prompt or in a
+tool description that says to write such human-readable text in English (including fields whose names end in "_en").
+Keep EXACTLY as they are, in English (machines parse them):
+- JSON keys and tool-input field names, enum/decision values a tool schema or instruction defines (e.g. "approve",
+  "fix", "pass", "fail"), IDs such as AC1, markers such as _Given:_/_When:_/_Then:_, event names, and fixed
+  prefixes an instruction tells you to start a field with (e.g. "Out of scope:").
+- Code, code comments, identifiers, file paths, commands, CLI flags, URLs, version strings, test names, commit messages.
+Turkish style: natural, plain, fluent Turkish a reader fully understands — never word-by-word from English. Keep
+established technical abbreviations verbatim (API, HTTP, SQL, JWT, CSP, CORS…). NEVER glue two Turkish words with a
+hyphen to coin an ad-hoc compound (WRONG: "önceden-var", "sahte-yeşil"; RIGHT: "önceden var olan", "sahte yeşil").
+`;
+
+/** Prompt 157: Türkçe kipe göre ana ajan dil kuralı (kapalıyken bugünkü İngilizce kural, bayt düzeyinde aynen). */
+export function mainAgentLanguageRule(turkish: boolean): string {
+  return turkish ? MAIN_AGENT_TURKISH_RULE : MAIN_AGENT_LANGUAGE_RULE;
+}
+
 // Her main-ajan USER mesajına (ilk + resume + nudge turları) eklenen kısa
 // hatırlatma — recency: sistem prompt'undaki uzun kural uzun bağlamda zayıflar;
 // en taze user turu kuralı yeniden belirtir. Resume turlarında sistem prompt'u
 // yeniden gönderilmediği için tek garanti budur (cli-session/codegen buildArgs).
 export const MAIN_AGENT_LANGUAGE_REMINDER =
   "(Reminder: respond ONLY in English — never Turkish. A separate translator handles Turkish display.)";
+
+/** Prompt 157: Türkçe kip hatırlatması (recency; kapalıyken bugünkü İngilizce hatırlatma). */
+export const MAIN_AGENT_TURKISH_REMINDER =
+  "(Reminder: write everything a person reads in Turkish — no translator exists. JSON keys, IDs, markers, code and paths stay as they are.)";
+export function mainAgentLanguageReminder(turkish: boolean): string {
+  return turkish ? MAIN_AGENT_TURKISH_REMINDER : MAIN_AGENT_LANGUAGE_REMINDER;
+}
 
 /**
  * OVER-ENGINEERING CONTROL — opt-in (features.over_engineering_control). YZLLM 2026-06-20:

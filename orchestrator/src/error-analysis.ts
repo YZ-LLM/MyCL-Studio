@@ -23,11 +23,11 @@ import { runClaudeCli } from "./cli-run.js";
 import { translate } from "./translator.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { resolveLlmClient, isApiAccountError, isProviderUnreachable } from "./claude-api.js";
-import { backendForRole, orchestratorModelId, type MyclConfig } from "./config.js";
+import { backendForRole, isTurkishMode, orchestratorModelId, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { type AskqOption, emitAskq, emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle, withClaudeStreamBanner } from "./ipc.js";
 import { describeTouchedForFiles } from "./foreign-write-consent.js";
-import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES, USER_FACING_CLARITY_RULE } from "./agent-language.js";
+import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES, MAIN_AGENT_TURKISH_RULE, USER_FACING_CLARITY_RULE } from "./agent-language.js";
 import { log } from "./logger.js";
 import type { PhaseId, State } from "./types.js";
 
@@ -732,7 +732,10 @@ export async function analyzeAndAskError(
       const res = await withClaudeStreamBanner(
         { text: "cli-error-analysis", model: analysisModel, cwd: state.project_root },
         () => runClaudeCli({
-        systemPrompt: withReadOnlyProject(buildErrorAnalysisPrompt(errCtx, true, factsSummary)),
+        // Prompt 157: Türkçe kipte (çevirmen yok) bulgu metinleri Türkçe yazılır; kapalıyken istem aynen.
+        systemPrompt: withReadOnlyProject(
+          buildErrorAnalysisPrompt(errCtx, true, factsSummary) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
+        ),
         userMessage: "Inspect the failure and emit the error_analysis JSON block now.",
         modelId: analysisModel,
         cwd: state.project_root,
@@ -778,7 +781,7 @@ export async function analyzeAndAskError(
         const response = await client.messages.create({
           model,
           max_tokens: 2048,
-          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary),
+          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
           messages: [
             {
               role: "user",

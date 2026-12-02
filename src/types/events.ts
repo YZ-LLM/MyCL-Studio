@@ -176,6 +176,7 @@ export interface FeaturesValueEvent {
       over_engineering_control?: boolean;
       advisor_enabled?: boolean;
       parallel_task_batching?: boolean;
+      turkish?: boolean;
     };
   };
 }
@@ -631,6 +632,7 @@ export type OrchestratorCommand =
         over_engineering_control?: boolean;
         advisor_enabled?: boolean;
         parallel_task_batching?: boolean;
+        turkish?: boolean;
       };
     }
   | { kind: "read_features" }

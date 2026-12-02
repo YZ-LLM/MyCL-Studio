@@ -11,8 +11,8 @@ import { translate } from "./translator.js";
 import { emitChatMessage } from "./ipc.js";
 import { resolveKnownModel } from "./model-catalog.js";
 import { log } from "./logger.js";
-import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES } from "./agent-language.js";
-import type { MyclConfig } from "./config.js";
+import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES, MAIN_AGENT_TURKISH_RULE } from "./agent-language.js";
+import { isTurkishMode, type MyclConfig } from "./config.js";
 import type { State } from "./types.js";
 
 /**
@@ -119,7 +119,7 @@ export async function runQualityAudit(
   let en: string;
   try {
     const r = await runReasoning(config, {
-      systemPrompt: AUDIT_SYSTEM,
+      systemPrompt: AUDIT_SYSTEM + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""), // prompt 157
       userMessage: `QUALITY-CONTROL QUESTIONS:\n${questionsEn}\n\nAUDIT-LOG EVIDENCE (most recent run):\n${evidence}`,
       modelId: auditModel.model,
       projectRoot: state.project_root,

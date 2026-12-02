@@ -240,6 +240,20 @@ export interface FeatureFlags {
    * kapsam çakışması/worker hatası → GÖRÜNÜR sıralı akış (iş kaybolmaz). Opt-in default KAPALI. En çok 3 iş.
    */
   parallel_task_batching?: boolean;
+  /**
+   * Prompt 157 (Ümit'in isteği: "turkish: on olsun default. bu ayar on ise translator katmanı atlanır. bütün modellerle türkçe
+   * konuşur mycl"). `true` (varsayılan): çevirmen çağrılmaz (`translate` girdiyi olduğu gibi döner), ajanlar kullanıcıya
+   * görünen her metni Türkçe yazar (`agent-language.ts`). `false`: bugünkü iki dilli çevirmen hattı aynen.
+   */
+  turkish?: boolean;
+}
+
+/**
+ * Prompt 157: Türkçe kip açık mı. Yalnız açık `true` sayılır — gerçek ayar `loadConfig` ile `DEFAULT_FEATURES` (turkish:
+ * true) üzerine birleşir; ayarı taşımayan elle kurulmuş yapılandırma (testler, eski çağıranlar) bugünkü hatta kalır.
+ */
+export function isTurkishMode(config: { features?: { turkish?: boolean } } | null | undefined): boolean {
+  return config?.features?.turkish === true;
 }
 
 const DEFAULT_FEATURES: FeatureFlags = {
@@ -258,6 +272,7 @@ const DEFAULT_FEATURES: FeatureFlags = {
   codebase_memory_mcp: false, // opt-in (dış bağımlılık: codebase-memory-mcp binary); Ayarlar'dan açılır, kurulamazsa grep fallback.
   cognee_memory: false, // opt-in (AĞIR dış bağımlılık: cognee Python kaynak+uv); Ayarlar'dan açılır, key/kurulum yoksa görünür fallback.
   parallel_task_batching: false, // opt-in (makine yükü + abonelik limiti); Ayarlar'dan açılır — fail-closed sıralı fallback.
+  turkish: true, // prompt 157: varsayılan AÇIK — çevirmen atlanır, ajanlar kullanıcıya Türkçe yazar.
 };
 
 /**

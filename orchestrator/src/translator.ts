@@ -14,7 +14,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { resolveLlmClient } from "./claude-api.js";
 import { TRANSLATOR_MODEL } from "./model-catalog.js";
 import type { MyclConfig } from "./config.js";
-import { backendForRole, isAutoMode, cliMissingRemedy } from "./config.js";
+import { backendForRole, isAutoMode, cliMissingRemedy, isTurkishMode } from "./config.js";
 import { API_LABEL, CLI_LABEL } from "./cli-rate-limit.js";
 import { runClaudeCli } from "./cli-run.js";
 import { PURE_REASONING_DISALLOWED_TOOLS } from "./tool-policy.js";
@@ -287,6 +287,12 @@ export async function translate(
   text: string,
   dir: TranslationDir,
 ): Promise<TranslateResult> {
+  // Prompt 157 (Ümit'in isteği): Türkçe kip açıkken çevirmen katmanı atlanır — TEK geçit noktası (bütün çağrı yerleri buradan
+  // geçer). Metin olduğu gibi döner: kullanıcının Türkçesi modellere, modellerin Türkçesi (agent-language Türkçe kuralı)
+  // kullanıcıya gider. Model çağrısı, jeton ve çeviri olayı yok. Çevirmenin biçim kuralları ajan dil kuralına taşındı.
+  if (isTurkishMode(config)) {
+    return { text, model: "", attempts: 0, elapsed_ms: 0 };
+  }
   const startTs = Date.now();
   // YZLLM 2026-06-13: BOŞ girdi koruması — boş/whitespace metni modele GÖNDERME. Aksi halde Haiku
   // `<text_to_translate></text_to_translate>` görünce çeviri yerine "Çevrilecek metin boş. Lütfen ... yazınız."
