@@ -31,6 +31,8 @@ Yeni bir katı kural konuşulduğunda buraya ekle (tek doğruluk kaynağı budur
 10. **README güncel kalsın.** Kullanıcıya görünür bir özellik/davranış değiştiğinde README'yi AYNI
     değişiklikte güncelle ve push'la — README hiçbir zaman bayat kalmasın (özellikler tek bakışta doğru
     görünsün). Saf-iç fix'te (test/CI/refactor) README değişmez ama her seferinde "değişti mi?" diye bak.
+    Ayrıntılar `docs/` altındadır; kullanıcıya görünür davranış değişince ilgili `docs/` dosyası ve gerekiyorsa
+    README güncellenir.
 11. **Kullanıcıya 1-2 cümle sade Türkçe.** Kullanıcıya bir şey söyleyeceğin zaman yanıt 1-2 cümle, sade
     Türkçe olsun — uzun açıklama/jargon/parantez-örneği yığma. (Detaylı rapor/plan istenirse o ayrı; bu
     kural sohbet yanıtları içindir.)
