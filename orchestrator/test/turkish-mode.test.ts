@@ -20,8 +20,8 @@ import { countAcceptanceCriteria } from "../src/phase-8.js";
 import { translate } from "../src/translator.js";
 
 const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
-/** Prompt 159: kural metninde satır kaydırması iddiayı bozmasın — boşluklar tekleştirilip aranır. */
-const oneLine = (t: string) => t.replace(/\s+/g, " ");
+// Prompt 159/168: kural metninde satır kaydırması iddiayı bozmasın — ortak yardımcı (boşluklar tekleştirilip aranır).
+import { oneLine } from "./helpers/source-text.js";
 
 describe("ayar", () => {
   it("varsayılan AÇIK (gerçek ayar DEFAULT_FEATURES üzerine birleşir); yalnız açık true Türkçe kip sayılır", () => {

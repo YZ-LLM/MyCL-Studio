@@ -14,7 +14,7 @@ import { classifyUiImpact, uiReReviewDecision } from "../src/phase-6.js";
 import { briefPhaseLists, computeNeededPhases } from "../src/phase-3.js";
 
 const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
-const oneLine = (t: string) => t.replace(/\s+/g, " ");
+import { codeText, oneLine } from "./helpers/source-text.js";
 
 describe("uiReReviewDecision — tablo", () => {
   const base = { skipUi: false, foreign: false, reviewed: true, fixFlow: false, phase5OutOfScope: true, alreadyReopened: false };
@@ -132,11 +132,12 @@ describe("Faz 3: kapsam kuralı ve gösterilen = uygulanan", () => {
 });
 
 describe("akış kablolaması", () => {
-  const idx = src("../src/index.ts");
+  // Prompt 168: kaynak metni iddiaları açıklamasız, tekleştirilmiş metinde (açıklamadaki çağrı adı sayılmasın).
+  const idx = codeText(src("../src/index.ts"));
   it("Faz 6'dan çıkışta onay ağacı; Faz 9 → 10 arasında karar; yeniden açılınca Faz 6'nın var olan yolu", () => {
     const a = idx.indexOf("if (cur === 6 && next === 7) {");
     const b = idx.indexOf("if (cur === 9 && next === 10) {");
-    const adv = idx.indexOf("state = { ...state, current_phase: next };\n    // v15.10");
+    const adv = idx.indexOf("state = { ...state, current_phase: next }; {");
     expect(a).toBeGreaterThan(0);
     expect(b).toBeGreaterThan(a);
     expect(adv).toBeGreaterThan(b);
@@ -144,12 +145,12 @@ describe("akış kablolaması", () => {
   });
   it("Faz 6 onayları (normal, bileşik, hiçbir şey sorma) yeniden açılmış incelemede Faz 10'a geçer", () => {
     expect(idx.match(/await advanceAfterUiReview\(\);/g)?.length).toBe(3);
-    expect(idx.match(/advanceToNextPhase\(6\)/g)?.length).toBe(1); // yalnız yardımcının içinde
+    expect(idx.match(/advanceToNextPhase\(6\)/g)?.length).toBe(1); // yalnız yardımcının içinde (açıklamalar sayılmaz)
     const fn = idx.slice(idx.indexOf("async function advanceAfterUiReview("));
-    expect(fn.slice(0, 900)).toContain("await advanceToNextPhase(9);");
+    expect(fn.slice(0, 600)).toContain("await advanceToNextPhase(9);");
     // yeniden açılan incelemenin onayında görsel taban da yükseltilir; park iletisi doğru fazı söyler
-    expect(fn.slice(0, 900).indexOf("await promoteVisualBaseline(runtime.state.project_root);")).toBeLessThan(fn.indexOf("await advanceToNextPhase(9);"));
-    expect(src("../src/phase-6.ts")).toContain('this.state.ui_rereview?.pending && this.state.ui_rereview.ts === this.state.iteration_started_at ? "Faz 10\'a" : "Faz 7\'e"');
+    expect(fn.slice(0, 600).indexOf("await promoteVisualBaseline(runtime.state.project_root);")).toBeLessThan(fn.indexOf("await advanceToNextPhase(9);"));
+    expect(codeText(src("../src/phase-6.ts"))).toContain('this.state.ui_rereview?.pending && this.state.ui_rereview.ts === this.state.iteration_started_at ? "Faz 10\'a" : "Faz 7\'e"');
   });
   it("kullanıcının rötuş isteği kapsam dışı Faz 5'i atlatmaz; kayıt olayları", () => {
     expect(idx).toContain("const scopeDecision = isPhaseSkippedByScope(state, next) && !tweakOverridesScope");

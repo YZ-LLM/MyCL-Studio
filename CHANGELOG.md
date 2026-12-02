@@ -1,5 +1,11 @@
 ## 2026-11-28
 
+- **test(kaynak metni iddiaları): açıklama satırları ve satır kaydırması iddiaları bozmasın — tek ortak yardımcı (prompt 168).**
+  CI'da `ui-rereview.test.ts` `advanceToNextPhase(6)` sayımı açıklama satırındaki adı da saydı (2 ≠ 1); aynı sınıf üçüncü kez
+  (155, 159). `test/helpers/source-text.ts`: `codeText` (dize içini koruyarak `//` ve `/* */` açıklamalarını atar, boşlukları
+  tekleştirir) ve `oneLine`; `ui-rereview.test.ts`'in kaynak metni iddiaları ve `turkish-mode.test.ts`'in kural iddiaları bu
+  yardımcıdan geçer (iki ayrı yardımcı kalmadı). Ürün kodu ve açıklama satırı değişmedi.
+
 - **fix(Faz 3, Faz 6): Faz 5 kapsam dışıyken arayüz onaydan sonra değişirse inceleme bir kez daha istenir; brifin faz listesi
   uygulananla aynı (prompt 167).** Koşu 148: "randevuya ücret alanı + listede ücret + toplam" isteğinde brif Faz 5'i ve 6'yı
   "atlanacak" gösterdi; Faz 6 var olan arayüzü gösterip 21:52:55'te onay aldı, Faz 8 21:56'da `HomePage.jsx`'i değiştirdi →
