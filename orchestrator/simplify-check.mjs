@@ -60,7 +60,7 @@ async function collect(dir, acc = []) {
         const st = await fs.stat(full);
         if (st.size > MAX_BYTES) continue;
         acc.push({
-          // Prompt 151 (inceleme bulgusu): eski `full.slice(projectRoot.length + 1)` kök "." iken (Faz 11 böyle çağırır)
+          // Prompt 151 (inceleme bulgusu): eski yol kesme (kökün uzunluğu + 1 karakter atma) kök "." iken (Faz 11 böyle çağırır)
           // yolun ilk iki harfini kesiyordu ("tests/a.ts" → "sts/a.ts"); test klasörü ayrımı yola dayandığı için göreli yol.
           path: relative(projectRoot, full).split("\\").join("/"),
           content: await fs.readFile(full, "utf-8"),
