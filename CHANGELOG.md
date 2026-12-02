@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **fix(uçtan uca testler): ortak veri üzerindeki toplam ve en uç değer iddiaları veritabanında yalnız testin kayıtları varmış gibi
+  davranmasın (prompt 138).** Koşu 125'te gerçek uygulama doğrulamasının testi bugüne iki koşu ekleyip hızlısının `entry-fastest`
+  taşıdığını iddia etti; ortak SQLite veritabanında o haftanın daha hızlı bir koşusu vardı → `realapp-verify-fail`, ilk akış
+  PARTIAL, iş "[YENİDEN ELE ALMA — DENEME 2/3]" ile Faz 1'den yeniden koştu; ikinci yineleme hiçbir ürün dosyasını değiştirmeden
+  geçti (ürün doğruydu, toplam 68 dk). Ajan sorunu kendisi fark edip gerçek dışı uç değerlere (0.5 dk/km) kaçmıştı.
+  `E2E_UNIQUE_DATA_RULES` ad ve yuva çakışmasını kapatıyordu, ortak veri üzerindeki toplam/uç değer iddialarını kapatmıyordu.
+  - `E2E_UNIQUE_DATA_RULES`'a (`playwright-setup.ts`; beş yol aynı sabiti kullanır) madde: ortak veri üzerinde toplam, en uç değer
+    ya da sıralama iddia eden test (en hızlı/en yavaş, en büyük/en küçük, toplam, sayı, "yalnız", ilk/son) veritabanında yalnız
+    kendi kayıtları olduğunu varsaymaz; ya (a) kayıtlarını başka verinin kullanmadığı bir kapsama koyup (ör. tekil yuva gibi
+    türetilen rastgele, uzak bir tarih ya da dönem) arayüzde o kapsamı seçer, ya da (b) test anında uygulamanın güncel verisini
+    okuyup beklenen sonucu ondan hesaplar. Değerler gerçekçi kalır; uç değerle kaçmak yasak. İnceleme bulgusu: (b) var olan
+    "ortak listenin kesin sayısını/sırasını iddia etme" maddesiyle çelişiyordu → (a) tercih edilen yol (kapsam içinde liste
+    yalnız testin kayıtlarıdır, sayı ve sıra orada iddia edilebilir); (b) yalnız böyle bir kapsam yoksa, o maddenin TEK istisnası
+    olarak ve paralel koşuda başka kayıt eklense de doğru kalacak biçimde (ör. kendi kaydı hemen önce okunan veriyle karşılaştırılır,
+    ortak toplamın kesin değeri asla).
+  - Davranış değişimi (kural 14): yalnız kural metnine madde eklendi. Var olan veri kuralları (tekil değerler, geniş rastgele
+    aralık, yalnız kendi kayıtları, kendi kaydını sonda kaldırma), `--repeat-each=2` ve beş çağrı yeri aynen. README'nin gerçek
+    uygulama doğrulaması paragrafı bunu söyler. Yeni modül yok.
+
 - **fix(bağımlılık sürümleri): sürüm seçilirken paketlerin birbirine uyumu da denetlensin (prompt 137).** Prompt 134'ten sonra
   ajan her paketi `npm view <paket> version` ile ayrı ayrı sorgulayıp en güncel sürümle yazdı; koşu 120'de Faz 5 `eslint ^9.7.0`
   (eslint-plugin-react 7.37.5 en çok eslint 9.7'yi destekliyor) yanına `@eslint/js ^10.0.1` (eş bağımlılığı `eslint ^10`) yazdı,

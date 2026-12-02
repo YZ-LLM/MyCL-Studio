@@ -348,6 +348,23 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
       expect(readSrc128(new URL(f, import.meta.url), "utf-8")).toContain('import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";');
     }
   });
+  it("prompt 138 (koşu 125): ortak veride toplam/en uç değer iddiası kendi kapsamında ya da uygulamanın verisinden; uç değerle kaçmak yasak", () => {
+    expect(E2E_UNIQUE_DATA_RULES).toContain("must NOT assume the database holds only the test's own records.");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("(a) put the test's records in a scope no other data uses and select that scope in the UI");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("(b) only if the app offers no such scope: read the app's current data at test time, compute the expected result from it, and assert that.");
+    // inceleme bulgusu: (b) "ortak listenin kesin sayısı/sırası" kuralıyla çelişmesin — tek istisna ve paralel koşuya dayanıklı
+    expect(E2E_UNIQUE_DATA_RULES).toContain("(b) is the ONE exception to the shared-list rule above");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("must stay true if another run adds records in parallel");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("Never assert the exact count or order of a shared list");
+    expect(E2E_UNIQUE_DATA_RULES).toContain("escaping collisions with absurd extreme values is FORBIDDEN.");
+    for (const p of [
+      buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false),
+      buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {}),
+      buildRepairContext("Error: boom"),
+    ]) {
+      expect(p).toContain("AGGREGATE / EXTREME claims over shared data");
+    }
+  });
   it("hata doğrulamasının onarımı test verisini de düzeltebilir (doğruluk beklentisi zayıflatılmaz)", () => {
     const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
     expect(vf).toContain("or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.");

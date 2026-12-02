@@ -261,6 +261,10 @@ export const E2E_UNIQUE_DATA_RULES = [
   "- Every unique field comes from a WIDE random range — e.g. a random day spread over years AND a random minute of the day. A small modulo (`% 50`) or a fixed time of day is NOT unique.",
   "- Assert only on the test's OWN unique records (present or absent). Never assert the exact count or order of a shared list — other runs' data may be there.",
   "- If the app offers delete or cancel, remove what the test created AFTER the persistence assertion.",
+  // Prompt 138 (koşu 125): test bugüne iki koşu ekleyip hızlısının `entry-fastest` olduğunu iddia etti; ortak veritabanında o
+  // haftanın daha hızlı koşusu vardı → `realapp-verify-fail`, doğru ürün için bütün iş Faz 1'den yeniden koştu (68 dk). Ajanın
+  // kendi "çözümü" gerçek dışı uç değerlere (0.5 dk/km) kaçmaktı.
+  "- AGGREGATE / EXTREME claims over shared data (fastest/slowest, largest/smallest, total, count, \"only\", first/last, rank) must NOT assume the database holds only the test's own records. Use ONE of: (a) put the test's records in a scope no other data uses and select that scope in the UI (e.g. a random, distant date or period derived like the unique slot above) — PREFERRED: inside that scope the list holds only the test's records, so count and order may be asserted there; or (b) only if the app offers no such scope: read the app's current data at test time, compute the expected result from it, and assert that. (b) is the ONE exception to the shared-list rule above, and its assertion must stay true if another run adds records in parallel (e.g. compare the test's own record with data read just before; never an exact shared total). Keep values realistic so the app's validation accepts them — escaping collisions with absurd extreme values is FORBIDDEN.",
 ].join("\n");
 export const MYCL_E2E_SUFFIX = ".e2e.ts";
 const MYCL_E2E_TEST_MATCH = "**/*.e2e.?(c|m)[jt]s?(x)";
