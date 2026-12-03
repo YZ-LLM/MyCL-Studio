@@ -227,3 +227,22 @@ export function lateFixRecheckStep(p: {
   if (productFiles.length === 0) return { kind: "none" };
   return { kind: p.alreadyRechecked ? "refuse" : "recheck", productFiles: [...new Set(productFiles)] };
 }
+
+/**
+ * SAF (prompt 183; deneme 155): Faz 16 hazırlığı uçtan uca test bağımlılığını KURDUYSA (kurulum sonucu `installed` → bildirim ve
+ * kilit dosyası değişti) önceki kesin kapılar bu değişikliği görmeden geçmiş olur. 155'te bir proje testi bu değişiklikle
+ * kırmızıya döndü, hiçbir kapı birim testlerini yeniden koşmadı ve hüküm PASS oldu.
+ * - Bildirim değişmedi (`already`; yalnız iskelet yazılmış olsa da) → `none` (bugünkü davranış).
+ * - Kapı döngüsü dışında (tek faz koşusu, tam test, bakım) → `note` (yalnız görünür ileti ve olay; yeniden koşu yok).
+ * - Kapı döngüsünde, yinelemenin tek yeniden koşu hakkı kullanılmadı → `recheck` (Faz 10'dan kesin kapılar yeniden).
+ * - Hak zaten kullanıldı (bu yolda ya da prompt 133'ün geç düzeltme yolunda; aynı damga) → `refuse` (normal hata yolu).
+ */
+export function e2eSetupRecheckStep(p: {
+  manifestChanged: boolean;
+  gateLoop: boolean;
+  alreadyRechecked: boolean;
+}): "none" | "note" | "recheck" | "refuse" {
+  if (!p.manifestChanged) return "none";
+  if (!p.gateLoop) return "note";
+  return p.alreadyRechecked ? "refuse" : "recheck";
+}

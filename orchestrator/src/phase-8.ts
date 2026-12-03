@@ -13,7 +13,7 @@ import { agentFileListSection } from "./structure-plan.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
@@ -98,6 +98,7 @@ import {
   integrityFailTag,
   integrityHeadline,
   integrityLines,
+  changedFilesSinceFixSnapshot,
   integrityOf,
   measureRequestIntegrity,
   OLD_TEST_FIX_NOTE,
@@ -989,6 +990,25 @@ export function languageRequirementLine(requested: RequestedLanguage | undefined
     `\n\nLANGUAGE REQUIREMENT: the user explicitly requires ${requested}. Write the code of this phase in ${requested}; ` +
     "do not switch languages because of files that already exist or were placed for you."
   );
+}
+
+/**
+ * SAF (prompt 183; deneme 156): test güçlendirme turu üretim kodunu değiştirdi mi? İstek metni "üretim koduna dokunma" diyordu
+ * ama bunu ölçen kesin bir denetim yoktu; 156'da tur `function` → `export function` yaptı ve satırı elle değiştirip geri aldı,
+ * değişen liste `gate repro`nun muafiyetinden çıktı. Ölçüt `gate repro`nun `runtime_prod` ölçütüyle AYNI işlev
+ * (`isRuntimeProdFile`). `changed`: turun yedeğine göre değişen dosyalar (hesaplanamadıysa null); `edited`: ajanın Edit ile
+ * düzenledikleri (kanıt olarak her zaman bakılır).
+ * - Bir üretim dosyası değişti → `reject` + dosyalar (yedek yoksa bile Edit'te görüldüyse).
+ * - Üretim dosyası görülmedi ama yedeğe göre liste hesaplanamadı → `unverified` (tur bugünkü gibi sürer; görünür not).
+ * - Yalnız test dosyaları, test bağımlılığı ya da bildirim → `accept`.
+ */
+export function strengthenProdGuard(
+  changed: readonly string[] | null,
+  edited: readonly string[],
+): { kind: "accept" } | { kind: "reject"; files: string[] } | { kind: "unverified" } {
+  const files = [...new Set([...(changed ?? []), ...edited])].filter((f) => isRuntimeProdFile(f));
+  if (files.length > 0) return { kind: "reject", files };
+  return changed === null ? { kind: "unverified" } : { kind: "accept" };
 }
 
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
@@ -3540,6 +3560,8 @@ export class Phase8Controller {
       }
       return [...survived];
     }
+    // Prompt 183: tur üretim kodunu değiştirdiyse REDDEDİLİR (takım koşusundan önce): yedekten geri alınır, kaçanlar kaçan kalır.
+    if (!(await this.strengthenTurnKeptProdCode(fix.snapshot, fix.editedFiles))) return [...survived];
     const res = await this.runCmdResult(testCmd);
     if (res.code !== 0) {
       // Tur takımı kırdı → turun değişikliği geri alınır; takım tur öncesi yeşil hâlinde (son test sonucu tdd-green kalır).
@@ -3582,6 +3604,50 @@ export class Phase8Controller {
       const a = retry.attempts.find((x) => x.file === m.file && x.line === m.line);
       return !a || a.outcome !== "caught";
     });
+  }
+
+  /**
+   * Prompt 183: güçlendirme turunun değişen dosyaları (yedeğe göre + Edit ile görülenler) üretim kodu içeriyor mu? Karar saf
+   * `strengthenProdGuard`'da. Ret → yedekten geri alınır, iz `mutation-probe-fix-not-held` "uretim kodu degistirildi
+   * (reddedildi)" + dosyalar, görünür ileti; false döner (çağıran kaçanları aynen döndürür). Liste hesaplanamazsa görünür not ve
+   * iz (`mutation-probe-prod-check-unverified`), tur bugünkü gibi sürer (true).
+   */
+  private async strengthenTurnKeptProdCode(snap: FixSnapshot | undefined, editedFiles: readonly string[]): Promise<boolean> {
+    const root = this.state.project_root;
+    const edited = editedFiles.map((f) => (isAbsolute(f) ? relative(root, f) : f).replace(/^\.\//, "")).filter((f) => f && !f.startsWith(".."));
+    const guard = strengthenProdGuard(await changedFilesSinceFixSnapshot(root, snap), edited);
+    if (guard.kind === "accept") return true;
+    if (guard.kind === "unverified") {
+      await this.recordProbeTrace("mutation-probe-prod-check-unverified", "uretim dosyasi denetimi yapilamadi (yedege gore degisen dosyalar hesaplanamadi)");
+      emitChatMessage(
+        "system",
+        "ℹ️ Test güçlendirme turunun üretim koduna dokunup dokunmadığı denetlenemedi (yedeğe göre değişen dosyalar hesaplanamadı) — tur bugünkü gibi sürüyor.",
+      );
+      return true;
+    }
+    const names = guard.files.slice(0, 5).join(", ") + (guard.files.length > 5 ? ` (+${guard.files.length - 5})` : "");
+    const restored = snap ? await restoreSnapshot(snap, root).catch(() => false) : false;
+    await this.recordProbeTrace(
+      "mutation-probe-fix-not-held",
+      `uretim kodu degistirildi (reddedildi): ${names}` + (restored ? ", geri alindi" : ", GERI ALINAMADI"),
+    );
+    emitChatMessage(
+      "system",
+      restored
+        ? `⚠️ Test güçlendirme turu üretim kodunu değiştirdi (${names}) — tur reddedildi ve geri alındı; kaçan bozukluklar açık kaldı.`
+        : `🔴 Test güçlendirme turu üretim kodunu değiştirdi (${names}) ve değişiklik geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.`,
+    );
+    if (!restored) {
+      this.strengthenLeftUnverified = true;
+      await appendAudit(root, {
+        ts: Date.now(),
+        phase: 8,
+        event: "tdd-unverified",
+        caller: "mycl-orchestrator",
+        detail: "mutation test-strengthening turn changed production code and could not be reverted — suite state unverified",
+      });
+    }
+    return false;
   }
 
   /**

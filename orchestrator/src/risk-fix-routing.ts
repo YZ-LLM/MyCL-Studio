@@ -93,10 +93,16 @@ export function planRiskFixPasses(
  * SAF (prompt 170): geçişe giden düzeltme metni. Tek bulgu → bugünkü metin aynen (`detail + sınır + sertleştirme sınırı`);
  * birden çok → numaralı liste, sınır ekleri bir kez.
  */
-export function riskFixPassText(details: readonly string[], scopeBoundary: string, hardeningBoundary: string): string {
-  if (details.length === 1) return details[0] + scopeBoundary + hardeningBoundary;
+export function riskFixPassText(
+  details: readonly string[],
+  scopeBoundary: string,
+  hardeningBoundary: string,
+  /** Prompt 183: uçtan uca sözleşme bölümü (`e2eContractSection`; özellik kapalıyken "" → metin bugünkü gibi). */
+  e2eContract = "",
+): string {
+  if (details.length === 1) return details[0] + scopeBoundary + hardeningBoundary + e2eContract;
   const list = details.map((d, i) => `${i + 1}. ${d}`).join("\n\n");
-  return `Fix ALL of the following ${details.length} findings in this one pass:\n\n${list}` + scopeBoundary + hardeningBoundary;
+  return `Fix ALL of the following ${details.length} findings in this one pass:\n\n${list}` + scopeBoundary + hardeningBoundary + e2eContract;
 }
 
 /** SAF (prompt 170): sohbet satırındaki bulgu numaraları ("Risk 1, 3/6"); `index` 0 tabanlı. */

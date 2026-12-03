@@ -115,6 +115,11 @@ export interface DebateReviewContext {
    * beklenir; hüküm yoksa ya da "şartname istemiyor" ise bulgu olur ve çürütücüden geçer. null/undefined → hesaplanamadı.
    */
   oldTestChanges?: ReadonlyArray<{ path: string; status: "M" | "D"; deleted: number | null }> | null;
+  /**
+   * Prompt 183: MyCL'in uçtan uca sözleşmesi (`e2eContractFor`; Playwright özelliği kapalıyken ""). Bulucu da çürütücü de
+   * kapsam bölümüyle birlikte görür. Verilmezse bağlam bugünkü gibi.
+   */
+  e2eContract?: string;
 }
 
 export interface DebateReviewResult {
@@ -236,12 +241,16 @@ export function frameworkFolderToSuggestion(f: DebateFinding): DebateFinding {
 }
 
 /** SAF (prompt 53): bulucu ve çürütücüye giden kapsam bölümü. */
-export function scopeContextBlock(ctx: Pick<DebateReviewContext, "specScope" | "specOutOfScope" | "intentSummary">): string {
+export function scopeContextBlock(
+  ctx: Pick<DebateReviewContext, "specScope" | "specOutOfScope" | "intentSummary" | "e2eContract">,
+): string {
   return (
     "## User intent (summary)\n---\n" + (ctx.intentSummary?.trim() || "(not provided)") + "\n---\n\n" +
     "## Spec scope (from spec.md)\n---\n" + (ctx.specScope ?? "(not provided)") + "\n---\n\n" +
     "## Spec OUT OF SCOPE (from spec.md) — things the user deliberately left out\n---\n" +
-    (ctx.specOutOfScope ?? "(not provided)") + "\n---\n\n"
+    (ctx.specOutOfScope ?? "(not provided)") + "\n---\n\n" +
+    // Prompt 183: uçtan uca sözleşmesi (yoksa boş → bölüm bugünkü gibi).
+    (ctx.e2eContract ? ctx.e2eContract + "\n\n" : "")
   );
 }
 

@@ -1,5 +1,40 @@
 ## 2026-11-28
 
+- **fix(uçtan uca sözleşmesi, Faz 16 hazırlığı, test güçlendirme): denetçi ve düzelticiler MyCL'in uçtan uca katmanını bilir; Faz 16 hazırlığı bildirimi değiştirince kesin kapılar bir kez yeniden koşar; güçlendirme turu üretim kodunu değiştiremez (prompt 183).**
+  Kanıt (deneme 155 ve 156, proje `veteriner-uzun-155`): 155'te Faz 5 şablonun istediği uçtan uca test betiğini ve bağımlılığını
+  bildirime yazdı; Faz 9 denetçisi Faz 16'dan önceki eksik ayar dosyasını ve test klasörünü bulgu yaptı, düzeltme geçişi ikisini
+  bildirimden sildi ve bunların varlığına bağlı `tests/unit/packageScripts.e2eConfig.test.js` yazdı. Faz 14 yeşil geçti; Faz 16
+  hazırlığı bağımlılığı geri kurunca test kırmızıya döndü, hiçbir kapı birim testlerini yeniden koşmadı, hüküm PASS. 156'da Faz 8
+  tam takımı bu testte düştü (mahkeme ve hata analizi ~12 dk); ardından test güçlendirme turu `src/pages/HomePage.jsx`'i değiştirdi
+  (`export function`, satırı elle değiştirip geri alma), `gate repro` muafiyetten çıktı, ikinci tur faz süre bütçesini aştı.
+  Kural 15: yeni modül, mekanizma ya da kapı türü yok; var olanlar sıkılaştırıldı. (1) Tek sabit metin `E2E_CONTRACT_TEXT`
+  (`playwright-setup.ts`, stack ve paket yöneticisi adı yok, klasör adı `MYCL_E2E_DIR`'den) Playwright özelliği açıkken
+  (`e2eContractFor`, Faz 5'in `PLAYWRIGHT_ENABLED` koşulu) Faz 9 tek ajanlı istemine, çok ajanlı yolun kapsam bölümüne (bulucu ve
+  çürütücü; `DebateReviewContext.e2eContract`), `riskFixPassText`'in son parametresiyle Faz 9 düzeltme geçişine ve
+  `runGateAutofix` sistem istemine eklenir. (2) `ensurePlaywrightForPhase16` kurulum sonucu `installed` olduğunda
+  `manifestChanged: true` döner (yalnız iskele yazılması sayılmaz). Saf `e2eSetupRecheckStep` (`task-completion.ts`):
+  boru hattında prompt 133'ün yolu ve damgası (`late_fix_recheck_iter`; ayrı sayaç yok) → görünür ileti, `e2e-setup-recheck`
+  olayı ve kesin kapılar Faz 10'dan bir kez yeniden; hak kullanıldıysa normal hata yolu (`failPhase`). Tek faz koşusu, tam test
+  ve bakım yollarında kapı döngüsü yok: yalnız görünür ileti ve aynı olay (`decision=note`), yeniden koşu yok. (3) Saf
+  `strengthenProdGuard` (`phase-8.ts`; ölçüt `gate repro`nun `runtime_prod` ölçütüyle aynı `isRuntimeProdFile`):
+  `strengthenTurn` düzeltme tuttuktan sonra, takım koşusundan önce turun yedeğine göre değişen dosyalara (`integrityOf`'un yolu,
+  yeni ortak `changedFilesSinceFixSnapshot`; Edit listesi de) bakar; üretim dosyası varsa tur reddedilir, yedekten geri alınır,
+  iz `mutation-probe-fix-not-held` "uretim kodu degistirildi (reddedildi)" + dosyalar, görünür ileti, kaçanlar kaçan kalır.
+  Liste hesaplanamazsa görünür not ve `mutation-probe-prod-check-unverified` izi, tur sürer.
+  Davranış regresyonu (kural 14): Playwright özelliği kapalıyken hiçbir istem değişmez; Faz 5 şablonu aynı. Kurulum sonucu
+  `already` ise (iskele yazılsa da) akış birebir aynı; `installed` ise Faz 10-15 bir kez daha koşar ve düşen kapı kendi bugünkü
+  yolunu izler; `proceed=false` yolları (kurulum düştü, desteklenmeyen stack, iskele düştü) birebir. Geç düzeltme yeniden denetimi
+  ile bu dönüş aynı damgayı paylaşır: biri kullanıldıysa öteki ret yoluna düşer. Yalnız test dosyası ve test bağımlılığı
+  değiştiren güçlendirme turu birebir aynı (kurulum, takım koşusu, yeniden yoklama); üretim dosyasına da dokunan tur artık
+  reddedilir, kaçan satır uyarı olarak kalır, faz kilitlenmez. Öteki ret dalları (gevşetme, eski test, susturma, ölçü ayarı,
+  kurulum düşmesi, takımı kırma) aynen; `runDeferredTestStrengthening` aynı turu kullandığı için aynı kural geçerli.
+  `gate repro` kararı değişmedi. `integrityOf` değişen dosya hesabını ortak işleve taşıdı (aynı dallar, aynı "hesaplanamadı" notu).
+  Sınama: `e2e-contract.test.ts` (metin açık ve kapalı, üç istem ve kablolama), `late-fix-recheck.test.ts` (`e2eSetupRecheckStep`
+  dört durum, kablolama, dönüş noktası sayısı 3), `strengthen-prod-guard.test.ts` (kabul, ret, bildirim, hesaplanamadı, `gate
+  repro` ile aynı ölçüt, kablolama); `phase-3-impact.test.ts`, `phase-9-hardening-scope.test.ts` ve `gate-autofix-loosening.test.ts` kaynak metni iddiaları yeni
+  çağrılara göre. Belgeler: `docs/kapilar-ve-hukum.md` (Faz 16 hazırlığından sonra yeniden koşu, uçtan uca sözleşmesi, güçlendirme
+  turunun üretim kodu reddi), `docs/fazlar.md`. README değişmedi.
+
 - **fix(yapı planı): Faz 5 ajanına planın yalnız kendi payı gider; test dosyaları ve Faz 5'e yasak yollar "Faz 8'e bırakıldı" diye ayrı listelenir (prompt 182).**
   Kanıt (deneme 154): plan dört dosyaydı (`src/lib/animalActiveAppointmentCount.js` yeni, `src/pages/HomePage.jsx` ve
   `src/lib/i18n/messages.js` değişecek, `tests/integration/animalActiveAppointmentCount.test.ts` yeni). Faz 5 (19 araç çağrısı)

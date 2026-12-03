@@ -32,7 +32,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { managedAppInstruction } from "./tool-policy.js";
-import { E2E_UNIQUE_DATA_RULES, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
+import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
 import { appliedPrototypeReader } from "./prototype-cache.js";
@@ -1608,6 +1608,8 @@ export async function runGateAutofix(
     "",
     // Prompt 128 (inceleme bulgusu): Faz 16 (uçtan uca) kapısının oto düzeltmesi mycl-e2e/ testlerine dokunabilir.
     ...(phaseId === 16 ? ["END-TO-END TEST DATA (if you write or edit a test under mycl-e2e/):", E2E_UNIQUE_DATA_RULES, ""] : []),
+    // Prompt 183: uçtan uca sözleşmesi (Playwright özelliği kapalıyken satır yok → istem bugünkü gibi).
+    ...(e2eContractFor(config.features) ? [e2eContractFor(config.features), ""] : []),
     // 2026-11-29 (prompt 52): koşu 51'de odaklı düzeltme sunucuyu kendisi başlattı ve `pkill` koşturdu.
     managedAppInstruction(managedAppUrl()),
   ].join("\n");
@@ -2188,6 +2190,28 @@ export async function recordRegressionOldTestApprovals(state: State, files: read
 }
 
 /**
+ * Düzeltmenin yedeğine göre değişen dosyalar (proje köküne göre): git yedeğinde referanstan beri değişen + izlenmeyen, kopya
+ * yedeğinde içerik karşılaştırması. CLI yolunda ajan Write ve Bash de kullanabildiği için yalnız Edit'i sayan liste yetmez.
+ * Hesaplanamazsa (yedek yok, git ya da kopya okuması düştü) null — boş liste "değişiklik yok" ile karışmasın (kural 4).
+ * `integrityOf` ve prompt 183'ün güçlendirme turu denetimi aynı yolu kullanır.
+ */
+export async function changedFilesSinceFixSnapshot(
+  projectRoot: string,
+  snapshot: FixSnapshot | undefined,
+): Promise<string[] | null> {
+  if (snapshot?.method === "git" && snapshot.ref) {
+    let gitFailed = false;
+    const changedGit = await getChangedFiles(projectRoot, snapshot.ref, { onFailure: () => (gitFailed = true) }).catch(() => {
+      gitFailed = true;
+      return [] as string[];
+    });
+    return gitFailed ? null : changedGit;
+  }
+  if (snapshot?.method === "copy") return await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null);
+  return null;
+}
+
+/**
  * Prompt 145 + 174 B: düzenlenen dosyaların önceki (yedek) ve şimdiki içeriğinden ölçü bütünlüğü ihlalleri. Önceki içerik
  * okunamazsa (yedek yok) o dosya karşılaştırılamaz ve `unverified`'a girer (çağıran görünür yazar) — ret yalnız KANITLA yapılır.
  */
@@ -2202,18 +2226,9 @@ export async function integrityOf(
   // İnceleme bulgusu: CLI yolunda ajan Write ve Bash de kullanabilir; gözlemci yalnız Edit'i görür. Değişen dosyalar YEDEĞE
   // göre de bulunur (git: referanstan beri değişen + izlenmeyen; kopya: yedekle içerik karşılaştırması) ve birleştirilir.
   const candidates = new Set<string>(editedFiles.map((f) => (isAbsolute(f) ? relative(projectRoot, f) : f)));
-  if (snapshot?.method === "git" && snapshot.ref) {
-    let gitFailed = false;
-    const changedGit = await getChangedFiles(projectRoot, snapshot.ref, { onFailure: () => (gitFailed = true) }).catch(() => {
-      gitFailed = true;
-      return [] as string[];
-    });
-    // Sessiz geçiş yok (kural 4): git düştüyse boş liste "değişiklik yok" değildir.
-    if (gitFailed) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");
-    for (const f of changedGit) candidates.add(f);
-  } else if (snapshot?.method === "copy") {
-    const changed = await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null);
-    // Sessiz geçiş yok (kural 4): yedeğe göre değişen dosyalar okunamadıysa yalnız Edit ile görülenler karşılaştırılır.
+  if ((snapshot?.method === "git" && snapshot.ref) || snapshot?.method === "copy") {
+    const changed = await changedFilesSinceFixSnapshot(projectRoot, snapshot);
+    // Sessiz geçiş yok (kural 4): yedeğe göre değişen dosyalar hesaplanamadıysa yalnız Edit ile görülenler karşılaştırılır.
     if (changed === null) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");
     for (const f of changed ?? []) candidates.add(f);
   }

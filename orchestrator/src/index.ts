@@ -135,7 +135,7 @@ import {
   phaseScopeDecision,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion, lateFixRecheckStep } from "./task-completion.js";
+import { decideTaskCompletion, e2eSetupRecheckStep, lateFixRecheckStep } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   askqWaitTotalMs,
@@ -455,6 +455,8 @@ import {
 } from "./fix/scope.js";
 import {
   assessPhase16Verification,
+  e2eContractFor,
+  e2eContractSection,
   ensureAuthTemplate,
   ensurePlaywrightInstalled,
   configManagesServer,
@@ -8405,6 +8407,7 @@ async function dispatchRiskFixes(
       items.map((it) => it.detail),
       scopeBoundary,
       RISK_FIX_HARDENING_BOUNDARY, // Prompt 145 B: hız sınırı / sessiz liste kesmesi sınırı (şartnamede bölüm olmasa da)
+      e2eContractSection(e2eContractFor(cfg.features)), // Prompt 183: uçtan uca sözleşmesi (özellik kapalıyken "")
     );
     const many = items.length > 1;
     emitChatMessage(
@@ -9676,6 +9679,18 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           });
           cur = 16;
           continue;
+        }
+        // Prompt 183: kurulum bildirimi değiştirdiyse önceki kesin kapılar bir kez yeniden koşar (prompt 133'ün yolu ve damgası).
+        // Yeniden gelişte hazırlık "already" döner → döngü yok.
+        const setup = await e2eSetupRecheck(state, pre, true);
+        if (setup.kind === "recheck") {
+          state = setup.state;
+          cur = 9 as PhaseId; // PHASE_TRANSITIONS[9] = 10 → Faz 10'dan Faz 16'ya kesin kapılar yeniden
+          continue;
+        }
+        if (setup.kind === "refuse") {
+          await failPhase(16, { lastFailReason: `Faz 16 (${phaseLabelTR(16, spec)}) başarısız.\n\n${setup.reason}` });
+          return;
         }
       }
 
@@ -11246,7 +11261,11 @@ export async function handleAskqAnswer(
           const dev = await ensureDevServerForReview(st, runtime.config);
           return { ok: dev.ok, port: dev.port };
         },
-        ensureE2E: () => ensurePlaywrightForPhase16(st),
+        ensureE2E: async () => {
+          const pre = await ensurePlaywrightForPhase16(st);
+          await e2eSetupRecheck(st, pre, false); // prompt 183: bu yolda kapı döngüsü yok → yalnız not
+          return pre;
+        },
         ...makeFunctionalVerifyDeps(st, ac, FULL_TEST_RUNNING_LABEL),
       });
       emitChatMessage(report.ok ? "system" : "error", formatFullTestReport(report));
@@ -11372,7 +11391,11 @@ export async function handleAskqAnswer(
           const dev = await ensureDevServerForReview(st, runtime.config);
           return { ok: dev.ok, port: dev.port };
         },
-        ensureE2E: () => ensurePlaywrightForPhase16(st),
+        ensureE2E: async () => {
+          const pre = await ensurePlaywrightForPhase16(st);
+          await e2eSetupRecheck(st, pre, false); // prompt 183: bu yolda kapı döngüsü yok → yalnız not
+          return pre;
+        },
         ...makeFunctionalVerifyDeps(st, ac, MAINTENANCE_RUNNING_LABEL),
       });
       const ok = report.fullTest.ok && !report.auditRed && report.sastFindings.length === 0;
@@ -12767,6 +12790,7 @@ async function runPhaseOnce(
         // yazılıp mechanical runner çağrılmaz.
         if (phaseId === 16) {
           const pre = await ensurePlaywrightForPhase16(state);
+          await e2eSetupRecheck(state, pre, false); // prompt 183: tek faz yolunda kapı döngüsü yok → yalnız not
           if (!pre.proceed) {
             await appendAuditModule(state.project_root, {
               ts: Date.now(),
@@ -12820,7 +12844,15 @@ async function runPhaseOnce(
  * çalıştırmadan skip event yazıp ilerlemeli.
  */
 type Phase16Precheck =
-  | { proceed: true }
+  | {
+      proceed: true;
+      /**
+       * Prompt 183: kurulum bildirimi değiştirdi mi (kurulum sonucu `installed` → bildirim ve kilit dosyası). Yalnız iskelet
+       * yazılması (`scaffolded`, MyCL'in kendi yeni dosyaları) sayılmaz. `installMessage` kurulumun kendi iletisidir (olay ayrıntısı).
+       */
+      manifestChanged: boolean;
+      installMessage?: string;
+    }
   | {
       proceed: false;
       reason: "install_failed" | "scaffold_failed" | "unsupported";
@@ -12833,7 +12865,7 @@ async function ensurePlaywrightForPhase16(
     log.info("orchestrator", "phase-16 playwright pre-step skipped (non-node stack)", {
       stack: state.stack,
     });
-    return { proceed: true };
+    return { proceed: true, manifestChanged: false };
   }
   emitChatMessage(
     "system",
@@ -12948,7 +12980,63 @@ async function ensurePlaywrightForPhase16(
   }
   // "exists" → silent; "failed" → non-blocking (smoke yine çalışsın)
 
-  return { proceed: true };
+  return ensureRes.action === "installed"
+    ? { proceed: true, manifestChanged: true, installMessage: ensureRes.message }
+    : { proceed: true, manifestChanged: false };
+}
+
+/**
+ * Prompt 183: Faz 16 hazırlığı bildirimi değiştirdiyse (karar saf `e2eSetupRecheckStep`'te) görünür ileti ve `e2e-setup-recheck`
+ * olayı. Kapı döngüsünde (`gateLoop`) prompt 133'ün yolu ve damgası kullanılır: "recheck" → yineleme damgası yazılır, çağıran
+ * Faz 10'dan sürer; "refuse" → çağıran normal hata yoluna gider. Döngü dışında yalnız not (yeniden koşu yok).
+ */
+async function e2eSetupRecheck(
+  state: State,
+  pre: Phase16Precheck,
+  gateLoop: boolean,
+): Promise<{ kind: "none" } | { kind: "recheck"; state: State } | { kind: "refuse"; reason: string }> {
+  const iter = state.iteration_started_at;
+  const step = e2eSetupRecheckStep({
+    manifestChanged: pre.proceed && pre.manifestChanged,
+    gateLoop,
+    alreadyRechecked: iter !== undefined && state.late_fix_recheck_iter === iter,
+  });
+  if (step === "none") return { kind: "none" };
+  const what = pre.proceed && pre.installMessage ? pre.installMessage : "uçtan uca test bağımlılığı kuruldu";
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase: 16,
+    event: "e2e-setup-recheck",
+    caller: "mycl-orchestrator",
+    detail: `decision=${step} changed=dependency-manifest,lockfile install="${what.replace(/\s+/g, " ").slice(0, 160)}"`,
+  }).catch(() => {});
+  if (step === "note") {
+    emitChatMessage(
+      "system",
+      "ℹ️ Faz 16 hazırlığı uçtan uca test bağımlılığını kurdu; bağımlılık bildirimi ve kilit dosyası değişti. Bu yolda önceki kapılar yeniden koşmuyor.",
+    );
+    return { kind: "none" };
+  }
+  if (step === "recheck") {
+    const next: State = { ...state, late_fix_recheck_iter: iter, updated_at: Date.now() };
+    runtime.state = next;
+    await saveState(next);
+    emitChatMessage(
+      "system",
+      "🔁 Faz 16 hazırlığı uçtan uca test bağımlılığını kurdu; bağımlılık bildirimi ve kilit dosyası değişti. Önceki kesin kapılar Faz 10'dan bir kez yeniden koşuyor.",
+    );
+    return { kind: "recheck", state: next };
+  }
+  emitChatMessage(
+    "system",
+    "⚠️ Faz 16 hazırlığı bağımlılık bildirimini değiştirdi, ama bu yinelemede kapılar zaten bir kez yeniden koşturuldu — normal hata yoluna geçiyorum.",
+  );
+  return {
+    kind: "refuse",
+    reason:
+      "Phase 16 setup installed the end-to-end test dependency (dependency manifest and lock file changed) after the one allowed " +
+      "re-check of earlier gates in this iteration; earlier gates must re-verify through the normal fix path",
+  };
 }
 
 /**

@@ -99,8 +99,10 @@ describe("kablolama (runGateAutofix ortak yol) ve talimat", () => {
     expect(src).toContain('event: "gate-autofix-loosening-unverified",');
     // İnceleme bulgusu: Write/Bash ile yapılan değişiklik de görülür (yedeğe göre değişen dosyalar)
     expect(src).toContain("const changedGit = await getChangedFiles(projectRoot, snapshot.ref, { onFailure: () => (gitFailed = true) })");
-    expect(src).toContain('if (gitFailed) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");');
-    expect(src).toContain("const changed = await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null);");
+    // Prompt 183: yedeğe göre değişen dosyalar ortak `changedFilesSinceFixSnapshot`'ta (güçlendirme turu denetimi de kullanır).
+    expect(src).toContain("return gitFailed ? null : changedGit;");
+    expect(src).toContain('if (snapshot?.method === "copy") return await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null);');
+    expect(src).toContain("const changed = await changedFilesSinceFixSnapshot(projectRoot, snapshot);");
     // Prompt 174 B: okunamazsa sessiz boş liste değil, görünür "hesaplanamadı"
     expect(src).toContain('if (changed === null) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");');
     expect(src).toContain("loosenedRestored: restored?.ok === true,");

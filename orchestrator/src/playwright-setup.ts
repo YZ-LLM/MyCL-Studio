@@ -250,6 +250,36 @@ export { MYCL_E2E_DIR } from "./file-classify.js";
 import { MYCL_E2E_DIR } from "./file-classify.js";
 
 /**
+ * Prompt 183 (deneme 155 ve 156): MyCL'in uçtan uca katmanı bir sözleşmedir. Faz 5 bildirime uçtan uca test betiğini ve
+ * bağımlılığını bilerek koyar; ayar dosyası, `mycl-e2e/` klasörü ve kurulum Faz 16'da MyCL'den gelir. 155'te Faz 9 denetçisi
+ * Faz 16'dan önceki eksikliği "ölü yapılandırma" saydı, düzeltme betiği ve bağımlılığı sildi ve bunların varlığına bağlı bir
+ * proje testi yazdı; Faz 16'nın kurulumu bağımlılığı geri yazınca test kırmızı kaldı. Tek metin (stack ve paket yöneticisi
+ * adı yok); Playwright özelliği açıkken Faz 9 denetçisine (tek ajanlı ve çok ajanlı yol), Faz 9 bulgusundan açılan
+ * düzeltme geçişine ve kapı içi düzelticiye (`runGateAutofix`) verilir.
+ */
+export const E2E_CONTRACT_TEXT = [
+  "MYCL END-TO-END LAYER (a contract, not a defect):",
+  "- The end-to-end test script and the end-to-end test dependency in the project's dependency manifest are placed there on",
+  "  purpose while the UI is built.",
+  `- The end-to-end test configuration file, the \`${MYCL_E2E_DIR}/\` test folder and the installation of that dependency are`,
+  "  added by MyCL itself in a later end-to-end phase (Phase 16).",
+  "- These are MyCL-managed parts. Before Phase 16 a missing end-to-end configuration file or test folder is EXPECTED: do NOT",
+  "  report it as dead, unused or broken configuration.",
+  "- Do NOT remove the end-to-end test script or the end-to-end test dependency from the dependency manifest.",
+  "- Do NOT write project tests that depend on whether these parts exist or not.",
+].join("\n");
+
+/** SAF (prompt 183): Playwright özelliği açıkken (Faz 5'in `PLAYWRIGHT_ENABLED` koşulu) sözleşme metni, kapalıyken "". */
+export function e2eContractFor(features: { playwright_enabled?: boolean }): string {
+  return features.playwright_enabled === false ? "" : E2E_CONTRACT_TEXT;
+}
+
+/** SAF (prompt 183): istemin sonuna eklenecek bölüm; metin boşsa "" (istem birebir aynı kalır). */
+export function e2eContractSection(text: string): string {
+  return text ? `\n\n${text}\n` : "";
+}
+
+/**
  * Prompt 128 (deneme 102): MyCL'in yazdırdığı uçtan uca testlerin veri kuralı (stack bağımsız). Uygulamanın kuralı "aynı tarih
  * ve saatte ikinci randevu alınmasın" iken iki test aynı SABİT yuvayı (2027-03-15 10:30) kullandı; veritabanı sıfırlanmadan
  * ikinci ve sonraki koşularda (ve paralel çalışanlarda) kayıt reddedildi, Faz 16 üç kez düştü. Eski yönerge yalnız METNİ

@@ -52,6 +52,7 @@ import {
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
 import { impactContextForAgent } from "./phase-3.js";
+import { e2eContractFor, e2eContractSection } from "./playwright-setup.js";
 
 const TOOL_ASK_RISK: ToolDef = {
   name: "ask_risk_decision",
@@ -449,6 +450,7 @@ export class Phase9Controller {
           // Prompt 178: "Faz 3'ün öngördüğü etkiler" gerileme merceğinin bağlamına (var olan alana metin).
           regressionInputs: renderRegressionInputs(regression) + impactContextForAgent(this.state),
           oldTestChanges: regression.oldTests,
+          e2eContract: e2eContractFor(this.config.features), // prompt 183: uçtan uca sözleşmesi (özellik kapalıyken "")
         },
       );
       if (!review.ok) {
@@ -543,7 +545,7 @@ export class Phase9Controller {
       });
       // EDD (foreign): mevcut davranış zemini prompt'un sonuna (inline özet + Read'li CLI backend için edd-analysis.md
       // pointer — grounding koşullu üretir). Debate yoluyla parite. MyCL'de "" (no-op).
-      systemPrompt += eddGrounding + impactContextForAgent(this.state);
+      systemPrompt += eddGrounding + impactContextForAgent(this.state) + e2eContractSection(e2eContractFor(this.config.features));
     } catch (err) {
       log.error("phase-9", "template load failed", err);
       emitError("Şablon yüklenemedi", String(err));

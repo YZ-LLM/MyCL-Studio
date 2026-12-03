@@ -429,6 +429,6 @@ describe("kablolama (kaynak metni)", () => {
     const p4 = oneLine(codeText(readFileSync(new URL("../src/phase-4.ts", import.meta.url), "utf-8")));
     expect(p4).toContain("ENGINEERING_BRIEF: engineeringBrief + impactForSpec(impactContextForAgent(this.state)),");
     const p9 = oneLine(codeText(readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8")));
-    expect(p9).toContain("systemPrompt += eddGrounding + impactContextForAgent(this.state);");
+    expect(p9).toContain("systemPrompt += eddGrounding + impactContextForAgent(this.state) + e2eContractSection(e2eContractFor(this.config.features));");
   });
 });
