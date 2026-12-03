@@ -13,8 +13,8 @@
 // sayfa-yükleme testi prompt'ta yasak.
 
 import { exec } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { appendAudit } from "./audit.js";
 import { createCodegenBackend } from "./codegen/backend.js";
@@ -51,6 +51,7 @@ import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { translate } from "./translator.js";
 import type { State } from "./types.js";
+import { stripAnsi } from "./strip-ansi.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -556,7 +557,16 @@ export interface RealAppVerifyMarker {
 
 export type RealAppGateOutcome =
   | { outcome: "pass" }
-  | { outcome: "fail"; failSnippet: string }
+  | {
+      outcome: "fail";
+      failSnippet: string;
+      /** Prompt 172: zaman aşımında beklenen adım (kod çerçevesi `>` satırı ya da "waiting for"); yoksa `WAITING_STEP_UNKNOWN`. */
+      waitingStep?: string;
+      /** Prompt 172: iki koşunun ham çıktısı + Playwright hata bağlamı (`.mycl/traces/…`, proje köküne göreli). */
+      evidencePath?: string;
+      /** Prompt 172: kanıt dosyası yazılamadıysa nedeni (görünür not). */
+      evidenceError?: string;
+    }
   | {
       outcome: "cannot_run";
       // "error" = doğrulama işi beklenmedik istisna verdi (caller try/catch'i sentezler) → done ENGELLENİR, sessiz done değil.
@@ -794,6 +804,7 @@ export async function verifyIntentAgainstApp(
   // Çalıştır (+ tek tamir denemesi: selector/assertion gerçek uygulamaya göre)
   if (aborted()) return { result: { outcome: "cannot_run", reason: "aborted" } };
   let run = await runGeneratedTest(state.project_root, specRel);
+  const firstRunOutput = run.ok ? null : run.output; // prompt 172: düşüşte kanıt dosyasına (onarımdan önceki koşu)
   if (!run.ok && !aborted()) {
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
@@ -824,7 +835,124 @@ export async function verifyIntentAgainstApp(
     }
     return { result: { outcome: "pass" } };
   }
-  return { result: { outcome: "fail", failSnippet: extractFailSnippet(run.output) } };
+  // Prompt 172 (koşu 151): zaman aşımında hangi adımda beklendiği kayıtta yoktu; iki koşunun ham çıktısı ve Playwright'ın hata
+  // bağlamı kanıt dosyasına yazılır, bekleyen adım ayrı alanda taşınır. Özet (`failSnippet`) aynen.
+  const ev = await writeRealAppFailEvidence({
+    projectRoot: state.project_root,
+    requestTs: state.iteration_started_at,
+    slug,
+    runs: [
+      ...(firstRunOutput !== null && firstRunOutput !== run.output ? [{ label: "first run", output: firstRunOutput }] : []),
+      { label: firstRunOutput !== null && firstRunOutput !== run.output ? "run after repair" : "run", output: run.output },
+    ],
+  });
+  return {
+    result: {
+      outcome: "fail",
+      failSnippet: extractFailSnippet(run.output),
+      waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
+      ...("path" in ev ? { evidencePath: ev.path } : { evidenceError: ev.error }),
+    },
+  };
+}
+
+/** Prompt 172: bekleyen adım bulunamadığında yazılan metin (tahmin yok). */
+export const WAITING_STEP_UNKNOWN = "bekleyen adım çıktıdan okunamadı";
+/** Prompt 172: kanıt dosyasında koşu başına tutulan son karakter sayısı ve hata bağlamının baştan alınan bölümü. */
+export const EVIDENCE_RUN_MAX_CHARS = 20_000;
+export const EVIDENCE_CONTEXT_MAX_CHARS = 3_000;
+
+/**
+ * SAF (prompt 172): Playwright çıktısında beklenen adım — kod çerçevesinin `>` işaretli kaynak satırı, yoksa çağrı günlüğünün
+ * "waiting for …" satırı; ikisi de yoksa null (çağıran `WAITING_STEP_UNKNOWN` yazar). Uydurma yok.
+ */
+export function extractWaitingStep(output: string): string | null {
+  const lines = stripAnsi(output).split("\n").map((l) => l.trim());
+  const frame = lines.find((l) => /^>\s*\d+\s*\|/.test(l));
+  if (frame) return frame.slice(0, 300);
+  const waiting = lines.find((l) => /^-\s*waiting for\b/.test(l));
+  return waiting ? waiting.slice(0, 300) : null;
+}
+
+/**
+ * SAF (prompt 172): çıktıdaki "Error Context: <yol>" — proje köküne göre çözülür; kök dışındaysa reddedilir. Yoksa null.
+ */
+export function errorContextPath(
+  output: string,
+  projectRoot: string,
+): { ok: true; abs: string; rel: string } | { ok: false; raw: string; reason: string } | null {
+  const m = /Error Context:\s*(.+?)\s*$/m.exec(stripAnsi(output));
+  if (!m) return null;
+  const raw = m[1]!.trim();
+  const abs = resolve(projectRoot, raw);
+  const rel = relative(projectRoot, abs);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return { ok: false, raw, reason: "proje kökü dışında" };
+  return { ok: true, abs, rel };
+}
+
+/** SAF (prompt 172): kanıt dosyasının metni — koşu başına son `EVIDENCE_RUN_MAX_CHARS`, hata bağlamının başı. */
+export function buildFailEvidence(p: {
+  runs: ReadonlyArray<{ label: string; output: string }>;
+  waitingStep: string;
+  context: { rel: string; text: string } | { note: string } | null;
+}): string {
+  const parts = [`# Real-app verification failure\n\nWaiting step: ${p.waitingStep}\n`];
+  for (const r of p.runs) {
+    const out = stripAnsi(r.output);
+    const cut = out.length > EVIDENCE_RUN_MAX_CHARS ? `[first ${out.length - EVIDENCE_RUN_MAX_CHARS} chars cut]\n` : "";
+    parts.push(`## Output — ${r.label}\n\n\`\`\`\n${cut}${out.slice(-EVIDENCE_RUN_MAX_CHARS)}\n\`\`\`\n`);
+  }
+  if (p.context === null) parts.push("## Error context\n\nNo \"Error Context\" path in the output.\n");
+  else if ("note" in p.context) parts.push(`## Error context\n\n${p.context.note}\n`);
+  else parts.push(`## Error context — ${p.context.rel} (first ${EVIDENCE_CONTEXT_MAX_CHARS} chars)\n\n${p.context.text.slice(0, EVIDENCE_CONTEXT_MAX_CHARS)}\n`);
+  return parts.join("\n");
+}
+
+/**
+ * Prompt 172: düşen doğrulamanın kanıt dosyası `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md`. Son koşunun "Error
+ * Context" dosyası proje içindeyse başı eklenir; okunamazsa ya da proje dışındaysa bu dosyaya yazılır. Dönen yol proje köküne
+ * göreli; yazılamazsa nedeni (çağıran görünür not yazar).
+ */
+export async function writeRealAppFailEvidence(p: {
+  projectRoot: string;
+  requestTs: number | undefined;
+  slug: string;
+  runs: ReadonlyArray<{ label: string; output: string }>;
+  now?: number;
+}): Promise<{ path: string } | { error: string }> {
+  const last = p.runs[p.runs.length - 1]?.output ?? "";
+  const cp = errorContextPath(last, p.projectRoot);
+  let context: { rel: string; text: string } | { note: string } | null = null;
+  if (cp && cp.ok) {
+    context = await readFile(cp.abs, "utf-8")
+      .then((text) => ({ rel: cp.rel, text }))
+      .catch((e: unknown) => ({ note: `Error context ${cp.rel} could not be read: ${String(e).slice(0, 200)}` }));
+  } else if (cp) {
+    context = { note: `Error context path ${cp.raw} rejected: outside the project root.` };
+  }
+  const text = buildFailEvidence({ runs: p.runs, waitingStep: extractWaitingStep(last) ?? WAITING_STEP_UNKNOWN, context });
+  const name = `realapp-fail-${p.requestTs ?? 0}-${p.now ?? Date.now()}-${p.slug.slice(0, 60)}.md`;
+  const rel = join(".mycl", "traces", name);
+  try {
+    await mkdir(join(p.projectRoot, ".mycl", "traces"), { recursive: true });
+    await writeFile(join(p.projectRoot, rel), text, "utf-8");
+    return { path: rel };
+  } catch (e) {
+    log.warn("verify-feature", "doğrulama kanıt dosyası yazılamadı", e);
+    return { error: String(e).slice(0, 200) };
+  }
+}
+
+/**
+ * SAF (prompt 172): düşüşün işe ve sonraki denemeye giden notu — özet + bekleyen adım + kanıt dosyası (ya da yazılamadığı).
+ */
+export function realAppFailNote(r: { failSnippet: string; waitingStep?: string; evidencePath?: string; evidenceError?: string }): string {
+  const evidence = r.evidencePath
+    ? ` | kanıt dosyası (Read ile okunabilir): ${r.evidencePath}`
+    : r.evidenceError
+      ? ` | kanıt dosyası yazılamadı: ${r.evidenceError.slice(0, 120)}`
+      : "";
+  return `${r.failSnippet.slice(0, 600)} | bekleyen adım: ${r.waitingStep ?? WAITING_STEP_UNKNOWN}${evidence}`;
 }
 
 interface CodegenDeps {

@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **feat(gerçek uygulama doğrulaması): düşüşün kanıtı yakalanır ve yeniden denemeye taşınır (prompt 172).**
+  Koşu 151'de doğrulama "Test timeout of 30000ms exceeded" ile düştü; hangi adımda beklendiği kayıtta yoktu ve yeniden deneme
+  yalnız 120 karakterlik bir cümle gördü. `verifyIntentAgainstApp` düşüşte iki koşunun (ilk koşu ve onarımdan sonraki koşu)
+  ham çıktısını (koşu başına son 20 bin karakter), "Error Context: <yol>" dosyasının ilk 3000 karakterini (yol proje kökü
+  içindeyse; değilse ya da okunamazsa bu yazılır) ve bekleyen adımı `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md`
+  dosyasına yazar (`writeRealAppFailEvidence`). Bekleyen adım (`extractWaitingStep`): kod çerçevesinin `>` satırı, yoksa
+  "waiting for" satırı, yoksa "bekleyen adım çıktıdan okunamadı". Düşüş sonucu `waitingStep`, `evidencePath` ya da
+  `evidenceError` alanlarını taşır; denetim ayrıntısı ve sohbet iletisi bunları sona ekler. İşe giden not
+  (`realAppFailNote`) özet (600 karakter) + bekleyen adım + kanıt yolu; `returnTaskToPending` bu not için `last_fail`'i 1500
+  karaktere kadar tutar (öteki çağıranlar 200, aynen). Sonraki denemenin ajanı dosyayı Read ile okuyabilir (`.mycl/` yalnız
+  yazmaya kapalı). Yeni modül yok.
+  Davranış (önce → sonra): hüküm, yeniden kuyruğa koyma, deneme sayacı, onarım turu ve başarı yolu aynen; doğrulama geçerse
+  dosya yazılmaz; `cannot_run` yolları aynen; kanıt dosyası yazılamazsa düşüş kaydı aynen yazılır ve yazılamadığı denetim,
+  sohbet ve nota görünür girer; `extractFailSnippet` ve tüketicileri (denetim, sohbet, onarım girdisi, Full Test) aynı metni
+  alır. Full Test'in işlevsel doğrulaması aynı çekirdeği kullandığı için onun düşüşleri de kanıt dosyası yazar; düşüş satırının sonuna yol eklenir (`(kanıt: …)`; yazılamadıysa bu yazılır), yol yoksa satır aynen. Kaynak metni
+  iddiası değişen iki test (`phase-budget`, `late-fix-recheck`) aynı committe güncellendi.
+
 - **test(kaynak metni iddiaları): `iteration-base.test.ts` 170'in değiştirdiği satırı arıyordu (prompt 171).** Yoklamanın aday hesabı iddiası artık `codeText` üzerinden, değişken adından bağımsız bir kalıpla (`computeChangedScope`'a dördüncü girdi olarak durum verilir) bakıyor; ürün kodu değişmedi.
 
 - **feat(Faz 9, Faz 8): arayüz ve veritabanı düzeltmeleri tek geçişte; test güçlendirme kod kesinleşince bir kez (prompt 170).**

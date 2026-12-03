@@ -443,7 +443,14 @@ import {
   ensurePlaywrightScaffold,
   readPlaywrightConfig,
 } from "./playwright-setup.js";
-import { verifyFeatureHandler, runRealAppBugGate, verifyIntentAgainstApp, type RealAppGateOutcome } from "./verify-feature.js";
+import {
+  realAppFailNote,
+  verifyFeatureHandler,
+  runRealAppBugGate,
+  verifyIntentAgainstApp,
+  WAITING_STEP_UNKNOWN,
+  type RealAppGateOutcome,
+} from "./verify-feature.js";
 import {
   blindspotLensDecision,
   decisionIsConsequential,
@@ -7128,6 +7135,9 @@ async function tryStartTaskBatch(): Promise<boolean> {
   return true;
 }
 
+/** Prompt 172: gerçek uygulama düşüşünün `last_fail` notu (özet + bekleyen adım + kanıt yolu) için üst sınır. */
+const REALAPP_FAIL_NOTE_MAX = 1500;
+
 /**
  * YZLLM 2026-07-18 ("kuyrukta 'düştü' işaretleme seçeneğini kaldır. sorunları çözmeye çalışsın.
  * çözemiyorsa bakış açısını değiştirsin. kuralları çiğnemeden çözsün."): MyCL kendi başarısızlığında
@@ -7139,13 +7149,15 @@ async function returnTaskToPending(
   projectRoot: string,
   taskId: string,
   failNote: string,
-  opts: { noAutoRetry?: boolean } = {},
+  opts: { noAutoRetry?: boolean; lastFailMax?: number } = {},
 ): Promise<number> {
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
+  // Prompt 172: `last_fail` varsayılan 200 karakter; gerçek uygulama düşüşü kanıt yolunu taşıdığı için daha uzun.
+  const lastFail = failNote.slice(0, opts.lastFailMax ?? 200);
   // Prompt 146: fazın süre bütçesi aşıldı → iş kendiliğinden baştan koşmaz (deneme tavanına çekilir, kuyrukta görünür bekler);
   // kullanıcı "Tekrar Dene" ile yeniden başlatır.
   if (opts.noAutoRetry) {
-    await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: failNote.slice(0, 200) });
+    await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: lastFail });
     emitChatMessage(
       "system",
       `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
@@ -7159,7 +7171,7 @@ async function returnTaskToPending(
     const kept = current?.attempts ?? 0;
     await patchTask(projectRoot, taskId, {
       status: "pending",
-      last_fail: failNote.slice(0, 200),
+      last_fail: lastFail,
     });
     emitChatMessage(
       "system",
@@ -7171,7 +7183,7 @@ async function returnTaskToPending(
   await patchTask(projectRoot, taskId, {
     status: "pending",
     attempts,
-    last_fail: failNote.slice(0, 200),
+    last_fail: lastFail,
   });
   emitChatMessage(
     "system",
@@ -7790,21 +7802,32 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
       caller: "mycl-orchestrator",
       detail:
         `${result.failSnippet.slice(0, 200)}${runtimeNote ? ` | ${runtimeNote.slice(0, 300)}` : ""}` +
-        (backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : ""),
+        (backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : "") +
+        // Prompt 172: bekleyen adım ve kanıt dosyası (ya da yazılamadığı) — ayrıntının sonunda, önceki alanlar aynen.
+        ` || bekleyen adım: ${(result.waitingStep ?? WAITING_STEP_UNKNOWN).slice(0, 200)}` +
+        (result.evidencePath ? ` || kanıt: ${result.evidencePath}` : result.evidenceError ? ` || kanıt yazılamadı: ${result.evidenceError.slice(0, 120)}` : ""),
     });
     emitChatMessage(
       "system",
       (synthesized
         ? "❌ Gerçek uygulama doğrulaması BAŞARISIZ — isteğin temel senaryosu çalışan uygulamada geçmedi. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak."
         : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.") +
-        (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : ""),
+        (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : "") +
+        `\nBekleyen adım: ${result.waitingStep ?? WAITING_STEP_UNKNOWN}` +
+        (result.evidencePath
+          ? `\nKanıt dosyası (iki koşunun çıktısı ve hata bağlamı): ${result.evidencePath}`
+          : result.evidenceError
+            ? `\n⚠️ Kanıt dosyası yazılamadı: ${result.evidenceError.slice(0, 160)}`
+            : ""),
     );
     if (taskId) {
+      // Prompt 172: sonraki deneme özet + bekleyen adım + kanıt dosyası yolunu görür (bu not için `last_fail` sınırı yükseltildi).
       await returnTaskToPending(
         state.project_root,
         taskId,
-        `gerçek-app doğrulaması: sorun sürüyor — ${result.failSnippet.slice(0, 120)}` +
+        `gerçek-app doğrulaması: sorun sürüyor — ${realAppFailNote(result)}` +
           (runtimeNote ? ` | çalışma zamanı: ${runtimeNote.slice(0, 300)}` : ""),
+        { lastFailMax: REALAPP_FAIL_NOTE_MAX },
       );
       await emitQueueChangedFor(state.project_root);
     }

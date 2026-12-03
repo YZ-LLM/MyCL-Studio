@@ -45,6 +45,7 @@ Kullanıcı klasörü: macOS'ta `~/.mycl`; Linux'ta `$XDG_CONFIG_HOME/mycl`, tan
 | `.mycl/spec.md`, `features.md`, `tech-doc.md`, `user-guide.md`, `user-guide.en.md`, `help-pages.json`, `docs-stamp.json` | Projenin genel spec'i ve yaşayan dökümantasyon |
 | `.mycl/decisions/ADR-NNNN-<slug>.md` | Mimari karar kayıtları (MADR biçimi) |
 | `.mycl/trace.log`, `SCHEMA.md` | Proje açıkken günlük; dosya biçimlerinin açıklaması (her açılışta yeniden kopyalanır) |
+| `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md` | Düşen gerçek uygulama doğrulamasının kanıtı: iki koşunun ham çıktısı (koşu başına son 20 bin karakter), hata bağlamının ilk 3000 karakteri, bekleyen adım ([ayrıntı](kapilar-ve-hukum.md#hüküm-ve-denetim-kaydı)) |
 | `devs/_pending/<zaman>/iter-spec.md` | Süren iterasyonun spec'i |
 | `devs/pages`, `devs/endpoints` ya da `devs/tables` altında `<ad>/<zaman>/` | Biten iterasyonun `iter-spec.md` ve `meta.json` dosyaları |
 | `devs/<tür>/<ad>/page-spec.md` | Bir sayfanın, uç noktanın ya da tablonun bütün iterasyonlardan biriken spec'i |

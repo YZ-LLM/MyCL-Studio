@@ -101,7 +101,8 @@ describe("gerçek uygulama doğrulaması düşünce arka uç çıktısı (karar 
   });
   it("ayrıntıya arka uç kuyruğu eklenir; tamamı iz kaydına", () => {
     expect(src).toContain("const backendTail = backendOutputTail(stripAnsi(managedAppRecentOutput()));");
-    expect(src).toContain('(backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : ""),');
+    // Prompt 172: ardından bekleyen adım ve kanıt dosyası eklendiği için satır sonu değişti; parça aynen.
+    expect(src).toContain('(backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : "")');
     expect(src).toContain('log.warn("orchestrator", "realapp-verify-fail — arka uç çıktısı"');
   });
 });

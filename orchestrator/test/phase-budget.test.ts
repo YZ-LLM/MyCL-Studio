@@ -170,7 +170,9 @@ describe("(c) bu nedenle düşen iş kendiliğinden yeniden koşmaz", () => {
     const fn = src.slice(src.indexOf("async function failIfPhaseBudgetExceeded("));
     expect(fn.slice(0, 2500)).toContain("_pendingNoAutoRetry = true;");
     expect(src).toContain("await returnTaskToPending(root, id, stopReason, { noAutoRetry });");
-    expect(src).toContain('await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: failNote.slice(0, 200) });');
+    // Prompt 172: `last_fail` sınırı `lastFail`te (varsayılan 200; gerçek uygulama düşüşü için yükseltilir).
+    expect(src).toContain('await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: lastFail });');
+    expect(src).toContain("const lastFail = failNote.slice(0, opts.lastFailMax ?? 200);");
     expect(src).toContain("otomatik olarak yeniden KOŞMAYACAK");
   });
   it("inceleme bulguları: bayrak yalnız kuyruk işi/küme varken kurulur (sızmaz); paralel küme de deneme tavanına çekilir", () => {
