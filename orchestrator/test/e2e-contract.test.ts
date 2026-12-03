@@ -15,6 +15,9 @@ describe("uçtan uca sözleşme metni", () => {
   it("Playwright özelliği açıkken metin, kapalıyken boş; bölüm boş metinde boş", () => {
     expect(e2eContractFor({ playwright_enabled: true })).toBe(E2E_CONTRACT_TEXT);
     expect(e2eContractFor({})).toBe(E2E_CONTRACT_TEXT);
+    // Prompt 184: eksik yapılandırmada çökmez (alan yoksa özellik açık sayılır).
+    expect(e2eContractFor(undefined)).toBe(E2E_CONTRACT_TEXT);
+    expect(e2eContractFor(null)).toBe(E2E_CONTRACT_TEXT);
     expect(e2eContractFor({ playwright_enabled: false })).toBe("");
     expect(e2eContractSection("")).toBe("");
     expect(e2eContractSection("X")).toBe("\n\nX\n");

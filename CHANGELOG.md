@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **fix(Faz 16 hazırlığı, uçtan uca sözleşmesi): kurulum yeniden koşusu geç düzeltme damgasından ayrıldı ve akış başına bir kez; sözleşme metni eksik yapılandırmada çökmez (prompt 184).**
+  Kanıt: 183'ün CI'ı kırmızı (koşu `47123305596`, 4 dosyada 27 test). (A) 21 test (`check-config-weakening`, `old-test-guard`,
+  `rule-suppression`): `runGateAutofix` `features` alanı olmayan yapılandırmayla çağrılınca `e2eContractFor` çöktü
+  (`Cannot read properties of undefined (reading 'playwright_enabled')`); üretimde `features` her zaman dolu, kusur işlevin
+  dayanıksızlığı. (B) 6 test (`integration/pipeline-e2e`): sahte kurulum komutu hiçbir şey yazmadan başarılı döndüğü için
+  hazırlık her gelişte `installed` dedi; yineleme damgası boş olduğundan "🔁 … yeniden koşuyor" iletisi 1896 kez yazıldı, akış
+  Faz 16'ya hiç girmedi. Ayrıca (C) eski dört ilk kurulum denemesinin kaydında (117, 131, 125, 107) Faz 13'ün geç düzeltmesi aynı
+  yinelemede damgayı kullanmıştı; 183'ün koduyla bunların her biri Faz 16'da `refuse` ile düşerdi (davranış regresyonu).
+  183 girdisindeki "aynı damgayı paylaşır" kararı bu girdide düzeltildi: iki dönüş birbirinden bağımsız.
+  Kural 15: yeni modül, durum alanı ya da sayaç yok; bir dal ve bir sonuç değeri SİLİNDİ. `e2eContractFor` `undefined`/`null`
+  kabul eder (alan yoksa özellik açık; Faz 5'in `!== false` koşuluyla aynı). `e2eSetupRecheckStep` sonuçları `none` / `note` /
+  `recheck` (`refuse` yok): kapı döngüsünde ikinci kez → `note`. `alreadyRechecked` artık `advanceToNextPhaseInner`'ın yerel
+  bayrağı (`e2eSetupRechecked`); `late_fix_recheck_iter` bu yolda ne okunur ne yazılır, durum kaydedilmez. Boru hattındaki
+  `failPhase(16, …)` dalı ve `refuse` iletisi silindi; ikinci gelişin notu nedeni söyler, olay `decision=note`, Faz 16 sürer.
+  Davranış regresyonu (kural 14): kurulum `already` (iskele yazılsa da) → birebir. `installed`, geç düzeltme hakkı
+  kullanılmamış → kesin kapılar Faz 10'dan bir kez yeniden (183 gibi; damga yazılmaz, yeniden koşuda prompt 133 kendi hakkını
+  kullanabilir; en çok iki yeniden koşu). `installed`, hak önceden kullanılmış (C) → artık düşmez, kapılar bir kez yeniden koşar,
+  akış sürer; yeniden koşuda ürün dosyasına dokunan ikinci geç düzeltme prompt 133'ün bugünkü ret yolunu izler. Aynı akışta
+  ikinci `installed` (B) → yalnız not, Faz 16 sürer; döngü olamaz. `proceed=false` yolları, tek faz koşusu, tam test ve bakım
+  yolları birebir. Prompt 133'ün geç düzeltme yeniden denetimi 183'ten önceki hâliyle aynı (kodu değişmedi).
+  Sınama: `e2e-contract.test.ts` (`undefined` ve `null` metni döndürür); `late-fix-recheck.test.ts` (`e2eSetupRecheckStep`
+  tablosunda `refuse` yok, döngüde ikinci kez `note`; kablolama: `failPhase(16,` yok, damga okuması ve yazımı birer tane, yerel
+  bayrak yalnız `recheck` dalında, `cur = 9 as PhaseId` üç); `integration/pipeline-e2e.test.ts` `spine`: `e2e-setup-recheck`
+  tam iki kez (`decision=recheck`, `decision=note`) ve `phase-16-complete` (döngünün bütünleşik kilidi; öteki iddialar olay
+  varlığına baktığı için Faz 10-15'in iki kez koşmasından etkilenmez). Belgeler: `docs/kapilar-ve-hukum.md`, `docs/fazlar.md`.
+  README değişmedi.
+
 - **fix(uçtan uca sözleşmesi, Faz 16 hazırlığı, test güçlendirme): denetçi ve düzelticiler MyCL'in uçtan uca katmanını bilir; Faz 16 hazırlığı bildirimi değiştirince kesin kapılar bir kez yeniden koşar; güçlendirme turu üretim kodunu değiştiremez (prompt 183).**
   Kanıt (deneme 155 ve 156, proje `veteriner-uzun-155`): 155'te Faz 5 şablonun istediği uçtan uca test betiğini ve bağımlılığını
   bildirime yazdı; Faz 9 denetçisi Faz 16'dan önceki eksik ayar dosyasını ve test klasörünü bulgu yaptı, düzeltme geçişi ikisini

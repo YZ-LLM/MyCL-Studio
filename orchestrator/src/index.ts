@@ -8741,6 +8741,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   // YZLLM 2026-06-10: auto-düzeltilebilir gate (lint) bu koşuda BİR kez kendi-içinde-düzeltme denedi mi?
   // (1 satırlık lint'i sonsuz düzeltmeye çalışıp döngüye girmesin — bir deneme, olmazsa eskale.)
   const gateAutofixTried = new Set<number>();
+  // Prompt 184: Faz 16 hazırlığı bildirimi değiştirdiği için kesin kapılar bu döngü koşusunda yeniden koşturuldu mu (en çok bir kez).
+  let e2eSetupRechecked = false;
 
   // ARDIŞIK akış: N → N+1, atlamasız. Controller'ı olmayan fazlar skip stub
   // ile geçer (audit phase-N-skipped + phase-N-complete) ama state.current_phase
@@ -9680,17 +9682,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           cur = 16;
           continue;
         }
-        // Prompt 183: kurulum bildirimi değiştirdiyse önceki kesin kapılar bir kez yeniden koşar (prompt 133'ün yolu ve damgası).
-        // Yeniden gelişte hazırlık "already" döner → döngü yok.
-        const setup = await e2eSetupRecheck(state, pre, true);
-        if (setup.kind === "recheck") {
-          state = setup.state;
+        // Prompt 183/184: kurulum bildirimi değiştirdiyse önceki kesin kapılar Faz 10'dan bir kez yeniden koşar. Sınır bu döngü
+        // koşusunun yerel bayrağı (geç düzeltme damgasından bağımsız): ikinci gelişte kurulum yine değiştirdiyse yalnız not, Faz 16
+        // sürer — kurulum komutu kaydı yazmadan başarılı dönse de döngü olamaz.
+        if ((await e2eSetupRecheck(state, pre, true, e2eSetupRechecked)) === "recheck") {
+          e2eSetupRechecked = true;
           cur = 9 as PhaseId; // PHASE_TRANSITIONS[9] = 10 → Faz 10'dan Faz 16'ya kesin kapılar yeniden
           continue;
-        }
-        if (setup.kind === "refuse") {
-          await failPhase(16, { lastFailReason: `Faz 16 (${phaseLabelTR(16, spec)}) başarısız.\n\n${setup.reason}` });
-          return;
         }
       }
 
@@ -12986,22 +12984,19 @@ async function ensurePlaywrightForPhase16(
 }
 
 /**
- * Prompt 183: Faz 16 hazırlığı bildirimi değiştirdiyse (karar saf `e2eSetupRecheckStep`'te) görünür ileti ve `e2e-setup-recheck`
- * olayı. Kapı döngüsünde (`gateLoop`) prompt 133'ün yolu ve damgası kullanılır: "recheck" → yineleme damgası yazılır, çağıran
- * Faz 10'dan sürer; "refuse" → çağıran normal hata yoluna gider. Döngü dışında yalnız not (yeniden koşu yok).
+ * Prompt 183/184: Faz 16 hazırlığı bildirimi değiştirdiyse (karar saf `e2eSetupRecheckStep`'te) görünür ileti ve
+ * `e2e-setup-recheck` olayı. Kapı döngüsünde (`gateLoop`) ilk seferde "recheck" (çağıran yerel bayrağını işaretler ve Faz 10'dan
+ * sürer); aynı döngü koşusunda ikinci kez yalnız not, Faz 16 sürer. Prompt 184: geç düzeltme damgası (`late_fix_recheck_iter`)
+ * bu yolda ne okunur ne yazılır; kalıcı durum yazılmaz. Döngü dışında yalnız not (yeniden koşu yok).
  */
 async function e2eSetupRecheck(
   state: State,
   pre: Phase16Precheck,
   gateLoop: boolean,
-): Promise<{ kind: "none" } | { kind: "recheck"; state: State } | { kind: "refuse"; reason: string }> {
-  const iter = state.iteration_started_at;
-  const step = e2eSetupRecheckStep({
-    manifestChanged: pre.proceed && pre.manifestChanged,
-    gateLoop,
-    alreadyRechecked: iter !== undefined && state.late_fix_recheck_iter === iter,
-  });
-  if (step === "none") return { kind: "none" };
+  alreadyRechecked = false,
+): Promise<"none" | "recheck"> {
+  const step = e2eSetupRecheckStep({ manifestChanged: pre.proceed && pre.manifestChanged, gateLoop, alreadyRechecked });
+  if (step === "none") return "none";
   const what = pre.proceed && pre.installMessage ? pre.installMessage : "uçtan uca test bağımlılığı kuruldu";
   await appendAuditModule(state.project_root, {
     ts: Date.now(),
@@ -13010,33 +13005,20 @@ async function e2eSetupRecheck(
     caller: "mycl-orchestrator",
     detail: `decision=${step} changed=dependency-manifest,lockfile install="${what.replace(/\s+/g, " ").slice(0, 160)}"`,
   }).catch(() => {});
-  if (step === "note") {
-    emitChatMessage(
-      "system",
-      "ℹ️ Faz 16 hazırlığı uçtan uca test bağımlılığını kurdu; bağımlılık bildirimi ve kilit dosyası değişti. Bu yolda önceki kapılar yeniden koşmuyor.",
-    );
-    return { kind: "none" };
-  }
   if (step === "recheck") {
-    const next: State = { ...state, late_fix_recheck_iter: iter, updated_at: Date.now() };
-    runtime.state = next;
-    await saveState(next);
     emitChatMessage(
       "system",
       "🔁 Faz 16 hazırlığı uçtan uca test bağımlılığını kurdu; bağımlılık bildirimi ve kilit dosyası değişti. Önceki kesin kapılar Faz 10'dan bir kez yeniden koşuyor.",
     );
-    return { kind: "recheck", state: next };
+    return "recheck";
   }
   emitChatMessage(
     "system",
-    "⚠️ Faz 16 hazırlığı bağımlılık bildirimini değiştirdi, ama bu yinelemede kapılar zaten bir kez yeniden koşturuldu — normal hata yoluna geçiyorum.",
+    gateLoop
+      ? "ℹ️ Faz 16 hazırlığı bağımlılık bildirimini yine değiştirdi; kapılar bu akışta kurulum nedeniyle zaten bir kez yeniden koştu — yeniden koşmuyor, Faz 16 sürüyor."
+      : "ℹ️ Faz 16 hazırlığı uçtan uca test bağımlılığını kurdu; bağımlılık bildirimi ve kilit dosyası değişti. Bu yolda önceki kapılar yeniden koşmuyor.",
   );
-  return {
-    kind: "refuse",
-    reason:
-      "Phase 16 setup installed the end-to-end test dependency (dependency manifest and lock file changed) after the one allowed " +
-      "re-check of earlier gates in this iteration; earlier gates must re-verify through the normal fix path",
-  };
+  return "none";
 }
 
 /**

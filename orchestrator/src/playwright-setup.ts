@@ -270,8 +270,9 @@ export const E2E_CONTRACT_TEXT = [
 ].join("\n");
 
 /** SAF (prompt 183): Playwright özelliği açıkken (Faz 5'in `PLAYWRIGHT_ENABLED` koşulu) sözleşme metni, kapalıyken "". */
-export function e2eContractFor(features: { playwright_enabled?: boolean }): string {
-  return features.playwright_enabled === false ? "" : E2E_CONTRACT_TEXT;
+export function e2eContractFor(features: { playwright_enabled?: boolean } | null | undefined): string {
+  // Prompt 184: alan yoksa (eksik yapılandırma) çökme yok; özellik açık sayılır (Faz 5'in `!== false` koşuluyla aynı).
+  return features?.playwright_enabled === false ? "" : E2E_CONTRACT_TEXT;
 }
 
 /** SAF (prompt 183): istemin sonuna eklenecek bölüm; metin boşsa "" (istem birebir aynı kalır). */

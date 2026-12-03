@@ -47,7 +47,7 @@ describe("kablolama", () => {
   it("iki kabul noktası (genel kapı içi düzeltme ve Faz 13 güvenlik düzeltmesi) dönüşü Faz 10'dan başlatır", () => {
     expect(src).toContain("const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);");
     expect(src).toContain("const late13 = await lateFixRecheck(state, 13, [...sec13Edited]);");
-    // Prompt 183: üçüncü dönüş noktası Faz 16 hazırlığının bildirim değişikliği (aynı damga).
+    // Prompt 183/184: üçüncü dönüş noktası Faz 16 hazırlığının bildirim değişikliği (geç düzeltme damgasından bağımsız; döngü koşusunun yerel bayrağı).
     expect(oneLine(codeText(src)).split("cur = 9 as PhaseId").length - 1).toBe(3);
     // Faz 6 incelemesi yeniden istenmez: Faz 9'dan sonraki faz 10.
     expect(PHASE_TRANSITIONS[9]).toBe(10);
@@ -110,31 +110,37 @@ describe("gerçek uygulama doğrulaması düşünce arka uç çıktısı (karar 
 });
 
 // Prompt 183 (deneme 155): Faz 16 hazırlığı uçtan uca test bağımlılığını kurunca bildirim ve kilit dosyası değişir; önceki kesin
-// kapılar bunu görmeden geçmişti (bir proje testi kırmızıya döndü, hüküm PASS oldu).
+// kapılar bunu görmeden geçmişti (bir proje testi kırmızıya döndü, hüküm PASS oldu). Prompt 184: sınır geç düzeltme damgasından
+// ayrıldı (o damga kullanılmışsa her ilk kurulum Faz 16'da düşüyordu) ve döngü koşusunun yerel bayrağı oldu (sonsuz döngü yok).
 describe("e2eSetupRecheckStep — Faz 16 hazırlığı bildirimi değiştirince", () => {
   it("bildirim değişmedi (already; yalnız iskelet yazılsa da) → none (bugünkü gibi)", () => {
     for (const gateLoop of [true, false])
       for (const alreadyRechecked of [true, false])
         expect(e2eSetupRecheckStep({ manifestChanged: false, gateLoop, alreadyRechecked })).toBe("none");
   });
-  it("kapı döngüsü dışında yalnız not; döngüde ilk sefer yeniden koşu, hak kullanıldıysa ret", () => {
+  it("kapı döngüsü dışında yalnız not; döngüde ilk sefer yeniden koşu, ikinci sefer yalnız not (ret yok)", () => {
     expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: false, alreadyRechecked: false })).toBe("note");
     expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: false, alreadyRechecked: true })).toBe("note");
     expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: true, alreadyRechecked: false })).toBe("recheck");
-    expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: true, alreadyRechecked: true })).toBe("refuse");
+    expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: true, alreadyRechecked: true })).toBe("note");
   });
   it("kablolama: hazırlık yalnız `installed`te bildirim değişikliği döndürür; döngü Faz 10'dan sürer, öteki üç yol yalnız not", () => {
     const code = oneLine(codeText(src));
     expect(code).toContain(
       'return ensureRes.action === "installed" ? { proceed: true, manifestChanged: true, installMessage: ensureRes.message } : { proceed: true, manifestChanged: false };',
     );
-    expect(code).toContain("const setup = await e2eSetupRecheck(state, pre, true); if (setup.kind === \"recheck\") { state = setup.state; cur = 9 as PhaseId; continue; }");
-    expect(code).toContain('if (setup.kind === "refuse") { await failPhase(16,');
-    expect(code.split("e2eSetupRecheck(state, pre, true)").length - 1).toBe(1);
+    expect(code).toContain(
+      'if ((await e2eSetupRecheck(state, pre, true, e2eSetupRechecked)) === "recheck") { e2eSetupRechecked = true; cur = 9 as PhaseId; continue; }',
+    );
+    expect(code).toContain("let e2eSetupRechecked = false;");
+    expect(code.split("e2eSetupRechecked = true;").length - 1).toBe(1);
+    // ret dalı yok: Faz 16 bu yolda düşürülmez
+    expect(code).not.toContain("failPhase(16,");
     expect(code.split("await e2eSetupRecheck(state, pre, false);").length - 1).toBe(1);
     expect(code.split("await e2eSetupRecheck(st, pre, false);").length - 1).toBe(2);
-    // prompt 133 ile aynı damga (ayrı sayaç yok)
-    expect(code.split("alreadyRechecked: iter !== undefined && state.late_fix_recheck_iter === iter,").length - 1).toBe(2);
+    // prompt 133'ün damgası yalnız kendi yolunda okunur ve yazılır
+    expect(code.split("state.late_fix_recheck_iter === iter").length - 1).toBe(1);
+    expect(code.split("late_fix_recheck_iter: iter").length - 1).toBe(1);
     expect(code).toContain('event: "e2e-setup-recheck",');
   });
 });

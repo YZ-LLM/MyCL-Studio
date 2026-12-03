@@ -373,6 +373,11 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     for (let n = 2; n <= 17; n++) {
       expect(hasComplete(events, n), `phase-${n}-complete bekleniyor`).toBe(true);
     }
+    // Prompt 184 (döngü kilidi): sahte kurulum her gelişte "installed" döner. Faz 16 hazırlığı ilk gelişte kesin kapıları
+    // Faz 10'dan bir kez yeniden koşturur, ikinci gelişte yalnız not yazar ve Faz 16 sürer (183'te sonsuz döngüydü).
+    const setupRechecks = events.filter((e) => e.event === "e2e-setup-recheck").map((e) => String(e.detail ?? "").split(" ")[0]);
+    expect(setupRechecks).toEqual(["decision=recheck", "decision=note"]);
+    expect(hasIn(events, "phase-16-complete"), "Faz 16 yeniden koşudan sonra tamamlanmalı").toBe(true);
     // YZLLM 2026-06-11 (#2 deliği): Faz 8 ZORUNLU. YZLLM 2026-06-15: Faz 6 (UI inceleme) DE ZORUNLU →
     // scope-skip EDİLMEZ (koşar + park → driveFromPhase1 onayı simüle eder). Yalnız 5/7 opsiyonel.
     for (const n of [5, 7]) {

@@ -229,20 +229,22 @@ export function lateFixRecheckStep(p: {
 }
 
 /**
- * SAF (prompt 183; deneme 155): Faz 16 hazırlığı uçtan uca test bağımlılığını KURDUYSA (kurulum sonucu `installed` → bildirim ve
- * kilit dosyası değişti) önceki kesin kapılar bu değişikliği görmeden geçmiş olur. 155'te bir proje testi bu değişiklikle
- * kırmızıya döndü, hiçbir kapı birim testlerini yeniden koşmadı ve hüküm PASS oldu.
+ * SAF (prompt 183/184; deneme 155): Faz 16 hazırlığı uçtan uca test bağımlılığını KURDUYSA (kurulum sonucu `installed` →
+ * bildirim ve kilit dosyası değişti) önceki kesin kapılar bu değişikliği görmeden geçmiş olur. 155'te bir proje testi bu
+ * değişiklikle kırmızıya döndü, hiçbir kapı birim testlerini yeniden koşmadı ve hüküm PASS oldu.
  * - Bildirim değişmedi (`already`; yalnız iskelet yazılmış olsa da) → `none` (bugünkü davranış).
  * - Kapı döngüsü dışında (tek faz koşusu, tam test, bakım) → `note` (yalnız görünür ileti ve olay; yeniden koşu yok).
- * - Kapı döngüsünde, yinelemenin tek yeniden koşu hakkı kullanılmadı → `recheck` (Faz 10'dan kesin kapılar yeniden).
- * - Hak zaten kullanıldı (bu yolda ya da prompt 133'ün geç düzeltme yolunda; aynı damga) → `refuse` (normal hata yolu).
+ * - Kapı döngüsünde ilk sefer → `recheck` (Faz 10'dan kesin kapılar yeniden).
+ * - Kapı döngüsünde bu döngü koşusunda zaten yeniden koşuldu (`alreadyRechecked`, yerel bayrak) → `note`, Faz 16 sürer.
+ *   Prompt 184: 183'teki `refuse` kalktı ve sınır geç düzeltme damgasından ayrıldı — o damga önceden kullanılmışsa her ilk
+ *   kurulum Faz 16'da düşüyordu; kurulum komutu kaydı yazmadan başarılı dönünce de dönüş sonsuz döngüye giriyordu.
  */
 export function e2eSetupRecheckStep(p: {
   manifestChanged: boolean;
   gateLoop: boolean;
   alreadyRechecked: boolean;
-}): "none" | "note" | "recheck" | "refuse" {
+}): "none" | "note" | "recheck" {
   if (!p.manifestChanged) return "none";
-  if (!p.gateLoop) return "note";
-  return p.alreadyRechecked ? "refuse" : "recheck";
+  if (!p.gateLoop || p.alreadyRechecked) return "note";
+  return "recheck";
 }
