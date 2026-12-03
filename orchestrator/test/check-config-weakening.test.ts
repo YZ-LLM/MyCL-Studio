@@ -395,7 +395,7 @@ describe("kapı düzeltmesi, prototip tabanı ve akış sonu emniyeti (geçici g
   it("akış sonu: gevşetilmiş ölçü → düşüş olayı, hüküm PASS değil; geri alınınca temiz", async () => {
     await writeFile(join(dir, "tsconfig.json"), '{ "compilerOptions": { "strict": false } }\n');
     const r = await runRequestIntegrityGuard(state);
-    expect(r).toEqual({ status: "fail", files: ["tsconfig.json"] });
+    expect({ status: r.status, files: r.files }).toEqual({ status: "fail", files: ["tsconfig.json"] });
     const fail = (await readAuditLog(dir)).find((e) => e.event === CHECK_CONFIG_GUARD_FAIL_EVENT);
     expect(fail?.detail).toBe("files=1 tsconfig.json");
     expect(fail?.phase).toBe(17);

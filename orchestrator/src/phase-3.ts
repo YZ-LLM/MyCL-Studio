@@ -17,13 +17,15 @@ import { lastDiscoveredModels } from "./model-discovery.js";
 import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
 import { phaseOutOfScope } from "./resume-decision.js";
 import { findModel, modelForTier } from "./model-catalog.js";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase } from "./behavior-consent.js";
 import { formatIterationTs } from "./devs-paths.js";
 import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
 import { isTestPath } from "./file-classify.js";
+import { isExcludedScopePath } from "./git.js";
 import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
+import { resolveUnits, type ResolvedUnit } from "./fix/route-resolver.js";
 import { keywordPreFilter } from "./relevance/relevance-engine.js";
 import { trText } from "./behavior-consent-gate.js";
 import { appendAudit, appendDecision } from "./audit.js";
@@ -39,7 +41,7 @@ import {
   renderConversationSection,
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { Phase3Impact, Phase3ImpactItem, PhaseSpec, State } from "./types.js";
+import type { Phase3Impact, Phase3ImpactItem, PhaseSpec, State, WorkPacket } from "./types.js";
 
 const TOOL_WRITE_BRIEF: ToolDef = {
   name: "write_brief",
@@ -342,12 +344,61 @@ async function readJsonSafe(path: string): Promise<Record<string, unknown> | nul
   }
 }
 
+/** SAF: çözücü çıktısı → dosya başına birim adları (`<tür>:<anahtar>`). */
+function unitsByFile(units: readonly ResolvedUnit[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const u of units) for (const f of u.files) out.set(f, [...(out.get(f) ?? []), `${u.type}:${u.key}`]);
+  return out;
+}
+
+/**
+ * SAF (prompt 162): eski birim kayıtlarının onarımı. Prompt 162'den önce çözücü sayfa klasöründeki test dosyasını sayfa saydı →
+ * kayıtlarda var olmayan sayfa birimleri. Bir dosya bir kayıttan YALNIZ o kaydın adı eski çözümde (`legacy`) olup düzeltilmiş
+ * çözümde (`fixed`) yoksa çıkar ve düzeltilmiş çözümün birimlerine taşınır; öteki her dosya kaydında kalır (rota ayarı değişmiş
+ * ya da dosyası silinmiş doğru kayıt yeniden adlandırılmaz). Dosyasının hepsi taşınan kayıt haritadan düşer. `moved`: eski ad →
+ * dosyalarının taşındığı birimler (iter-spec birimlerinin onarımı için). Diskteki kayıtlara dokunulmaz.
+ */
+export function repairUnitRecords(
+  records: ReadonlyMap<string, ReadonlySet<string>>,
+  legacy: ReadonlyMap<string, readonly string[]>,
+  fixed: ReadonlyMap<string, readonly string[]>,
+): { units: Map<string, Set<string>>; moved: Map<string, Set<string>> } {
+  const units = new Map<string, Set<string>>();
+  const moved = new Map<string, Set<string>>();
+  const put = (name: string, f: string) => units.set(name, (units.get(name) ?? new Set<string>()).add(f));
+  for (const [name, files] of records) {
+    if (files.size === 0) units.set(name, units.get(name) ?? new Set<string>());
+    for (const f of files) {
+      const to = fixed.get(f) ?? [];
+      if ((legacy.get(f) ?? []).includes(name) && !to.includes(name) && to.length > 0) {
+        for (const t of to) put(t, f);
+        moved.set(name, new Set([...(moved.get(name) ?? []), ...to]));
+      } else {
+        put(name, f);
+      }
+    }
+  }
+  return { units, moved };
+}
+
+/** SAF (prompt 162): iter-spec birimlerinin onarımı — taşınıp haritadan düşen ad, dosyalarının taşındığı birimlerle değişir. */
+export function repairSpecUnits(names: readonly string[], moved: ReadonlyMap<string, ReadonlySet<string>>, kept: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const n of names) {
+    const to = moved.get(n);
+    if (!to || kept.has(n)) out.push(n);
+    if (to) out.push(...to);
+  }
+  return [...new Set(out)].filter((n) => !n.startsWith("shared:"));
+}
+
 /**
  * I/O: harita girdisini okur — birim kayıtları (`devs/<pages|endpoints|tables>/<ad>/<zaman>/meta.json`, dosyalar birleşir),
  * bu istekten önceki iter-spec'ler (`_pending` hariç: bitmemiş isteğin ölçütü var olan davranış değildir) ve yabancı projede
- * davranış zemini. Okunamayan tekil dosya atlanır; `devs/` yoksa boş.
+ * davranış zemini. Okunamayan tekil dosya atlanır; `devs/` yoksa boş. Prompt 162: kayıtlar düzeltilmiş çözücüyle onarılır
+ * (`repairUnitRecords`); `graph` verilirse çözücü bağımlılık grafiğini oradan alır (Faz 3 grafı bir kez kurar).
  */
-export async function readExistingMap(state: State): Promise<ExistingMap> {
+export async function readExistingMap(state: State, graph?: () => Promise<DependencyGraph | null>): Promise<ExistingMap> {
   const root = state.project_root;
   const units = new Map<string, Set<string>>();
   for (const [dir, type] of UNIT_DIRS) {
@@ -375,6 +426,31 @@ export async function readExistingMap(state: State): Promise<ExistingMap> {
       }
     }
   }
+  // Prompt 162: eski kayıtların onarımı (yalnız düzeltmenin değiştirdiği dosyalar taşınır). Çözülemezse kayıtlar olduğu gibi.
+  let moved = new Map<string, Set<string>>();
+  const allFiles = [...new Set([...units.values()].flatMap((f) => [...f]))].sort();
+  if (allFiles.length > 0) {
+    try {
+      let built: Promise<DependencyGraph | null> | undefined;
+      const opts = {
+        graph:
+          graph ??
+          (() =>
+            (built ??= buildReverseImportGraph(root).catch((e) => {
+              log.warn("phase-3", "bağımlılık grafiği kurulamadı (kayıt onarımı grafsız)", e);
+              return null;
+            }))),
+      };
+      const legacy = unitsByFile(await resolveUnits(root, allFiles, { ...opts, legacyTestPages: true }));
+      const fixed = unitsByFile(await resolveUnits(root, allFiles, opts));
+      const r = repairUnitRecords(units, legacy, fixed);
+      units.clear();
+      for (const [k, v] of r.units) units.set(k, v);
+      moved = r.moved;
+    } catch (err) {
+      log.warn("phase-3", "birim kayıtları onarılamadı (kayıtlar olduğu gibi)", err);
+    }
+  }
   const current = state.iteration_started_at !== undefined ? formatIterationTs(state.iteration_started_at) : null;
   const specs: ExistingMapInput["specs"] = [];
   for (const s of await findAllIterSpecs(root)) {
@@ -392,7 +468,7 @@ export async function readExistingMap(state: State): Promise<ExistingMap> {
     const unitNames = (all.length > 0 ? all : own ? [own] : [])
       .filter((u) => u.type && u.key && u.type !== "shared")
       .map((u) => `${u.type}:${u.key}`);
-    specs.push({ label: s.label, md, units: unitNames });
+    specs.push({ label: s.label, md, units: moved.size > 0 ? repairSpecUnits(unitNames, moved, new Set(units.keys())) : unitNames });
   }
   const edd: ExistingMapInput["edd"] = [];
   if (state.origin === "foreign") {
@@ -617,7 +693,15 @@ export function buildPhase3Impact(
     indirect_units: expansion.indirect_units,
     old_tests: expansion.old_tests,
     escalate: impactEscalation(affected).escalate,
+    touched_files: touchedFiles(map, parsed.touched_units),
   };
+}
+
+/** SAF (prompt 162): dokunulan var olan birimlerin dosyaları (sıralı, tekil; `new:` birim haritada yoktur). */
+export function touchedFiles(map: ExistingMap, touched: readonly string[]): string[] {
+  if (map.kind === "none") return [];
+  const set = new Set(touched);
+  return [...new Set(map.units.filter((u) => set.has(u.name)).flatMap((u) => u.files))].sort();
 }
 
 const EFFECT_TR: Record<string, string> = { breaks: "bozar", changes: "değiştirir", at_risk: "riske atar" };
@@ -661,6 +745,118 @@ export function impactContextForAgent(state: Pick<State, "phase3_impact" | "iter
     `Old tests importing the touched files: ${list(imp.old_tests)}\n` +
     (imp.decision === "continue" && imp.escalate ? "The user accepted the breaking/unrequested changes above and asked to continue.\n" : "")
   );
+}
+
+// ───────────── Prompt 162: iş paketi ─────────────
+// Faz 3'ün etki analizi dokunulacak var olan dosyaları kesin hesaplar; kod yazan ajan (Faz 8, Faz 5) önce bunları okur. Liste
+// yazmayı ENGELLEMEZ: paket dışı yazım istek sonunda yalnız ölçülür (`work-packet-coverage` olayı; hükme etkisi yok).
+
+export type WorkPacketResult = { kind: "ok"; packet: WorkPacket } | { kind: "none"; reason: string };
+
+/**
+ * SAF: bu yinelemenin etki analizinden iş paketi. `onDisk` dosyanın diskte olup olmadığını söyler. Boş nedenleri: etki analizi
+ * yok, bu yinelemenin değil, var olan proje haritası yok, dokunulan var olan birim yok, dosyaların hiçbiri diskte yok.
+ */
+export function workPacketOf(
+  state: Pick<State, "phase3_impact" | "iteration_started_at">,
+  onDisk: (rel: string) => boolean,
+): WorkPacketResult {
+  const imp = state.phase3_impact;
+  if (!imp) return { kind: "none", reason: "etki analizi yok" };
+  if (imp.iteration_started_at !== state.iteration_started_at) return { kind: "none", reason: "etki analizi bu yinelemenin değil" };
+  if (imp.map !== "ok") return { kind: "none", reason: "var olan proje haritası yok" };
+  const touched = imp.touched_files ?? [];
+  if (touched.length === 0) return { kind: "none", reason: "dokunulan var olan birim yok" };
+  const files = touched.filter((f) => onDisk(f));
+  if (files.length === 0) return { kind: "none", reason: "dokunulan birimlerin dosyalarının hiçbiri diskte yok" };
+  // null (grafik kurulamadı) korunur: "yok" değil "hesaplanamadı" (inceleme bulgusu).
+  const copy = (xs: string[] | null) => (xs === null ? null : [...xs]);
+  return { kind: "ok", packet: { files, old_tests: copy(imp.old_tests), indirect_units: copy(imp.indirect_units) } };
+}
+
+/** I/O: `workPacketOf`, dosyaların diskte olup olmadığına bakarak. */
+export async function workPacketOnDisk(state: Pick<State, "phase3_impact" | "iteration_started_at" | "project_root">): Promise<WorkPacketResult> {
+  const files = state.phase3_impact?.touched_files ?? [];
+  const present = new Set<string>();
+  await Promise.all(
+    files.map(async (f) => {
+      if (await stat(isAbsolute(f) ? f : join(state.project_root, f)).then((st) => st.isFile(), () => false)) present.add(f);
+    }),
+  );
+  return workPacketOf(state, (f) => present.has(f));
+}
+
+const agentList = (xs: string[] | null) => (xs === null ? "could not be computed (dependency graph unavailable)" : xs.join(", ") || "none");
+
+/** En çok bu kadar dosya ajana yazılır; fazlası sayıyla söylenir. */
+export const WORK_PACKET_MAX_FILES = 80;
+
+/**
+ * SAF: Faz 8 ve Faz 5 ilk iletisine eklenen iş paketi bölümü (İngilizce). Bu yinelemenin kayıtlı paketi yoksa boş → ileti
+ * bugünküyle birebir aynı.
+ */
+export function workPacketForAgent(state: Pick<State, "phase3_impact" | "iteration_started_at">): string {
+  const imp = state.phase3_impact;
+  const p = imp?.work_packet;
+  if (!imp || !p || imp.iteration_started_at !== state.iteration_started_at || p.files.length === 0) return "";
+  const shown = p.files.slice(0, WORK_PACKET_MAX_FILES);
+  const more = p.files.length - shown.length;
+  return (
+    "\n\n## Work packet (Phase 3 impact analysis)\n" +
+    "Read these existing files first — they belong to the existing units this request touches:\n" +
+    shown.map((f) => `- ${f}`).join("\n") +
+    (more > 0 ? `\n- (+${more} more files of the same units, not listed)` : "") +
+    `\nOld tests that import them: ${agentList(p.old_tests)}\n` +
+    `Indirectly affected units (names only): ${agentList(p.indirect_units)}\n` +
+    "Open other project files only to understand what one of these files imports. This list may be incomplete: if you must " +
+    "change an existing file that is not listed, change it and say in your final report which file and why. New files are free.\n"
+  );
+}
+
+/** SAF: iş paketi olayının ayrıntısı (`work-packet`). */
+export function workPacketDetail(p: WorkPacket): string {
+  const n = (xs: string[] | null) => (xs === null ? "?" : String(xs.length));
+  return `files=${p.files.length} old_tests=${n(p.old_tests)} indirect_units=${n(p.indirect_units)} | ${p.files.join(", ")}`.slice(0, 2000);
+}
+
+/**
+ * SAF: istek sonunda paket kapsaması — bu istekte değişen dosyalar (istek tabanına göre; MyCL/ortam ve kaynak olmayan dizinler
+ * sayılmaz): pakette olan (dosya ya da eski test), yeni (tabanda yoktu), dışarıda (tabanda vardı, pakette yok).
+ */
+export function workPacketCoverage(
+  p: WorkPacket,
+  changes: ReadonlyArray<{ path: string; status: "A" | "M" | "D" }>,
+): { changed: number; in_packet: number; new: number; outside: string[] } {
+  const inPacket = new Set([...p.files, ...(p.old_tests ?? [])]);
+  const counted = changes.filter((c) => !isExcludedScopePath(c.path));
+  const outside = counted.filter((c) => c.status !== "A" && !inPacket.has(c.path)).map((c) => c.path).sort();
+  return {
+    changed: counted.length,
+    in_packet: counted.filter((c) => inPacket.has(c.path)).length,
+    new: counted.filter((c) => c.status === "A" && !inPacket.has(c.path)).length,
+    outside,
+  };
+}
+
+/** SAF: kapsama olayının ayrıntısı (`work-packet-coverage`). */
+export function workPacketCoverageDetail(c: ReturnType<typeof workPacketCoverage>): string {
+  return `changed=${c.changed} in_packet=${c.in_packet} new=${c.new} outside=${c.outside.length} | outside: ${c.outside.join(", ").slice(0, 1000)}`;
+}
+
+/**
+ * SAF: istek sonundaki kapsama olayının ayrıntısı ya da null (bu yinelemenin paketi yok → olay yazılmaz). Fark ölçülemediyse
+ * (`changes` yok) ayrıntı nedeni söyler.
+ */
+export function workPacketCoverageEventDetail(
+  state: Pick<State, "phase3_impact" | "iteration_started_at">,
+  measured: { changes?: ReadonlyArray<{ path: string; status: "A" | "M" | "D" }>; reason?: string } | null,
+): string | null {
+  const imp = state.phase3_impact;
+  const p = imp?.work_packet;
+  if (!imp || !p || imp.iteration_started_at !== state.iteration_started_at) return null;
+  return measured?.changes
+    ? workPacketCoverageDetail(workPacketCoverage(p, measured.changes))
+    : `unmeasured | ${measured?.reason ?? "fark ölçülemedi"}`.slice(0, 300);
 }
 
 export class Phase3Controller {
@@ -785,15 +981,19 @@ export class Phase3Controller {
           .catch(() => ""),
       ]);
       // Prompt 178: var olan proje haritası (kesin; okunamazsa görünür neden, soru açılmaz).
-      this.existingMap = await readExistingMap(this.state).catch((err): ExistingMap => {
+      // Prompt 162: bağımlılık grafiği Faz 3'te bir kez kurulur (kayıt onarımı ve genişletme aynı grafı kullanır; bellekli).
+      let graphOnce: Promise<DependencyGraph | null> | undefined;
+      const getGraph = () =>
+        (graphOnce ??= buildReverseImportGraph(this.state.project_root).catch((err) => {
+          log.warn("phase-3", "bağımlılık grafiği kurulamadı", err);
+          return null;
+        }));
+      this.existingMap = await readExistingMap(this.state, getGraph).catch((err): ExistingMap => {
         log.warn("phase-3", "var olan proje haritası okunamadı", err);
         return { kind: "none", reason: `var olan davranış haritası yok (hesaplanamadı: ${String(err).slice(0, 120)})` };
       });
       if (this.existingMap.kind === "ok" && this.existingMap.units.length > 0) {
-        this.depGraph = await buildReverseImportGraph(this.state.project_root).catch((err) => {
-          log.warn("phase-3", "bağımlılık grafiği kurulamadı", err);
-          return null;
-        });
+        this.depGraph = await getGraph();
       }
       systemPrompt = substitute(tmpl, {
         INTENT_SUMMARY: this.state.intent_summary,

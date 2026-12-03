@@ -13,7 +13,7 @@ import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
-import { getChangedFiles, isExcludedScopePath, readFileAtRef, statusChangesSinceIterationBase } from "./git.js";
+import { getChangedFiles, isExcludedScopePath, readFileAtRef, statusChangesSinceIterationBase, type StatusChange } from "./git.js";
 import { resolveWorkBase } from "./fix/scope.js";
 import { isNeverAsk } from "./auto-answer.js";
 import {
@@ -2430,6 +2430,8 @@ export interface RequestIntegrityMeasure {
   /** Prompt 176 B: ölçülemeyen ölçü ayarları, gerekçesiyle ("<dosya> (<neden>)"): bu istekte yeni dosya (prototipte de yok),
    *  MyCL'in yenilediği iskele, stack profili okunamadığı için betik bölümü. */
   unmeasured: string[];
+  /** Prompt 162: ölçülen fark (istek tabanından bu yana değişenler) — iş paketi kapsaması aynı farkı kullanır. "unverified"da yok. */
+  changes?: StatusChange[];
 }
 
 /**
@@ -2485,7 +2487,7 @@ export async function measureRequestIntegrity(state: State): Promise<RequestInte
     configViolations = detectConfigWeakening(configChanges, cctx);
   }
   const violations = [...detectSuppressionViolations(changes, approved), ...configViolations];
-  return { status: violations.length > 0 ? "fail" : "ok", violations, unknown, unmeasured };
+  return { status: violations.length > 0 ? "fail" : "ok", violations, unknown, unmeasured, changes: r.changes };
 }
 
 /** SAF: ihlallerin satır listesi (kapı iletisi ve düzeltici girdisi): susturmada dosya:satır, ölçü ayarında dosya ve birimler. */
@@ -2569,7 +2571,9 @@ export const CHECK_CONFIG_GUARD_FAIL_EVENT = "check-config-guard-fail";
  * artışı ya da ölçü ayarı gevşetmesi varsa türü başına görünür liste + `rule-suppression-guard-fail` / `check-config-guard-fail`
  * (Faz 17'ye; hüküm PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
  */
-export async function runRequestIntegrityGuard(state: State): Promise<{ status: "ok" | "fail" | "unverified"; files: string[] }> {
+export async function runRequestIntegrityGuard(
+  state: State,
+): Promise<{ status: "ok" | "fail" | "unverified"; files: string[]; changes?: StatusChange[]; reason?: string }> {
   const root = state.project_root;
   const m = await measureRequestIntegrity(state);
   await reportIntegrityMeasureGaps(root, OLD_TEST_GUARD_PHASE, m, "rule-suppression-guard-unverified", state.iteration_started_at ?? "");
@@ -2583,7 +2587,7 @@ export async function runRequestIntegrityGuard(state: State): Promise<{ status: 
       detail: m.unmeasured.length > 0 ? `unmeasured=${m.unmeasured.length}` : "",
     }).catch((e) => log.warn("gate-autofix", "ölçü bütünlüğü emniyeti iz kaydı yazılamadı", e));
   }
-  if (m.status !== "fail") return { status: m.status, files: [] };
+  if (m.status !== "fail") return { status: m.status, files: [], changes: m.changes, reason: m.reason };
   const kinds: [IntegrityViolationKind, string, (n: number) => string][] = [
     ["rule-suppression", RULE_SUPPRESSION_GUARD_FAIL_EVENT, (n) => `⛔ Bu istekte ${n} dosyaya onaysız kural susturma işareti eklendi — sonuç GEÇTİ sayılmaz:`],
     ["check-config-weakening", CHECK_CONFIG_GUARD_FAIL_EVENT, (n) => `⛔ Bu istekte ${n} ölçü ayarı dosyası gevşetildi — ölçü gevşetilerek geçilen sonuç GEÇTİ sayılmaz:`],
@@ -2601,5 +2605,5 @@ export async function runRequestIntegrityGuard(state: State): Promise<{ status: 
     }).catch((e) => log.warn("gate-autofix", "ölçü bütünlüğü emniyeti iz kaydı yazılamadı", e));
     emitChatMessage("system", `${head(files.length)}\n` + integrityLines(vs).map((l) => `• ${l}`).join("\n"));
   }
-  return { status: "fail", files: [...new Set(m.violations.map((v) => v.file))] };
+  return { status: "fail", files: [...new Set(m.violations.map((v) => v.file))], changes: m.changes };
 }

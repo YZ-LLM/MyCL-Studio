@@ -108,3 +108,77 @@ describe("route-resolver — resolveUnits (fallback zinciri: sayfa→endpoint→
     expect(keys).toEqual(["endpoint:surveys", "page:users"]);
   });
 });
+
+// Prompt 162: sayfa klasöründeki test dosyası sayfa değildir — sınadığı sayfaya düşer, bulunamazsa shared; paylaşılan dosyayı
+// içe aktaran test de sayfa sayılmaz. Sayfa klasörü dışındaki test bugünkü gibi çözülür.
+describe("route-resolver — sayfa klasöründeki test dosyası (prompt 162)", () => {
+  let root: string;
+  const TRIO = ["src/pages/HomePage.jsx", "src/pages/HomePage.paymentToggle.test.jsx", "src/hooks/usePayment.js"];
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "route-resolver-162-"));
+    await mkdir(join(root, "src", "pages", "__tests__"), { recursive: true });
+    await mkdir(join(root, "src", "hooks"), { recursive: true });
+    await mkdir(join(root, "src", "components"), { recursive: true });
+    await writeFile(
+      join(root, "src", "App.jsx"),
+      ["import HomePage from './pages/HomePage';", "export default function App() {", '  return <Routes><Route path="/" element={<HomePage />} /></Routes>;', "}"].join("\n"),
+    );
+    await writeFile(
+      join(root, "src", "pages", "HomePage.jsx"),
+      "import usePayment from '../hooks/usePayment';\nimport Badge from '../components/Badge';\nexport default function HomePage(){ usePayment(); return <Badge/>; }",
+    );
+    await writeFile(join(root, "src", "pages", "HomePage.module.css"), ".x{}");
+    await writeFile(
+      join(root, "src", "pages", "HomePage.paymentToggle.test.jsx"),
+      "import HomePage from './HomePage';\nimport usePayment from '../hooks/usePayment';\ntest('t', () => {});",
+    );
+    await writeFile(join(root, "src", "pages", "__tests__", "HomePage.test.jsx"), "import HomePage from '../HomePage';\ntest('t', () => {});");
+    await writeFile(join(root, "src", "pages", "Ghost.test.jsx"), "test('t', () => {});");
+    await mkdir(join(root, "src", "pages", "test"), { recursive: true });
+    await writeFile(join(root, "src", "pages", "test", "Index.jsx"), "export default function Index(){ return null; }");
+    await writeFile(join(root, "src", "hooks", "usePayment.js"), "export default function usePayment(){ return 1; }");
+    await writeFile(join(root, "src", "components", "Badge.jsx"), "export default function Badge(){ return null; }");
+  });
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("sayfa + sayfanın testi + paylaşılan kanca → tek sayfa birimi (eski çözüm var olmayan sayfa birimi açıyordu)", async () => {
+    const u = await resolveUnits(root, TRIO);
+    expect(u.map((x) => ({ ...x, files: [...x.files].sort() }))).toEqual([{ type: "page", key: "root", files: [...TRIO].sort() }]);
+    const legacy = await resolveUnits(root, TRIO, { legacyTestPages: true });
+    expect(legacy.some((x) => x.type === "page" && x.key.includes("payment-toggle"))).toBe(true);
+  });
+
+  it("sayfası bulunamayan test → shared; __tests__ klasöründeki test üst klasördeki sayfaya düşer", async () => {
+    expect(await resolveUnits(root, ["src/pages/Ghost.test.jsx"])).toEqual([{ type: "shared", key: "_shared", files: ["src/pages/Ghost.test.jsx"] }]);
+    expect(await resolveUnits(root, ["src/pages/__tests__/HomePage.test.jsx"])).toEqual([
+      { type: "page", key: "root", files: ["src/pages/__tests__/HomePage.test.jsx"] },
+    ]);
+  });
+
+  it("adı test olan klasördeki gerçek sayfa sayfa kalır (eski çözümle aynı)", async () => {
+    const files = ["src/pages/test/Index.jsx"];
+    const fixed = await resolveUnits(root, files);
+    expect(fixed).toEqual([{ type: "page", key: "index", files }]);
+    expect(await resolveUnits(root, files, { legacyTestPages: true })).toEqual(fixed);
+  });
+
+  it("sayfa klasörü dışındaki test bugünkü gibi çözülür; verilen graf kullanılır", async () => {
+    const files = ["backend/routes/pay.test.js"];
+    const fixed = await resolveUnits(root, files);
+    expect(fixed).toEqual([{ type: "endpoint", key: "pay", files }]);
+    expect(await resolveUnits(root, files, { legacyTestPages: true })).toEqual(fixed);
+    let calls = 0;
+    const none = await resolveUnits(root, ["src/hooks/usePayment.js"], {
+      graph: async () => {
+        calls++;
+        return null;
+      },
+    });
+    expect(calls).toBe(1);
+    expect(none).toEqual([{ type: "shared", key: "_shared", files: ["src/hooks/usePayment.js"] }]);
+  });
+});

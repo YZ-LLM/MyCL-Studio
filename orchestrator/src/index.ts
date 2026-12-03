@@ -280,7 +280,15 @@ import {
 import { detachActiveWatcher, realAppRuntimeNote, runtimeLinesSince, setPentestActive } from "./runtime-error-watcher.js";
 import { Phase1Controller } from "./phase-1.js";
 import { Phase2Controller } from "./phase-2.js";
-import { escalatedItems, impactEscalation, Phase3Controller } from "./phase-3.js";
+import {
+  escalatedItems,
+  impactEscalation,
+  Phase3Controller,
+  workPacketCoverageEventDetail,
+  workPacketDetail,
+  workPacketOnDisk,
+  type WorkPacketResult,
+} from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
 import {
   planRiskFixPasses,
@@ -8460,6 +8468,25 @@ function droppedIterationReset(): Partial<State> {
  * verilmiş "Devam et" yeniden kullanılır; "hiçbir şey sorma" kipinde sorulmadan sürer (görünür, kayıtlı). Karar verildiyse
  * (Faz 4 yeniden koşuyor) sessizce true.
  */
+/**
+ * Prompt 162: istek sonunda iş paketinin kapsaması (`work-packet-coverage`) — bu istekte paket dışında değişen var olan dosyalar.
+ * Ölçümdür: yazma engellenmez, hükme etkisi yok. Bu yinelemenin paketi yoksa olay yazılmaz; fark ölçülemediyse nedeni yazılır.
+ */
+async function recordWorkPacketCoverage(
+  state: State,
+  integrity: { changes?: { path: string; status: "A" | "M" | "D" }[]; reason?: string } | null,
+): Promise<void> {
+  const detail = workPacketCoverageEventDetail(state, integrity);
+  if (detail === null) return;
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase: 17,
+    event: "work-packet-coverage",
+    caller: "mycl-orchestrator",
+    detail,
+  }).catch((e) => log.warn("orchestrator", "iş paketi kapsama kaydı yazılamadı", e));
+}
+
 async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
   const st = runtime.state;
   const imp = st?.phase3_impact;
@@ -8495,7 +8522,16 @@ async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
     if (decision === "continue") await recordImpactApprovals(st, items, taskId);
   }
   const cur = runtime.state ?? st;
-  runtime.state = { ...cur, phase3_impact: { ...imp, awaiting_decision: undefined, decision } };
+  // Prompt 162: "Devam" ile iş paketi kurulur (diskte olan dosyalar) ve kaydedilir — Faz 5 ve Faz 8 ajanına gider, istek
+  // sonunda kapsaması ölçülür. Ölçümdür: kapı değil, hükme etkisi yok.
+  const packet: WorkPacketResult | null =
+    decision === "continue"
+      ? await workPacketOnDisk(cur).catch((e): WorkPacketResult => ({ kind: "none", reason: `hesaplanamadı: ${String(e).slice(0, 120)}` }))
+      : null;
+  runtime.state = {
+    ...cur,
+    phase3_impact: { ...imp, awaiting_decision: undefined, decision, ...(packet?.kind === "ok" ? { work_packet: packet.packet } : {}) },
+  };
   await saveState(runtime.state);
   await appendAuditModule(root, {
     ts: Date.now(),
@@ -8506,6 +8542,15 @@ async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
       `affected=${imp.affected.length} breaks=${esc.breaks} unrequested=${esc.unrequested} ` +
       `escalated=${esc.escalate ? "evet" : "hayır"} decision=${how}${imp.map === "none" ? " harita=yok" : ""}`,
   }).catch((e) => log.warn("orchestrator", "phase-3-impact denetim kaydı yazılamadı", e));
+  if (packet) {
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: 3,
+      event: packet.kind === "ok" ? "work-packet" : "work-packet-none",
+      caller: "mycl-orchestrator",
+      detail: packet.kind === "ok" ? workPacketDetail(packet.packet) : packet.reason,
+    }).catch((e) => log.warn("orchestrator", "iş paketi denetim kaydı yazılamadı", e));
+  }
   if (decision === "continue") return true;
   await cancelCurrentWork();
   if (runtime.state) {
@@ -12866,10 +12911,13 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       });
       // Prompt 175 + 176 B: akış sonu kural susturma ve ölçü ayarı emniyeti — onaysız eklenen susturma işareti ya da gevşetilen
       // ölçü ayarı varsa türü başına düşüş olayı (hüküm PASS olamaz).
-      await runRequestIntegrityGuard(state).catch((err) => {
+      const integrity = await runRequestIntegrityGuard(state).catch((err) => {
         log.error("orchestrator", "kural susturma ve ölçü ayarı emniyeti koşamadı", err);
         emitChatMessage("system", `⚠️ Kural susturma ve ölçü ayarı emniyeti koşamadı: ${String(err).slice(0, 160)}`);
+        return null;
       });
+      // Prompt 162: iş paketi kapsaması — aynı farktan; yalnız ölçüm (hükme etkisi yok). Paket yoksa olay yazılmaz.
+      await recordWorkPacketCoverage(state, integrity);
       const ledgerBefore = await verifyLedger(auditLogPath(state.project_root));
       const allEvents = await readAuditLog(state.project_root);
       // BOŞ-BUILD KORUMASI (2026-06-24): deliverable üretilmediyse (Faz 5 yanlış atlandı vb.) hüküm FAIL —

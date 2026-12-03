@@ -49,6 +49,15 @@ function isTestFile(p: string): boolean {
   return l.includes(".test.") || l.includes(".spec.") || l.includes(".e2e.") || l.includes("/test/") || l.includes("/__tests__/");
 }
 
+/**
+ * Prompt 162: sayfa klasöründe "test dosyası" sayılan yol — yalnız dosya adında `.test.`/`.spec.` ya da `__tests__` klasörü.
+ * `isTestFile`'ın `/test/` bölütü ve `.e2e.` burada sayılmaz: `src/pages/test/Index.jsx` gibi gerçek sayfa sayfa kalır (inceleme
+ * bulgusu).
+ */
+function isPageFolderTest(p: string): boolean {
+  return /\.(test|spec)\./i.test(basename(p)) || p.split("/").includes("__tests__");
+}
+
 /** Test dosyasını kaynağına indir: "x.test.js"→"x.js" (kaba; yalnız birim-çözümü için). */
 function stripTestSuffix(p: string): string {
   return p.replace(/\.(test|spec)\.(jsx?|tsx?|mjs|cjs)$/, ".$2");
@@ -198,21 +207,78 @@ async function tableKeyFor(projectRoot: string, rel: string): Promise<string> {
 
 // ---- ana çözüm ----
 
+export interface ResolveUnitsOptions {
+  /** Bağımlılık grafiği verici (bellekli); verilmezse grafı gerekirse çözücü kendisi bir kez kurar. */
+  graph?: () => Promise<DependencyGraph | null>;
+  /**
+   * Prompt 162 öncesi çözüm (sayfa klasöründeki test dosyası sayfa sayılırdı). YALNIZ eski birim kayıtlarının onarımında
+   * karşılaştırma için (`phase-3.ts` `readExistingMap`): bir dosyanın kaydı yalnız eski ve yeni çözüm ayrışıyorsa taşınır.
+   */
+  legacyTestPages?: boolean;
+}
+
+const PAGE_SOURCE_EXT = /\.(jsx?|tsx?|mjs|cjs|vue|svelte)$/;
+
+async function isFileOnDisk(abs: string): Promise<boolean> {
+  try {
+    return (await fs.stat(abs)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Prompt 162: sayfa klasöründeki test dosyasının sınadığı sayfa dosyası (projectRoot-relative) ya da null. Sıra: (i) test eki
+ * atılmış ad diskteyse o; (ii) aynı klasörde (klasör `__tests__` ise üst klasörde de) diskte olan, test olmayan ve adı test
+ * dosyasının ilk noktaya kadarki adıyla başlayan sayfa kaynak dosyası — birden çoksa en kısa ad (eşitse alfabetik).
+ */
+async function ownerPageOfTest(projectRoot: string, rel: string): Promise<string | null> {
+  const direct = stripTestSuffix(rel);
+  if (direct !== rel && isPageFile(direct) && !isPageFolderTest(direct) && (await isFileOnDisk(join(projectRoot, direct)))) return direct;
+  const stem = basename(rel).split(".")[0] ?? "";
+  if (!stem) return null;
+  const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+  const dirs = [dir];
+  if (basename(dir) === "__tests__") dirs.push(dir.slice(0, Math.max(0, dir.lastIndexOf("/"))));
+  for (const d of dirs) {
+    let names: string[] = [];
+    try {
+      names = await fs.readdir(join(projectRoot, d));
+    } catch {
+      continue;
+    }
+    const cands: string[] = [];
+    for (const n of names) {
+      const cand = d ? `${d}/${n}` : n;
+      if (!n.startsWith(stem) || !PAGE_SOURCE_EXT.test(n) || !isPageFile(cand) || isPageFolderTest(cand)) continue;
+      if (await isFileOnDisk(join(projectRoot, cand))) cands.push(cand);
+    }
+    cands.sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+    if (cands.length > 0) return cands[0]!;
+  }
+  return null;
+}
+
 /**
  * Değişen dosyaları iş-birimlerine ayırır (fallback zinciri). Saf-deterministik, salt-okuma.
- * Test dosyaları kaynak adına indirilerek aynı birime düşer; çözülemeyen → _shared.
+ * Test dosyaları kaynak adına indirilerek aynı birime düşer; çözülemeyen → _shared. Prompt 162: sayfa klasöründeki test dosyası
+ * kendi sayfa birimini açmaz (sınadığı sayfaya düşer, bulunamazsa _shared); paylaşılan dosyayı içe aktaran test de sayfa sayılmaz.
  */
 export async function resolveUnits(
   projectRoot: string,
   changedFiles: string[],
+  opts: ResolveUnitsOptions = {},
 ): Promise<ResolvedUnit[]> {
   const rels = changedFiles.map((f) => (isAbsolute(f) ? relative(projectRoot, f) : f));
   const routeMap = await parseRouteMap(projectRoot);
+  const legacy = opts.legacyTestPages === true;
 
   // paylaşılan frontend dosyaları için dep-graph (yalnız gerekiyorsa, bir kez kurulur).
-  // undefined = henüz kurulmadı; null = kurulamadı (catch); aksi → graf.
+  // undefined = henüz kurulmadı; null = kurulamadı (catch); aksi → graf. Çağıran grafı verirse (prompt 162: Faz 3 grafı bir
+  // kez kurar) o kullanılır.
   let graph: DependencyGraph | null | undefined = undefined;
   const ensureGraph = async (): Promise<DependencyGraph | null> => {
+    if (opts.graph) return opts.graph();
     if (graph === undefined) {
       graph = await buildReverseImportGraph(projectRoot).catch((e) => {
         log.warn("route-resolver", "dep-graph kurulamadı (paylaşılan→sayfa atlanır)", e);
@@ -238,6 +304,17 @@ export async function resolveUnits(
     // birim-çözümü için test → kaynağına indir; ama dosyanın KENDİSİ (test) bucket'a yazılır
     const probe = isTestFile(rel) ? stripTestSuffix(rel) : rel;
 
+    // 1a) Prompt 162: sayfa klasöründeki test dosyası sayfa değildir — sınadığı sayfaya düşer (diskte olan), bulunamazsa shared.
+    if (!legacy && isPageFolderTest(rel) && isPageFile(rel)) {
+      const owner = await ownerPageOfTest(projectRoot, rel);
+      if (owner) {
+        const url = routeMap.get(owner);
+        add("page", url ? urlToSlug(url) : pageFileSlug(owner), rel);
+      } else {
+        add("shared", SHARED_KEY, rel);
+      }
+      continue;
+    }
     // 1) PAGE
     if (isPageFile(probe)) {
       const url = routeMap.get(probe);
@@ -251,7 +328,8 @@ export async function resolveUnits(
       if (g && g.available) {
         const seed = join(projectRoot, probe);
         for (const aff of getAffected(g, [seed], 3, projectRoot)) {
-          if (isPageFile(aff.module)) {
+          // Prompt 162: içe aktaran test dosyası sayfa değildir (sayfa klasöründe dursa bile).
+          if (isPageFile(aff.module) && (legacy || !isPageFolderTest(aff.module))) {
             const url = routeMap.get(aff.module);
             add("page", url ? urlToSlug(url) : pageFileSlug(aff.module), rel);
             mappedToPage = true;

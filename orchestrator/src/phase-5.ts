@@ -7,6 +7,7 @@
 // yazıyordu (1-indexed pseudocode'tan kayma), şimdi 0-indexed pipeline ile
 // hizalı: Phase5Controller → Phase 5 = UI Build.
 
+import { workPacketForAgent } from "./phase-3.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -717,7 +718,7 @@ export class Phase5Controller {
     }
     const initialUserMessage = isTweakMode
       ? `UI tweak requested: ${tweakDescEn}\n\nApply only the requested change. Do NOT rewrite the whole UI. ${backendFixTweak ? "This fix plan targets backend code: backend paths are allowed for THIS fix only." : "Backend paths are denied."} Edit the minimal set of files; the dev server is already running (HMR will refresh the browser). Stop when \`${buildCmd}\` succeeds.${E2E_TWEAK_NOTE}`
-      : `Begin Phase 5: build the UI. Backend paths are denied. Write all UI files AND a complete package.json — EVERY library you import MUST be listed in "dependencies" (or "devDependencies"), with the pipeline scripts from the spec. Do NOT run \`${installCmd}\`, do NOT run a build, do NOT start the dev server, do NOT touch node_modules — MyCL installs dependencies and launches the dev server itself after you stop. Stop when every file is written and package.json is complete.${designInjection}${codeMapAddition}`;
+      : `Begin Phase 5: build the UI. Backend paths are denied. Write all UI files AND a complete package.json — EVERY library you import MUST be listed in "dependencies" (or "devDependencies"), with the pipeline scripts from the spec. Do NOT run \`${installCmd}\`, do NOT run a build, do NOT start the dev server, do NOT touch node_modules — MyCL installs dependencies and launches the dev server itself after you stop. Stop when every file is written and package.json is complete.${designInjection}${codeMapAddition}${workPacketForAgent(this.state)}`;
 
     // YZLLM 2026-06-10: "silme kararı verirse önce yedek al." Codegen ajanı dosya silebilir/üstüne yazabilir
     // (supersession). Tweak modu zaten debug-fix yolunda snapshot'landı; normal codegen'de burada snapshot al →

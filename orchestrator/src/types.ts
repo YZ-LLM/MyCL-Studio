@@ -959,4 +959,16 @@ export interface Phase3Impact {
   escalate: boolean;
   awaiting_decision?: boolean;
   decision?: "continue" | "revise" | "cancel";
+  /** Prompt 162: dokunulan var olan birimlerin dosyaları (haritadan; `new:` birimin dosyası yok). Yalnız harita varken. */
+  touched_files?: string[];
+  /** Prompt 162: iş paketi — etki denetim noktasında "Devam" ile kurulur (diskte olan dosyalar); Faz 5 ve Faz 8 ajanına gider. */
+  work_packet?: WorkPacket;
+}
+
+/** Prompt 162: Faz 3 etki analizinden kod yazan ajana giden dosya listesi (ölçülür, yazmayı engellemez). */
+export interface WorkPacket {
+  files: string[];
+  /** null: bağımlılık grafiği kurulamadı (hesaplanamadı; boş liste değil). */
+  old_tests: string[] | null;
+  indirect_units: string[] | null;
 }

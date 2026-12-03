@@ -314,7 +314,7 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
   it("akış sonu: onaysız işaret → düşüş olayı, hüküm PASS değil; onaylı işaret sayılmaz, sonra eklenen yine düşer", async () => {
     await addSec(dir);
     const r = await runRequestIntegrityGuard(state);
-    expect(r).toEqual({ status: "fail", files: ["app/db.py"] });
+    expect({ status: r.status, files: r.files }).toEqual({ status: "fail", files: ["app/db.py"] });
     const events = await readAuditLog(dir);
     const fail = events.find((e) => e.event === RULE_SUPPRESSION_GUARD_FAIL_EVENT);
     expect(fail?.detail).toBe("files=1 app/db.py");

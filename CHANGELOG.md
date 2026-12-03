@@ -1,5 +1,45 @@
 ## 2026-11-28
 
+- **feat(Faz 3 → Faz 8/5): iş paketi — kod yazan ajan önce dokunulacak var olan dosyaları okur; paket dışı yazım yalnız ölçülür (prompt 162, ilk adım).**
+  Kanıt (kod): Faz 3'ün etki analizi dokunulacak birimleri ve bağımlılık genişletmesini kesin hesaplıyordu ama bu bilgi yalnız
+  Faz 4 ve Faz 9'a metin olarak gidiyordu; Faz 8 ve Faz 5 ajanı projeyi baştan tarıyordu. Ayrıca çözücü (`route-resolver.ts`) sayfa
+  klasöründeki test dosyasını sayfa sayıyordu: `HomePage.paymentToggle.test.jsx` kendi sahte sayfa birimini açıyor, onu içe aktaran
+  paylaşılan kanca da ikinci bir sahte birime düşüyordu; Faz 3 haritası bu sahte birimleri taşıyordu.
+  Yeni modül yok: çözücü düzeltmesi `fix/route-resolver.ts`'te, kayıt onarımı ve paket `phase-3.ts`'te, olaylar `index.ts`'te; fark
+  `gate-autofix.ts`'teki var olan ölçümden (`measureRequestIntegrity`) geri verilir.
+  Çözücü: sayfa klasöründeki test dosyası sınadığı sayfaya düşer — (i) test eki atılmış ad diskteyse o, (ii) yoksa aynı klasörde
+  diskte olan, test olmayan ve adı test dosyasının ilk noktaya kadarki adıyla başlayan sayfa kaynak dosyası (birden çoksa en kısa
+  ad), (iii) yoksa `shared`. Brifin ötesinde: klasör `__tests__` ise üst klasöre de bakılır — eski çözüm orada test eki atılmış adla
+  doğru sayfaya düşüyordu, yeni kural bunu bozmasın. Paylaşılan dosyanın `getAffected` sonuçlarındaki test dosyaları sayfa
+  sayılmaz. Sayfa klasörü dışındaki test bugünkü gibi çözülür. İsteğe bağlı `graph` vericisi (Faz 3 grafı bir kez kurar).
+  Kayıt onarımı (`readExistingMap`, `repairUnitRecords`, `repairSpecUnits`): kayıtlardaki dosyalar düzeltilmiş ve eski
+  (`legacyTestPages`) çözümle çözülür; bir dosya kaydından YALNIZ kaydın adı eski çözümde olup yenisinde yoksa çıkar ve yeni
+  birimine taşınır. Brifin "her dosyayı yeni birimine taşı" cümlesinden bilerek dar: rota ayarı değişmiş ya da dosyası silinmiş
+  doğru kayıt yeniden adlandırılmasın (bugünkü sınamadaki `page:appointments` kaydı buna örnek). Dosyası kalmayan sahte birim
+  haritadan düşer; iter-spec birimleri de aynı taşımayla düzelir (ölçüt etiketi). Diskteki kayıtlara dokunulmaz.
+  Paket: `Phase3Impact.touched_files` (dokunulan var olan birimlerin dosyaları) Faz 3'te yazılır; etki denetim noktasında "Devam" ile
+  (soru açılmadıysa da) `workPacketOnDisk` diskte olan dosyaları, eski testleri ve dolaylı birim adlarını `work_packet` olarak
+  kaydeder. `workPacketForAgent` Faz 8 ilk iletisine (düzeltme kipi dışında; davranış onayı notundan sonra, kod haritasından önce)
+  ve Faz 5 ilk iletisine (rötuş kipi dışında) eklenir. Paket yoksa (etki yok, bu yinelemenin değil, harita yok, dokunulan var olan
+  birim yok, dosyaların hiçbiri diskte yok) ek boş dizedir.
+  Olaylar (ölçüm, kapı değil; `-fail`/`-skipped` eki yok): `work-packet` / `work-packet-none` `phase-3-impact`'ten sonra, yalnız
+  "Devam" ile; `work-packet-coverage` istek sonunda kural susturma ve ölçü ayarı emniyetinin aynı farkından (paket yoksa yazılmaz;
+  fark ölçülemezse `unmeasured | <neden>`).
+  Davranış regresyonu (kural 14): `resolveUnits` tüketicileri — devs-finalize ve arayüz yeniden inceleme kararı
+  (`classifyUiImpact`, test yollarını zaten atlar): sayfa klasöründeki testin birimi değişir (sahte sayfa yerine gerçek sayfa ya da
+  shared); sayfa dosyası, uç nokta, tablo ve sayfa klasörü dışındaki test aynı. Sahte sayfa birimi artık açılmaz (beklenen).
+  Yeni projede, düzeltme kipinde ve rötuş kipinde Faz 8 ve Faz 5 iletileri birebir aynı (ek ""). `impactMarkdown` ve
+  `impactContextForAgent` biçimi aynı. `expandImpact` tohumları artık gerçek sayfa dosyasını da içerir (beklenen iyileşme).
+  `runRequestIntegrityGuard` dönüşüne `changes`/`reason` eklendi; iki sınamadaki tam nesne karşılaştırması yalnız `status` ve
+  `files`'a daraltıldı (davranış aynı). Yeni olaylar hüküm sınıflandırmasının hiçbir dalına düşmez (sınandı).
+  İnceleme bulguları (düzeltildi): (1) `isTestFile`'ın `/test/` bölütü `src/pages/test/Index.jsx` gibi gerçek sayfayı test sayıp
+  shared'a düşürüyordu — sayfa klasöründe test yalnız adında `.test.`/`.spec.` olan ya da `__tests__` klasöründeki dosyadır
+  (`isPageFolderTest`); (2) grafik kurulamadığında (`old_tests`/`indirect_units` null) paket "none" diyordu — artık "could not be
+  computed", olayda `?` (kural 4).
+  Sınama: `route-resolver.test.ts` (sayfa + test + kanca tek birim; sayfasız test shared; `__tests__`; klasör dışı test aynı; graf
+  vericisi), yeni `work-packet.test.ts` (dört sahte birim kaydının onarımı ve etiketi, paket ve beş boş neden, disk denetimi, metin,
+  kablolama, kapsama sayımı, hüküm etkisizliği).
+
 - **feat(Faz 3): etki analizi — istek projede var olan neleri bozar, kod yazılmadan tespit edilir; bozulacaksa karar kullanıcının (prompt 178).**
   Ümit'in açık isteği (kural 15 için): "faz 3 de istek projede neleri bozar tespit edilsin. bozulacak bişey varsa insana
   yükseltilsin konu. belki de o istek yapılmamalı. insan karar verir." Kanıt (kod): Faz 3 ajanı projeden hiçbir şey görmüyordu
