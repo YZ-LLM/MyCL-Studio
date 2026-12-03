@@ -331,7 +331,11 @@ import { Phase8Controller, backendOutputTail, probeStrengthenFor } from "./phase
 import { stripAnsi } from "./strip-ansi.js";
 import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
 import {
+  budgetReentryDecision,
+  carriedFixReturn,
   fmtMin,
+  isGatePhase,
+  PHASE_BUDGET_VERIFY_RUN_EVENT,
   phaseBudgetActiveStatus,
   phaseBudgetBegin,
   phaseBudgetExceededNow,
@@ -2243,7 +2247,9 @@ async function maybeReopenUiReview(state: State): Promise<boolean> {
   const ts = state.iteration_started_at;
   const base = state.ui_review_base;
   const reviewed = ts !== undefined && base?.ts === ts;
-  let fixFlow = !!state.fix_return;
+  // Prompt 181: atlama listesi boş işaret (kapı hedefine taşınan ya da atlanacak fazı olmayan düzeltme) bugünkü gibi
+  // "işaret yok" sayılır; düzeltme akışı aşağıdaki denetim kaydı yoluyla anlaşılır.
+  let fixFlow = (state.fix_return?.skip_phases.length ?? 0) > 0;
   if (!fixFlow && reviewed) {
     // Akış bu istekte zaten bitmişse (Faz 17), bu geçiş bir hata düzeltme akışıdır — bugünkü gibi Faz 6 yeniden açılmaz.
     const ev = await readAuditLog(state.project_root).catch(() => [] as Awaited<ReturnType<typeof readAuditLog>>);
@@ -2356,6 +2362,44 @@ registerWorkIndependentAskq((id) => isWorkIndependentAskqId(id));
 
 /** Prompt 146: fazın son düşüş nedeni (yeniden giriş reddinde "son durum" kanıtı olarak gösterilir). */
 const _lastFailReasonByPhase = new Map<number, string>();
+
+/** Prompt 181: bütçe istisnasının kullanıldığı yineleme ve faz (`phaseBudgetIterKey()|faz`); yineleme ve faz başına bir kez. */
+const _budgetVerifyRunUsed = new Set<string>();
+
+/**
+ * Prompt 181: yeniden giriş karar noktasının istisnası. Giriş bu yinelemede o fazın düşüşü için uygulanmış düzeltmenin dönüşüyse
+ * (taşınan `fix_return.failed_phase`) işaret burada tüketilir. Bütçe aşılmış, faz kesin kapı fazı ve istisna kullanılmamışsa
+ * kapı bir kez koşar: görünür satır + `phase-budget-verify-run`, `verifyRun: true`. Öteki her durumda false (çağıran bugünkü
+ * denetimi yapar). Dönen durum işaret tüketildiyse günceldir.
+ */
+async function budgetVerifyRunAtReentry(st: State, next: PhaseId): Promise<{ state: State; verifyRun: boolean }> {
+  const fr = st.fix_return;
+  const fixReturnTarget = !!fr && fr.failed_phase === next && fr.iteration === (st.iteration_count ?? 1);
+  if (fixReturnTarget) {
+    st = { ...st, fix_return: undefined };
+    runtime.state = st;
+    await saveState(st);
+  }
+  const b = phaseBudgetExceededNow();
+  const key = `${phaseBudgetIterKey()}|${next}`;
+  const decision = budgetReentryDecision({
+    phase: next,
+    exceeded: !!b && b.phase === next,
+    fixReturnTarget,
+    exceptionUsed: _budgetVerifyRunUsed.has(key),
+  });
+  if (decision !== "verify-once" || !b) return { state: st, verifyRun: false };
+  _budgetVerifyRunUsed.add(key);
+  emitChatMessage("system", `⏱️ Faz ${next} bütçesi aşıldı ama uygulanan düzeltme henüz ölçülmedi; kapıyı bir kez koşuyorum.`);
+  await appendAuditModule(st.project_root, {
+    ts: Date.now(),
+    phase: next,
+    event: PHASE_BUDGET_VERIFY_RUN_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `elapsed=${Math.round(b.elapsedMs / 1000)}s budget=${Math.round(b.budgetMs / 1000)}s | düzeltme dönüşü: kapı bir kez koşuyor`,
+  }).catch((e) => log.warn("orchestrator", "phase-budget-verify-run iz kaydı yazılamadı", e));
+  return { state: st, verifyRun: true };
+}
 
 async function failIfPhaseBudgetExceeded(n: PhaseId, evidence: string): Promise<boolean> {
   // Ölçülen O AN KOŞAN fazdır (genelde n); koşan dilim yoksa (akış dışı çağrı) bütçe denetimi yok.
@@ -8918,9 +8962,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     {
       const step = fixReturnStep(state.fix_return, next, state.iteration_count ?? 1);
       if (step === "consume") {
-        state = { ...state, fix_return: undefined };
-        runtime.state = state;
-        await saveState(state);
+        // Prompt 181: hedef kesin kapı fazına girene kadar işaret (faz atlatmadan) taşınır — o girişte bütçe istisnası okur.
+        const carried = carriedFixReturn(state.fix_return, next, state.iteration_count ?? 1);
+        if (!carried || state.fix_return?.skip_phases.length !== 0) {
+          state = { ...state, fix_return: carried };
+          runtime.state = state;
+          await saveState(state);
+        }
       } else if (step === "skip") {
         const label = next === 9 ? "risk incelemesi" : next === 8 ? "TDD" : next === 7 ? "veritabanı şeması" : "";
         emitChatMessage(
@@ -9003,7 +9051,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     beginPhaseCost(next, state.iteration_count ?? 1);
     phaseBudgetBegin(phaseBudgetIterKey(), next, Date.now(), askqWaitTotalMs()); // prompt 146: fazın yeni dilimi
     // Prompt 146: karar noktası — fazın yeniden denenmesi (aynı yinelemede yeniden giriş) bütçe zaten aşılmışsa BAŞLAMAZ.
+    // Prompt 181: tek istisna — uygulanmış düzeltmenin dönüşündeki kesin kapı bir kez koşar (budgetVerifyRunAtReentry).
+    const reentry = await budgetVerifyRunAtReentry(state, next);
+    state = reentry.state;
+    const verifyRun = reentry.verifyRun;
     if (
+      !verifyRun &&
       await failIfPhaseBudgetExceeded(
         next,
         `yeniden denenmeden önce bütçe zaten aşılmıştı; son düşüş: ${_lastFailReasonByPhase.get(next) ?? "(kayıt yok)"}`,
@@ -11995,8 +12048,11 @@ export async function handleAskqAnswer(
       fromErrorAnalysis: !!pending.from_error_analysis,
       completedInIteration,
     });
+    // Prompt 181: kesin kapı düşüşünden (hata analizi) gelen düzeltmede atlanacak faz olmasa da işaret kurulur (boş atlama
+    // listesi hiçbir faz atlatmaz) — kapıya dönüşte bütçe istisnası uygulanan düzeltmeyi bir kez ölçebilsin.
     const fixReturn =
-      fixSkips.length > 0 && typeof pending.from_failed_phase === "number"
+      typeof pending.from_failed_phase === "number" &&
+      (fixSkips.length > 0 || (!!pending.from_error_analysis && isGatePhase(pending.from_failed_phase)))
         ? { skip_phases: fixSkips, iteration: runtime.state.iteration_count ?? 1, failed_phase: pending.from_failed_phase }
         : undefined;
     if (kind !== plannedKind) {

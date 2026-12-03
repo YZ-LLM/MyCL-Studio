@@ -704,11 +704,14 @@ export interface State {
    * ana döngünün atlayacağı fazlar (ana geçişte bu iterasyonda tamamlandılar). Yalnız `iteration` iterasyonunda ve son
    * atlanacak fazdan önce geçerli (resume-decision fixReturnStep); iptal, yeni iterasyon, yönlendirme, yeni yeni hata
    * ayıklama ve süreç açılışında temizlenir.
+   * Prompt 181: düşen faz kesin kapı fazıysa (10–17) işaret atlanacak faz olmasa da kurulur ve son atlanacak fazdan sonra
+   * atlama listesi boşaltılmış olarak hedef kapı fazına girene kadar taşınır (`carriedFixReturn`); hedef girişte yeniden giriş
+   * bütçe istisnası okur ve tüketir (`budgetVerifyRunAtReentry`), akış hedefi geçerse de silinir. Boş liste faz atlatmaz.
    */
   fix_return?: { skip_phases: number[]; iteration: number; failed_phase: number };
   /**
    * Prompt 75: hata analizinin seçtiği arka uç düzeltmesinin KÖKENİ — Faz 10+ kesin kapısının düşüşünden geldiyse düşen faz.
-   * `fix_return` atlanacak faz yoksa kurulmadığı için ayrı tutulur. Yalnız `iteration` iterasyonunda ve `for_fix` metni o anki
+   * `fix_return`'den ayrı tutulur: o işaret hedef kapıda tüketilir (prompt 181), köken ise Faz 8 muafiyeti için düzeltme metnine bağlıdır. Yalnız `iteration` iterasyonunda ve `for_fix` metni o anki
    * `pending_backend_fix` ile AYNIYSA geçerlidir (başka düzeltmeye, ör. Faz 9 risk düzeltmesine, devredilmez). Faz 8 bunu
    * "önce kırmızı" muafiyetine çevirir: kanıt, düzeltmeden sonra o kapının MyCL tarafından yeniden koşup geçmesidir.
    */

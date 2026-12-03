@@ -143,3 +143,47 @@ export function phaseBudgetExceededNow(): PhaseBudgetStatus | null {
   const s = _guard ? _guard() : null;
   return s && s.exceeded ? s : null;
 }
+
+// ───────── Prompt 181: uygulanmış düzeltmenin kapı koşusu bütçe aşımında bir kez ─────────
+// Deneme 153: Faz 16 düştü, mahkeme + hata analizi + düzeltme (20 dk) ödendi; akış kapılara dönünce Faz 16'ya yeniden girişte
+// bütçe zaten aşıldığı için kapı HİÇ koşmadı (düzeltme ölçülmedi, iş Faz 1'den yeniden). Kapı koşusu yeni analiz değil
+// ölçümdür: var olan yeniden giriş karar noktası (index.ts) bu tek durumda daraltıldı. Yeni kapı, yeni modül yok.
+
+/** Prompt 181: bütçe aşılmışken düzeltme dönüşünün kapısı bir kez koşuyor (hükmü etkilemez; adında hüküm soneki yok). */
+export const PHASE_BUDGET_VERIFY_RUN_EVENT = "phase-budget-verify-run";
+
+/** SAF: ilk işi komut koşmak olan kesin kapı fazı mı (10–17). Model çalıştıran fazlar (1–9) değil. */
+export function isGatePhase(phase: number): boolean {
+  return phase >= 10 && phase <= 17;
+}
+
+export type BudgetReentryDecision = "run" | "stop" | "verify-once";
+
+/**
+ * SAF: fazın yeniden giriş karar noktası. Bütçe aşılmadıysa "run" (bugünkü yol). Aşıldıysa "stop" (bugünkü ret); tek istisna:
+ * giriş bu yinelemede o fazın düşüşü için uygulanmış bir düzeltmenin dönüşüyse, faz kesin kapı fazıysa ve istisna bu yineleme
+ * ve faz için henüz kullanılmadıysa "verify-once" — kapı bir kez koşar; kırmızıysa `failPhase` içindeki karar noktası durdurur.
+ */
+export function budgetReentryDecision(i: {
+  phase: number;
+  exceeded: boolean;
+  fixReturnTarget: boolean;
+  exceptionUsed: boolean;
+}): BudgetReentryDecision {
+  if (!i.exceeded) return "run";
+  return i.fixReturnTarget && isGatePhase(i.phase) && !i.exceptionUsed ? "verify-once" : "stop";
+}
+
+/**
+ * SAF: düzeltme dönüşü işareti tüketilirken (`fixReturnStep` "consume") hedef kapı fazına girene kadar taşınır mı. Bu yinelemenin
+ * işareti, hedef kesin kapı fazı ve giriş hedeften önce ya da hedefteyse atlanacak fazları boşaltılmış işaret döner (artık faz
+ * atlatmaz); yoksa undefined (bugünkü gibi silinir).
+ */
+export function carriedFixReturn<T extends { skip_phases: number[]; iteration: number; failed_phase: number }>(
+  flag: T | undefined,
+  next: number,
+  iteration: number,
+): T | undefined {
+  if (!flag || flag.iteration !== iteration || !isGatePhase(flag.failed_phase) || next > flag.failed_phase) return undefined;
+  return { ...flag, skip_phases: [] };
+}

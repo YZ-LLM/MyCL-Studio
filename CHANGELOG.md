@@ -1,5 +1,36 @@
 ## 2026-11-28
 
+- **fix(faz süre bütçesi): uygulanmış bir düzeltmenin kapı koşusu bütçe aşımında bir kez koşar (prompt 181).**
+  Kanıt (deneme 153, `veteriner-uzun-140`): Faz 16 `e2e-fail`; mahkeme 11 dk 23 sn, hata analizi 4 dk 44 sn, Faz 0 D1 ve Faz 5
+  rötuşuyla düzeltme uygulandı, `fix-return-skip failed_phase=16 skip=7,8,9`, Faz 10–15 geçti. Faz 16'ya yeniden girişte
+  `phase-budget-exceeded elapsed=1178s budget=600s | yeniden denenmeden önce bütçe zaten aşılmıştı` → uçtan uca testler
+  düzeltmeden sonra HİÇ koşmadı; iş Faz 1'den yeniden başlamak zorunda kaldı. Kapı koşusu yeni analiz değil, ölçümdür.
+  Yeni modül, yeni kapı yok (kural 15): var olan yeniden giriş karar noktası (`index.ts`, prompt 146) daraltıldı. Saf karar
+  `budgetReentryDecision` (`phase-budget.ts`; girdi faz, bütçe aşıldı mı, düzeltme dönüşünün hedefi mi, istisna kullanıldı mı;
+  çıktı `run` / `stop` / `verify-once`) ve `isGatePhase` (10–17). Düzeltme dönüşü işareti (`fix_return`) bugün kapılara
+  dönüşte (Faz 10) tüketiliyordu; artık hedef kesin kapı fazına girene kadar atlama listesi boşaltılmış olarak taşınır
+  (`carriedFixReturn`; faz atlatmaz) ve hedef girişte `budgetVerifyRunAtReentry` içinde tüketilir. Bütçe aşılmış, hedef
+  kapı fazı ve istisna bu yineleme ve faz için kullanılmamışsa kapı bir kez koşar: sohbette "⏱️ Faz N bütçesi aşıldı ama
+  uygulanan düzeltme henüz ölçülmedi; kapıyı bir kez koşuyorum." ve `phase-budget-verify-run elapsed=<sn>s budget=<sn>s |
+  düzeltme dönüşü: kapı bir kez koşuyor` (hüküm soneki yok, hükmü etkilemez). Yeşilse akış sürer; kırmızıysa `failPhase`
+  içindeki var olan karar noktası bütçe aşımıyla durdurur (yeni mahkeme, analiz ya da düzeltme yok).
+  Davranış regresyonu (kural 14): bütçe aşılmamışken her giriş bugünkü gibi. Aşılmış, düzeltme dönüşü olmayan yeniden giriş:
+  bugünkü ret. Aşılmış, düzeltme dönüşü, kapı fazı: kapı bir kez koşar; kırmızıda bugünkü durma en çok bir komut koşusu
+  kadar geç gelir. İkinci kullanım ve model fazları (1–9): bugünkü ret. Faz 13'ün kendi analiz yolu ve `runGateAutofix`
+  bütçe denetimi değişmedi; `phase-budget-exceeded` bugünkü anlamıyla. Kapsamı genişleyen tek şey taşınan işaret: Faz 10 ile
+  hedef kapı arasında `fix_return` (boş atlama listesiyle) durumda kalır; okuyanı yalnız faz atlatma (`fixReturnStep`, boş
+  listede atlatmaz) ve Faz 9 → 10 arayüz yeniden inceleme denetimi (yalnız o geçişte okur ve yalnız atlama listesi dolu işareti sayar; taşınan işaretin listesi boştur).
+  Kullanım kaydı bellektedir (faz bütçesi sayımı gibi; MyCL yeniden başlarsa sıfırlanır).
+  İnceleme bulguları (düzeltildi): (1) `fix_return` yalnız atlanacak faz varken kuruluyordu; Faz 9 temiz tamamlanmadıysa
+  arka uç düzeltmesinde liste boş kalır ve istisna hiç tetiklenmezdi (deneme 153'ün aynı kaybı). Artık hata analizinden gelen
+  ve düşen fazı kesin kapı fazı olan düzeltmede işaret boş listeyle de kurulur (boş liste faz atlatmaz). Faz 9 → 10 arayüz
+  yeniden inceleme denetimi (`maybeReopenUiReview`) boş listeli işareti bugünkü gibi "işaret yok" sayar, böylece o denetimin
+  davranışı hiçbir durumda değişmez. (2) `types.ts` içindeki `fix_return` açıklaması taşıma dönemini ve ikinci okuyucuyu anlatır.
+  Sınama: yeni `phase-budget-verify-run.test.ts` (karar tablosu, işaretin taşınması, hükme etkisizlik, kaynak metni);
+  `phase-budget.test.ts` yeniden giriş uzaklık sınırı 500 → 900 (aradaki tek ek istisnanın karar satırları).
+  Belgeler: `docs/modeller-ve-sure.md` (istisna), `docs/kapilar-ve-hukum.md` (olay). README faz bütçesini anlatmıyor (yalnız
+  belge bağlantısı) → değişmedi.
+
 - **feat(yapı planı): spec onayından sonra, kod yazılmadan önce değişecek ve yeni açılacak dosyalar çıkarılır; MyCL doğrular, mühürler, ajana verir ve sonda plana uyumu ölçer (prompt 180).**
   Faz 4 → Faz 5 geçişinde (`index.ts`, `runImpactCheckpoint` ile aynı desende `runStructureCheckpoint`) abonelik kipinde, stack
   biliniyorsa ve onaylı spec'in kabul ölçütü adları okunabiliyorsa tek salt okunur CLI çağrısı (`Read`/`Grep`/`Glob`,
