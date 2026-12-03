@@ -53,7 +53,7 @@ npm run tauri dev
 | 0 | Hata Ayıklama | Bildirdiğin hatanın kök nedenini bulur ve çözüm önerir. |
 | 1 | Niyet Toplama | Ne istediğini netleştirir. |
 | 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. |
-| 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları, süre tahminini ve model planını önerir. |
+| 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları, süre tahminini ve model planını önerir. İsteğin var olan neleri bozacağını önceden gösterir; bozulacak bir şey varsa kod yazılmadan sana sorar. |
 | 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. |
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
 | 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |

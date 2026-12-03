@@ -34,7 +34,11 @@ import {
   runBehaviorConsentGate,
   resolveConsentAnswer,
   isConsentAskqId,
+  askImpactDecision,
+  impactAlreadyApproved,
+  recordImpactApprovals,
 } from "./behavior-consent-gate.js";
+import { readBehaviorConsent } from "./behavior-consent.js";
 import {
   runForeignWriteConsentGate,
   resolveForeignWriteConsent,
@@ -276,7 +280,7 @@ import {
 import { detachActiveWatcher, realAppRuntimeNote, runtimeLinesSince, setPentestActive } from "./runtime-error-watcher.js";
 import { Phase1Controller } from "./phase-1.js";
 import { Phase2Controller } from "./phase-2.js";
-import { Phase3Controller } from "./phase-3.js";
+import { escalatedItems, impactEscalation, Phase3Controller } from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
 import {
   planRiskFixPasses,
@@ -6157,58 +6161,7 @@ async function executeDispatchedIntent(
   }
   if (outcome.action === "cancel_pipeline") {
     log.info("orchestrator", "pipeline cancelled");
-    cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
-    _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
-    _pendingStopReason = null;
-    _pendingNoAutoRetry = false;
-      // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
-    // pending_ui_tweak / pending_backend_fix orphan kalmasın. Aksi halde
-    // sonraki user_message handleCommandDirect "askq cevabı bekliyor"
-    // engeline takılır + kullanıcı askıda kalır.
-    if (runtime.state) {
-      const active = getActiveAskq();
-      if (active) {
-        clearActiveAskq(active.id);
-        emitAskqResolved(active.id);
-      }
-      runtime.state = {
-        ...runtime.state,
-        pending_diagnostic: undefined,
-        pending_ui_tweak: undefined,
-        pending_ui_review: undefined,
-        pending_env_block: undefined, // prompt 114: işletim sistemi engeli parkı iptalde düşer
-        pending_backend_fix: undefined,
-        probe_strengthen_mode: undefined, // prompt 170: Faz 9 geçiş kipi iptalde düşer
-        fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) iptalde düşer
-        pending_realapp_verify: undefined,
-        // 2026-11-28: iptal edilen düzeltmenin checkpoint'i sonraki ana Faz 8 geçişini düzeltme kipi sanmasın.
-        fix_checkpoint_ref: undefined,
-        updated_at: Date.now(),
-      };
-      _boundaryRedirect = null; // iptal: faz sınırında bekleyen yönlendirme de düşer
-      await saveState(runtime.state);
-      // İş kuyruğu: kullanıcı açıkça iptal etti → drain oturumunu KAPAT (sıradakine
-      // geçme) + çalışan işi "dropped" işaretle (currentTaskId serbest; auto-retry yok).
-      _drainActive = false;
-      if (runtime.currentTaskId) {
-        await patchTask(runtime.state.project_root, runtime.currentTaskId, {
-          status: "dropped",
-        });
-        runtime.currentTaskId = null;
-        await emitQueueChangedFor(runtime.state.project_root);
-      }
-      // ⚡ MAHKEME CRITICAL (2026-07-16): aktif paralel KÜME de iptali görmeli — yoksa küme işleri
-      // orphan-yolunda sessizce "pending"e dönüp kullanıcı onaysız OTOMATİK yeniden başlıyordu
-      // (iptal niyeti boşa düşer), park başka pending'e bağlıysa kuyruk KALICI kilitleniyordu.
-      // Tek-iş simetrisi: işler "dropped" (otomatik seçilmez; UI'dan yeniden eklenebilir) + slot boş.
-      if (runtime.currentBatch) {
-        for (const tid of runtime.currentBatch.taskIds) {
-          await patchTask(runtime.state.project_root, tid, { status: "dropped" });
-        }
-        runtime.currentBatch = null;
-        await emitQueueChangedFor(runtime.state.project_root);
-      }
-    }
+    await cancelCurrentWork();
     emitChatMessage(
       "system",
       "⏹ Akış durduruldu. Yeni mesaj yazarsan devam edersin.",
@@ -7965,20 +7918,7 @@ async function reconcileAndDrainTasks(): Promise<void> {
         // ömründe ilk tamamlamadan ÖNCE hiç koşmaz) yanlış resume + yanlış clarify-enjeksiyonu yapıyordu (kapat-aç'ta
         // task2, task1'in terk edilmiş işini task2 etiketiyle sessizce sürdürüyordu). Düşen işin state'ini TEMİZLE →
         // sonraki iş sıfırdan Faz 1. (Resume yolu bu drop'tan GEÇMEZ; yalnız terminal-fail düşen işlerde tetiklenir.)
-        runtime.state = {
-          ...runtime.state,
-          current_phase: 1,
-          intent_summary: undefined,
-          intent_summary_raw: undefined,
-          iteration_started_at: undefined,
-          spec_approved: false,
-          spec_hash: undefined,
-          needed_phases: undefined,
-          needed_phases_proposed: undefined,
-          requested_language: undefined, // prompt 98: düşen işin istenen dili sonraki işe sızmasın
-          fix_checkpoint_ref: undefined, // 2026-11-28: düşen işin düzeltme checkpoint'i sonraki işe sızmasın
-          updated_at: Date.now(),
-        };
+        runtime.state = { ...runtime.state, ...droppedIterationReset() };
         await saveState(runtime.state);
         // SESSİZ DÜŞÜŞ YOK (KATI #4). Bu blok iterasyonun niyetini, spec onayını ve artefakta giden
         // TEK İŞARETÇİYİ (iteration_started_at) siliyor; canlı kanıtta bu sessizce olduğu için
@@ -8490,6 +8430,165 @@ async function dispatchRiskFixes(
   return state;
 }
 
+/**
+ * Düşen ya da bırakılan işin yineleme durumu sıfırlaması (uzlaştırmanın terminal dalı ve prompt 178'in Faz 3 etki sorusundaki
+ * "İsteği değiştireceğim" / "Vazgeç"): sonraki iş bayat niyet, spec onayı ya da faz devralmasın; açılışta yarıda kalmış faz
+ * sanılıp yeniden koşulmasın.
+ */
+function droppedIterationReset(): Partial<State> {
+  return {
+    current_phase: 1,
+    intent_summary: undefined,
+    intent_summary_raw: undefined,
+    iteration_started_at: undefined,
+    spec_approved: false,
+    spec_hash: undefined,
+    needed_phases: undefined,
+    needed_phases_proposed: undefined,
+    requested_language: undefined, // prompt 98: düşen işin istenen dili sonraki işe sızmasın
+    fix_checkpoint_ref: undefined, // 2026-11-28: düşen işin düzeltme checkpoint'i sonraki işe sızmasın
+    phase3_impact: undefined, // prompt 178: düşen işin etki analizi sonraki işe sızmasın
+    updated_at: Date.now(),
+  };
+}
+
+/**
+ * Prompt 178 (Ümit'in isteği): Faz 3 ile Faz 4 arasındaki etki denetim noktası. Faz 3'ün etki analizinde bozulan ya da istenmeden
+ * değişen var olan davranış varsa (`impactEscalation`) akış durur ve kullanıcıya sorulur (davranış onayı soru yolu, otomatik cevap
+ * yok). "Devam et" → kayıt (`impact-analysis`) ve akış sürer; "İsteği değiştireceğim" / "Vazgeç" → iş bırakılır (kuyrukta
+ * tamamlanmış sayılmaz), yineleme durumu sıfırlanır, false döner. Aynı yinelemede ya da aynı kuyruk işinin önceki denemesinde
+ * verilmiş "Devam et" yeniden kullanılır; "hiçbir şey sorma" kipinde sorulmadan sürer (görünür, kayıtlı). Karar verildiyse
+ * (Faz 4 yeniden koşuyor) sessizce true.
+ */
+async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
+  const st = runtime.state;
+  const imp = st?.phase3_impact;
+  if (!st || !imp || imp.iteration_started_at !== st.iteration_started_at || imp.decision) return true;
+  const root = st.project_root;
+  const esc = impactEscalation(imp.affected);
+  const items = escalatedItems(imp.affected);
+  const taskId = runtime.currentTaskId ?? undefined;
+  let decision: "continue" | "revise" | "cancel" = "continue";
+  let how = "sorulmadı";
+  let askedUser = false;
+  if (esc.escalate) {
+    const records = await readBehaviorConsent(root).catch(() => []);
+    if (impactAlreadyApproved(records, items, st.iteration_count ?? 1, taskId)) {
+      how = "devam (önceki karar)";
+      emitChatMessage("system", `ℹ️ Etki sorusu: bu istek için daha önce "Devam et" demiştin (${items.length} davranış) — yeniden sormuyorum.`);
+    } else if (isNeverAsk()) {
+      how = "devam (hiçbir şey sorma)";
+      emitChatMessage(
+        "system",
+        `🤖 Hiçbir şey sorma modu: bu istek ${esc.breaks} var olan davranışı bozuyor, ${esc.unrequested} davranışı istenmeden ` +
+          "değiştiriyor — SORULMADAN devam ediliyor (GÖRÜNÜR — sessiz değil):\n" +
+          items.map((i) => `• ${i.effect === "breaks" ? "bozulacak" : "istenmeden değişecek"}: ${i.statement}`).join("\n"),
+      );
+    } else {
+      // Cevap beklenirken uygulama kapanırsa açılışta Faz 3 yeniden koşmadan aynı soru sorulur (Faz 3 dağıtımı bu işarete bakar).
+      runtime.state = { ...st, phase3_impact: { ...imp, awaiting_decision: true } };
+      await saveState(runtime.state);
+      decision = await askImpactDecision(cfg, { items, indirectUnits: imp.indirect_units });
+      askedUser = true;
+      how = decision === "continue" ? "devam" : decision === "revise" ? "isteği değiştirecek" : "vazgeç";
+    }
+    if (decision === "continue") await recordImpactApprovals(st, items, taskId);
+  }
+  const cur = runtime.state ?? st;
+  runtime.state = { ...cur, phase3_impact: { ...imp, awaiting_decision: undefined, decision } };
+  await saveState(runtime.state);
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 3,
+    event: "phase-3-impact",
+    caller: askedUser ? "user" : "mycl-orchestrator",
+    detail:
+      `affected=${imp.affected.length} breaks=${esc.breaks} unrequested=${esc.unrequested} ` +
+      `escalated=${esc.escalate ? "evet" : "hayır"} decision=${how}${imp.map === "none" ? " harita=yok" : ""}`,
+  }).catch((e) => log.warn("orchestrator", "phase-3-impact denetim kaydı yazılamadı", e));
+  if (decision === "continue") return true;
+  await cancelCurrentWork();
+  if (runtime.state) {
+    runtime.state = { ...runtime.state, ...droppedIterationReset() };
+    await saveState(runtime.state);
+    clearClarifyLog(root);
+  }
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 3,
+    event: "iteration-state-reset",
+    caller: "user",
+    detail: `phase-3-impact decision=${how}${taskId ? ` task=${taskId}` : ""}`,
+  }).catch(() => {});
+  emitChatMessage(
+    "system",
+    decision === "revise"
+      ? "⏸️ Durdum — kod yazılmadı; bu iş kuyrukta tamamlanmış sayılmadı. İsteğini değiştirip yeniden yaz, yeni istek olarak ele alacağım."
+      : "⏹ İstek iptal edildi — kod yazılmadı; bu iş kuyrukta bırakıldı olarak işaretlendi. Kuyruktaki öteki işler yerinde duruyor.",
+  );
+  return false;
+}
+
+/**
+ * Kullanıcının iptali (sohbetten "iptal" ve prompt 178'in Faz 3 etki sorusunda "İsteği değiştireceğim" / "Vazgeç"): bekleyen
+ * parklar ve açık soru düşer, kuyruk sürücüsü durur, çalışan iş ve paralel küme "dropped" olur (tamamlanmış sayılmaz, otomatik
+ * yeniden seçilmez; kuyruğun kalanı yerinde kalır). İleti çağıranındır.
+ */
+async function cancelCurrentWork(): Promise<void> {
+  cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
+  _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
+  _pendingStopReason = null;
+  _pendingNoAutoRetry = false;
+  // v15.7 (2026-05-27): R4-01 — pending_* alanları temizle ki D2_WAITING /
+  // pending_ui_tweak / pending_backend_fix orphan kalmasın. Aksi halde
+  // sonraki user_message handleCommandDirect "askq cevabı bekliyor"
+  // engeline takılır + kullanıcı askıda kalır.
+  if (runtime.state) {
+    const active = getActiveAskq();
+    if (active) {
+      clearActiveAskq(active.id);
+      emitAskqResolved(active.id);
+    }
+    runtime.state = {
+      ...runtime.state,
+      pending_diagnostic: undefined,
+      pending_ui_tweak: undefined,
+      pending_ui_review: undefined,
+      pending_env_block: undefined, // prompt 114: işletim sistemi engeli parkı iptalde düşer
+      pending_backend_fix: undefined,
+      probe_strengthen_mode: undefined, // prompt 170: Faz 9 geçiş kipi iptalde düşer
+      fix_return: undefined, // düzeltme dönüşü işareti (prompt 46) iptalde düşer
+      pending_realapp_verify: undefined,
+      // 2026-11-28: iptal edilen düzeltmenin checkpoint'i sonraki ana Faz 8 geçişini düzeltme kipi sanmasın.
+      fix_checkpoint_ref: undefined,
+      updated_at: Date.now(),
+    };
+    _boundaryRedirect = null; // iptal: faz sınırında bekleyen yönlendirme de düşer
+    await saveState(runtime.state);
+    // İş kuyruğu: kullanıcı açıkça iptal etti → drain oturumunu KAPAT (sıradakine
+    // geçme) + çalışan işi "dropped" işaretle (currentTaskId serbest; auto-retry yok).
+    _drainActive = false;
+    if (runtime.currentTaskId) {
+      await patchTask(runtime.state.project_root, runtime.currentTaskId, {
+        status: "dropped",
+      });
+      runtime.currentTaskId = null;
+      await emitQueueChangedFor(runtime.state.project_root);
+    }
+    // ⚡ MAHKEME CRITICAL (2026-07-16): aktif paralel KÜME de iptali görmeli — yoksa küme işleri
+    // orphan-yolunda sessizce "pending"e dönüp kullanıcı onaysız OTOMATİK yeniden başlıyordu
+    // (iptal niyeti boşa düşer), park başka pending'e bağlıysa kuyruk KALICI kilitleniyordu.
+    // Tek-iş simetrisi: işler "dropped" (otomatik seçilmez; UI'dan yeniden eklenebilir) + slot boş.
+    if (runtime.currentBatch) {
+      for (const tid of runtime.currentBatch.taskIds) {
+        await patchTask(runtime.state.project_root, tid, { status: "dropped" });
+      }
+      runtime.currentBatch = null;
+      await emitQueueChangedFor(runtime.state.project_root);
+    }
+  }
+}
+
 async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   if (!runtime.state || !runtime.config) return;
   // Narrowing — döngü içinde runtime.state assignments TS'in null-check'ini bozar.
@@ -8644,6 +8743,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // değişti mi bakılır (Faz 5 kapsam dışıysa Faz 6 bir kez yeniden açılır; koştuysa yalnız ölçülür).
     if (cur === 6 && next === 7) {
       state = await recordUiReviewBaseIfNeeded(state);
+    }
+    // Prompt 178: Faz 3'ün etki analizi bozulan ya da istenmeden değişen davranış bulduysa Faz 4'ten önce kullanıcıya sorulur.
+    if (cur === 3 && next === 4) {
+      const go = await runImpactCheckpoint(cfg);
+      state = runtime.state ?? state;
+      if (!go) return;
     }
     if (cur === 9 && next === 10) {
       const reopen = await maybeReopenUiReview(state);
@@ -8891,6 +8996,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       }
     }
     if (next === 3) {
+      // Prompt 178: etki sorusu cevap beklerken uygulama kapandıysa brif ve kapsam zaten onaylıdır → Faz 3 yeniden koşmaz, aynı
+      // soru denetim noktasında yeniden sorulur.
+      if (state.phase3_impact?.awaiting_decision && !state.phase3_impact.decision && state.phase3_impact.iteration_started_at === state.iteration_started_at) {
+        emitChatMessage("system", "📍 Faz 3'ün etki sorusu cevabını bekliyordu — brif onaylı, soruyu yeniden soruyorum.");
+        cur = 3;
+        continue;
+      }
       const p3 = new Phase3Controller({ state, config: cfg, spec });
       const r = await runController(p3, () => p3.run(), "Mühendislik brifingi hazırlanıyor");
       log.info("orchestrator", "phase 3 end", { result: r });

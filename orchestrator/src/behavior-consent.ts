@@ -50,6 +50,11 @@ export interface BehaviorChange {
   kind: "changed";
   /** Güncel spec'teki AC id (ajana "bu AC" demek için). */
   currentAcId?: string;
+  /**
+   * Prompt 178: önceki ölçütün imzası (`normalizeBehaviorSig`). Faz 3 etki sorusunda "Devam et" denen var olan ölçüt bu imzayla
+   * (`impactConsentSig`) kaydedilir; Faz 8 öncesi kapı aynı yinelemede aynı önceki ölçütü ikinci kez sormaz.
+   */
+  priorSig?: string;
   /** İnsan-okur "bugün ne yapıyor" (İngilizce spec içeriği; kapı soruyu kurup translate eder). */
   priorStatement: string;
   /** İnsan-okur "ne olacak". */
@@ -95,7 +100,7 @@ export interface BehaviorConsentRecord {
    * Prompt 175: "rule-suppression" → güvenlik bulgusunun yanlış alarm sayılıp susturma işaretinin kalmasına verilen karar
    * (`testFiles` işaretin bulunduğu tek dosya; ad tarihsel, dosya test olmak zorunda değil).
    */
-  scope: "behavior-consent" | "old-test-change" | "rule-suppression";
+  scope: "behavior-consent" | "old-test-change" | "rule-suppression" | "impact-analysis";
   priorStatement: string;
   featureFiles: string[];
   testFiles: string[];
@@ -105,6 +110,16 @@ export interface BehaviorConsentRecord {
    * kimlikleri (`suppressionMarkers` anahtarı).
    */
   approvedLoss?: string[];
+  /**
+   * Prompt 178, yalnız "impact-analysis": kararın verildiği kuyruk işi. Doğrulaması düşüp kuyruğa geri konan aynı iş yeni yinelemede
+   * yeniden koşunca aynı ölçüt için verilmiş "Devam et" kararı yeniden kullanılır.
+   */
+  taskId?: string;
+}
+
+/** Prompt 178: Faz 3 etki kararının imzası — önceki ölçütün imzasından (Faz 8 kapısı `BehaviorChange.priorSig` ile eşler). */
+export function impactConsentSig(priorSig: string): string {
+  return `impact:${priorSig}`;
 }
 
 // ============================ SAF: ayrıştırma ============================
@@ -188,7 +203,7 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
-function priorPhrase(ac: AcRecord): string {
+export function priorPhrase(ac: AcRecord): string {
   return ac.then ? `${ac.statement} (beklenen: ${ac.then})` : ac.statement;
 }
 
@@ -256,6 +271,7 @@ export function diffBehaviors(prior: AcRecord[], current: AcRecord[]): BehaviorC
       sig: normalizeBehaviorSig(c.ac),
       kind: "changed",
       currentAcId: c.ac.id,
+      priorSig: p.sig,
       priorStatement: priorPhrase(p.ac),
       newStatement: priorPhrase(c.ac),
       featureFiles: [],
@@ -269,7 +285,7 @@ export function diffBehaviors(prior: AcRecord[], current: AcRecord[]): BehaviorC
 // ============================ I/O: önceki spec bulma ============================
 
 /** `devs/` altındaki TÜM `iter-spec.md` dosyalarını gez (birim çözülünce _pending'ten taşınmış olabilir). */
-async function findAllIterSpecs(
+export async function findAllIterSpecs(
   projectRoot: string,
 ): Promise<Array<{ label: string; path: string }>> {
   const results: Array<{ label: string; path: string }> = [];

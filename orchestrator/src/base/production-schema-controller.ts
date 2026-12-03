@@ -23,6 +23,9 @@ import { translate } from "../translator.js";
 import { runComprehensionGate } from "../spec-comprehension.js";
 import type { PhaseId, ProductionConfig, State } from "../types.js";
 
+/** Prompt 178: oluşturulamayan yazma girdisinin ajana geri dönme sınırı (SDK yolu; CLI yolunu MAX_TURNS sınırlar). */
+const MAX_RENDER_FAILURES = 3;
+
 // Tur sınırı yok — Claude doğal end_turn ile çıkar veya kullanıcı abort eder.
 
 export interface ProductionRunOpts {
@@ -255,6 +258,7 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
       { role: "user", content: opts.initialUserMessage },
     ];
 
+    let renderFailures = 0;
     for (let turn = 0; ; turn++) {
       if (this.aborted) {
         log.info(opts.tag, "aborted at turn boundary", { turn });
@@ -302,11 +306,32 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
       }
 
       const toolResults: Anthropic.MessageParam["content"] = [];
+      // Prompt 178 (inceleme bulgusu): aynı turda reddedilen yazmadan sonra gelen onay çağrısı kullanıcıya gitmez (eski brifi ya
+      // da hiç yazılmamış brifi onaylatırdı); ajana "önce yazmayı düzelt" denir.
+      let renderFailedThisTurn = false;
 
       for (const tu of turnResult.toolUses) {
         if (tu.name === opts.production.write_tool_name) {
           const input = tu.input as Record<string, unknown>;
-          const md = opts.artifactRenderer(input);
+          let md: string;
+          try {
+            md = opts.artifactRenderer(input);
+          } catch (err) {
+            // Prompt 178: CLI ile parite — oluşturulamayan girdi (ör. Faz 3'ün uydurma etki kimliği) ajana hata olarak döner,
+            // ajan aynı yazmayı düzeltip yeniden yapar. Sınırsız döngü yok: üç denemeden sonra görünür başarısızlık.
+            renderFailures++;
+            renderFailedThisTurn = true;
+            if (renderFailures > MAX_RENDER_FAILURES) {
+              return { kind: "failed", reason: `${opts.tag}: yazma girdisi ${MAX_RENDER_FAILURES} kez oluşturulamadı: ${String(err).slice(0, 200)}` };
+            }
+            toolResults.push({
+              type: "tool_result",
+              tool_use_id: tu.id,
+              is_error: true,
+              content: `Output could not be rendered (${String(err).slice(0, 300)}). Fix the fields to match the schema and call ${opts.production.write_tool_name} again.`,
+            });
+            continue;
+          }
           // Ortak çekirdek: sha256 + yaz + audit + 📄 (mahkeme 2026-07-11 — CLI ile tek kaynak).
           const { path, hash } = await this.writeArtifactToDisk(md, input);
           toolResults.push({
@@ -317,6 +342,13 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
               path,
               sha256: hash,
             }),
+          });
+        } else if (tu.name === opts.production.approval_tool_name && renderFailedThisTurn) {
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: tu.id,
+            is_error: true,
+            content: `Not sent to the user: the ${opts.production.write_tool_name} call in this turn was rejected. Fix it, call ${opts.production.write_tool_name} again, then request approval.`,
           });
         } else if (tu.name === opts.production.approval_tool_name) {
           const input = tu.input as Record<string, unknown>;

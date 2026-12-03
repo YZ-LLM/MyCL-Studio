@@ -17,7 +17,15 @@ import { lastDiscoveredModels } from "./model-discovery.js";
 import { iterationKindOf, readSharedPhaseDurations, summarizeModelHistory } from "./cost-forecast.js";
 import { phaseOutOfScope } from "./resume-decision.js";
 import { findModel, modelForTier } from "./model-catalog.js";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase } from "./behavior-consent.js";
+import { formatIterationTs } from "./devs-paths.js";
+import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
+import { isTestPath } from "./file-classify.js";
+import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
+import { keywordPreFilter } from "./relevance/relevance-engine.js";
+import { trText } from "./behavior-consent-gate.js";
 import { appendAudit, appendDecision } from "./audit.js";
 import type { ProductionBackend } from "./base/production-schema-controller.js";
 import { createProductionSchemaBackend } from "./base/production-schema-cli-backend.js";
@@ -31,7 +39,7 @@ import {
   renderConversationSection,
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
-import type { PhaseSpec, State } from "./types.js";
+import type { Phase3Impact, Phase3ImpactItem, PhaseSpec, State } from "./types.js";
 
 const TOOL_WRITE_BRIEF: ToolDef = {
   name: "write_brief",
@@ -195,7 +203,13 @@ export function computeNeededPhases(optional: number[]): number[] {
   return Array.from(new Set(all)).sort((a, b) => a - b);
 }
 
-export function briefToMarkdown(b: BriefData, planFixed = false, config?: MyclConfig, state?: State): string {
+export function briefToMarkdown(
+  b: BriefData,
+  planFixed = false,
+  config?: MyclConfig,
+  state?: State,
+  impact?: Phase3Impact,
+): string {
   const { running, skipped } = briefPhaseLists(b.needed_optional_phases, state?.skip_ui_phases === true);
   const neededLines = running.map((p) => {
     const label = MANDATORY_PHASE_LABELS[p] ?? OPTIONAL_PHASE_LABELS[p] ?? `Faz ${p}`;
@@ -222,7 +236,7 @@ ${b.stakeholders.map((s) => `- ${s}`).join("\n")}
 
 ${b.constraints.map((c) => `- ${c}`).join("\n")}
 
-## Bu iterasyonda çalışacak fazlar
+${impact ? `${impactMarkdown(impact)}\n` : ""}## Bu iterasyonda çalışacak fazlar
 
 ${neededLines.join("\n")}
 
@@ -232,6 +246,421 @@ ${skippedLines.length > 0 ? `### Atlanacak opsiyonel fazlar\n\n${skippedLines.jo
 ${b.needed_optional_phases_reason}
 
 ${phasePlanMarkdown(b, planFixed, config, state)}`;
+}
+
+// ───────────── Prompt 178 (Ümit'in isteği): Faz 3 etki analizi ─────────────
+// İstek, projede var olan neleri bozar ya da değiştirir — kod yazılmadan. Girdi (var olan birimler ve kabul ölçütleri) ve
+// genişletme (bağımlılık grafiği) KESİN hesaplanır; yalnız "bu istek şu ölçütü bozar mı, değiştirir mi, riske atar mı" hükmü
+// ajanındır ve yalnız verilen kimliklerden seçilebilir. Yükseltme kuralı (`impactEscalation`) kesin; soru Faz 3 ile Faz 4
+// arasındaki denetim noktasında (`index.ts`, davranış onayı kapısının soru yolu).
+
+/** En çok bu kadar var olan ölçüt ajana verilir; fazlası istek metnine göre kesin ön süzmeyle seçilir (model puanlaması yok). */
+export const IMPACT_MAP_MAX = 60;
+const IMPACT_EFFECTS = ["breaks", "changes", "at_risk"] as const;
+type ImpactEffect = (typeof IMPACT_EFFECTS)[number];
+
+export interface ExistingUnit {
+  /** `page:<ad>`, `endpoint:<ad>`, `table:<ad>` (birim kaydındaki tür ve ad). */
+  name: string;
+  files: string[];
+}
+export interface ExistingCriterion {
+  /** E1…En — yalnız bu Faz 3 çağrısına özel, girdi aynıysa aynı. */
+  id: string;
+  statement: string;
+  /** Önceki ölçütün imzası (`normalizeBehaviorSig`); yabancı projede davranış zemini satırının imzası. */
+  sig: string;
+  unit?: string;
+}
+export type ExistingMap =
+  | { kind: "none"; reason: string }
+  | { kind: "ok"; units: ExistingUnit[]; criteria: ExistingCriterion[]; total: number };
+
+/** Kesin harita girdisi (I/O'dan bağımsız, sınanabilir). */
+export interface ExistingMapInput {
+  units: ExistingUnit[];
+  /** Bu istekten önceki iter-spec'ler: etiket (YYYY-MM-DD-HH-MM-SS), içerik, ait olduğu birimler. */
+  specs: Array<{ label: string; md: string; units: string[] }>;
+  /** Yabancı projenin davranış zemini (EDD): dosya başına değişmezler. */
+  edd: Array<{ file: string; invariants: string[] }>;
+  intent: string;
+  foreign: boolean;
+}
+
+/**
+ * SAF: var olan proje haritası. Önceki iter-spec'lerin ölçütleri eski → yeni sırayla okunur; aynı imzalı ölçütün (aynı davranış)
+ * en yenisi kalır. Yabancı projede davranış zemininin değişmezleri de ölçüttür. `IMPACT_MAP_MAX`'tan fazlası istek metnine göre
+ * `keywordPreFilter` ile seçilir (sıra korunur). Kimlikler süzmeden sonra verilir.
+ */
+export function buildExistingMap(i: ExistingMapInput): ExistingMap {
+  const bySig = new Map<string, Omit<ExistingCriterion, "id">>();
+  for (const s of [...i.specs].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))) {
+    for (const ac of parseAcRecords(s.md)) {
+      const sig = normalizeBehaviorSig(ac);
+      if (!sig) continue;
+      bySig.delete(sig); // en yenisi kalır (ve en yeni konumuna geçer)
+      bySig.set(sig, { statement: priorPhrase(ac), sig, ...(s.units.length > 0 ? { unit: s.units.join(", ") } : {}) });
+    }
+  }
+  for (const e of i.edd) {
+    for (const inv of e.invariants) {
+      const sig = normalizeBehaviorSig({ id: "", statement: inv });
+      if (!sig || bySig.has(sig)) continue;
+      bySig.set(sig, { statement: inv, sig, unit: `file:${e.file}` });
+    }
+  }
+  let all = [...bySig.values()];
+  const total = all.length;
+  if (all.length > IMPACT_MAP_MAX) {
+    const chunks = all.map((c, k) => ({ id: String(k), source: "spec" as const, text: `${c.statement} ${c.unit ?? ""}`, metadata: {} }));
+    const keep = new Set(keywordPreFilter(i.intent, chunks, IMPACT_MAP_MAX).map((c) => Number(c.id)));
+    all = all.filter((_, k) => keep.has(k));
+  }
+  const criteria = all.map((c, k) => ({ id: `E${k + 1}`, ...c }));
+  if (i.units.length === 0 && criteria.length === 0) {
+    return {
+      kind: "none",
+      reason: i.foreign
+        ? "var olan davranış haritası yok (hesaplanamadı: bu yabancı projede davranış zemini ve önceki istek kaydı yok)"
+        : "var olan davranış yok (projede önceki istek kaydı yok)",
+    };
+  }
+  return { kind: "ok", units: i.units, criteria, total };
+}
+
+const UNIT_DIRS: ReadonlyArray<[string, string]> = [
+  ["pages", "page"],
+  ["endpoints", "endpoint"],
+  ["tables", "table"],
+];
+
+async function readJsonSafe(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    return JSON.parse(await readFile(path, "utf-8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * I/O: harita girdisini okur — birim kayıtları (`devs/<pages|endpoints|tables>/<ad>/<zaman>/meta.json`, dosyalar birleşir),
+ * bu istekten önceki iter-spec'ler (`_pending` hariç: bitmemiş isteğin ölçütü var olan davranış değildir) ve yabancı projede
+ * davranış zemini. Okunamayan tekil dosya atlanır; `devs/` yoksa boş.
+ */
+export async function readExistingMap(state: State): Promise<ExistingMap> {
+  const root = state.project_root;
+  const units = new Map<string, Set<string>>();
+  for (const [dir, type] of UNIT_DIRS) {
+    let keys: string[] = [];
+    try {
+      keys = await readdir(join(root, "devs", dir));
+    } catch {
+      continue;
+    }
+    for (const key of keys.sort()) {
+      let stamps: string[] = [];
+      try {
+        stamps = await readdir(join(root, "devs", dir, key));
+      } catch {
+        continue;
+      }
+      for (const ts of stamps.sort()) {
+        const meta = await readJsonSafe(join(root, "devs", dir, key, ts, "meta.json"));
+        if (!meta) continue;
+        const u = meta.unit as { type?: string; key?: string } | undefined;
+        const name = `${u?.type ?? type}:${u?.key ?? key}`;
+        const set = units.get(name) ?? new Set<string>();
+        for (const f of Array.isArray(meta.files) ? meta.files : []) if (typeof f === "string") set.add(f);
+        units.set(name, set);
+      }
+    }
+  }
+  const current = state.iteration_started_at !== undefined ? formatIterationTs(state.iteration_started_at) : null;
+  const specs: ExistingMapInput["specs"] = [];
+  for (const s of await findAllIterSpecs(root)) {
+    if (s.path.split(/[\\/]/).includes("_pending")) continue;
+    if (current !== null && !(s.label < current)) continue;
+    let md: string;
+    try {
+      md = await readFile(s.path, "utf-8");
+    } catch {
+      continue;
+    }
+    const meta = await readJsonSafe(join(dirname(s.path), "meta.json"));
+    const all = Array.isArray(meta?.all_units) ? (meta!.all_units as Array<{ type?: string; key?: string }>) : [];
+    const own = meta?.unit as { type?: string; key?: string } | undefined;
+    const unitNames = (all.length > 0 ? all : own ? [own] : [])
+      .filter((u) => u.type && u.key && u.type !== "shared")
+      .map((u) => `${u.type}:${u.key}`);
+    specs.push({ label: s.label, md, units: unitNames });
+  }
+  const edd: ExistingMapInput["edd"] = [];
+  if (state.origin === "foreign") {
+    const progress = await readEddProgress(root).catch(() => new Map<string, EddUnitRecord>());
+    for (const r of progress.values()) {
+      if (r.status === "done" && r.behavior && r.behavior.invariants.length > 0) edd.push({ file: r.unit, invariants: r.behavior.invariants });
+    }
+    edd.sort((a, b) => (a.file < b.file ? -1 : 1));
+  }
+  return buildExistingMap({
+    units: [...units.entries()].map(([name, files]) => ({ name, files: [...files].sort() })),
+    specs,
+    edd,
+    intent: state.intent_summary ?? "",
+    foreign: state.origin === "foreign",
+  });
+}
+
+/** SAF: haritanın ajana giden metni (İngilizce; şablondaki `{{EXISTING_PROJECT_MAP}}`). */
+export function renderExistingMapForAgent(map: ExistingMap): string {
+  if (map.kind === "none") {
+    return `## Existing project map\n\n(none — ${map.reason.startsWith("var olan davranış haritası yok") ? "the existing behavior map could not be computed" : "this project has no earlier request"}). Leave \`impact\` out of write_brief.\n`;
+  }
+  const units = map.units.map((u) => {
+    const shown = u.files.slice(0, 8).join(", ");
+    return `- ${u.name}: ${shown}${u.files.length > 8 ? ` (+${u.files.length - 8} more)` : ""}`;
+  });
+  const crit = map.criteria.map((c) => `- ${c.id}${c.unit ? ` [${c.unit}]` : ""}: ${c.statement}`);
+  const note =
+    map.total > map.criteria.length
+      ? `\nNote: ${map.total} existing criteria exist; the ${map.criteria.length} most related to this request are shown.\n`
+      : "";
+  return (
+    "## Existing project map (computed by MyCL from earlier requests)\n\n" +
+    `Units (name: files):\n${units.join("\n") || "- (no unit records)"}\n\n` +
+    `Existing acceptance criteria:\n${crit.join("\n") || "- (none recorded)"}\n${note}`
+  );
+}
+
+/** SAF: harita boş değilken `write_brief` şemasına zorunlu `impact` alanı eklenir (kimlikler yalnız haritadakiler). */
+export function writeBriefTool(map: ExistingMap): ToolDef {
+  if (map.kind === "none") return TOOL_WRITE_BRIEF;
+  const schema = TOOL_WRITE_BRIEF.input_schema as { required: string[]; properties: Record<string, unknown> };
+  const ids = map.criteria.map((c) => c.id);
+  return {
+    ...TOOL_WRITE_BRIEF,
+    input_schema: {
+      ...TOOL_WRITE_BRIEF.input_schema,
+      required: [...schema.required, "impact"],
+      properties: {
+        ...schema.properties,
+        impact: {
+          type: "object",
+          required: ["touched_units", "affected_existing"],
+          description:
+            "Impact of THIS request on the existing project (see the existing project map). For EACH existing criterion: does " +
+            "this request break it, change it, or put it at risk? Choose only from the list. An empty affected_existing list is " +
+            "valid (no existing behavior is affected), but the field is required.",
+          properties: {
+            touched_units: {
+              type: "array",
+              items: { type: "string" },
+              description: "Unit names from the map this request will touch (exact names), or new:<name> for a unit that does not exist yet.",
+            },
+            affected_existing: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["id", "effect", "requested", "why"],
+                properties: {
+                  id: { type: "string", ...(ids.length > 0 ? { enum: ids } : {}) },
+                  effect: {
+                    type: "string",
+                    enum: [...IMPACT_EFFECTS],
+                    description:
+                      "breaks = after this request the criterion no longer holds; changes = the behavior becomes different on purpose; at_risk = code it depends on is touched but it should still hold.",
+                  },
+                  requested: { type: "boolean", description: "true only if the user EXPLICITLY asked for this change in the request." },
+                  why: { type: "string", description: "One English sentence." },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+export interface ParsedImpact {
+  touched_units: string[];
+  affected: Array<{ id: string; effect: ImpactEffect; requested: boolean; why: string }>;
+}
+
+/**
+ * SAF: `impact` alanını doğrular. Harita yokken alan yok sayılır (null). Hata metni kısa ve düzeltilebilir: ajan aynı yazma
+ * çağrısını düzeltip yeniden yapar (yazım işleyicisi hatayı ajana döndürür; uydurma kimlik böyle reddedilir).
+ */
+export function readImpact(raw: unknown, map: ExistingMap): { ok: true; impact: ParsedImpact | null } | { ok: false; error: string } {
+  if (map.kind === "none") return { ok: true, impact: null };
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "impact is required: {touched_units: [...], affected_existing: [...]} (affected_existing may be [])" };
+  }
+  const r = raw as Record<string, unknown>;
+  const errs: string[] = [];
+  const unitNames = new Set(map.units.map((u) => u.name));
+  const touched: string[] = [];
+  if (!Array.isArray(r.touched_units)) errs.push("impact.touched_units must be an array");
+  else {
+    const bad: string[] = [];
+    for (const t of r.touched_units) {
+      if (typeof t === "string" && (unitNames.has(t) || /^new:\S/.test(t))) touched.push(t);
+      else bad.push(String(t));
+    }
+    if (bad.length > 0) errs.push(`unknown unit(s) ${bad.slice(0, 3).join(", ")}: use map names or new:<name>`);
+  }
+  const ids = new Set(map.criteria.map((c) => c.id));
+  const affected: ParsedImpact["affected"] = [];
+  if (!Array.isArray(r.affected_existing)) errs.push("impact.affected_existing must be an array ([] if none)");
+  else {
+    const unknown: string[] = [];
+    const seen = new Set<string>();
+    for (const it of r.affected_existing) {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const id = typeof o.id === "string" ? o.id.trim() : "";
+      if (!ids.has(id)) {
+        unknown.push(id || "?");
+        continue;
+      }
+      if (seen.has(id)) {
+        errs.push(`duplicate id ${id}`);
+        continue;
+      }
+      seen.add(id);
+      if (!(IMPACT_EFFECTS as readonly string[]).includes(String(o.effect))) errs.push(`${id}: effect must be breaks|changes|at_risk`);
+      else if (typeof o.requested !== "boolean") errs.push(`${id}: requested must be true or false`);
+      else if (typeof o.why !== "string" || !o.why.trim()) errs.push(`${id}: why is required`);
+      else affected.push({ id, effect: o.effect as ImpactEffect, requested: o.requested, why: o.why.trim() });
+    }
+    if (unknown.length > 0) {
+      const range = map.criteria.length > 0 ? `E1-E${map.criteria.length}` : "none";
+      errs.unshift(`unknown id(s) ${unknown.slice(0, 4).join(", ")}; use only listed ids (${range})`);
+    }
+  }
+  if (errs.length > 0) return { ok: false, error: errs.join("; ") };
+  return { ok: true, impact: { touched_units: touched, affected } };
+}
+
+/** SAF: yükseltme kuralı — bozulan ya da istenmeden değişen davranış varsa Faz 4'ten önce durulur ve sorulur. */
+export function impactEscalation(affected: ReadonlyArray<{ effect: string; requested: boolean }>): {
+  breaks: number;
+  unrequested: number;
+  escalate: boolean;
+} {
+  const breaks = affected.filter((a) => a.effect === "breaks").length;
+  const unrequested = affected.filter((a) => a.effect === "changes" && !a.requested).length;
+  return { breaks, unrequested, escalate: breaks + unrequested > 0 };
+}
+
+/** SAF: soruya giren maddeler (yükseltme kuralının saydıkları). */
+export function escalatedItems<T extends { effect: string; requested: boolean }>(affected: readonly T[]): T[] {
+  return affected.filter((a) => a.effect === "breaks" || (a.effect === "changes" && !a.requested));
+}
+
+/**
+ * SAF: kesin genişletme — dokunulan birimlerin dosyalarından bağımlılık grafiğinde (derinlik 2) içe aktaranlara gidilir:
+ * (a) ajanın saymadığı ama dosyası etkilenen birimler, (b) bu dosyaları içe aktaran eski test dosyaları. Grafik yoksa ya da
+ * kurulamadıysa ikisi de null ("bağımlılar hesaplanamadı"; boş liste değil).
+ */
+export function expandImpact(
+  map: ExistingMap,
+  touched: readonly string[],
+  graph: DependencyGraph | null,
+  projectRoot: string,
+): { indirect_units: string[] | null; old_tests: string[] | null } {
+  if (map.kind === "none") return { indirect_units: [], old_tests: [] };
+  const touchedSet = new Set(touched);
+  const seeds = map.units.filter((u) => touchedSet.has(u.name)).flatMap((u) => u.files);
+  // Genişletilecek dosya yoksa (yalnız yeni birim, ya da projede birim kaydı yok) sonuç boştur — "hesaplanamadı" değil.
+  if (seeds.length === 0) return { indirect_units: [], old_tests: [] };
+  if (!graph || !graph.available) return { indirect_units: null, old_tests: null };
+  const affected = getAffected(graph, seeds.map((f) => (isAbsolute(f) ? f : join(projectRoot, f))), 2, projectRoot).map((a) =>
+    a.module.split("\\").join("/"),
+  );
+  const hit = new Set(affected);
+  const indirect = map.units.filter((u) => !touchedSet.has(u.name) && u.files.some((f) => hit.has(f))).map((u) => u.name);
+  const oldTests = [...new Set(affected.filter((m) => isTestPath(m)))].sort();
+  return { indirect_units: indirect, old_tests: oldTests };
+}
+
+/** SAF: ajanın hükmü + harita + genişletme → kayıtlı etki analizi. */
+export function buildPhase3Impact(
+  map: ExistingMap,
+  parsed: ParsedImpact | null,
+  expansion: { indirect_units: string[] | null; old_tests: string[] | null },
+  iterationStartedAt: number | undefined,
+): Phase3Impact {
+  const base = iterationStartedAt !== undefined ? { iteration_started_at: iterationStartedAt } : {};
+  if (map.kind === "none" || parsed === null) {
+    return {
+      ...base,
+      map: "none",
+      map_note: map.kind === "none" ? map.reason : undefined,
+      touched_units: [],
+      affected: [],
+      indirect_units: [],
+      old_tests: [],
+      escalate: false,
+    };
+  }
+  const byId = new Map(map.criteria.map((c) => [c.id, c]));
+  const affected: Phase3ImpactItem[] = parsed.affected.map((a) => {
+    const c = byId.get(a.id)!;
+    return { ...a, statement: c.statement, sig: c.sig, ...(c.unit ? { unit: c.unit } : {}) };
+  });
+  return {
+    ...base,
+    map: "ok",
+    ...(map.total > map.criteria.length ? { map_note: `${map.total} ölçütten ${map.criteria.length}'i gösterildi (istek metnine göre seçildi)` } : {}),
+    touched_units: parsed.touched_units,
+    affected,
+    indirect_units: expansion.indirect_units,
+    old_tests: expansion.old_tests,
+    escalate: impactEscalation(affected).escalate,
+  };
+}
+
+const EFFECT_TR: Record<string, string> = { breaks: "bozar", changes: "değiştirir", at_risk: "riske atar" };
+
+/** SAF: brifteki "Etki analizi" bölümü (kullanıcının gördüğü brif; ölçüt metinleri spec dilinde). */
+export function impactMarkdown(imp: Phase3Impact): string {
+  if (imp.map === "none") return `## Etki analizi\n\n- ${imp.map_note ?? "var olan davranış yok"}\n`;
+  const list = (xs: string[] | null, empty: string) => (xs === null ? "bağımlılar hesaplanamadı" : xs.length > 0 ? xs.join(", ") : empty);
+  const items = imp.affected.map(
+    (a) =>
+      `- ${a.id} — **${EFFECT_TR[a.effect]}**${a.effect === "changes" ? (a.requested ? " (istendi)" : " (istenmedi)") : ""}` +
+      `${a.unit ? ` [${a.unit}]` : ""}: ${a.statement} — ${a.why}`,
+  );
+  return (
+    "## Etki analizi\n\n" +
+    `- Dokunulacak birimler: ${imp.touched_units.join(", ") || "—"}\n` +
+    `- Etkilenen var olan davranışlar:${items.length > 0 ? `\n${items.map((l) => `  ${l}`).join("\n")}` : " etkilenen var olan davranış yok"}\n` +
+    `- Dolaylı etkilenen birimler: ${list(imp.indirect_units, "yok")}\n` +
+    `- İlgili eski testler: ${list(imp.old_tests, "yok")}\n` +
+    (imp.map_note ? `- Not: ${imp.map_note}\n` : "") +
+    (imp.escalate ? "\n⚠️ Bozulacak ya da istemeden değişecek davranış var: brif onayından sonra Faz 4'e geçmeden sana sorulacak.\n" : "")
+  );
+}
+
+/**
+ * Faz 4 (riskler) ve Faz 9 (gerileme merceği) bağlamına giden metin (İngilizce). Bu yinelemenin etki analizi yoksa, harita
+ * yoksa ya da etkilenen davranış ve dolaylı birim yoksa boş.
+ */
+export function impactContextForAgent(state: Pick<State, "phase3_impact" | "iteration_started_at">): string {
+  const imp = state.phase3_impact;
+  if (!imp || imp.map !== "ok" || imp.iteration_started_at !== state.iteration_started_at) return "";
+  const lines = imp.affected.map(
+    (a) => `- ${a.effect}${a.effect === "changes" ? (a.requested ? " (requested by the user)" : " (NOT requested)") : ""}: ${a.statement} — ${a.why}`,
+  );
+  const list = (xs: string[] | null) => (xs === null ? "could not be computed" : xs.join(", ") || "none");
+  return (
+    "\n\n## Phase 3 predicted impact on existing behavior\n" +
+    `Units this request touches: ${imp.touched_units.join(", ") || "none"}\n` +
+    `Existing behavior affected:\n${lines.join("\n") || "- none"}\n` +
+    `Indirectly affected units (dependency graph): ${list(imp.indirect_units)}\n` +
+    `Old tests importing the touched files: ${list(imp.old_tests)}\n` +
+    (imp.decision === "continue" && imp.escalate ? "The user accepted the breaking/unrequested changes above and asked to continue.\n" : "")
+  );
 }
 
 export class Phase3Controller {
@@ -261,6 +690,46 @@ export class Phase3Controller {
    * Prompt 153: faz planı girdileri — sınıfların bugünkü modelleri (var olan ayar/katalog), kullanıcının tercihi ve ortak süre
    * kaydının aynı yığın + iş türü özeti. Kayıt okunamazsa bunu söyler (sessiz değil).
    */
+  /** Prompt 178: bu çağrının var olan proje haritası ve bağımlılık grafiği (run başında bir kez kurulur). */
+  private existingMap: ExistingMap = { kind: "none", reason: "var olan davranış yok" };
+  private depGraph: DependencyGraph | null = null;
+
+  /** Prompt 178: yazma girdisinden etki analizi; geçersizse hata fırlatır (yazma işleyicisi ajana döndürür). */
+  private impactOf(input: Record<string, unknown>): Phase3Impact {
+    const r = readImpact(input.impact, this.existingMap);
+    if (!r.ok) throw new Error(r.error);
+    const expansion = r.impact
+      ? expandImpact(this.existingMap, r.impact.touched_units, this.depGraph, this.state.project_root)
+      : { indirect_units: [], old_tests: [] };
+    return buildPhase3Impact(this.existingMap, r.impact, expansion, this.state.iteration_started_at);
+  }
+
+  /** Prompt 178: etki analizinin sohbet hâli (ölçüt metni ve neden Türkçeye çevrilir; çeviri düşerse özgün metin görünür). */
+  private async showImpact(imp: Phase3Impact): Promise<void> {
+    if (imp.map === "none") {
+      emitChatMessage("system", `🔎 Etki analizi: ${imp.map_note ?? "var olan davranış yok"}.`);
+      return;
+    }
+    const lines = await Promise.all(
+      imp.affected.map(
+        async (a) =>
+          `• **${EFFECT_TR[a.effect]}**${a.effect === "changes" ? (a.requested ? " (istedin)" : " (istemedin)") : ""}: ` +
+          `${await trText(this.config, a.statement)} — ${await trText(this.config, a.why)}`,
+      ),
+    );
+    const list = (xs: string[] | null, empty: string) => (xs === null ? "bağımlılar hesaplanamadı" : xs.length > 0 ? xs.join(", ") : empty);
+    emitChatMessage(
+      "system",
+      "🔎 **Etki analizi** — bu istek var olan neleri etkiler:\n" +
+        (lines.length > 0 ? lines.join("\n") : "• etkilenen var olan davranış yok") +
+        `\n• Dokunulacak birimler: ${imp.touched_units.join(", ") || "—"}` +
+        `\n• Dolaylı etkilenen birimler: ${list(imp.indirect_units, "yok")}` +
+        `\n• İlgili eski testler: ${list(imp.old_tests, "yok")}` +
+        (imp.map_note ? `\n• Not: ${imp.map_note}` : "") +
+        (imp.escalate ? "\n\n⚠️ Bozulacak ya da istemeden değişecek davranış var: brifi onaylarsan Faz 4'e geçmeden ne yapacağımı soracağım." : ""),
+    );
+  }
+
   private async phasePlanInputs(): Promise<string> {
     const tiers = PLAN_TIERS.map((t) => {
       const m = modelForTier(t, this.config.selected_models.model_tiers);
@@ -315,9 +784,21 @@ export class Phase3Controller {
           .then((c) => renderConversationSection(c, { forMainAgent: true }))
           .catch(() => ""),
       ]);
+      // Prompt 178: var olan proje haritası (kesin; okunamazsa görünür neden, soru açılmaz).
+      this.existingMap = await readExistingMap(this.state).catch((err): ExistingMap => {
+        log.warn("phase-3", "var olan proje haritası okunamadı", err);
+        return { kind: "none", reason: `var olan davranış haritası yok (hesaplanamadı: ${String(err).slice(0, 120)})` };
+      });
+      if (this.existingMap.kind === "ok" && this.existingMap.units.length > 0) {
+        this.depGraph = await buildReverseImportGraph(this.state.project_root).catch((err) => {
+          log.warn("phase-3", "bağımlılık grafiği kurulamadı", err);
+          return null;
+        });
+      }
       systemPrompt = substitute(tmpl, {
         INTENT_SUMMARY: this.state.intent_summary,
         CONVERSATION_CONTEXT: convSection,
+        EXISTING_PROJECT_MAP: renderExistingMapForAgent(this.existingMap),
       });
     } catch (err) {
       log.error("phase-3", "template load failed", err);
@@ -337,11 +818,22 @@ export class Phase3Controller {
       effortOverride: escMe.effort,
       apiKey: this.config.api_keys.main,
       initialUserMessage: `Begin Phase 3: write the engineering brief.\n\n${planInputs}`,
-      tools: [TOOL_WRITE_BRIEF, TOOL_APPROVAL],
+      tools: [writeBriefTool(this.existingMap), TOOL_APPROVAL],
       production: this.spec.production_config,
       betas: this.config.claude_code_flags.betas,
+      // Prompt 178: geçersiz `impact` (uydurma kimlik, eksik alan) → hata ajana döner, aynı yazmayı düzeltip yeniden yapar.
       artifactRenderer: (input) =>
-        briefToMarkdown(input as unknown as BriefData, this.config.selected_models.phase_plan_mode === "fixed", this.config, this.state),
+        briefToMarkdown(
+          input as unknown as BriefData,
+          this.config.selected_models.phase_plan_mode === "fixed",
+          this.config,
+          this.state,
+          this.impactOf(input),
+        ),
+      // Prompt 178: etki analizi onay sorusundan önce sohbette (yükseltilecekse bunu da söyler).
+      preApprovalHook: async (input) => {
+        await this.showImpact(this.impactOf(input));
+      },
     });
 
     const outcome = await this.base.run();
@@ -353,6 +845,8 @@ export class Phase3Controller {
       const optionalRaw = (outcome.writeInput.needed_optional_phases ?? []) as number[];
       const proposed = computeNeededPhases(optionalRaw);
       this.statePatch.needed_phases_proposed = proposed;
+      // Prompt 178: etki analizi (onaylanan yazmanın; denetim noktası Faz 4'ten önce okur).
+      this.statePatch.phase3_impact = this.impactOf(outcome.writeInput);
       // Prompt 153: faz planı (alt sınırlar uygulanmış; yineleme kapsamlı). Geçersiz satırlar notta, o fazlar bugünkü seçimle.
       const plan = resolvePhaseModelPlan(outcome.writeInput.phase_model_plan, proposed);
       this.statePatch.phase_model_plan = {

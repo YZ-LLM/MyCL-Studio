@@ -26,6 +26,7 @@ import { isNeverAsk } from "./auto-answer.js";
 import {
   computeBehaviorChangeSet,
   appendBehaviorConsent,
+  impactConsentSig,
   readBehaviorConsent,
   latestConsentFor,
   MAX_CONSENT_ASKS,
@@ -71,7 +72,7 @@ export function isConsentAskqId(id: string): boolean {
   return id.startsWith(CONSENT_ID_PREFIX);
 }
 
-async function trText(config: MyclConfig, en: string): Promise<string> {
+export async function trText(config: MyclConfig, en: string): Promise<string> {
   if (!en.trim()) return en;
   try {
     return (await translate(config, en, "en-to-tr")).text;
@@ -91,6 +92,7 @@ async function askOneBehavior(
   if (recall && recall.iteration === iter) return recall.decision;
 
   const priorTr = await trText(config, ch.priorStatement);
+
 
   // Kademe 2: aynı davranış değişikliği FARKLI bir iterasyonda daha önce de sorulmuş → hafif onay.
   // (Nadir — imza değiştikçe eşleşmez; ama birebir tekrarda kullanıcıyı yormamak için.) Asla sessiz-oto değil.
@@ -222,6 +224,92 @@ export async function recordRuleSuppressionApproval(state: State, a: { file: str
   });
 }
 
+// ── Prompt 178 (Ümit'in isteği): Faz 3 etki sorusu ──
+export const IMPACT_CONTINUE = "Devam et, bu değişiklikleri kabul ediyorum";
+export const IMPACT_REVISE = "İsteği değiştireceğim";
+export const IMPACT_CANCEL = "Vazgeç";
+export type ImpactDecision = "continue" | "revise" | "cancel";
+
+/**
+ * Faz 3 ile Faz 4 arasında: bozulacak ve istenmeden değişecek var olan davranışlar metinleri, nedenleri ve dolaylı etkilenen
+ * birimlerle gösterilir; üç sabit seçenek. Davranış onayı sorularının yolu (otomatik cevap YOK). "Hiçbir şey sorma" kipinde
+ * ÇAĞRILMAZ (çağıran sorulmadan sürdürür, görünür yazar, kaydeder — davranış onayı kapısının o kipteki davranışı).
+ */
+export async function askImpactDecision(
+  config: MyclConfig,
+  q: {
+    items: ReadonlyArray<{ effect: string; statement: string; why: string; unit?: string }>;
+    indirectUnits: readonly string[] | null;
+  },
+): Promise<ImpactDecision> {
+  const lines = await Promise.all(
+    q.items.map(
+      async (i) =>
+        `• ${i.effect === "breaks" ? "Bozulacak" : "İstemediğin bir değişiklik"}${i.unit ? ` [${i.unit}]` : ""}: ` +
+        `${await trText(config, i.statement)}\n  Neden: ${await trText(config, i.why)}`,
+    ),
+  );
+  const indirect =
+    q.indirectUnits === null
+      ? "\n\nDolaylı etkilenenler: bağımlılar hesaplanamadı."
+      : q.indirectUnits.length > 0
+        ? `\n\nDolaylı etkilenen birimler: ${q.indirectUnits.join(", ")}`
+        : "";
+  const question =
+    "Bu istek projede **var olan** davranışları bozuyor ya da senin istemediğin biçimde değiştiriyor:\n\n" +
+    lines.join("\n") +
+    indirect +
+    "\n\nKod yazılmadan önce soruyorum: bu istekle devam edeyim mi?";
+  const sel = await emitConsentAskq(question, [IMPACT_CONTINUE, IMPACT_REVISE, IMPACT_CANCEL]);
+  return sel === IMPACT_CONTINUE ? "continue" : sel === IMPACT_REVISE ? "revise" : "cancel";
+}
+
+/**
+ * Prompt 178: "Devam et" kararı — her soru maddesi için `impact-analysis` kapsamıyla, önceki ölçütün imzası ve metniyle. Faz 8
+ * öncesi kapı aynı yinelemede aynı önceki ölçütü yeniden sormaz; aynı iş (kuyruk) yeniden koşunca Faz 3 de sormaz.
+ */
+export async function recordImpactApprovals(
+  state: Pick<State, "project_root" | "iteration_count">,
+  items: ReadonlyArray<{ sig: string; statement: string }>,
+  taskId: string | undefined,
+): Promise<void> {
+  for (const i of items) {
+    await appendBehaviorConsent(state.project_root, {
+      ts: Date.now(),
+      iteration: state.iteration_count ?? 1,
+      sig: impactConsentSig(i.sig),
+      decision: "yes",
+      scope: "impact-analysis",
+      priorStatement: i.statement.slice(0, 500),
+      featureFiles: [],
+      testFiles: [],
+      ...(taskId ? { taskId } : {}),
+    });
+  }
+}
+
+/**
+ * SAF (prompt 178): soru maddelerinin hepsine daha önce "Devam et" denmiş mi — aynı yinelemede ya da aynı kuyruk işinin önceki
+ * denemesinde (doğrulaması düşüp kuyruğa geri konan iş). Bir madde bile kararsızsa soru yeniden sorulur.
+ */
+export function impactAlreadyApproved(
+  records: readonly BehaviorConsentRecord[],
+  items: ReadonlyArray<{ sig: string }>,
+  iteration: number,
+  taskId: string | undefined,
+): boolean {
+  if (items.length === 0) return false;
+  return items.every((i) => {
+    const r = latestConsentFor([...records], impactConsentSig(i.sig));
+    return (
+      r !== null &&
+      r.scope === "impact-analysis" &&
+      r.decision === "yes" &&
+      (r.iteration === iteration || (taskId !== undefined && r.taskId === taskId))
+    );
+  });
+}
+
 /** Faz 8 codegen ajanına (İngilizce çalışır) enjekte edilecek onay talimatı bloğu. */
 function buildConsentNote(yes: BehaviorChange[], no: BehaviorChange[]): string {
   let s = "";
@@ -261,7 +349,15 @@ export function detectStaleConsentedArtifacts(
   // Prompt 174 B: eski test sorusunun ve gerileme merceğinin kayıtları (`old-test-change`) davranış onayı değildir; prompt 175'in
   // kural susturma onayları (`rule-suppression`) da.
   return records
-    .filter((r) => r.iteration === iteration && r.decision === "yes" && r.scope !== "old-test-change" && r.scope !== "rule-suppression")
+    // Prompt 178: Faz 3 etki kararı (`impact-analysis`) da sayılmaz; o ölçütün Faz 8 kararı kendi `behavior-consent` kaydıyla gelir.
+    .filter(
+      (r) =>
+        r.iteration === iteration &&
+        r.decision === "yes" &&
+        r.scope !== "old-test-change" &&
+        r.scope !== "rule-suppression" &&
+        r.scope !== "impact-analysis",
+    )
     .map((r) => r.priorStatement);
 }
 
@@ -339,34 +435,55 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   const yes: BehaviorChange[] = [];
   const no: BehaviorChange[] = [];
 
+  // Prompt 178: bu yinelemede Faz 3 etki sorusunda "Devam et" denen var olan ölçüt (önceki ölçütün imzası) ikinci kez sorulmaz;
+  // onay sayılır ve aşağıda bu kapının kendi kaydı yazılır. Kalanlar bugünkü yoldan geçer (devre kesici de yalnız onları sayar).
+  const iterNo = state.iteration_count ?? 1;
+  const consentRecords = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
+  const fromPhase3 = set.changes.filter((c) => {
+    if (!c.priorSig) return false;
+    const r = latestConsentFor(consentRecords, impactConsentSig(c.priorSig));
+    return r !== null && r.iteration === iterNo && r.scope === "impact-analysis" && r.decision === "yes";
+  });
+  if (fromPhase3.length > 0) {
+    yes.push(...fromPhase3);
+    const linesTr = await Promise.all(fromPhase3.map((c) => trText(config, c.priorStatement)));
+    emitChatMessage(
+      "system",
+      `ℹ️ Faz 3'teki etki sorusunda onayladığın ${fromPhase3.length} davranış değişikliği yeniden sorulmadı:\n` +
+        linesTr.map((t) => `• ${t}`).join("\n"),
+    );
+  }
+  const toAsk = set.changes.filter((c) => !fromPhase3.includes(c));
   // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): var olan davranış değişikliklerini TEK TEK SORMADAN otomatik onayla —
   // ama GÖRÜNÜR yap (LOUD, sessiz değil; "sormadan ama göstererek") + consent-note yine üret (aşağıda) → .feature +
   // test + kod BİRLİKTE güncellenir (bayat artefakt yok — behavior-consent'in özü korunur). Devre-kesici GEÇİLİR
   // (kullanıcıya sormanın yerini otomasyon aldı); consent.jsonl kararları yine yazılır (denetim izi).
-  if (isNeverAsk()) {
-    yes.push(...set.changes);
-    const linesTr = await Promise.all(set.changes.map((c) => trText(config, c.priorStatement)));
+  if (toAsk.length === 0) {
+    // hepsi Faz 3'te onaylandı → soru yok (kayıt ve not aşağıda)
+  } else if (isNeverAsk()) {
+    yes.push(...toAsk);
+    const linesTr = await Promise.all(toAsk.map((c) => trText(config, c.priorStatement)));
     emitChatMessage(
       "system",
-      `🤖 Hiçbir şey sorma modu: ${set.changes.length} var olan davranış değişikliği SORULMADAN otomatik onaylandı ` +
+      `🤖 Hiçbir şey sorma modu: ${toAsk.length} var olan davranış değişikliği SORULMADAN otomatik onaylandı ` +
         "(GÖRÜNÜR — sessiz değil); .feature + test + kod birlikte güncellenecek (bayat artefakt bırakılmaz):\n" +
         linesTr.map((t) => `• ${t}`).join("\n"),
     );
-  } else if (set.changes.length > MAX_CONSENT_ASKS) {
+  } else if (toAsk.length > MAX_CONSENT_ASKS) {
     // Devre kesici (patoloji koruması, toplu-soru DEĞİL): tek iterasyonda çok fazla değişiklik →
     // neredeyse kesin bozuk-diff. 12 açılır pencere yerine tek bilinçli karar.
     emitChatMessage(
       "system",
-      `⚠️ Bu iterasyon **${set.changes.length}** var olan davranışı birden değiştiriyor — bu genelde ` +
+      `⚠️ Bu iterasyon **${toAsk.length}** var olan davranışı birden değiştiriyor — bu genelde ` +
         "spec'in fazla değiştiğinin işaretidir. Tek tek yerine bir kez soruyorum.",
     );
     if ((await emitConsentAskq("Çok sayıda davranış değişiyor — nasıl devam edeyim?", [CB_ALL, CB_STOP])) === CB_STOP) {
       emitChatMessage("system", "⏸️ Durdum — spec'i gözden geçir, sonra Faz 8'i yeniden başlat.");
       return false;
     }
-    yes.push(...set.changes); // "Hepsini onayla"
+    yes.push(...toAsk); // "Hepsini onayla"
   } else {
-    for (const ch of set.changes) {
+    for (const ch of toAsk) {
       const decision = await askOneBehavior(state, config, ch);
       (decision === "yes" ? yes : no).push(ch);
     }

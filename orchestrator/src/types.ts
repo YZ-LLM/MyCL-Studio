@@ -533,6 +533,13 @@ export interface State {
    */
   needed_phases_proposed?: number[];
   /**
+   * Prompt 178: Faz 3'ün etki analizi (bu yinelemenin; `iteration_started_at` eşleşmezse bayattır). Faz 3 ile Faz 4 arasındaki
+   * denetim noktası bozulan ya da istenmeden değişen davranış varsa kullanıcıya sorar; karar `decision`a yazılır. Cevap
+   * beklenirken uygulama kapanırsa `awaiting_decision` açılışta aynı soruyu Faz 3'ü yeniden koşmadan yeniden sordurur.
+   * Faz 4 (riskler) ve Faz 9 (gerileme merceği) bağlamına metin olarak girer.
+   */
+  phase3_impact?: Phase3Impact;
+  /**
    * Faz 7 (Veritabanı Tasarımı) için yapısal gate (v15.2.3 borç C-3).
    * Phase 2 classifier Haiku ile spec'ten türetir; false ise Faz 7 atlanır.
    * undefined: classifier henüz çalışmamış → spec.md "has_database" heuristic
@@ -921,4 +928,35 @@ export interface IncomingMessage {
 export interface OutgoingEvent {
   kind: string;
   data?: unknown;
+}
+
+/** Prompt 178: Faz 3 etki analizinin bir maddesi (var olan ölçüt, ajanın hükmü). */
+export interface Phase3ImpactItem {
+  /** Harita kimliği (E1…En; yalnız bu Faz 3 çağrısına özel). */
+  id: string;
+  effect: "breaks" | "changes" | "at_risk";
+  /** Kullanıcı bu değişikliği isteğinde açıkça istedi mi. */
+  requested: boolean;
+  why: string;
+  /** Var olan ölçütün metni (önceki spec'teki hâli). */
+  statement: string;
+  /** Önceki ölçütün imzası (`normalizeBehaviorSig`; Faz 8 kapısıyla eşleşme). */
+  sig: string;
+  unit?: string;
+}
+
+/** Prompt 178: Faz 3 etki analizi (bkz. `State.phase3_impact`). */
+export interface Phase3Impact {
+  iteration_started_at?: number;
+  /** "none": var olan davranış haritası yok (ilk istek) ya da hesaplanamadı — `map_note` nedeni söyler; soru açılmaz. */
+  map: "ok" | "none";
+  map_note?: string;
+  touched_units: string[];
+  affected: Phase3ImpactItem[];
+  /** null: bağımlılar hesaplanamadı (bağımlılık grafiği kurulamadı). */
+  indirect_units: string[] | null;
+  old_tests: string[] | null;
+  escalate: boolean;
+  awaiting_decision?: boolean;
+  decision?: "continue" | "revise" | "cancel";
 }

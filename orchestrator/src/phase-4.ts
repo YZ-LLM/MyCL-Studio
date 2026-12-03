@@ -27,6 +27,12 @@ import {
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
+import { impactContextForAgent } from "./phase-3.js";
+
+/** Prompt 178: Faz 3'ün öngördüğü etki varsa Faz 4'e riskler bölümü talimatıyla. */
+function impactForSpec(text: string): string {
+  return text ? `${text}Cover these in the spec's Risks section; do not change existing behavior that is not listed as changing.\n` : "";
+}
 
 const TOOL_WRITE_SPEC: ToolDef = {
   name: "write_spec",
@@ -242,7 +248,8 @@ export class Phase4Controller {
       ]);
       systemPrompt = substitute(tmpl, {
         INTENT_SUMMARY: this.state.intent_summary,
-        ENGINEERING_BRIEF: engineeringBrief,
+        // Prompt 178: Faz 3'ün etki analizi riskler bölümünü beslesin (var olan bağlam alanına metin).
+        ENGINEERING_BRIEF: engineeringBrief + impactForSpec(impactContextForAgent(this.state)),
         CONVERSATION_CONTEXT: convSection,
       });
     } catch (err) {

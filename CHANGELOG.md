@@ -1,5 +1,60 @@
 ## 2026-11-28
 
+- **feat(Faz 3): etki analizi — istek projede var olan neleri bozar, kod yazılmadan tespit edilir; bozulacaksa karar kullanıcının (prompt 178).**
+  Ümit'in açık isteği (kural 15 için): "faz 3 de istek projede neleri bozar tespit edilsin. bozulacak bişey varsa insana
+  yükseltilsin konu. belki de o istek yapılmamalı. insan karar verir." Kanıt (kod): Faz 3 ajanı projeden hiçbir şey görmüyordu
+  (şablon yalnız niyet özeti ve konuşma bağlamı taşıyordu); var olan davranışı değiştirmeden önce soran tek yer Faz 8 öncesi
+  davranış onayıydı — spec yazıldıktan sonra, Faz 1-4 harcanmışken. Koşu 150 ve 151'de Faz 9 düzeltmeleri var olan davranışı
+  değiştirdi; 173 ve 174 bunu kod yazıldıktan sonra yakalıyor.
+  Yeni modül yok: harita, şema, doğrulama, genişletme ve brif bölümü `phase-3.ts`'te; soru ve kayıt `behavior-consent-gate.ts`'te
+  (davranış onayı soru yolu, `behavior_consent_*` kimliği, otomatik cevap yok); denetim noktası `index.ts`'te; var olan okuyucular
+  (`findAllIterSpecs` dışa açıldı, `parseAcRecords`, `normalizeBehaviorSig`, `priorPhrase` dışa açıldı, `keywordPreFilter`,
+  `buildReverseImportGraph`/`getAffected`, `readEddProgress`). Model tabanlı hüküm Ümit'in bu istekteki açık isteğidir; girdisi ve
+  genişletmesi kesin hesaplanır.
+  Kesin girdi ("var olan proje haritası", `readExistingMap`/`buildExistingMap`): birimler (`devs/<pages|endpoints|tables>/<ad>/
+  <zaman>/meta.json`, dosyalar birleşir) ve bitmiş isteklerin `iter-spec.md` ölçütleri (`_pending` ve bu istek hariç; aynı imzanın
+  en yenisi kalır; `E1…En` kimliği ve birimi). En çok 60 ölçüt; fazlası istek metnine göre `keywordPreFilter` (model puanlaması yok)
+  ve "M ölçütten N'i gösterildi" notu. Yabancı projede EDD değişmezleri ölçüttür; zemin ve önceki istek yoksa "var olan davranış
+  haritası yok (hesaplanamadı)", soru açılmaz.
+  Ajanın çıktısı: harita boş değilken `write_brief`te zorunlu `impact` (`touched_units`: harita adı ya da `new:<ad>`;
+  `affected_existing`: `{id, effect: breaks|changes|at_risk, requested, why}`, boş liste geçerli). Doğrulama `readImpact`: uydurma
+  kimlik, bilinmeyen birim, eksik alan hata olarak ajana döner, ajan yazmayı düzeltir. CLI yolunda bu var olan "oluşturulamadı"
+  yoludur; SDK yolunda oluşturucunun hatası artık `run()`dan kaçmıyor, `is_error` sonucu olarak ajana döner (üç denemeden sonra
+  görünür başarısızlık; Faz 4 ve 7'nin oluşturucuları hata fırlatmadığı için onlarda davranış aynı). İnceleme bulgusu: SDK
+  yolunda reddedilen yazmayla aynı turda gelen onay çağrısı kullanıcıya gidiyordu (eski brifi ya da yazılmamış brifi onaylatırdı) —
+  artık hata olarak ajana döner.
+  Kesin genişletme (`expandImpact`): dokunulan birimlerin dosyalarından bağımlılık grafiğinde derinlik 2 → ajanın saymadığı dolaylı
+  birimler ve bu dosyaları içe aktaran eski testler; grafik kurulamazsa "bağımlılar hesaplanamadı" (boş liste değil). İnceleme
+  bulgusu: genişletilecek dosya yokken (birim kaydı olmayan proje) de "hesaplanamadı" yazıyordu — artık boş.
+  Brifte "Etki analizi" bölümü (`impactMarkdown`); onay sorusundan önce sohbette aynı özet (`preApprovalHook`, çeviriyle); ajanın
+  onay cümlesi bozulmayı da söyler (şablon).
+  Yükseltme (`impactEscalation`, kesin): `breaks` ya da `changes` + `requested:false` varsa akış brif ve kapsam onayından sonra,
+  Faz 4'e geçmeden durur (`runImpactCheckpoint`, `cur === 3 && next === 4`, faz değişmeden önce). Soru (`askImpactDecision`): sabit
+  seçenekler "Devam et, bu değişiklikleri kabul ediyorum" / "İsteği değiştireceğim" / "Vazgeç". Devam → `impact-analysis` kapsamlı
+  kayıt (önceki ölçütün imzası `impact:<imza>`, metni, kuyruk işi) ve akış sürer. İki durdurma seçeneği → iş kuyrukta "dropped"
+  (tamamlanmış sayılmaz, otomatik yeniden seçilmez), yineleme durumu sıfırlanır (açılışta yarıda kalmış faz sanılıp yeniden
+  koşmasın), sohbette ayrı ileti; "Vazgeç" sohbetten iptalin var olan gövdesini kullanır (`cancelCurrentWork`, `cancel_pipeline`
+  dalından çıkarıldı, davranışı aynı). Uzlaştırmanın terminal dalındaki sıfırlama alanları `droppedIterationReset`'e çıkarıldı
+  (aynı alanlar + `phase3_impact`). Denetim: `phase-3-impact affected=<n> breaks=<n> unrequested=<n> escalated=<evet|hayır>
+  decision=<…>`.
+  Faz 8 öncesi kapı: aynı yinelemede Faz 3'te "Devam et" denen önceki ölçüt (`BehaviorChange.priorSig`) sorulmaz, onay sayılır,
+  görünür not ve kapının kendi kaydı yazılır; devre kesici (12'den fazla) yalnız sorulacakları sayar. `impact-analysis` kaydı bayat
+  artefakt sinyaline sayılmaz.
+  İleri besleme: etki metni (`impactContextForAgent`, yalnız bu yinelemenin) Faz 4'ün `ENGINEERING_BRIEF` değerine riskler
+  talimatıyla, Faz 9'un `regressionInputs` alanına (CLI) ve sistem istemine (API) eklenir.
+  Davranış (önce → sonra): yeni projenin ilk isteği — harita boş, brifte tek satır "var olan davranış yok", soru yok, şema bugünkü,
+  akış aynen. Var olan projede etkisiz istek — brifte "etkilenen var olan davranış yok", soru yok, akış aynen; Faz 3 girdisi birim
+  listesi (birim başına en çok 8 dosya) ve en çok 60 ölçüt satırı kadar büyür, bir kez bağımlılık grafiği kurulur (en çok 4000
+  dosya, sözdizim ağacı). Bozulma ya da istenmemiş değişiklik — yeni duraklama ve soru (bu işin amacı). Faz 3 brif onayı ve faz
+  kapsamı sorusu aynen; etki sorusu onlardan AYRI ve SONRA (kapsam sorusunun otomatik cevabı etki sorusuna uygulanmaz). Sürdürme —
+  soru beklerken uygulama kapanırsa `phase3_impact.awaiting_decision` açılışta Faz 3'ü yeniden koşturmaz, aynı soru sorulur.
+  Otomatik yeniden denenen iş — aynı yinelemede ya da aynı kuyruk işinin önceki denemesinde verilmiş "Devam et" yeniden kullanılır
+  (`impactAlreadyApproved`; bir madde bile kararsızsa yeniden sorulur), kayıt yeni yinelemeye de yazılır ki Faz 8 sormasın.
+  Kuyruk — "İsteği değiştireceğim" ve "Vazgeç" yalnız bu işi bırakır, kalan işler pending kalır; sürücü durur (sohbetten iptalle
+  aynı), sonraki mesaj ya da proje açılışı kuyruğu yeniden başlatır. Hiçbir şey sorma kipi — davranış onayı kapısıyla aynı:
+  sorulmadan sürer, bozulan ve değişen davranışlar sohbette yazılır, karar kaydedilir. Kapsam dışı: dilimleme ve iş paketi, Faz 3
+  faz kapsamı kuralı (167), model planı.
+
 - **feat(Faz 8): kabul ölçütü kapsamasının kanıtı test dosyaları; doğrulama testinin onarımı beklenti kaybettiremez (prompt 177).**
   Kanıt (koşu kayıtları, veteriner-uzun-140): her istekte tek satır `tdd-green | green: AC1,AC2,AC3,AC4,AC5`, ardından
   `phase-8-complete … ac=true ölçü=ac-kapsama 5/5`. Ölçüt adları ajanın kendi `MYCL_TEST_RESULT` satırıydı (`acCoverage`); MyCL

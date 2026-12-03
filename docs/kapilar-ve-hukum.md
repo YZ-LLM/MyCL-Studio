@@ -81,6 +81,20 @@ Faz 4'te onaylanan spec (`devs/_pending/<zaman>/iter-spec.md`) sonradan değişt
 - **Korunacak onay yoksa.** Ne onaylı özet ne iterasyon damgası varsa (ör. iterasyon sıfırlandıktan sonra) denetim sessizce geçer.
 - **Hesaplanamazsa.** İterasyon sürüyor ama onaylı özet ya da kopya yoksa (ör. bu özellikten önce onaylanmış spec) ya da dosya okunamazsa sohbete bir kez "denetlenemedi" yazılır ve `spec-integrity-unverified` düşer; akış sürer, spec dosyası olduğu gibi kullanılır.
 
+### Faz 3 etki analizi
+
+İstek projede var olan neleri bozar ya da değiştirir, kod yazılmadan önce tespit edilir; bozulacak bir şey varsa karar kullanıcınındır ([phase-3.ts](../orchestrator/src/phase-3.ts); soru [behavior-consent-gate.ts](../orchestrator/src/behavior-consent-gate.ts); denetim noktası [index.ts](../orchestrator/src/index.ts) `runImpactCheckpoint`).
+
+- **Kesin girdi.** Faz 3 ajanına "var olan proje haritası" verilir: birimler (`devs/<pages|endpoints|tables>/<ad>/<zaman>/meta.json`, adı ve dosyaları) ve önceki isteklerin kabul ölçütleri (bitmiş isteklerin `iter-spec.md`'leri; aynı davranışın en yeni hâli, her birine `E1…En` kimliği ve birimi). En çok 60 ölçüt verilir; fazlası istek metnine göre kesin ön süzmeyle seçilir ve brif "M ölçütten N'i gösterildi" der. Yabancı projede davranış zemininin (EDD) değişmezleri de ölçüttür. Önceki istek yoksa bölüm "var olan davranış yok", yabancı projede zemin de yoksa "var olan davranış haritası yok (hesaplanamadı)" der ve soru açılmaz.
+- **Ajanın hükmü.** Harita boş değilken `write_brief`te `impact` alanı zorunludur: dokunulacak birimler (haritadaki adlar ya da `new:<ad>`) ve etkilenen her var olan ölçüt için `breaks` (artık tutmaz), `changes` (bilerek farklılaşır), `at_risk` (dayandığı kod değişir ama tutmalı), kullanıcının bunu açıkça isteyip istemediği ve nedeni. Kimlik yalnız haritadakilerden olabilir; uydurma kimlik ya da eksik alan hata olarak ajana döner, ajan yazmayı düzeltir. Boş liste geçerlidir.
+- **Kesin genişletme.** Dokunulacak birimlerin dosyalarından bağımlılık grafiğinde iki adım: ajanın saymadığı ama dosyası etkilenen birimler ve bu dosyaları içe aktaran eski testler. Grafik kurulamazsa "bağımlılar hesaplanamadı" yazılır (boş liste değil).
+- **Görünür.** Brifte "Etki analizi" bölümü; onay sorusundan önce sohbette aynı özet.
+- **Yükseltme.** `breaks` olan ya da istenmeden `changes` olan madde varsa akış brif ve kapsam onayından sonra, Faz 4'e geçmeden durur ve sorar: bozulacak ve istenmeden değişecek davranışlar metinleri, nedenleri ve dolaylı etkilenen birimlerle. Seçenekler: "Devam et, bu değişiklikleri kabul ediyorum" (akış sürer), "İsteği değiştireceğim" (iş durur, kod yazılmaz, kuyrukta tamamlanmış sayılmaz; yazacağın yeni metin yeni istektir), "Vazgeç" (iş iptal edilir). İki durdurma seçeneğinde iş kuyrukta "bırakıldı" olur ve yineleme durumu sıfırlanır; kuyruğun kalanı yerinde kalır. Bu soru otomatik cevaplanmaz. İstenen değişiklik ve `at_risk` için durulmaz; brifte görünürler.
+- **Kayıt.** "Devam et" `.mycl/behavior-consent.jsonl`'e `impact-analysis` kapsamıyla, önceki ölçütün imzası ve metniyle yazılır. Faz 8 öncesi davranış onayı aynı yinelemede aynı önceki ölçütü yeniden sormaz. Doğrulaması düşüp kuyruğa geri konan aynı iş yeniden koşunca Faz 3 de yeniden sormaz. Denetim olayı: `phase-3-impact affected=<n> breaks=<n> unrequested=<n> escalated=<evet|hayır> decision=<…>`.
+- **Hiçbir şey sorma.** Davranış onayı kapısıyla aynı: sorulmadan sürer, neyin bozulduğu sohbette yazılır, karar kaydedilir.
+- **Sürdürme.** Soru cevap beklerken uygulama kapanırsa açılışta Faz 3 yeniden koşmaz; aynı soru yeniden sorulur.
+- **İleri besleme.** Etki analizi Faz 4'ün bağlamına (riskler bölümü için) ve Faz 9 merceklerinin bağlamına ("Faz 3'ün öngördüğü etkiler") metin olarak girer.
+
 ### Kabul ölçütü kapsaması
 
 Faz 8 kapısının "her kabul ölçütü testle kapsandı" ölçüsü abonelik (CLI) kipinde, düzeltme kipi dışında ve spec'te ölçüt varken test dosyalarından okunur ([phase-8.ts](../orchestrator/src/phase-8.ts) `acTestEvidence`); ajanın `MYCL_TEST_RESULT: green: AC1,…` satırındaki adlar kanıt değildir.

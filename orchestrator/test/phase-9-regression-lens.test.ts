@@ -248,7 +248,8 @@ describe("eski test sert sinyal ve düzeltme sınırı (prompt 173)", () => {
     expect(p9).toContain("const regression = await collectRegressionInputs(this.state);");
     expect(p9).toContain('event: "phase-9-regression-inputs",');
     expect(p9).toContain("`dependents=${regression.dependents?.length ?? \"n/a\"} ` +");
-    expect(p9).toContain("regressionInputs: renderRegressionInputs(regression), oldTestChanges: regression.oldTests,");
+    // Prompt 178: Faz 3'ün öngördüğü etkiler aynı alana eklenir.
+    expect(p9).toContain("regressionInputs: renderRegressionInputs(regression) + impactContextForAgent(this.state), oldTestChanges: regression.oldTests,");
     expect(p9).toContain("const decisions: RiskDecision[] = review.findings.map(withRegressionBoundary).map((f) => ({");
     const dr = codeText(readFileSync(new URL("../src/phase-9-debate-review.ts", import.meta.url), "utf-8"));
     expect(dr).toContain("const raw = [...wave1.findings, ...wave2.findings, ...oldTestFindings, ...(ctx.externalFindings ?? [])];");

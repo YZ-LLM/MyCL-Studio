@@ -51,6 +51,7 @@ import {
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
+import { impactContextForAgent } from "./phase-3.js";
 
 const TOOL_ASK_RISK: ToolDef = {
   name: "ask_risk_decision",
@@ -445,7 +446,8 @@ export class Phase9Controller {
           changedFiles: renderChangedFilesList(techDebt),
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
           externalFindings,
-          regressionInputs: renderRegressionInputs(regression),
+          // Prompt 178: "Faz 3'ün öngördüğü etkiler" gerileme merceğinin bağlamına (var olan alana metin).
+          regressionInputs: renderRegressionInputs(regression) + impactContextForAgent(this.state),
           oldTestChanges: regression.oldTests,
         },
       );
@@ -541,7 +543,7 @@ export class Phase9Controller {
       });
       // EDD (foreign): mevcut davranış zemini prompt'un sonuna (inline özet + Read'li CLI backend için edd-analysis.md
       // pointer — grounding koşullu üretir). Debate yoluyla parite. MyCL'de "" (no-op).
-      systemPrompt += eddGrounding;
+      systemPrompt += eddGrounding + impactContextForAgent(this.state);
     } catch (err) {
       log.error("phase-9", "template load failed", err);
       emitError("Şablon yüklenemedi", String(err));

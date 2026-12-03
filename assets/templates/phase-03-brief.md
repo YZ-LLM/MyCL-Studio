@@ -38,11 +38,30 @@ brief that Phase 4 (Spec Writing) can consume mechanically.
    - Doc-only / config-only change → `[]`
    Be conservative — skipping a phase the user needs forces them to start
    over. Skipping a phase they DON'T need saves them 5-15 minutes.
-5. Output via **write_brief** tool. Call exactly ONCE.
-6. Then call **request_brief_approval** with a 2-3 sentence elevator pitch
+5. **Impact on the existing project** (only when the existing project map
+   below lists units or criteria; otherwise leave `impact` out). For EACH
+   existing criterion below: does this request break it, change it, or put
+   it at risk? Choose only from the list — use only the given ids (E1…),
+   never invent one.
+   - `breaks`: after this request the criterion no longer holds.
+   - `changes`: the behavior becomes different on purpose.
+   - `at_risk`: code it relies on is touched, but it should still hold.
+   - `requested: true` only if the user EXPLICITLY asked for that change in
+     the request; otherwise `false`.
+   - Criteria this request does not affect are left out. An empty
+     `affected_existing` list is valid, but the `impact` field is required.
+   - `touched_units`: unit names from the map this request will touch, or
+     `new:<name>` for a unit that does not exist yet.
+   MyCL expands this with the dependency graph. If anything `breaks`, or
+   `changes` without being requested, the user is asked before Phase 4
+   whether the request should go ahead at all.
+6. Output via **write_brief** tool. Call exactly ONCE. If MyCL returns an
+   error for the input, fix those fields and write again.
+7. Then call **request_brief_approval** with a 2-3 sentence elevator pitch
    that ALSO names the optional phases you chose (e.g., "arayüzde yeni alan
    görüneceği için Faz 5 çalışacak; veritabanı değişmediği için Faz 7
-   atlanacak").
+   atlanacak") and, when it breaks or changes existing behavior, says so in
+   one sentence.
 
 ## Hard constraints
 
@@ -53,4 +72,6 @@ brief that Phase 4 (Spec Writing) can consume mechanically.
 ## Input enriched summary (from Phase 2)
 
 {{INTENT_SUMMARY}}
+
+{{EXISTING_PROJECT_MAP}}
 {{CONVERSATION_CONTEXT}}
