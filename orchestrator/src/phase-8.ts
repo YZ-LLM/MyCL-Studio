@@ -94,14 +94,16 @@ import { readdir } from "node:fs/promises";
 import {
   fixHeld,
   installAfterFixIfNeeded,
+  integrityFailTag,
+  integrityHeadline,
+  integrityLines,
   integrityOf,
-  measureRuleSuppression,
+  measureRequestIntegrity,
   OLD_TEST_FIX_NOTE,
   parseOldTestObsoleteMarkers,
   reportIntegrityGaps,
-  reportSuppressionGaps,
+  reportIntegrityMeasureGaps,
   runGateAutofix,
-  suppressionLines,
 } from "./gate-autofix.js";
 import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
 import { isNeverAsk } from "./auto-answer.js";
@@ -1877,6 +1879,8 @@ export class Phase8Controller {
               ? `in-phase fix refused: it changed a test that existed before this request (${fix.oldTestRefused.join("; ").slice(0, 200)})`
               : fix.suppressionRefused?.length
               ? `in-phase fix refused: it added a rule-suppression marker (${fix.suppressionRefused.join("; ").slice(0, 200)})`
+              : fix.configRefused?.length
+              ? `in-phase fix refused: it loosened the check configuration (${fix.configRefused.join("; ").slice(0, 200)})`
               : fix.budgetExceeded
               ? "in-phase fix not started: the phase time budget was exceeded"
               : "in-phase fix did not complete";
@@ -2596,27 +2600,35 @@ export class Phase8Controller {
         return "fail";
       }
     }
-    // Prompt 175: kural susturma işareti eklenerek kapı geçilemez (ana geçiş ve düzeltme kipi). Ölçü bütün istektir (istek
-    // tabanına göre onaysız net artış); ihlal varsa kapı düşer, dosya ve satır listesi düşüş nedenine girer — sonraki deneme ve
-    // var olan düzeltme yolu işareti kaldırıp kuralın nedenini düzeltir. Hesaplanamazsa görünür not (akış sonu emniyeti de ölçer).
+    // Prompt 175 + 176 B: kural susturma işareti eklenerek ya da ölçü ayarı gevşetilerek kapı geçilemez (ana geçiş ve düzeltme
+    // kipi). Ölçü bütün istektir (istek tabanına göre net artış); ihlal varsa kapı düşer, liste düşüş nedenine girer — sonraki
+    // deneme ve var olan düzeltme yolu işareti ya da gevşetmeyi kaldırıp nedeni düzeltir. Hesaplanamazsa görünür not (akış sonu
+    // emniyeti de ölçer). Ölçü ayarı gevşetmesinin onay yolu yoktur.
     if (gate.pass) {
-      const supp = await measureRuleSuppression(this.state);
-      await reportSuppressionGaps(this.state.project_root, 8, supp, "phase-8-suppression-unverified");
+      const supp = await measureRequestIntegrity(this.state);
+      await reportIntegrityMeasureGaps(this.state.project_root, 8, supp, "phase-8-suppression-unverified", this.state.iteration_started_at ?? "");
       if (supp.status === "fail") {
-        const lines = suppressionLines(supp.violations);
-        this.lastFailReason = `rule suppression added: ${lines.join("; ")}`.slice(0, 600);
-        this.lastFailEscalatable = true; // kuralın nedeni kodda düzeltilebilir
-        this.lastFailSuiteGreen = false; // işaretle alınan yeşil sayılmaz
-        await appendAudit(this.state.project_root, {
-          ts: Date.now(),
-          phase: 8,
-          event: "phase-8-suppression-refused",
-          caller: "mycl-orchestrator",
-          detail: lines.join(" | ").slice(0, 300),
-        });
+        const lines = integrityLines(supp.violations);
+        this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join("; ")}`.slice(0, 600);
+        this.lastFailEscalatable = true; // kuralın ya da ölçünün düştüğü neden kodda düzeltilebilir
+        this.lastFailSuiteGreen = false; // işaretle ya da gevşetilmiş ölçüyle alınan yeşil sayılmaz
+        for (const [kind, event] of [
+          ["rule-suppression", "phase-8-suppression-refused"],
+          ["check-config-weakening", "phase-8-check-config-refused"],
+        ] as const) {
+          const vs = supp.violations.filter((v) => v.kind === kind);
+          if (vs.length === 0) continue;
+          await appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 8,
+            event,
+            caller: "mycl-orchestrator",
+            detail: integrityLines(vs).join(" | ").slice(0, 300),
+          });
+        }
         emitChatMessage(
           "system",
-          `⛔ Faz 8 geçmedi: bu istekte kural susturma işareti eklendi — kural susturularak kapı geçilemez, nedeni düzeltilmeli:\n` +
+          `⛔ Faz 8 geçmedi: bu istekte ${integrityHeadline(supp.violations)} — kural susturularak ya da ölçü gevşetilerek kapı geçilemez, nedeni düzeltilmeli:\n` +
             lines.slice(0, 20).map((l) => `• ${l}`).join("\n"),
         );
         await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
@@ -3223,7 +3235,7 @@ export class Phase8Controller {
       // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
       // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
       // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol); prompt 175'in susturma reddi de.
-      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length;
+      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;
       const needRestore = fix.snapshot !== undefined && !refusedSelf;
       const restored = fix.loosened?.length
         ? fix.loosenedRestored !== false
@@ -3231,6 +3243,8 @@ export class Phase8Controller {
           ? fix.oldTestRestored !== false
           : fix.suppressionRefused?.length
           ? fix.suppressionRestored !== false
+          : fix.configRefused?.length
+          ? fix.configRestored !== false
           : needRestore
           ? await restoreSnapshot(fix.snapshot!, this.state.project_root).catch(() => false)
           : true;
@@ -3242,6 +3256,8 @@ export class Phase8Controller {
             ? "eski test degistirildi (reddedildi)"
             : fix.suppressionRefused?.length
             ? "kural susturuldu (reddedildi)"
+            : fix.configRefused?.length
+            ? "olcu ayari gevsetildi (reddedildi)"
             : "duzeltme tutmadi") +
           (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
       );

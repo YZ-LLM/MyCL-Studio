@@ -248,7 +248,8 @@ describe("özet, istek ve Faz 8 akışı", () => {
     expect(body.indexOf("restoreSnapshot(fix.snapshot!, this.state.project_root)")).toBeLessThan(body.indexOf("if (res.code !== 0) {"));
     // tutmayan tur: yedek varsa her zaman geri al (Write/Bash ile yazılan test de); gevşetme reddinde onun geri alma sonucu
     // Prompt 174 B: eski test reddi de kendini geri aldı → onun sonucu kullanılır; prompt 175: susturma reddi de
-    expect(body).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length;");
+    expect(body).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;");
+    expect(body).toContain("? fix.configRestored !== false"); // prompt 176 B: ölçü ayarı reddi de kendini geri aldı
     expect(body).toContain("const needRestore = fix.snapshot !== undefined && !refusedSelf;");
     expect(body).toContain("? fix.loosenedRestored !== false");
     expect(body).toContain("? fix.oldTestRestored !== false");

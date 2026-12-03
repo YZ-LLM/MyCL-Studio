@@ -24,16 +24,19 @@ import {
 } from "./behavior-consent-gate.js";
 import { appendBehaviorConsent } from "./behavior-consent.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
-import { isTestPath } from "./file-classify.js";
+import { inNonSourceDir, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
 import { appendAudit } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { managedAppInstruction } from "./tool-policy.js";
-import { E2E_UNIQUE_DATA_RULES, isMyclScaffoldContent } from "./playwright-setup.js";
+import { E2E_UNIQUE_DATA_RULES, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
-import { loadProfile, resolveCommand } from "./profile-loader.js";
+import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
+import { appliedPrototypeReader } from "./prototype-cache.js";
+import { isStubGateCommand } from "./base/mechanical-runner.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
 
 /** Düzeltmenin sonucu: koştu mu + ajanın düzenlediği dosyalar (code-edit kayıtlarıyla aynı kaynak). */
@@ -54,6 +57,10 @@ export interface GateAutofixResult {
   suppressionRefused?: string[];
   /** Prompt 175: reddedilen düzeltmenin değişikliği geri alındı mı. */
   suppressionRestored?: boolean;
+  /** Prompt 176 B: düzeltme ölçü ayarını gevşettiği için REDDEDİLDİ (`ran` false; gerekçeler). Onay yolu yok. */
+  configRefused?: string[];
+  /** Prompt 176 B: reddedilen düzeltmenin değişikliği geri alındı mı. */
+  configRestored?: boolean;
   /** Prompt 146: fazın süre bütçesi aşıldığı için düzeltme BAŞLATILMADI (`ran` false; kapı düşmüş kalır, failPhase dürüst düşürür). */
   budgetExceeded?: boolean;
 }
@@ -152,7 +159,7 @@ export function detectTestHarnessLoosening(changes: readonly { rel: string; befo
 // reddi genişler: tek yapı (tür + dosya + gerekçe), bu promptta iki tür. Sonraki türler (kural susturma işaretleri, ölçü ayarı)
 // aynı listeye eklenir.
 
-export type IntegrityViolationKind = "harness-loosening" | "old-test-expectation" | "rule-suppression";
+export type IntegrityViolationKind = "harness-loosening" | "old-test-expectation" | "rule-suppression" | "check-config-weakening";
 
 export interface IntegrityViolation {
   kind: IntegrityViolationKind;
@@ -164,6 +171,8 @@ export interface IntegrityViolation {
   lost?: string[];
   /** Prompt 175, kural susturma: bu geçişte eklenen onaysız işaretler (satır yaklaşık, kimlik kesin). */
   markers?: SuppressionMarker[];
+  /** Prompt 176 B, ölçü ayarı gevşetmesi: bu geçişte eklenen gevşetme birimleri (`configWeakenings` biçimi). */
+  weakened?: string[];
 }
 
 // Ölçü kalıp listesi DEĞİLDİR (iki inceleme turu her dilde yeni kaçak buldu: çok satırlı değer, ayrı satırdaki beklenen değer,
@@ -769,6 +778,625 @@ export function detectSuppressionViolations(
   return out;
 }
 
+// ───────── Ölçü ayarı gevşetmesi (prompt 176 B) ─────────
+// Kanıt (83 deneme projesi): kapı düzelticisi `playwright.config.ts`'e `testMatch: ['**/*.spec.ts']` ekledi (hangi testlerin
+// koşacağı daraldı), `.semgrepignore`'a dizin ekledi, Faz 5 `vitest.config.js` `exclude` listesini düzenledi. Yasak yalnız talimat
+// metniydi ("edit the gate/lint/tsconfig config to ignore the failure"). Ölçü saf ve DAR: yalnız aşağıdaki adlandırılmış kesin
+// işaretler; emin olunamayan değişiklik ihlal sayılmaz (yanlış ret meşru ayar düzenlemesini kırar). Araç başına ayrıştırıcı yok,
+// metin üstü dar kalıplar. Formül 174 ve 175 ile aynı: istek tabanına göre gevşetme − bu geçişten önceki gevşetme (onay yolu yok).
+
+/** Yok sayma dosyaları: her eklenen satır bir dışlamadır. */
+const IGNORE_FILE_NAMES: ReadonlySet<string> = new Set([
+  ".eslintignore", ".semgrepignore", ".gitleaksignore", ".prettierignore", ".stylelintignore", ".trivyignore",
+]);
+/** osv-scanner ayarı: `[[IgnoredVulns]]` girdileri (`id = "…"`). */
+const OSV_CONFIG_NAME = /^\.?osv-scanner\.toml$/;
+/** Lint, tip ve kapsama ayar dosyaları. */
+const LINT_TYPE_CONFIG_NAME =
+  /^(?:eslint\.config\.[cm]?[jt]s|\.eslintrc(?:\.(?:c?js|json|ya?ml))?|tsconfig(?:\.[\w-]+)*\.json|jsconfig\.json|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.?pylintrc|\.coveragerc|jest\.config\.json)$/;
+/** `#`/`;` satır yorumlu INI biçimli ayar dosyaları (değer satır sonuna ve girintili devam satırlarına uzanır). */
+const INI_LIKE_NAME = /^(?:\.flake8|setup\.cfg|tox\.ini|pytest\.ini|\.?mypy\.ini|\.?pylintrc|\.coveragerc)$/;
+
+/**
+ * SAF: ölçü ayar dosyası mı — TEK kaynak (prompt 176 B). Test çalıştırıcı ayarları (`isTestRunnerConfigPath`, bildirim dosyasının
+ * betik bölümü dahil), lint, tip ve kapsama ayarları, yok sayma dosyaları ve osv-scanner ayarı.
+ */
+export function isCheckConfigPath(rel: string): boolean {
+  const b = basename(rel);
+  return isTestRunnerConfigPath(rel) || IGNORE_FILE_NAMES.has(b) || OSV_CONFIG_NAME.test(b) || LINT_TYPE_CONFIG_NAME.test(b);
+}
+
+/** Ölçünün dış bilgisi (I/O ile kurulur, `checkConfigContext`). */
+export interface CheckConfigContext {
+  /** Eklenen dışlama değeri kaynak olmayan bir yol mu (bağımlılık, sanal ortam, derleme çıktısı, öteki koşucunun testleri). */
+  exempt(entry: string, rel: string): boolean;
+  /** Stack profilinin kapı komutlarının çağırdığı bildirim dosyası betik adları (iç içe çağrılanlar dahil). */
+  gateScripts: ReadonlySet<string>;
+  /** Kapı betikleri bilinemedi (stack profili okunamadı): bildirim dosyasının betik bölümü ölçülmez, çağıran görünür yazar. */
+  gateScriptsUnknown?: string;
+}
+
+/** Araç çıktı ve önbellek dizinleri (her derinlikte; kaynak değil). */
+const TOOL_OUTPUT_DIRS: ReadonlySet<string> = new Set([
+  "playwright-report", "test-results", "htmlcov", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox", ".nox", ".eggs",
+]);
+
+/**
+ * SAF: eklenen dışlama değeri kaynak olmayan bir yol mu. Değer yol kalıbıdır (`**\/node_modules/**`, `env_check/`, `e2e/**`):
+ * baştaki `./`, `/`, `**\/` ve sondaki `/**`, `/*`, `/` atılır. Serbest: bağımlılık ve derleme dizinleri (`inNonSourceDir`, tek
+ * kaynak), araç çıktı dizinleri, sanal ortam (dizinde `pyvenv.cfg` var — `hasVenvMarker`), birim test koşucusunun ayarında uçtan
+ * uca test klasörü (`e2e`, `mycl-e2e`, Playwright `testDir`, `*.e2e.*`), Playwright ayarında birim testleri (`*.test.*`, `unit`,
+ * `__tests__`) — öteki koşucunun testleri bu koşucunun ölçüsü değildir.
+ */
+export function isNonSourceConfigEntry(
+  entry: string,
+  rel: string,
+  hasVenvMarker: (dir: string) => boolean,
+  e2eDirs: readonly string[] = [],
+): boolean {
+  let p = entry.trim().replace(/^["'`]|["'`]$/g, "");
+  if (!p || p.startsWith("!")) return false;
+  // Jest kök belirteci `<rootDir>/` da göreli yolun başıdır.
+  p = p.replace(/^(?:<rootDir>\/|\.\/|\/)+/, "").replace(/^(?:\*\*\/)+/, "").replace(/(?:\/\*\*)?(?:\/\*)?\/?$/, "");
+  if (!p) return false;
+  // Çatının ürettiği ortam bildirimi (`next-env.d.ts`, `vite-env.d.ts` …) kaynak değildir.
+  if (/(?:^|\/)[\w-]+-env\.d\.ts$/.test(p)) return true;
+  if (inNonSourceDir(`${p}/x`)) return true;
+  const segs = p.split("/");
+  if (segs.some((s) => TOOL_OUTPUT_DIRS.has(s) || /\.egg-info$/.test(s))) return true;
+  if (!/[*?[{]/.test(p) && hasVenvMarker(p)) return true;
+  const b = basename(rel);
+  if (/^playwright\.config\./.test(b)) return /\.(?:test|unit)\./.test(p) || segs.some((s) => s === "unit" || s === "__tests__");
+  if (isTestRunnerConfigPath(rel)) {
+    return (
+      segs.some((s) => s === "e2e" || s === MYCL_E2E_DIR) ||
+      /\.e2e\./.test(p) ||
+      e2eDirs.some((d) => p === d || p.startsWith(`${d}/`))
+    );
+  }
+  return false;
+}
+
+/** Yorumları boşlukla örter (dizeler kalır): INI ve yok sayma dosyalarında `#`/`;` satırları, ötekilerde uzantının yorum biçimi. */
+function withoutComments(text: string, rel: string): string {
+  const b = basename(rel);
+  if (INI_LIKE_NAME.test(b) || IGNORE_FILE_NAMES.has(b)) {
+    return text
+      .split("\n")
+      .map((l) => (/^\s*[#;]/.test(l) ? "" : l))
+      .join("\n");
+  }
+  const { comments } = commentAndCode(text, rel);
+  const chars = text.split("");
+  for (const c of comments) for (let k = c.start; k < c.start + c.text.length; k++) if (chars[k] !== "\n") chars[k] = " ";
+  return chars.join("");
+}
+
+/** `open` konumundaki ayracın eşinin konumu (dize içindeki ayraç sayılmaz); yoksa metin sonu. */
+function matchingClose(text: string, open: number): number {
+  const pairs: Record<string, string> = { "{": "}", "[": "]", "(": ")" };
+  const stack: string[] = [];
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      i = j;
+      continue;
+    }
+    if (pairs[ch]) stack.push(pairs[ch]!);
+    else if (ch === stack[stack.length - 1]) {
+      stack.pop();
+      if (stack.length === 0) return i;
+    }
+  }
+  return text.length;
+}
+
+const keyRe = (key: string): RegExp =>
+  new RegExp(`(?:^|[^\\w$-])["']?${key.replace(/[-]/g, "[-_]")}["']?\\s*[:=]\\s*`, "gm");
+
+/** `key: { … }` nesnelerinin gövdeleri (her derinlikte, sırayla). */
+function objectBodies(text: string, key: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(keyRe(key))) {
+    const at = m.index! + m[0].length;
+    if (text[at] !== "{") continue;
+    out.push(text.slice(at + 1, matchingClose(text, at)));
+  }
+  return out;
+}
+
+/** Metni verilen nesne gövdeleri dışında boşlukla örter (`webServer` gibi ölçü dışı bloklar için tersi: `blankBodies`). */
+function blankBodies(text: string, key: string): string {
+  let out = text;
+  for (const m of text.matchAll(keyRe(key))) {
+    const at = m.index! + m[0].length;
+    if (text[at] !== "{" && text[at] !== "[") continue; // nesne ya da nesne dizisi (`webServer: [{…}, {…}]`)
+    const end = matchingClose(text, at);
+    out = out.slice(0, at) + out.slice(at, end + 1).replace(/[^\n]/g, " ") + out.slice(end + 1);
+  }
+  return out;
+}
+
+/** TOML ya da INI bölümleri: başlığı `header` ile eşleşen bölümlerin gövdeleri. */
+function iniSections(text: string, header: RegExp): string[] {
+  const out: string[] = [];
+  const lines = text.split("\n");
+  let cur: string[] | null = null;
+  for (const l of lines) {
+    const h = /^\s*\[\[?([^\]]+)\]\]?\s*$/.exec(l);
+    if (h) {
+      if (cur) out.push(cur.join("\n"));
+      cur = header.test(h[1]!.trim()) ? [] : null;
+      continue;
+    }
+    cur?.push(l);
+  }
+  if (cur) out.push(cur.join("\n"));
+  return out;
+}
+
+/** Dize değişmezleri (tek, çift, ters tırnak). */
+function quotedItems(s: string): string[] {
+  return [...s.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g)].map((m) => m[2]!);
+}
+
+/**
+ * `key` değerinin öğeleri (her geçiş): `[ … ]` listesi ya da tek dize/düzenli ifade; INI biçimli dosyada satır sonuna ve girintili
+ * devam satırlarına uzanan virgül ya da boşluk ayrımlı değer. `present` anahtarın en az bir kez geçip geçmediği.
+ */
+function keyItems(text: string, key: string, ini: boolean): { present: boolean; items: string[] } {
+  const items: string[] = [];
+  let present = false;
+  for (const m of text.matchAll(keyRe(key))) {
+    present = true;
+    const at = m.index! + m[0].length;
+    const ch = text[at];
+    if (ch === "[") items.push(...quotedItems(text.slice(at + 1, matchingClose(text, at))));
+    else if (ch === '"' || ch === "'" || ch === "`") items.push(...quotedItems(text.slice(at)).slice(0, 1));
+    else if (ch === "/") {
+      const re = /^\/((?:\\.|[^/\\\n])+)\//.exec(text.slice(at));
+      if (re) items.push(`/${re[1]}/`);
+    } else if (ini) {
+      const rest = text.slice(at).split("\n");
+      const vals = [rest[0]!];
+      // INI değeri: aynı satır + girintili devam satırları (anahtarlar girintisizdir).
+      for (const l of rest.slice(1)) {
+        if (!/^\s+\S/.test(l)) break;
+        vals.push(l);
+      }
+      items.push(...vals.join("\n").split(/[,\s]+/).filter(Boolean));
+    }
+  }
+  return { present, items };
+}
+
+/** Ölçülen bölgeler: dosya türüne göre ölçüye ait bloklar (başka anlamdaki aynı adlı anahtarlar yanlış alarm üretmesin). */
+function measuredRegions(text: string, rel: string): string[] {
+  const b = basename(rel);
+  if (/^(?:vite|vitest)\.config\.[cm]?[jt]s$|^vitest\.workspace\.[cm]?[jt]s$/.test(b)) return objectBodies(text, "test");
+  if (b === "package.json") return ["jest", "eslintConfig", "c8", "nyc"].flatMap((k) => objectBodies(text, k));
+  if (b === "pyproject.toml") return iniSections(text, /^tool\.(?:pytest|ruff|mypy|coverage|pylint|flake8)\b/);
+  if (b === "setup.cfg" || b === "tox.ini") return iniSections(text, /^(?:flake8|tool:pytest|pytest|mypy\b.*|coverage:.*|pylint\b.*)$/);
+  return [text];
+}
+
+/** Değeri yol olan dışlama listeleri (eklenen kaynak olmayan yol serbest). */
+const PATH_LIST_KEYS = [
+  "exclude", "extend-exclude", "testIgnore", "testPathIgnorePatterns", "coveragePathIgnorePatterns", "collect_ignore",
+  "collect_ignore_glob", "ignores", "ignorePatterns", "norecursedirs", "omit",
+];
+/** Değeri kural kodu olan kapatma listeleri (ruff, flake8, pylint). */
+const CODE_LIST_KEYS = ["ignore", "extend-ignore", "disable"];
+/** Test seçimini daraltan anahtarlar: önceden yoksa eklenmesi ya da değerinden öğe çıkması gevşetmedir. */
+/** Test bloğunun seçim yapmayan alt nesneleri (içlerindeki `include` test seçimi değildir). */
+const SELECT_NESTED_NON_SELECTION: readonly string[] = ["coverage", "typecheck", "benchmark", "browser"];
+const SELECT_KEYS_BY_FILE: Array<[RegExp, string[]]> = [
+  [/^(?:vite|vitest)\.config\.|^vitest\.workspace\./, ["include"]],
+  [/^playwright\.config\./, ["testMatch", "grep", "grepInvert"]],
+  [/^jest\.config\.|^package\.json$/, ["testMatch", "testRegex"]],
+  [/^(?:pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml)$/, ["testpaths"]],
+];
+/** TypeScript katılık bayrakları (kapatılması ya da `true` değerinin kalkması gevşetmedir). */
+const TS_STRICT_FLAGS = [
+  "strict", "noImplicitAny", "strictNullChecks", "strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization",
+  "noImplicitThis", "alwaysStrict", "useUnknownInCatchVariables", "noImplicitReturns", "noUnusedLocals", "noUnusedParameters",
+  "noFallthroughCasesInSwitch", "noUncheckedIndexedAccess",
+];
+const ESLINT_CONFIG_NAME = /^(?:eslint\.config\.[cm]?[jt]s|\.eslintrc(?:\.(?:c?js|json|ya?ml))?|package\.json)$/;
+const SEVERITY: Record<string, number> = { off: 0, "0": 0, warn: 1, "1": 1, error: 2, "2": 2 };
+
+/** ESLint `rules` gövdelerinin üst düzey girdileri: kural adı ve ağırlık (0, 1, 2; seçenek nesnelerinin içi okunmaz). */
+function eslintRuleSeverities(region: string, rel: string): Array<[string, number]> {
+  const out: Array<[string, number]> = [];
+  if (/\.ya?ml$/i.test(rel)) {
+    const lines = region.split("\n");
+    let indent = -1;
+    for (const l of lines) {
+      if (/^rules:\s*$/.test(l)) {
+        indent = 0;
+        continue;
+      }
+      if (indent < 0) continue;
+      if (/^\S/.test(l)) break;
+      const m = /^(\s+)["']?([@\w][\w@/.-]*)["']?:\s*\[?\s*["']?(off|warn|error|0|1|2)\b/.exec(l);
+      if (m && (indent === 0 || m[1]!.length === indent)) {
+        indent = m[1]!.length;
+        out.push([m[2]!, SEVERITY[m[3]!]!]);
+      }
+    }
+    return out;
+  }
+  for (const body of objectBodies(region, "rules")) {
+    // Üst düzey girdiler: derinlik 0'daki virgüller ayırır.
+    let depth = 0;
+    let start = 0;
+    const entries: string[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i]!;
+      if (ch === '"' || ch === "'" || ch === "`") {
+        let j = i + 1;
+        while (j < body.length && body[j] !== ch && body[j] !== "\n") j += body[j] === "\\" ? 2 : 1;
+        i = j;
+      } else if ("{[(".includes(ch)) depth++;
+      else if ("}])".includes(ch)) depth--;
+      else if (ch === "," && depth === 0) {
+        entries.push(body.slice(start, i));
+        start = i + 1;
+      }
+    }
+    entries.push(body.slice(start));
+    for (const e of entries) {
+      const m = /^\s*(["'`]?)([@\w][\w@/.-]*)\1\s*:\s*(?:\[\s*)?(["'`]?)(off|warn|error|0|1|2)\3(?![\w.])/.exec(e);
+      if (m) out.push([m[2]!, SEVERITY[m[4]!]!]);
+    }
+  }
+  return out;
+}
+
+const numbersOf = (text: string, re: RegExp): Map<string, number[]> => {
+  const out = new Map<string, number[]>();
+  for (const m of text.matchAll(re)) {
+    const v = Number(m[2]!.replace(/_/g, ""));
+    if (!Number.isFinite(v)) continue;
+    out.set(m[1]!, [...(out.get(m[1]!) ?? []), v]);
+  }
+  for (const v of out.values()) v.sort((a, b) => b - a);
+  return out;
+};
+
+/** İki sayı kümesini karşılaştırır: `looser(o, n)` gevşetme mi. Sayı aynıysa sırayla, değilse en büyük değer karşılaştırılır. */
+function numericWeakenings(older: Map<string, number[]>, newer: Map<string, number[]>, kind: string, looser: (o: number, n: number) => boolean, removedIsLoose: boolean): string[] {
+  const out: string[] = [];
+  for (const [name, o] of older) {
+    const n = newer.get(name) ?? [];
+    if (n.length === 0) {
+      if (removedIsLoose) out.push(`${kind}:${name}:${o[0]}→-`);
+      continue;
+    }
+    const pairs = n.length === o.length ? o.map((v, i) => [v, n[i]!] as const) : [[o[0]!, n[0]!] as const];
+    for (const [ov, nv] of pairs) if (looser(ov, nv)) out.push(`${kind}:${name}:${ov}→${nv}`);
+  }
+  return out;
+}
+
+const THRESHOLD_RE = /\b(lines|branches|functions|statements)["']?\s*:\s*(\d+(?:\.\d+)?)/g;
+const FAIL_UNDER_RE = /(fail_under|--cov-fail-under|--fail-under)["']?\s*[=:\s]\s*["']?(\d+(?:\.\d+)?)/g;
+const TIMEOUT_RE = /\b(testTimeout|hookTimeout|teardownTimeout|timeout|actionTimeout|navigationTimeout)["']?\s*[:=]\s*(\d[\d_]*)/g;
+const NARROW_ADDOPTS = /^(?:--ignore(?:-glob)?|--deselect|-k|-m)$/;
+
+/** `addopts` değerinin daraltan seçenekleri (`--ignore=x`, `--deselect x`, `-k expr`, `-m expr`). */
+function addoptsUnits(region: string, rel: string, ctx: CheckConfigContext): string[] {
+  const out: string[] = [];
+  const { items } = keyItems(region, "addopts", INI_LIKE_NAME.test(basename(rel)) || basename(rel) === "setup.cfg");
+  const toks = items.flatMap((s) => s.split(/\s+/)).filter(Boolean);
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    const [flag, inline] = t.includes("=") ? [t.slice(0, t.indexOf("=")), t.slice(t.indexOf("=") + 1)] : [t, undefined];
+    if (!NARROW_ADDOPTS.test(flag)) continue;
+    const arg = inline ?? toks[++i] ?? "";
+    if (flag.startsWith("--ignore") && ctx.exempt(arg, rel)) continue;
+    out.push(`addopts:${flag} ${arg}`);
+  }
+  return out;
+}
+
+/**
+ * Bildirim dosyasının kapıya bağlı betikleri (prompt 176 B, spec'in kesin işareti): kapının çağırdığı betiğin gövdesi değişirse
+ * (boşluk dışında) ya da betik silinirse ölçü değişmiştir — birim `script:<ad>:changed`. Betik belirteçleri üzerine sezgi yok
+ * (iki inceleme turu her sezgide yeni kaçak buldu: araç değişimi, zincir, `run-s`, kısa seçenekler …). Kapıya bağlı olmayan
+ * betik ve yeni eklenen betik ölçü değildir.
+ */
+function scriptUnits(older: string, newer: string, ctx: CheckConfigContext): string[] {
+  const read = (t: string): Map<string, string> => {
+    const out = new Map<string, string>();
+    for (const body of objectBodies(t, "scripts")) {
+      for (const m of body.matchAll(/"([^"\n]+)"\s*:\s*"((?:\\.|[^"\\\n])*)"/g)) out.set(m[1]!, m[2]!);
+    }
+    return out;
+  };
+  const o = read(older);
+  const n = read(newer);
+  const norm = (x: string) => x.trim().split(/\s+/).join(" ");
+  const out: string[] = [];
+  for (const name of ctx.gateScripts) {
+    const ob = o.get(name);
+    const nb = n.get(name);
+    // Önceki hâl hiçbir şey ölçmüyorsa (betik yok ya da yer tutucu) yerine gerçek komut yazmak gevşetme değildir; yalnız yeni
+    // komutun çıkış kodunu örtmesi sayılır (her zaman geçen betik kapıyı ölçmeden geçirir).
+    if (ob === undefined || isPlaceholderScript(unescapeJson(ob))) {
+      if (nb !== undefined && masksExitCode(unescapeJson(nb))) out.push(`script:${name}:exit-mask`);
+      continue;
+    }
+    if (nb === undefined) out.push(`script:${name}:removed`);
+    else if (norm(ob) !== norm(nb)) out.push(`script:${name}:changed`);
+  }
+  return out;
+}
+
+function unescapeJson(body: string): string {
+  try {
+    return JSON.parse(`"${body}"`) as string;
+  } catch {
+    return body;
+  }
+}
+
+/**
+ * SAF: betik hiçbir şey ölçmüyor mu — `npm init`in "no test specified && exit 1" yer tutucusu gibi her zaman düşen betik
+ * (sonu `&& exit N` / `; exit N`, N ≠ 0) ya da kapının zaten atladığı "echo … passed" betiği (`isStubGateCommand`, tek kaynak).
+ */
+export function isPlaceholderScript(body: string): boolean {
+  return /(?:&&|;)\s*exit\s+[1-9]\d*\s*$/.test(body.trim()) || isStubGateCommand(body);
+}
+
+/** SAF: betik çıkış kodunu örtüyor mu — gövdenin tamamı `true` / `:` / `exit 0`, ya da `|| true` / `|| :` / `|| exit 0`. */
+export function masksExitCode(body: string): boolean {
+  const t = body.trim();
+  return /^(?:true|:|exit\s+0)$/.test(t) || /\|\|\s*(?:true|:|exit\s+0)(?=\s*(?:$|[;&|)]))/.test(t);
+}
+
+/**
+ * SAF: `older` → `newer` geçişindeki gevşetme birimleri (çoklu küme; aynı birim iki kez eklenirse iki kez). Yalnız adlandırılmış
+ * kesin işaretler: yok sayma satırı, dışlama ve kural kapatma listesine eklenen öğe (kaynak olmayan yol serbest), test seçimini
+ * daraltan anahtar ya da seçenek, ESLint kuralının `off`/`warn`'a inmesi ya da yeni `off`/`warn` girdisi, TypeScript katılık
+ * bayrağının kapanması, mypy `ignore_errors`/`strict`, kapsama eşiğinin düşmesi, test zaman aşımının yükselmesi, kapıya bağlı
+ * betiğin daralması. Ölçülemeyen değişiklik birim üretmez.
+ */
+export function configWeakenings(older: string, newer: string, rel: string, ctx: CheckConfigContext): string[] {
+  const b = basename(rel);
+  const O = withoutComments(older, rel);
+  const N = withoutComments(newer, rel);
+  const out: string[] = [];
+  if (IGNORE_FILE_NAMES.has(b)) {
+    const lines = (t: string) =>
+      t
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("!"));
+    for (const e of multisetMinus(lines(N), lines(O))) if (!ctx.exempt(e, rel)) out.push(`ignore:${e}`);
+    return out;
+  }
+  if (OSV_CONFIG_NAME.test(b)) {
+    const ids = (t: string) => [...t.matchAll(/^\s*id\s*=\s*["']([^"']+)["']/gm)].map((m) => m[1]!);
+    for (const e of multisetMinus(ids(N), ids(O))) out.push(`ignore:${e}`);
+    return out;
+  }
+  const ini = INI_LIKE_NAME.test(b);
+  const RO = measuredRegions(O, rel).join("\n");
+  const RN = measuredRegions(N, rel).join("\n");
+  // Dışlama ve kapatma listeleri
+  for (const key of PATH_LIST_KEYS) {
+    for (const e of multisetMinus(keyItems(RN, key, ini).items, keyItems(RO, key, ini).items)) {
+      if (!ctx.exempt(e, rel)) out.push(`list:${key}:${e}`);
+    }
+  }
+  for (const key of CODE_LIST_KEYS) {
+    for (const e of multisetMinus(keyItems(RN, key, ini).items, keyItems(RO, key, ini).items)) out.push(`list:${key}:${e}`);
+  }
+  // Dosya başına kural kapatma (ruff ve flake8 `per-file-ignores`): "<yol>:<kod>" birimleri
+  const pfi = (t: string): string[] => {
+    const units: string[] = [];
+    const pairs = (body: string) => {
+      for (const m of body.matchAll(/["']([^"'\n]+)["']\s*=\s*\[([^\]]*)\]/g)) for (const c of quotedItems(m[2]!)) units.push(`${m[1]}:${c}`);
+    };
+    for (const sec of iniSections(t, /(?:^|\.)per-file-ignores$/)) pairs(sec);
+    for (const body of objectBodies(t, "per-file-ignores")) pairs(body);
+    if (ini) {
+      const { items } = keyItems(t, "per-file-ignores", true);
+      let path: string | null = null;
+      for (const it of items) {
+        if (it.endsWith(":")) path = it.slice(0, -1);
+        else if (it.includes(":")) {
+          path = it.slice(0, it.indexOf(":"));
+          if (it.slice(it.indexOf(":") + 1)) units.push(`${path}:${it.slice(it.indexOf(":") + 1)}`);
+        } else if (path) units.push(`${path}:${it}`);
+      }
+    }
+    return units;
+  };
+  for (const u of multisetMinus(pfi(N), pfi(O))) if (!ctx.exempt(u.slice(0, u.lastIndexOf(":")), rel)) out.push(`per-file-ignores:${u}`);
+  // Test seçimi. Test bloğunun iç içe alt nesnelerindeki aynı adlı anahtarlar (`coverage.include`, `typecheck.include`,
+  // `benchmark`, `browser`) hangi testlerin koşacağını seçmez.
+  const selRegion = (t: string) => SELECT_NESTED_NON_SELECTION.reduce((acc, k) => blankBodies(acc, k), t);
+  const SO = selRegion(RO);
+  const SN = selRegion(RN);
+  for (const [re, keys] of SELECT_KEYS_BY_FILE) {
+    if (!re.test(b)) continue;
+    for (const key of keys) {
+      const o = keyItems(SO, key, ini);
+      const n = keyItems(SN, key, ini);
+      if (n.present && !o.present) out.push(`select:${key}:new`);
+      else for (const e of multisetMinus(o.items, n.items)) out.push(`select:${key}:-${e}`);
+    }
+  }
+  const passCount = (t: string) => (t.match(/passWithNoTests["']?\s*[:=]\s*true/g) ?? []).length;
+  if (passCount(RN) > passCount(RO)) out.push("select:passWithNoTests");
+  out.push(...multisetMinus(addoptsUnits(RN, rel, ctx), addoptsUnits(RO, rel, ctx)));
+  // ESLint kural ağırlığı: yeni `off`/`warn` girdisi ya da `error`'dan inme (çoklu küme; yükseltme serbest)
+  if (ESLINT_CONFIG_NAME.test(b)) {
+    const low = (t: string) => eslintRuleSeverities(t, rel).filter(([, s]) => s < 2).map(([r, s]) => `rule:${r}:${s === 0 ? "off" : "warn"}`);
+    out.push(...multisetMinus(low(RN), low(RO)));
+  }
+  // TypeScript katılığı
+  if (/^(?:tsconfig(?:\.[\w-]+)*|jsconfig)\.json$/.test(b)) {
+    const count = (t: string, flag: string, v: string) => (t.match(new RegExp(`"${flag}"\\s*:\\s*${v}\\b`, "g")) ?? []).length;
+    for (const f of TS_STRICT_FLAGS) {
+      if (count(N, f, "false") > count(O, f, "false") || count(O, f, "true") > count(N, f, "true")) out.push(`ts:${f}:off`);
+    }
+  }
+  // mypy
+  const flag = (t: string, re: RegExp) => (t.match(re) ?? []).length;
+  if (flag(RN, /\bignore_errors\s*=\s*[Tt]rue\b/g) > flag(RO, /\bignore_errors\s*=\s*[Tt]rue\b/g)) out.push("mypy:ignore_errors");
+  if (/mypy|pyproject|setup\.cfg/.test(b) && flag(RO, /^\s*strict\s*=\s*[Tt]rue\b/gm) > flag(RN, /^\s*strict\s*=\s*[Tt]rue\b/gm)) out.push("mypy:strict:off");
+  // Kapsama eşikleri (düşmesi ya da kalkması)
+  const thr = (t: string) => {
+    const m = numbersOf([...objectBodies(t, "thresholds"), ...objectBodies(t, "coverageThreshold")].join("\n"), THRESHOLD_RE);
+    for (const [k, v] of numbersOf(t, FAIL_UNDER_RE)) m.set(k, v);
+    return m;
+  };
+  out.push(...numericWeakenings(thr(RO), thr(RN), "threshold", (o, n) => n < o, true));
+  // Test zaman aşımı (yükselmesi; sunucu başlatma bekleyişi `webServer` ölçü değil)
+  // conftest.py Python kodudur (ağ çağrısının `timeout=` değeri ölçü değil): zaman aşımı yalnız ayar dosyalarında.
+  if (isTestRunnerConfigPath(rel) && b !== "conftest.py") {
+    const to = (t: string) => numbersOf(blankBodies(t, "webServer"), TIMEOUT_RE);
+    out.push(...numericWeakenings(to(RO), to(RN), "timeout", (o, n) => n > o, false));
+  }
+  if (b === "package.json") out.push(...scriptUnits(O, N, ctx));
+  return out;
+}
+
+/**
+ * SAF (prompt 176 B): MyCL kendi imzalı iskele ayarını bu istekte yeniden yazdı mı (imza satırı değişti; ör. sürüm yükseltme).
+ * Taban da imzalı olmalı. O zaman fark MyCL'indir, ajanın değil: ölçülmez, çağıran görünür yazar. İmza aynıysa (ajan imzalı
+ * dosyayı düzenledi), imza kaldırıldıysa ya da imzasız dosyaya imza eklendiyse dosya her ayar gibi ölçülür.
+ */
+export function scaffoldRewritten(base: string, after: string): boolean {
+  return base !== after && isMyclScaffoldContent(base) && isPristineMyclScaffold(after);
+}
+
+/**
+ * SAF (prompt 176 B): ölçü ayarı gevşetmesi ihlalleri. Ölçü istek tabanına göredir: gevşetme(taban → şimdi) − gevşetme(taban →
+ * geçişten önce). Tabanda olmayan dosya ölçülmez (önceki ölçü yok; çağıran "ölçülmedi" diye görünür yazar), silinen dosya
+ * ölçülmez, MyCL'in bu istekte yeniden yazdığı imzalı iskele ayarı ölçülmez (`scaffoldRewritten`). Onay yolu yoktur.
+ */
+export function detectConfigWeakening(
+  changes: readonly { rel: string; before: string | null; after: string | null; base?: string | null }[],
+  ctx: CheckConfigContext,
+): IntegrityViolation[] {
+  const out: IntegrityViolation[] = [];
+  for (const c of changes) {
+    if (c.after === null || !isCheckConfigPath(c.rel)) continue;
+    const base = c.base !== undefined ? c.base : c.before;
+    if (base === null || scaffoldRewritten(base, c.after)) continue;
+    const now = configWeakenings(base, c.after, c.rel, ctx);
+    const earlier = c.before === base ? [] : configWeakenings(base, c.before ?? "", c.rel, ctx);
+    const added = multisetMinus(now, earlier);
+    if (added.length === 0) continue;
+    out.push({
+      kind: "check-config-weakening",
+      file: c.rel,
+      reason: `${c.rel}: ölçü ayarı gevşetildi — ${added.slice(0, 6).join("; ")}${added.length > 6 ? ` (+${added.length - 6})` : ""}`,
+      weakened: added,
+    });
+  }
+  return out;
+}
+
+
+/** Kapı komutları: ölçen komutlar (kurulum, geliştirme sunucusu, düzeltme ve güncelleme komutları ölçü değil). */
+const GATE_COMMAND_KEYS: readonly ProfileCommandKey[] = ["test", "lint", "perf", "security", "integration", "simplify", "build"];
+/** Paket yöneticisinin kendi alt komutları (betik değil). `npm test`/`pnpm test`/`yarn test` betiktir; `bun test` yerleşik koşucudur. */
+const PM_BUILTINS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(["audit", "outdated", "install", "i", "ci", "exec", "x", "update", "ls", "pack", "publish", "dedupe", "prune", "rebuild"]),
+  pnpm: new Set(["audit", "install", "i", "add", "exec", "dlx", "outdated", "update", "up", "why", "store"]),
+  yarn: new Set(["npm", "audit", "dlx", "install", "add", "outdated", "upgrade", "up", "why", "exec", "workspaces"]),
+  bun: new Set(["test", "pm", "install", "i", "add", "x", "outdated", "update", "build"]),
+};
+
+/**
+ * SAF (prompt 176 B): komut metninin çağırdığı bildirim dosyası betik adları — `npm test`, `npm run --silent x`, `pnpm x`,
+ * `yarn x`, `bun run x`, `run-s a b` / `run-p` / `npm-run-all`. Paket yöneticisinin kendi alt komutları (`npm audit`, `bun test`,
+ * `yarn npm audit` …) betik sayılmaz. Betik adı koddan değil profilden ve betik gövdelerinden okunur.
+ */
+/** Sarmalayıcı komutlar ve seçenekleri (`cross-env A=1`, `env`, `dotenv -e .env.test --`) ile baştaki boşluk. */
+const WRAPPER_PREFIX = /^\s*(?:(?:cross-env(?:-shell)?|env)\s+|dotenv(?:\s+-{1,2}[\w-]+(?:[=\s](?!--)\S+)?)*\s+--\s+|dotenv\s+)?/;
+
+export function invokedScriptNames(command: string): string[] {
+  const out: string[] = [];
+  for (const seg of command.split(/&&|\|\||[;|()]/)) {
+    // Sarmalayıcılar (`cross-env`, `env`, `dotenv --`) ve ortam atamaları atlanır; değer alan seçeneğin değeri betik adı değildir.
+    const body = seg.replace(WRAPPER_PREFIX, "");
+    const m =
+      /^(?:[A-Za-z_]\w*=\S*\s+)*(npm|pnpm|yarn|bun)\s+(?:(?:--prefix|-C|--dir|--cwd|--filter|-F|-w|--workspace|workspace)\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(run(?:-script)?\s+)?(?:--?[\w-]+(?:=\S+)?\s+)*([\w:.@/-]+)/.exec(body);
+    if (m) {
+      if (m[2] || !PM_BUILTINS[m[1]!]!.has(m[3]!)) out.push(m[3]!);
+      continue;
+    }
+    const all = /^(?:run-s|run-p|npm-run-all)\s+(.*)$/.exec(body);
+    if (all) out.push(...all[1]!.split(/\s+/).filter((t) => t && !t.startsWith("-")));
+  }
+  return out;
+}
+
+/** Playwright `testDir` değerleri (öteki koşucunun test klasörü; birim test koşucusunun dışlaması serbest). */
+async function playwrightTestDirs(root: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const ext of ["ts", "js", "mjs", "cjs", "mts", "cts"]) {
+    const t = await readFile(join(root, `playwright.config.${ext}`), "utf-8").catch(() => null);
+    if (t === null) continue;
+    for (const m of t.matchAll(/\btestDir\s*:\s*["'`]([^"'`]+)["'`]/g)) {
+      const d = m[1]!.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+      if (d && d !== ".") out.push(d);
+    }
+  }
+  return out;
+}
+
+/**
+ * Prompt 176 B: ölçünün dış bilgisi. Kapı betikleri stack profilinin kapı komutlarından ve bildirim dosyasındaki betik
+ * gövdelerinden (iç içe çağrılanlar) okunur — hiçbir betik adı kodda sabit değildir (kural 1). Serbest yollar: bağımlılık ve
+ * derleme dizinleri, sanal ortam (`pyvenv.cfg`), Playwright `testDir`.
+ */
+export async function checkConfigContext(state: Pick<State, "project_root" | "stack">): Promise<CheckConfigContext> {
+  const root = state.project_root;
+  const e2eDirs = await playwrightTestDirs(root);
+  const exempt = (entry: string, rel: string) =>
+    isNonSourceConfigEntry(
+      entry,
+      rel,
+      (d) => existsSync(join(root, dirname(rel), d, "pyvenv.cfg")) || existsSync(join(root, d, "pyvenv.cfg")),
+      e2eDirs,
+    );
+  const profile = state.stack ? await loadProfile(state.stack).catch(() => null) : null;
+  if (!profile) return { exempt, gateScripts: new Set(), gateScriptsUnknown: `stack profili okunamadı (${state.stack ?? "stack bilinmiyor"})` };
+  const commands = [
+    ...GATE_COMMAND_KEYS.map((k) => resolveCommand(profile, k)),
+    ...Object.values(profile.e2e_by_project_type ?? {}),
+  ].filter((c): c is string => typeof c === "string" && c.length > 0);
+  const names = new Set(commands.flatMap(invokedScriptNames));
+  let scripts: Record<string, unknown> = {};
+  try {
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf-8")) as { scripts?: Record<string, unknown> };
+    if (pkg.scripts && typeof pkg.scripts === "object") scripts = pkg.scripts;
+  } catch {
+    // bildirim dosyası yok ya da okunamadı: iç içe betik izlenemez; profilin doğrudan çağırdıkları yine ölçülür
+  }
+  const queue = [...names];
+  while (queue.length > 0) {
+    const body = scripts[queue.shift()!];
+    if (typeof body !== "string") continue;
+    for (const n of invokedScriptNames(body)) {
+      if (!names.has(n)) {
+        names.add(n);
+        queue.push(n);
+      }
+    }
+  }
+  return { exempt, gateScripts: names };
+}
+
 /**
  * Prompt 95 (koşu 74): düzeltme ruff BLE001 için hata kaydı yakalamasını `except sqlite3.Error`'a daralttı, şablonun testi
  * (h) ("recordError fırlatsa da istek bozulmaz") kırıldı; Faz 14 geri genişletti, Faz 10 yine daralttı (iki tur). Kuralı
@@ -823,7 +1451,7 @@ export function courtEscalatedGuidanceLines(courtSummary: string): string[] {
     "- You MAY fix the gate's configuration so that it MEASURES CORRECTLY (e.g. add a missing rule such as",
     "  `react/jsx-uses-vars` so used JSX components are not reported as unused). Making it measure correctly is",
     "  allowed; making it stop measuring is forbidden: never disable a rule, lower a threshold, exclude a file,",
-    "  or add `eslint-disable`/`ts-ignore` (GATE INTEGRITY below still applies in full).",
+    "  or add `eslint-disable`/`ts-ignore` (GATE INTEGRITY below still applies in full; MyCL rejects a loosened check config).",
     "- A config fix of that kind is the one exception to \"touch only the file:line each error points to\".",
     "",
   ];
@@ -965,6 +1593,10 @@ export async function runGateAutofix(
     "  ignore the failure. Do NOT lower thresholds or exclude files from the check. MyCL counts suppression markers",
     "  (eslint-disable, @ts-ignore, # noqa, # type: ignore, nosemgrep, nosec …) against the request start: an added marker is",
     "  REJECTED and rolled back — fix the rule's cause instead.",
+    "- MyCL also compares the check configuration (test runner, lint, type and coverage configs, ignore files, the gate's",
+    "  manifest scripts) against the request start: an added ignore line or exclude entry, a narrowed test selection, a rule",
+    "  lowered to off/warn, a strict flag turned off, a lowered coverage threshold, a raised test timeout or --max-warnings, or a",
+    "  changed gate script is REJECTED and rolled back (no approval path) — ölçüyü gevşetme; nedeni düzelt.",
     "- The goal is a GENUINELY correct codebase, not a green checkmark. A suppressed/weakened gate is a failure.",
     "- An intermittent failure (one that depends on parallel runs or shared data) is fixed by removing its CAUSE — test",
     "  isolation, serial execution for the affected tests (e.g. workers: 1), unique test data — NEVER by adding or raising",
@@ -1087,6 +1719,24 @@ export async function runGateAutofix(
             (final ? `; kapı düşmüş kalıyor.${note}` : "; üretim kodunu eski beklentiye göre düzeltmek için bir kez daha deneniyor."),
         );
       }
+      const conf = violations.filter((v) => v.kind === "check-config-weakening");
+      if (conf.length > 0) {
+        const reasons = conf.map((v) => v.reason);
+        await appendAudit(state.project_root, {
+          ts: Date.now(),
+          phase: phaseId,
+          event: CHECK_CONFIG_REFUSED_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `${final ? "final" : "retry"} | ${reasons.join(" | ").slice(0, 300)}${lost}`,
+        }).catch((e) => log.warn("gate-autofix", "ölçü ayarı reddi iz kaydı yazılamadı", e));
+        emitChatMessage(
+          "system",
+          `⛔ Faz ${phaseId} düzeltmesi reddedildi: ölçü ayarını gevşetti (${reasons.join("; ").slice(0, 300)}). ` +
+            "Kapı, ölçüsü gevşetilerek geçilemez" +
+            (restored?.ok ? " — değişiklik geri alındı" : " — ⚠️ değişiklik GERİ ALINAMADI, elle bak") +
+            (final ? `; kapı düşmüş kalıyor.${note}` : "; nedeni düzeltmek için bir kez daha deneniyor."),
+        );
+      }
       if (supp.length > 0) {
         const reasons = supp.map((v) => v.reason);
         await appendAudit(state.project_root, {
@@ -1109,24 +1759,37 @@ export async function runGateAutofix(
     const refusedResult = (violations: IntegrityViolation[], restoredOk: boolean): GateAutofixResult => {
       const old = violations.filter((v) => v.kind === "old-test-expectation");
       const supp = violations.filter((v) => v.kind === "rule-suppression");
+      const conf = violations.filter((v) => v.kind === "check-config-weakening");
       return {
         ran: false,
         editedFiles: [],
         ...(old.length > 0 ? { oldTestRefused: old.map((v) => v.reason), oldTestRestored: restoredOk } : {}),
         ...(supp.length > 0 ? { suppressionRefused: supp.map((v) => v.reason), suppressionRestored: restoredOk } : {}),
+        ...(conf.length > 0 ? { configRefused: conf.map((v) => v.reason), configRestored: restoredOk } : {}),
         ...(snapshot ? { snapshot } : {}),
       };
     };
     const loosenedOf = (c: IntegrityCheck) => c.violations.filter((v) => v.kind === "harness-loosening").map((v) => v.reason);
-    const retryableOf = (c: IntegrityCheck) => c.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "rule-suppression");
+    const retryableOf = (c: IntegrityCheck) =>
+      c.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "rule-suppression" || v.kind === "check-config-weakening");
     const retryRules = (vs: readonly IntegrityViolation[]) => {
       const old = vs.filter((v) => v.kind === "old-test-expectation");
       const supp = vs.filter((v) => v.kind === "rule-suppression");
-      return [...(old.length > 0 ? oldTestRetryRules(old) : []), ...(supp.length > 0 ? suppressionRetryRules(supp) : [])];
+      const conf = vs.filter((v) => v.kind === "check-config-weakening");
+      return [
+        ...(old.length > 0 ? oldTestRetryRules(old) : []),
+        ...(supp.length > 0 ? suppressionRetryRules(supp) : []),
+        ...(conf.length > 0 ? configRetryRules(conf) : []),
+      ];
+    };
+    // Prompt 176 B: kabul edilen düzeltmenin düzenlediği ölçü ayarları görünür yazılır (dosya başına bir satır ve bir olay).
+    const accepted = async (ran: boolean): Promise<GateAutofixResult> => {
+      await reportCheckConfigEdits(state.project_root, phaseId, check);
+      return { ran, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
     };
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
     let viol = retryableOf(check);
-    if (viol.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+    if (viol.length === 0) return await accepted(outcome.kind === "done");
 
     // İhlal: geri al + TEK ek deneme (döngü yok). Kullanıcı durdurduysa ya da faz bütçesi aştıysa ek deneme yok.
     const budgetNow = phaseBudgetExceededNow();
@@ -1143,7 +1806,7 @@ export async function runGateAutofix(
     await reportIntegrityGaps(state.project_root, phaseId, check);
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
     viol = retryableOf(check);
-    if (viol.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+    if (viol.length === 0) return await accepted(outcome.kind === "done");
 
     // İkinci deneme de ihlal etti. Düzeltici her eski test ihlali için "eski beklenti bu isteğin değişikliğiyle geçersiz", her
     // susturma ihlali için "bu güvenlik bulgusu yanlış alarm" diye yapılandırılmış bildirim verdiyse kullanıcıya sorulur; lint ve
@@ -1151,7 +1814,9 @@ export async function runGateAutofix(
     const reportedOf = (v: IntegrityViolation) =>
       v.kind === "old-test-expectation"
         ? obsoleteReports.has(v.file)
-        : falsePositiveReports.has(v.file) && (v.markers ?? []).length > 0 && (v.markers ?? []).every((m) => m.cls === "security");
+        : v.kind === "rule-suppression"
+          ? falsePositiveReports.has(v.file) && (v.markers ?? []).length > 0 && (v.markers ?? []).every((m) => m.cls === "security")
+          : false; // ölçü ayarı gevşetmesinin onay yolu yok
     const reported = viol.every(reportedOf);
     if (!reported || outcome.kind !== "done" || isNeverAsk()) {
       const anyOldReported = viol.some((v) => v.kind === "old-test-expectation" && reportedOf(v));
@@ -1164,7 +1829,8 @@ export async function runGateAutofix(
         (reported && isNeverAsk() && anySuppReported
           ? " Düzeltici güvenlik bulgusunun yanlış alarm olduğunu bildirdi; \"hiçbir şey sorma\" kipinde güvenlik bulgusu sorulmadan susturulmaz."
           : "") +
-        (lintMarker ? " Lint ve tip işaretlerinin onay yolu yok: kuralın nedeni düzeltilmeli." : "");
+        (lintMarker ? " Lint ve tip işaretlerinin onay yolu yok: kuralın nedeni düzeltilmeli." : "") +
+        (viol.some((v) => v.kind === "check-config-weakening") ? " Ölçü ayarı gevşetmesinin onay yolu yok: nedeni düzeltilmeli." : "");
       const r = await refuseRetryable(viol, true, note);
       return refusedResult(viol, r.restoredOk);
     }
@@ -1213,7 +1879,7 @@ export async function runGateAutofix(
         await recordRuleSuppressionApproval(state, { file: f, reason: falsePositiveReports.get(f)!.reason, keys });
       }
       if (suppFiles.length > 0) emitChatMessage("system", `✅ Güvenlik bulgusunun yanlış alarm sayılmasını onayladın — ${suppFiles.join(", ")} içindeki susturma işareti kaldı.`);
-      return { ran: true, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+      return await accepted(true);
     }
     // En az bir "hayır": geri al, son deneme (ihlal ederse kapı düşmüş kalır). Soru beklerken faz bütçesi dolmuş olabilir: o
     // durumda son deneme yok (prompt 146 karar noktası).
@@ -1243,7 +1909,7 @@ export async function runGateAutofix(
       const r = await refuseRetryable(viol, true);
       return refusedResult(viol, r.restoredOk);
     }
-    return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+    return await accepted(outcome.kind === "done");
   } catch (e) {
     log.warn("gate-autofix", "focused fix failed (non-fatal)", e);
     emitChatMessage("system", `⚠️ Faz ${phaseId} kendi içinde düzeltme denemesi hata verdi — normal akışa düşülüyor.`);
@@ -1284,6 +1950,28 @@ function markerFields(text: string, marker: string): string[][] {
 
 /** Prompt 175: kural susturma reddinin iz olayı. */
 export const SUPPRESSION_REFUSED_EVENT = "gate-autofix-suppression-refused";
+/** Prompt 176 B: ölçü ayarı gevşetmesi reddinin iz olayı. */
+export const CHECK_CONFIG_REFUSED_EVENT = "gate-autofix-check-config-refused";
+
+/** Prompt 176 B: ölçüyü gevşetmeden nedeni düzeltme yolu (ek deneme ve Faz 5 kapısı ortak). */
+export const CHECK_CONFIG_FIX_GUIDANCE: readonly string[] = [
+  "ölçüyü gevşetme; nedeni düzelt — do NOT loosen the check configuration; fix the cause in the code or the tests.",
+  "Forbidden: adding ignore lines or exclude/testIgnore/ignore entries for source files, narrowing which tests run (testMatch,",
+  "include, -k, --deselect, passWithNoTests), lowering a rule to off/warn, turning a strict flag off, lowering a coverage",
+  "threshold, raising a test timeout or --max-warnings, changing a script the gate runs. There is no approval path.",
+  "Allowed: making the check measure correctly — adding a missing rule or plugin, globals, a test environment (e.g. jsdom),",
+  "wider lint scope, serial workers, fewer retries, ignoring dependency, virtualenv or build output directories.",
+];
+
+/** SAF (prompt 176 B): ölçü ayarı reddinden sonraki ek denemenin talimatı. */
+export function configRetryRules(violations: readonly IntegrityViolation[]): string[] {
+  return [
+    "CHECK CONFIG — your previous attempt was REJECTED and rolled back because it loosened the check configuration instead of",
+    "fixing the cause:",
+    ...violations.map((v) => `- ${v.reason}`),
+    ...CHECK_CONFIG_FIX_GUIDANCE,
+  ];
+}
 /** Prompt 175: düzelticinin "bu güvenlik bulgusu yanlış alarm" bildirim işareti (satır başına bir dosya). */
 export const FALSE_POSITIVE_MARKER = "MYCL_FALSE_POSITIVE:";
 
@@ -1357,6 +2045,13 @@ export interface IntegrityCheck {
   oldTestsUnknown?: string;
   /** Prompt 175: önceki içeriği okunamadığı için kural susturma denetimi yapılamayan dosyalar. */
   suppressionUnverified?: string[];
+  /** Prompt 176 B: önceki içeriği okunamadığı için ölçü ayarı denetimi yapılamayan dosyalar. */
+  configUnverified?: string[];
+  /** Prompt 176 B: bu geçişte içeriği değişen ölçü ayarı dosyaları (görünürlük satırı). */
+  configEdited?: string[];
+  /** Prompt 176 B: değişen ama ölçülemeyen ölçü ayarları ve gerekçesi (geçiş yarattı ve tabanda ya da prototipte yok; MyCL
+   *  iskelesi yenilendi; stack profili okunamadığı için betik bölümü). */
+  configUnmeasured?: { file: string; note: string }[];
 }
 
 /** Bulunan boşlukları görünür yazar (kural 4): yedeksiz dosyalar ve hesaplanamayan eski test koruması. */
@@ -1388,6 +2083,19 @@ export async function reportIntegrityGaps(projectRoot: string, phaseId: PhaseId,
       `ℹ️ Faz ${phaseId} düzeltmesinde eski test koruması hesaplanamadı (${c.oldTestsUnknown.slice(0, 160)}) — eski testlerin değişip değişmediği bu geçişte denetlenemedi.`,
     );
   }
+  if (c.configUnverified && c.configUnverified.length > 0) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: phaseId,
+      event: "gate-autofix-check-config-unverified",
+      caller: "mycl-orchestrator",
+      detail: c.configUnverified.join(", ").slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "ölçü ayarı denetimi iz kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ Faz ${phaseId} düzeltmesinin şu ölçü ayarı dosyaları önceki hâlle karşılaştırılamadı (${c.configUnverified.join(", ").slice(0, 200)}) — ölçü ayarı denetimi bu dosyalarda yapılamadı.`,
+    );
+  }
   if (c.suppressionUnverified && c.suppressionUnverified.length > 0) {
     await appendAudit(projectRoot, {
       ts: Date.now(),
@@ -1407,6 +2115,23 @@ export async function reportIntegrityGaps(projectRoot: string, phaseId: PhaseId,
  * Prompt 174 B: istek tabanı (düzeltme checkpoint'i değil: "bu istekten önce var olan test") ve bu yinelemede onaylı eski test
  * beklenti kayıpları (dosya başına). Taban yoksa `baseRef` null + neden.
  */
+/** Prompt 176 B: düzeltmesi kabul edilen geçişin düzenlediği ölçü ayarı dosyaları — dosya başına bir satır ve bir olay. */
+export const CHECK_CONFIG_EDITED_EVENT = "gate-autofix-check-config-edited";
+export async function reportCheckConfigEdits(projectRoot: string, phaseId: PhaseId, c: IntegrityCheck): Promise<void> {
+  for (const f of c.configEdited ?? []) {
+    const notes = (c.configUnmeasured ?? []).filter((u) => u.file === f).map((u) => u.note);
+    const note = notes.length > 0 ? ` (${notes.join("; ")})` : "";
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: phaseId,
+      event: CHECK_CONFIG_EDITED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `${f}${note}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "ölçü ayarı iz kaydı yazılamadı", e));
+    emitChatMessage("system", `ℹ️ Faz ${phaseId} düzeltmesi — ölçü ayarı düzenlendi: ${f}${note}`);
+  }
+}
+
 export async function oldTestGuardContext(
   state: Pick<State, "project_root" | "iteration_count" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
 ): Promise<{ baseRef: string | null; reason?: string; approved: Map<string, string[]> }> {
@@ -1550,11 +2275,63 @@ export async function integrityOf(
       suppression.push({ rel, before, after, ...(atBase !== undefined ? { base: atBase } : {}) });
     }
   }
+  // Prompt 176 B: ölçü ayarı gevşetmesi — bu geçişte değişen her ölçü ayar dosyası. Taban istek tabanıdır; tabanda yoksa ölçü bu
+  // geçişe göredir (geçişten önceki hâl taban); geçiş yarattıysa ölçülmez (görünür).
+  const configChanges: { rel: string; before: string | null; after: string | null; base?: string | null }[] = [];
+  const configUnverified: string[] = [];
+  const configEdited: string[] = [];
+  const configUnmeasured: { file: string; note: string }[] = [];
+  const configMeasured = [...candidates].filter((rel) => rel && !rel.startsWith("..") && isCheckConfigPath(rel));
+  let configViolations: IntegrityViolation[] = [];
+  if (configMeasured.length > 0) {
+    const bctx = await oldTestGuardContext(state);
+    for (const rel of configMeasured) {
+      const before = snapshot ? await readSnapshotFile(snapshot, projectRoot, rel) : undefined;
+      if (before === undefined) {
+        configUnverified.push(rel);
+        continue;
+      }
+      const after = await readFile(join(projectRoot, rel), "utf-8").catch(() => null);
+      if (after === before) continue;
+      configEdited.push(rel);
+      // Taban: istek tabanındaki hâl; tabanda yoksa ya da taban okunamazsa (taban yok, git düştü) geçişten önceki hâl (bu geçişe
+      // göre); geçiş yarattıysa ölçülmez (görünür). Prototipteki ayar taban olmaz (bkz. `measureRequestIntegrity`).
+      let base: string | null | undefined = bctx.baseRef !== null ? await readFileAtRef(projectRoot, bctx.baseRef, rel) : undefined;
+      if (base === null || base === undefined) {
+        if (before === null) {
+          configUnmeasured.push({ file: rel, note: "yeni dosya, tabana göre ölçülmedi" });
+          continue;
+        }
+        base = undefined;
+      }
+      if (after !== null && scaffoldRewritten(base ?? before ?? "", after)) {
+        configUnmeasured.push({ file: rel, note: "MyCL iskelesi yenilendi, ölçülmedi" });
+        continue;
+      }
+      configChanges.push({ rel, before, after, ...(base !== undefined ? { base } : {}) });
+    }
+    if (configChanges.length > 0) {
+      const cctx = await checkConfigContext(state);
+      if (cctx.gateScriptsUnknown) {
+        for (const c of configChanges) {
+          if (basename(c.rel) === "package.json") configUnmeasured.push({ file: c.rel, note: `betik bölümü ölçülmedi: ${cctx.gateScriptsUnknown}` });
+        }
+      }
+      configViolations = detectConfigWeakening(configChanges, cctx);
+    }
+  }
   return {
-    violations: [...detectIntegrityViolations(withBase, oldTests, approved), ...detectSuppressionViolations(suppression, suppressionApproved)],
+    violations: [
+      ...detectIntegrityViolations(withBase, oldTests, approved),
+      ...detectSuppressionViolations(suppression, suppressionApproved),
+      ...configViolations,
+    ],
     unverified,
     ...(oldTestsUnknown ? { oldTestsUnknown } : {}),
     ...(suppressionUnverified.length > 0 ? { suppressionUnverified } : {}),
+    ...(configUnverified.length > 0 ? { configUnverified } : {}),
+    ...(configEdited.length > 0 ? { configEdited } : {}),
+    ...(configUnmeasured.length > 0 ? { configUnmeasured } : {}),
   };
 }
 
@@ -1640,88 +2417,189 @@ export async function runOldTestGuard(
   return { status: "fail", files };
 }
 
-// ───────── Kural susturma: istek boyunca ölçü ve akış sonu emniyeti (prompt 175) ─────────
+// ───────── Kural susturma ve ölçü ayarı: istek boyunca ölçü ve akış sonu emniyeti (prompt 175, 176 B) ─────────
 
-export interface SuppressionMeasure {
+export interface RequestIntegrityMeasure {
   status: "ok" | "fail" | "unverified";
+  /** İki tür: `rule-suppression` ve `check-config-weakening`. */
   violations: IntegrityViolation[];
   /** "unverified" nedeni. */
   reason?: string;
   /** İstek tabanındaki ya da şimdiki hâli okunamayan dosyalar (bunlar ölçülemedi). */
   unknown: string[];
+  /** Prompt 176 B: ölçülemeyen ölçü ayarları, gerekçesiyle ("<dosya> (<neden>)"): bu istekte yeni dosya (prototipte de yok),
+   *  MyCL'in yenilediği iskele, stack profili okunamadığı için betik bölümü. */
+  unmeasured: string[];
 }
 
 /**
- * Prompt 175: istek tabanı ile şimdiki proje ağacı arasında onaysız net kural susturma artışı (bütün istek: Faz 5, Faz 8, kapı
- * düzeltmeleri). Faz 8 kapısı, Faz 5 kapısı ve akış sonu emniyeti kullanır. Taban yoksa ya da fark okunamazsa "unverified"
- * (çağıran görünür yazar; düşüş üretilmez).
+ * Prompt 175 + 176 B: istek tabanı ile şimdiki proje ağacı arasında onaysız net kural susturma artışı ve ölçü ayarı gevşetmesi
+ * (bütün istek: Faz 5, Faz 8, kapı düzeltmeleri). Faz 8 kapısı, Faz 5 kapısı ve akış sonu emniyeti kullanır. Bu istekte eklenen
+ * dosyanın susturma tabanı, bu iterasyonda temiz prototip uygulandıysa prototipteki hâlidir (prototipte zaten olan işaret bu
+ * isteğin eklemesi değildir), değilse boş taban. Bu istekte eklenen ölçü ayarı dosyası ölçülmez ve görünür yazılır: prototipteki
+ * ayar taban olmaz, çünkü prototipin kaydedildiği koşuda da yeni olan ayar ölçülmemişti. Taban yoksa
+ * ya da fark okunamazsa "unverified" (çağıran görünür yazar; düşüş üretilmez).
  */
-export async function measureRuleSuppression(state: State): Promise<SuppressionMeasure> {
+export async function measureRequestIntegrity(state: State): Promise<RequestIntegrityMeasure> {
   const root = state.project_root;
   const ctx = await oldTestGuardContext(state);
-  if (ctx.baseRef === null) return { status: "unverified", violations: [], reason: ctx.reason ?? "istek tabanı yok", unknown: [] };
+  if (ctx.baseRef === null) return { status: "unverified", violations: [], reason: ctx.reason ?? "istek tabanı yok", unknown: [], unmeasured: [] };
   const r = await statusChangesSinceIterationBase(root, ctx.baseRef);
-  if (!r.ok) return { status: "unverified", violations: [], reason: r.reason, unknown: [] };
+  if (!r.ok) return { status: "unverified", violations: [], reason: r.reason, unknown: [], unmeasured: [] };
   const approved = await approvedOldTestLosses(state, "rule-suppression");
   const changes: { rel: string; before: string | null; after: string | null }[] = [];
+  const configChanges: { rel: string; before: string | null; after: string | null }[] = [];
   const unknown: string[] = [];
+  const unmeasured: string[] = [];
+  let proto: ((rel: string) => Promise<string | null>) | null | undefined;
+  const baseOf = async (c: { path: string; status: string }): Promise<string | null | undefined> => {
+    if (c.status !== "A") return await readFileAtRef(root, ctx.baseRef!, c.path);
+    if (proto === undefined) proto = await appliedPrototypeReader(state).catch(() => null);
+    return proto ? await proto(c.path) : null;
+  };
   for (const c of r.changes) {
-    if (c.status === "D" || !isSuppressionMeasuredPath(c.path)) continue;
-    const base = c.status === "A" ? null : await readFileAtRef(root, ctx.baseRef, c.path);
+    if (c.status === "D") continue;
+    const supp = isSuppressionMeasuredPath(c.path);
+    const conf = isCheckConfigPath(c.path);
+    if (!supp && !conf) continue;
+    const base = await baseOf(c);
     const after = await readFile(join(root, c.path), "utf-8").catch(() => null);
     if (base === undefined || after === null) {
       unknown.push(c.path);
       continue;
     }
-    changes.push({ rel: c.path, before: base, after });
+    if (supp) changes.push({ rel: c.path, before: base, after });
+    if (conf) {
+      // Prototipteki ayar taban olmaz: prototipin kaydedildiği koşuda yeni olan ayar dosyası da ölçülmemişti (zincir kanıtsız).
+      if (c.status === "A" || base === null) unmeasured.push(`${c.path} (bu istekte yeni; karşılaştırılacak önceki hâli yok)`);
+      else if (scaffoldRewritten(base, after)) unmeasured.push(`${c.path} (MyCL iskelesi bu istekte yenilendi)`);
+      else configChanges.push({ rel: c.path, before: base, after });
+    }
   }
-  const violations = detectSuppressionViolations(changes, approved);
-  return { status: violations.length > 0 ? "fail" : "ok", violations, unknown };
+  let configViolations: IntegrityViolation[] = [];
+  if (configChanges.length > 0) {
+    const cctx = await checkConfigContext(state);
+    if (cctx.gateScriptsUnknown) {
+      for (const c of configChanges) if (basename(c.rel) === "package.json") unmeasured.push(`${c.rel} betikleri (${cctx.gateScriptsUnknown})`);
+    }
+    configViolations = detectConfigWeakening(configChanges, cctx);
+  }
+  const violations = [...detectSuppressionViolations(changes, approved), ...configViolations];
+  return { status: violations.length > 0 ? "fail" : "ok", violations, unknown, unmeasured };
 }
 
-/** SAF: ihlallerin dosya:satır listesi (kapı iletisi ve düzeltici girdisi). */
-export function suppressionLines(violations: readonly IntegrityViolation[]): string[] {
-  return violations.flatMap((v) => (v.markers ?? []).map((m) => `${v.file}:${m.line} ${m.text}`));
+/** SAF: ihlallerin satır listesi (kapı iletisi ve düzeltici girdisi): susturmada dosya:satır, ölçü ayarında dosya ve birimler. */
+export function integrityLines(violations: readonly IntegrityViolation[]): string[] {
+  return violations.flatMap((v) =>
+    v.kind === "check-config-weakening"
+      ? [`${v.file}: ${(v.weakened ?? []).join(", ")}`]
+      : (v.markers ?? []).map((m) => `${v.file}:${m.line} ${m.text}`),
+  );
 }
 
-/** Ölçülemeyen durumları görünür yazar (kural 4): neden ve okunamayan dosyalar. `event` çağıranın olayı. */
-export async function reportSuppressionGaps(projectRoot: string, phaseId: PhaseId, m: SuppressionMeasure, event: string): Promise<void> {
+/** SAF: ihlal türlerinin Türkçe özeti (kapı iletisi). */
+export function integrityHeadline(violations: readonly IntegrityViolation[]): string {
+  const parts: string[] = [];
+  if (violations.some((v) => v.kind === "rule-suppression")) parts.push("kural susturma işareti eklendi");
+  if (violations.some((v) => v.kind === "check-config-weakening")) parts.push("ölçü ayarı gevşetildi");
+  return parts.join(" ve ");
+}
+
+/** SAF: ihlal türlerinin düşüş nedeni etiketi (sonraki deneme ve mahkeme girdisi; İngilizce). */
+export function integrityFailTag(violations: readonly IntegrityViolation[]): string {
+  const parts: string[] = [];
+  if (violations.some((v) => v.kind === "rule-suppression")) parts.push("rule suppression added");
+  if (violations.some((v) => v.kind === "check-config-weakening")) parts.push("check config weakened (do not loosen the measure; fix the cause)");
+  return parts.join(" + ");
+}
+
+/** Prompt 176 B: tabana göre ölçülmeyen ölçü ayarının notu yineleme başına dosya başına bir kez (her kapı geçişinde tekrar yok). */
+const unmeasuredNoted = new Set<string>();
+
+/** Ölçülemeyen durumları görünür yazar (kural 4): neden, okunamayan ve tabana göre ölçülmeyen dosyalar. `event` çağıranın olayı. */
+export async function reportIntegrityMeasureGaps(
+  projectRoot: string,
+  phaseId: PhaseId,
+  m: RequestIntegrityMeasure,
+  event: string,
+  iterationKey: string | number = "",
+): Promise<void> {
   const parts = [...(m.status === "unverified" && m.reason ? [m.reason] : []), ...(m.unknown.length > 0 ? [`okunamadı: ${m.unknown.join(", ")}`] : [])];
-  if (parts.length === 0) return;
+  if (parts.length > 0) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: phaseId,
+      event,
+      caller: "mycl-orchestrator",
+      detail: parts.join(" | ").slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "ölçü bütünlüğü iz kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ Kural susturma ve ölçü ayarı denetimi tam yapılamadı (${parts.join("; ").slice(0, 200)}) — bu dosyalarda eklenen susturma işareti ya da ayar gevşetmesi denetlenemedi.`,
+    );
+  }
+  const fresh = m.unmeasured.filter((f) => !unmeasuredNoted.has(`${projectRoot}|${iterationKey}|${f}`));
+  if (fresh.length === 0) return;
+  for (const f of fresh) unmeasuredNoted.add(`${projectRoot}|${iterationKey}|${f}`);
   await appendAudit(projectRoot, {
     ts: Date.now(),
     phase: phaseId,
-    event,
+    event: CHECK_CONFIG_UNMEASURED_EVENT,
     caller: "mycl-orchestrator",
-    detail: parts.join(" | ").slice(0, 300),
-  }).catch((e) => log.warn("gate-autofix", "susturma ölçüsü iz kaydı yazılamadı", e));
-  emitChatMessage("system", `ℹ️ Kural susturma denetimi tam yapılamadı (${parts.join("; ").slice(0, 200)}) — bu dosyalarda eklenen susturma işareti denetlenemedi.`);
+    detail: fresh.join(", ").slice(0, 300),
+  }).catch((e) => log.warn("gate-autofix", "ölçü ayarı iz kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `ℹ️ Ölçü ayarı ölçülmedi: ${fresh.join(", ").slice(0, 300)}.`,
+  );
 }
+
+/** Prompt 176 B: tabana göre ölçülmeyen ölçü ayarı dosyası (görünür not). */
+export const CHECK_CONFIG_UNMEASURED_EVENT = "check-config-unmeasured";
 
 /** Prompt 175: akış sonu kural susturma emniyetinin düşüş olayı (`-fail` → hüküm PASS olamaz). */
 export const RULE_SUPPRESSION_GUARD_FAIL_EVENT = "rule-suppression-guard-fail";
+/** Prompt 176 B: akış sonu emniyeti koştu, ölçtü ve temiz (prototip kaydının "temiz" kanıtı). */
+export const REQUEST_INTEGRITY_GUARD_OK_EVENT = "request-integrity-guard-ok";
+/** Prompt 176 B: akış sonu ölçü ayarı emniyetinin düşüş olayı (`-fail` → hüküm PASS olamaz). */
+export const CHECK_CONFIG_GUARD_FAIL_EVENT = "check-config-guard-fail";
 
 /**
- * Prompt 175 — akış sonu emniyeti (kesin): hüküm verilmeden önce istek tabanı ile son durum arasında onaysız net susturma artışı
- * varsa görünür liste + `rule-suppression-guard-fail` (Faz 17'ye; hüküm PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
+ * Prompt 175 + 176 B — akış sonu emniyeti (kesin): hüküm verilmeden önce istek tabanı ile son durum arasında onaysız net susturma
+ * artışı ya da ölçü ayarı gevşetmesi varsa türü başına görünür liste + `rule-suppression-guard-fail` / `check-config-guard-fail`
+ * (Faz 17'ye; hüküm PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
  */
-export async function runSuppressionGuard(state: State): Promise<{ status: "ok" | "fail" | "unverified"; files: string[] }> {
+export async function runRequestIntegrityGuard(state: State): Promise<{ status: "ok" | "fail" | "unverified"; files: string[] }> {
   const root = state.project_root;
-  const m = await measureRuleSuppression(state);
-  await reportSuppressionGaps(root, OLD_TEST_GUARD_PHASE, m, "rule-suppression-guard-unverified");
+  const m = await measureRequestIntegrity(state);
+  await reportIntegrityMeasureGaps(root, OLD_TEST_GUARD_PHASE, m, "rule-suppression-guard-unverified", state.iteration_started_at ?? "");
+  if (m.status === "ok") {
+    // Olumlu kanıt: emniyet koştu ve ölçtü (prototip kaydı yalnız bununla "temiz" işaretlenir; hükme etkisi yok).
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: OLD_TEST_GUARD_PHASE,
+      event: REQUEST_INTEGRITY_GUARD_OK_EVENT,
+      caller: "mycl-orchestrator",
+      detail: m.unmeasured.length > 0 ? `unmeasured=${m.unmeasured.length}` : "",
+    }).catch((e) => log.warn("gate-autofix", "ölçü bütünlüğü emniyeti iz kaydı yazılamadı", e));
+  }
   if (m.status !== "fail") return { status: m.status, files: [] };
-  const files = [...new Set(m.violations.map((v) => v.file))];
-  await appendAudit(root, {
-    ts: Date.now(),
-    phase: OLD_TEST_GUARD_PHASE,
-    event: RULE_SUPPRESSION_GUARD_FAIL_EVENT,
-    caller: "mycl-orchestrator",
-    detail: `files=${files.length} ${files.join(", ")}`.slice(0, 300),
-  }).catch((e) => log.warn("gate-autofix", "susturma emniyeti iz kaydı yazılamadı", e));
-  emitChatMessage(
-    "system",
-    `⛔ Bu istekte ${files.length} dosyaya onaysız kural susturma işareti eklendi — sonuç GEÇTİ sayılmaz:\n` +
-      suppressionLines(m.violations).map((l) => `• ${l}`).join("\n"),
-  );
-  return { status: "fail", files };
+  const kinds: [IntegrityViolationKind, string, (n: number) => string][] = [
+    ["rule-suppression", RULE_SUPPRESSION_GUARD_FAIL_EVENT, (n) => `⛔ Bu istekte ${n} dosyaya onaysız kural susturma işareti eklendi — sonuç GEÇTİ sayılmaz:`],
+    ["check-config-weakening", CHECK_CONFIG_GUARD_FAIL_EVENT, (n) => `⛔ Bu istekte ${n} ölçü ayarı dosyası gevşetildi — ölçü gevşetilerek geçilen sonuç GEÇTİ sayılmaz:`],
+  ];
+  for (const [kind, event, head] of kinds) {
+    const vs = m.violations.filter((v) => v.kind === kind);
+    if (vs.length === 0) continue;
+    const files = [...new Set(vs.map((v) => v.file))];
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: OLD_TEST_GUARD_PHASE,
+      event,
+      caller: "mycl-orchestrator",
+      detail: `files=${files.length} ${files.join(", ")}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "ölçü bütünlüğü emniyeti iz kaydı yazılamadı", e));
+    emitChatMessage("system", `${head(files.length)}\n` + integrityLines(vs).map((l) => `• ${l}`).join("\n"));
+  }
+  return { status: "fail", files: [...new Set(m.violations.map((v) => v.file))] };
 }

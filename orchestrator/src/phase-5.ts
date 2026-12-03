@@ -60,7 +60,16 @@ import {
   type OsBlocked,
 } from "./service-provision.js";
 import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
-import { measureRuleSuppression, reportSuppressionGaps, runGateAutofix, SUPPRESSION_FIX_GUIDANCE, suppressionLines } from "./gate-autofix.js";
+import {
+  CHECK_CONFIG_FIX_GUIDANCE,
+  integrityFailTag,
+  integrityHeadline,
+  integrityLines,
+  measureRequestIntegrity,
+  reportIntegrityMeasureGaps,
+  runGateAutofix,
+  SUPPRESSION_FIX_GUIDANCE,
+} from "./gate-autofix.js";
 import { clearHistory } from "./history.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 import { applyPrototype, surfacePrototypeModuleSearch } from "./prototype-cache.js";
@@ -1012,41 +1021,60 @@ export class Phase5Controller {
       });
       return "fail";
     }
-    // KURAL SUSTURMA (prompt 175): bu istekte eklenen onaysız susturma işareti (eslint-disable, # noqa, nosemgrep …) Faz 5'i
-    // geçirmez. Ölçü bütün istektir (istek tabanına göre net artış); CSP kapısıyla aynı yol: fazın içinde TEK düzeltme (işareti
-    // kaldır, kuralın nedenini düzelt), sonra yeniden ölçüm; geçmezse dosya ve satır listesiyle düşüş. Normal ve rötuş kipi.
-    let supp = await measureRuleSuppression(this.state);
-    await reportSuppressionGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified");
+    // KURAL SUSTURMA (prompt 175) ve ÖLÇÜ AYARI (prompt 176 B): bu istekte eklenen onaysız susturma işareti (eslint-disable,
+    // # noqa, nosemgrep …) ya da gevşetilen ölçü ayarı (dışlama, kural kapatma, eşik, kapı betiği …) Faz 5'i geçirmez. Ölçü bütün
+    // istektir (istek tabanına göre net artış); CSP kapısıyla aynı yol: fazın içinde TEK düzeltme (işareti ya da gevşetmeyi kaldır,
+    // nedeni düzelt), sonra yeniden ölçüm; geçmezse listeyle düşüş. Normal ve rötuş kipi.
+    let supp = await measureRequestIntegrity(this.state);
+    const iterKey = this.state.iteration_started_at ?? "";
+    await reportIntegrityMeasureGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified", iterKey);
     if (phase5GateStep(supp.status === "fail", "suppression", this.gateAutofixTried) === "fix-and-rerun") {
-      const all = suppressionLines(supp.violations).join("\n");
+      const suppLines = integrityLines(supp.violations.filter((v) => v.kind === "rule-suppression"));
+      const confLines = integrityLines(supp.violations.filter((v) => v.kind === "check-config-weakening"));
       const ran = await this.fixGateInPlace(
         "suppression",
-        `kural susturma işareti: ${supp.violations.length} dosya`,
-        `Rule-suppression markers added in this request (a rule must not be silenced; REMOVE each marker and fix the rule's cause at the given file:line):\n${all}\n` +
-          SUPPRESSION_FIX_GUIDANCE.join("\n"),
+        `${integrityHeadline(supp.violations)}: ${new Set(supp.violations.map((v) => v.file)).size} dosya`,
+        [
+          ...(suppLines.length > 0
+            ? [
+                `Rule-suppression markers added in this request (a rule must not be silenced; REMOVE each marker and fix the rule's cause at the given file:line):\n${suppLines.join("\n")}`,
+                ...SUPPRESSION_FIX_GUIDANCE,
+              ]
+            : []),
+          ...(confLines.length > 0
+            ? [`Check configuration loosened in this request (revert these changes):\n${confLines.join("\n")}`, ...CHECK_CONFIG_FIX_GUIDANCE]
+            : []),
+        ].join("\n"),
       );
       if (this.userAborted) return this.abortedDuringGateFix();
       if (ran) {
-        supp = await measureRuleSuppression(this.state);
-        await reportSuppressionGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified");
+        supp = await measureRequestIntegrity(this.state);
+        await reportIntegrityMeasureGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified", iterKey);
       }
       await this.reportGateFix("suppression", ran && supp.status !== "fail");
     }
     if (supp.status === "fail") {
-      const lines = suppressionLines(supp.violations);
+      const lines = integrityLines(supp.violations);
       emitChatMessage(
         "error",
-        `⛔ Faz 5: bu istekte kural susturma işareti eklendi (${lines.length}) — kural susturularak kapı geçilemez, nedeni düzeltilmeli. Faz 5 başarısız sayıldı.\n` +
+        `⛔ Faz 5: bu istekte ${integrityHeadline(supp.violations)} (${lines.length}) — kural susturularak ya da ölçü gevşetilerek kapı geçilemez, nedeni düzeltilmeli. Faz 5 başarısız sayıldı.\n` +
           lines.slice(0, 10).map((l) => `• ${l}`).join("\n"),
       );
-      this.lastFailReason = `rule suppression added: ${lines.join("; ")}`.slice(0, 600);
-      await appendAudit(this.state.project_root, {
-        ts: Date.now(),
-        phase: 5,
-        event: "phase-5-suppression-refused",
-        caller: "mycl-orchestrator",
-        detail: lines.join(" | ").slice(0, 300),
-      });
+      this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join("; ")}`.slice(0, 600);
+      for (const [kind, event] of [
+        ["rule-suppression", "phase-5-suppression-refused"],
+        ["check-config-weakening", "phase-5-check-config-refused"],
+      ] as const) {
+        const vs = supp.violations.filter((v) => v.kind === kind);
+        if (vs.length === 0) continue;
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 5,
+          event,
+          caller: "mycl-orchestrator",
+          detail: integrityLines(vs).join(" | ").slice(0, 300),
+        });
+      }
       return "fail";
     }
     const cspMeta = await ensureCspMeta(this.state.project_root);

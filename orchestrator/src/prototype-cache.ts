@@ -108,7 +108,16 @@ export interface PrototypeMeta {
   /** Prototipteki sayfa/route/API modülleri (YZLLM 2026-06-22): yeni proje açarken "login sayfası var mı?"
    *  gibi HIZLI arama buradan yapılır — tüm prototip dosyalarını taramaya gerek kalmaz. */
   modules?: PrototypeModule[];
+  /**
+   * Prompt 176 B: kaydedildiği yinelemenin akış sonu ölçü bütünlüğü emniyeti (kural susturma, ölçü ayarı) koşup ölçtü ve düşmedi mi. Yalnız
+   * `true` olan prototip, ondan kopyalanan dosyaların ölçü tabanı olur; işaretli koşunun içeriği sonraki projede taban sayılmaz.
+   */
+  integrityClean?: boolean;
 }
+
+/** Prompt 176 B: akış sonu ölçü bütünlüğü emniyetinin olayları (gate-autofix.ts'teki adlarla aynı). */
+const INTEGRITY_GUARD_FAIL = /^(?:rule-suppression|check-config)-guard-fail$/;
+const INTEGRITY_GUARD_OK = "request-integrity-guard-ok";
 
 /**
  * Prototip dosya yollarından yeniden-kullanılabilir modülleri (sayfa/route/API) çıkarır — SAF, test edilebilir.
@@ -429,9 +438,20 @@ export async function snapshotPrototype(
     // çalışan projenin TAMAMI prototip olur. PARTIAL/yeşil-değil ama tamamlanmış → mevcut baseline (config-
     // iskelet, hızlı scaffold fallback). force → tam-snapshot (manuel). Yarım koşu (completed değil) → no-op.
     let green = !!opts?.force;
+    // Kayıt okunamazsa (zorla kayıtta da) prototip "temiz" işaretlenmez; zorla olmayan kayıtta hata bugünkü gibi yukarı çıkar.
+    const allEvents = await readAuditLog(state.project_root).catch((e: unknown) => {
+      if (!opts?.force) throw e;
+      return null;
+    });
+    const iterEvents = eventsSince(allEvents ?? [], state.iteration_started_at ?? 0);
+    // Temiz = emniyet bu yinelemede koştu ve ölçtü (olumlu kanıt) ve düşmedi. Emniyet hesaplayamadıysa (taban yok) ya da koşamadıysa
+    // prototip temiz sayılmaz.
+    const integrityClean =
+      allEvents !== null &&
+      iterEvents.some((e) => e.event === INTEGRITY_GUARD_OK) &&
+      !iterEvents.some((e) => INTEGRITY_GUARD_FAIL.test(e.event));
     if (!opts?.force) {
-      const events = await readAuditLog(state.project_root);
-      const verdict = computeVerdict(eventsSince(events, state.iteration_started_at ?? 0), {
+      const verdict = computeVerdict(iterEvents, {
         projectType: state.project_type,
       });
       if (!verdict.completed) return; // en azından iterasyon SONUNA ulaşmış olmalı (yarım koşu prototip olmaz)
@@ -476,6 +496,7 @@ export async function snapshotPrototype(
       fileCount: files.length,
       full: green, // YEŞİL → tam çalışan proje; değilse config-iskelet (baseline)
       modules,
+      integrityClean,
     };
     await fs.mkdir(prototypesBaseDir(), { recursive: true });
     await fs.writeFile(prototypeMetaPath(stack), JSON.stringify(meta, null, 2), "utf-8");
@@ -511,6 +532,36 @@ export async function snapshotPrototype(
  * üstüne genişletir. Bayatsa GÖRÜNÜR uyarı (yine kopyalar). NON-BLOCKING — throw etmez.
  * @returns uygulandı mı (true → ajan prompt'una "baseline mevcut, genişlet" notu eklenebilir).
  */
+/**
+ * Prompt 176 B: bu iterasyonda uygulanan, ölçü bütünlüğü temiz koşudan kaydedilmiş prototip varsa, ondan gelen dosyanın
+ * prototipteki içeriği (ölçü bütünlüğünün tabanı).
+ * Yeni projede prototipten kopyalanan dosya istek tabanında yoktur; tabanı prototipteki hâlidir — prototipte zaten olan susturma
+ * işareti ya da ayar bu isteğin eklemesi sayılmaz. Uygulama yoksa `null`; dosya prototipte yoksa okuyucu `null` döner.
+ */
+export async function appliedPrototypeReader(
+  state: Pick<State, "project_root" | "iteration_started_at">,
+): Promise<((rel: string) => Promise<string | null>) | null> {
+  const events = await readAuditLog(state.project_root).catch(() => []);
+  const applied = eventsSince(events, state.iteration_started_at ?? 0)
+    .filter((e) => e.event === "prototype-cache-applied")
+    .map((e) => /^stack=(\S+)/.exec(String(e.detail ?? ""))?.[1])
+    .filter((x): x is string => !!x && !x.includes("..") && !x.includes("/"));
+  const stack = applied[applied.length - 1];
+  if (!stack) return null;
+  // Yalnız ölçü bütünlüğü emniyeti temiz geçmiş koşudan kaydedilen prototip taban olur; meta yoksa, okunamazsa ya da bayrak
+  // yoksa (bu özellikten önce kaydedilmiş) taban kullanılmaz: dosya boş tabana göre ölçülür (prompt 175 davranışı).
+  const meta = await fs
+    .readFile(prototypeMetaPath(stack), "utf-8")
+    .then((t) => JSON.parse(t) as PrototypeMeta)
+    .catch(() => null);
+  if (meta?.integrityClean !== true) return null;
+  const dir = prototypeDir(stack);
+  return async (rel: string) => {
+    if (!rel || rel.startsWith("..") || rel.startsWith("/")) return null;
+    return await fs.readFile(join(dir, rel), "utf-8").catch(() => null);
+  };
+}
+
 export async function applyPrototype(state: State): Promise<boolean> {
   try {
     const baseStack = state.stack;

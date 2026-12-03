@@ -55,10 +55,10 @@ import {
   SUPPRESSION_REFUSED_EVENT,
   detectSuppressionViolations,
   isGeneratedSource,
-  measureRuleSuppression,
+  measureRequestIntegrity,
   parseFalsePositiveMarkers,
   runGateAutofix,
-  runSuppressionGuard,
+  runRequestIntegrityGuard,
   suppressionMarkers,
 } from "../src/gate-autofix.js";
 import { readAuditLog } from "../src/audit.js";
@@ -313,7 +313,7 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
 
   it("akış sonu: onaysız işaret → düşüş olayı, hüküm PASS değil; onaylı işaret sayılmaz, sonra eklenen yine düşer", async () => {
     await addSec(dir);
-    const r = await runSuppressionGuard(state);
+    const r = await runRequestIntegrityGuard(state);
     expect(r).toEqual({ status: "fail", files: ["app/db.py"] });
     const events = await readAuditLog(dir);
     const fail = events.find((e) => e.event === RULE_SUPPRESSION_GUARD_FAIL_EVENT);
@@ -335,24 +335,24 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     });
     expect((await approvedOldTestLosses(state, "rule-suppression")).get("app/db.py")).toEqual(["nosemgrep python.raw-query"]);
     expect((await approvedOldTestLosses(state)).get("app/db.py")).toBeUndefined(); // eski test onayı değil
-    expect((await runSuppressionGuard(state)).status).toBe("ok");
+    expect((await runRequestIntegrityGuard(state)).status).toBe("ok");
     await writeFile(pyPath(), `${SEC}y = 1  # nosemgrep: python.raw-query\n`);
-    expect((await runSuppressionGuard(state)).status).toBe("fail");
+    expect((await runRequestIntegrityGuard(state)).status).toBe("fail");
   });
   it("akış sonu: belge, bağımlılık dizini ve dize içindeki metin sayılmaz; yeni dosyadaki işaret sayılır", async () => {
     await mkdir(join(dir, "node_modules", "x"), { recursive: true });
     await writeFile(join(dir, "node_modules", "x", "index.js"), "/* eslint-disable */\n");
     await writeFile(join(dir, "NOTES.md"), "Never add `# noqa`.\n");
     await writeFile(tsPath(), `${TS}const s = '// @ts-ignore';\n`);
-    expect((await measureRuleSuppression(state)).status).toBe("ok");
+    expect((await measureRequestIntegrity(state)).status).toBe("ok");
     await writeFile(join(dir, "src", "b.ts"), "// @ts-ignore\nexport const b = 1;\n");
-    const m = await measureRuleSuppression(state);
+    const m = await measureRequestIntegrity(state);
     expect(m.status).toBe("fail");
     expect(m.violations.map((v) => v.file)).toEqual(["src/b.ts"]);
   });
   it("akış sonu: istek tabanı yoksa hesaplanamadı (görünür), düşüş yok", async () => {
     await addSec(dir);
-    const r = await runSuppressionGuard({ project_root: dir, iteration_started_at: 1000 } as unknown as State);
+    const r = await runRequestIntegrityGuard({ project_root: dir, iteration_started_at: 1000 } as unknown as State);
     expect(r.status).toBe("unverified");
     const events = await readAuditLog(dir);
     expect(events.some((e) => e.event === "rule-suppression-guard-unverified")).toBe(true);
@@ -364,21 +364,21 @@ describe("kablolama (prompt 175)", () => {
   const src = (f: string) => codeText(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf-8"));
   it("Faz 8 kapısı geçmeden önce ölçer; Faz 5 kapısı; akış sonu emniyeti hükümden önce; reddi çağıranlar adıyla yazar", () => {
     const p8 = src("phase-8.ts");
-    const measure = p8.indexOf("const supp = await measureRuleSuppression(this.state);");
+    const measure = p8.indexOf("const supp = await measureRequestIntegrity(this.state);");
     expect(measure).toBeGreaterThan(0);
     expect(measure).toBeLessThan(p8.indexOf('event: "phase-8-complete",'));
-    expect(p8).toContain('event: "phase-8-suppression-refused",');
-    expect(p8).toContain("this.lastFailReason = `rule suppression added: ${lines.join(\"; \")}`.slice(0, 600);");
-    expect(p8).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length;");
+    expect(p8).toContain('["rule-suppression", "phase-8-suppression-refused"],');
+    expect(p8).toContain("this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join(\"; \")}`.slice(0, 600);");
+    expect(p8).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;");
     expect(p8).toContain("in-phase fix refused: it added a rule-suppression marker");
     const p5 = src("phase-5.ts");
-    const s5 = p5.indexOf("let supp = await measureRuleSuppression(this.state);");
+    const s5 = p5.indexOf("let supp = await measureRequestIntegrity(this.state);");
     expect(s5).toBeGreaterThan(p5.indexOf("let cspViolations = await scanCspViolations(this.state.project_root);"));
     expect(s5).toBeLessThan(p5.indexOf("const cspMeta = await ensureCspMeta(this.state.project_root);"));
     expect(p5).toContain('if (phase5GateStep(supp.status === "fail", "suppression", this.gateAutofixTried) === "fix-and-rerun") {');
-    expect(p5).toContain('event: "phase-5-suppression-refused",');
+    expect(p5).toContain('["rule-suppression", "phase-5-suppression-refused"],');
     const idx = src("index.ts");
-    const guard = idx.indexOf("await runSuppressionGuard(state).catch((err) => {");
+    const guard = idx.indexOf("await runRequestIntegrityGuard(state).catch((err) => {");
     expect(guard).toBeGreaterThan(idx.indexOf("await runOldTestGuard(state).catch((err) => {"));
     expect(guard).toBeLessThan(idx.indexOf("const allEvents = await readAuditLog(state.project_root);"));
     expect(idx).toContain(": courtFix?.suppressionRefused?.length");

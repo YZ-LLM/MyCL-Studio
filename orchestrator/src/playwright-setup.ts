@@ -758,6 +758,24 @@ export function isMyclScaffoldContent(content: string): boolean {
   return hasMyclMarker(content) || isLegacyMyclSmoke(content);
 }
 
+/**
+ * SAF (prompt 176 B): içerik MyCL'in bugün yazdığı şablonun BİREBİR aynısı mı (smoke ya da içindeki girdilerle yeniden üretilen
+ * Playwright ayarı). MyCL'in iskele yenilemesini ajan düzenlemesinden ayırır: imza satırını oynatmak yetmez, tek fark bile
+ * dosyayı "MyCL yazdı" saymaz.
+ */
+export function isPristineMyclScaffold(content: string): boolean {
+  if (content === renderSmokeSpec()) return true;
+  const m = CONFIG_INPUTS_RE.exec(content.slice(0, 800));
+  if (!m?.[1]) return false;
+  try {
+    const i = JSON.parse(m[1]) as Partial<ConfigInputs>;
+    if (typeof i.port !== "number") return false;
+    return content === renderPlaywrightConfig(i.port, i.dev ?? null, { passPort: i.passPort !== false });
+  } catch {
+    return false;
+  }
+}
+
 function isLegacyMyclSmoke(content: string): boolean {
   if (content.length > 400) return false;
   return (

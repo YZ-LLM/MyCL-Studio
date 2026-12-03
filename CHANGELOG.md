@@ -1,5 +1,68 @@
 ## 2026-11-28
 
+- **feat(kapılar): ölçü ayarı gevşetilerek kapı geçilemez; ölçü bütünlüğünün üçüncü türü (prompt 176 B).**
+  Kanıt (83 deneme projesinin iz kayıtları): kapı düzelticisi `playwright.config.ts`'e `testMatch: ['**/*.spec.ts']` ekledi (hangi
+  testlerin koşacağı daraldı), `.semgrepignore`'a dizin ekledi, Faz 5 `vitest.config.js` `exclude` listesini düzenledi. Yasak yalnız
+  talimat metniydi ("edit the gate/lint/tsconfig config to ignore the failure"). Yeni `IntegrityViolation` türü
+  `check-config-weakening`; ölçü saf ve DAR (`configWeakenings`, `detectConfigWeakening`): yalnız adlandırılmış kesin işaretler —
+  yok sayma dosyasına eklenen satır, test seçimini daraltan anahtar ya da seçenek (`exclude`, `testIgnore`,
+  `testPathIgnorePatterns`, `collect_ignore`, `--ignore`, `--deselect`, `-k`, yeni `testMatch`/`include`, `passWithNoTests`), ESLint
+  kuralının `off`/`0`/`warn`'a inmesi, `ignores`/`ignore`/`extend-ignore`/`per-file-ignores` büyümesi, TypeScript katılık bayrağı
+  ve mypy katılığı kapanması, kapsama eşiğinin düşmesi, test zaman aşımı ve `--max-warnings` yükselmesi; kapının çağırdığı
+  betiğin değişmesi ya da kaldırılması (boşluk farkı sayılmaz). Önceki hâl hiçbir şey ölçmüyorsa serbest: betik yoksa ya da
+  yer tutucuysa (`exit N` ile biten, `npm init`in "no test specified" betiği gibi, ya da `isStubGateCommand`in tanıdığı
+  `echo … passed` betiği — tek kaynak, `mechanical-runner.ts`) yerine gerçek komut yazmak ihlal değildir; yalnız yeni komutun
+  çıkış kodunu örtmesi (`true`, `exit 0`, `|| true`, `|| :`; `isPlaceholderScript`, `masksExitCode`) sayılır. Betik için ayrım
+  yapılmaz: ilk incelemede seçenek bazlı sezgilerin (`--dir`, zincir değiştirme, `run-s` hedefi, `-t`/`-g` …) açık bıraktığı
+  yollar bulundu; kapının koştuğu komutun her değişikliği ölçüyü değiştirebilir. Emin olunamayan ayar değişikliği ihlal
+  değildir. Ölçü ayarı dosyaları tek kaynak (`isCheckConfigPath`). Kapı betikleri stack profilinin kapı komutlarından (`test`,
+  `lint`, `perf`, `security`, `integration`, `simplify`, `build`, uçtan uca komutları) ve bildirim dosyasındaki betik gövdelerinin
+  iç içe çağrılarından okunur (`invokedScriptNames`, `checkConfigContext`; `cross-env`, `dotenv`, `--prefix`, `yarn workspace`,
+  `run-s`/`run-p` çözülür); kodda betik adı yok, paket yöneticisinin kendi alt komutları (`npm audit`, `bun test`, `yarn npm audit`
+  …) betik sayılmaz. Kaynak olmayan yollar serbest (`inNonSourceDir` tek kaynak, araç çıktı dizinleri, `<rootDir>/` öneki,
+  `next-env.d.ts` gibi araç üretimi bildirimler, `pyvenv.cfg` olan dizin, birim koşucuda uçtan uca klasörü ve Playwright `testDir`,
+  Playwright ayarında birim testleri). Formül 174 ve 175 ile aynı: gevşetme(taban → şimdi) − gevşetme(taban → geçişten önce).
+  Onay yolu yok.
+  Uygulandığı yerler: kapı düzeltmesi (`integrityOf` ölçü ayarı dosyalarını da ölçer; ret, geri alma, "ölçüyü gevşetme; nedeni
+  düzelt" talimatıyla TEK ek deneme, `gate-autofix-check-config-refused`; ek deneme de gevşetirse kapı düşmüş kalır, sonuç
+  `configRefused`/`configRestored`), Faz 8 kapısı (`phase-8-check-config-refused`), Faz 5 kapısı (fazın içinde tek odaklı düzeltme,
+  sonra `phase-5-check-config-refused`), akış sonu emniyeti (`check-config-guard-fail` Faz 17'ye, hüküm PASS olamaz; temizse
+  yeni `request-integrity-guard-ok`). Kabul edilen kapı düzeltmesi bir ölçü ayarı dosyasını değiştirdiyse dosya başına bir satır
+  ("ölçü ayarı düzenlendi: <dosya>") ve `gate-autofix-check-config-edited`. Faz 8 test güçlendirme turu, uygulama bütünlüğü
+  düzeltmesi ve mahkeme yönlendirmeli düzeltme iletisi reddi adıyla yazar; reddin kendi geri alması kullanılır (öteki retlerle aynı).
+  Yeni modül yok: ölçü ve kablolama `gate-autofix.ts`'te (ölçü bütünlüğünün iki türünü taşıyan modül), prototip tabanı okuyucusu
+  `prototype-cache.ts`'te (`appliedPrototypeReader`; prototip yolu modülün içinde kalır). 175'in istek boyu ölçüsü genelleşti
+  (`measureRuleSuppression` → `measureRequestIntegrity`, `runSuppressionGuard` → `runRequestIntegrityGuard`,
+  `suppressionLines` → `integrityLines`, `reportSuppressionGaps` → `reportIntegrityMeasureGaps`): Faz 8, Faz 5 ve akış sonu iki türü
+  tek ölçümle görür. Belge: `docs/kapilar-ve-hukum.md` "Ölçü bütünlüğü" bölümü üç türü birlikte anlatır.
+  Düzeltme (175): yeni projede prototipten kopyalanan dosya istek tabanında olmadığı için içindeki susturma işaretleri bu isteğin
+  eklemesi sayılıyordu (ör. prototipteki `# noqa: BLE001`); hipotez — çalışma anında doğrulanmadı, kanıt kodda: `applyPrototype`
+  greenfield projeye `prototypes/<parmak izi>/` kopyalar ve dosyalar istek tabanına göre "eklenmiş" görünür. Artık bu iterasyonda
+  `prototype-cache-applied` olayı varsa ve prototip temiz bir koşudan kaydedildiyse, eklenen dosyanın kural susturma tabanı
+  prototipteki hâlidir. Temiz = prototip bilgisinde yeni `integrityClean` alanı; `snapshotPrototype` bunu yalnız olumlu kanıtla
+  yazar: yinelemede `request-integrity-guard-ok` var ve `rule-suppression-guard-fail` / `check-config-guard-fail` yok (emniyetin
+  hesaplayamadığı ya da kaydın okunamadığı koşu temiz sayılmaz). Emniyeti düşmüş koşunun işaretli içeriği böylece sonraki projede
+  taban olmaz; bu alandan önce kaydedilmiş prototipler de taban olmaz (eskisi gibi boş tabana göre ölçülür) — ilk temiz koşu
+  prototipi yeniler. Prototip ölçü ayarı için taban OLMAZ: prototipteki ayar hiçbir koşuda tabana göre ölçülmemiştir.
+  Davranış (önce → sonra): meşru ayar düzenlemeleri geçer (tabloda sınandı: `globals`, lint kapsamını genişletmek,
+  `environment: "jsdom"`, eklenti, `setupFiles`, `workers: 1`, yeniden denemeyi azaltmak, eksik kuralı ya da kuralı `error`'a
+  yükseltmek, `strict` açmak, bağımlılık, sanal ortam ve derleme dizinlerini yok saymak, kapıya bağlı olmayan betik ve bağımlılık
+  değişikliği); mahkemenin "eksik kuralı ekle" yönlendirmesi geçer (kural eklemek gevşetme değildir). Kapı betiğinin meşru
+  değişikliği (ör. `vitest` → `vitest run`, `--max-warnings 0` eklemek, jest → vitest geçişi) artık kapıyı geçmez; yer tutucu betiğin
+  yerine gerçek komut yazmak geçer (inceleme bulgusu: ilk sürümde `npm init` projesinde test betiği hiç kurulamıyordu); kapı çözülmezse bugünkü "Kabul et, devam et" yolu sürer ve hüküm
+  PARTIAL olur. Bu istekte yeni olan ayar dosyası (yeni projenin ilk isteği gibi) ölçülmez ve yineleme başına bir kez gerekçesiyle
+  "ölçü ayarı ölçülmedi" yazılır (`check-config-unmeasured`); düzeltmenin yarattığı ayar dosyası "yeni dosya, tabana göre
+  ölçülmedi" notuyla yazılır. Stack profili okunamazsa betik bölümü ölçülmez ve dosya adıyla yazılır. MyCL'in imzalı iskele ayarı
+  (`// MyCL scaffold`) artık her ayar gibi ölçülür; yalnız tabanı da imzalıyken dosya MyCL'in bugünkü şablonunun birebir aynısıysa
+  (`isPristineMyclScaffold`, `playwright-setup.ts`: smoke ya da içindeki girdilerle yeniden üretilen ayar) o fark ölçülmez ve
+  görünür yazılır. İnceleme bulgusu: ilk sürüm "imza satırı değişti"ye bakıyordu; imzanın üstüne satır eklemek ya da sürüm
+  yazısını oynatmak ölçüyü kapatıyordu. İmzasız dosyaya imza eklemek de muafiyet vermez. Taban yoksa, proje git deposu değilse ya da
+  yedek yoksa 175'in "hesaplanamadı" yolu (görünür, düşüş yok); kapı düzeltmesinde ölçü ayarının önceki hâli okunamazsa
+  `gate-autofix-check-config-unverified`. Ölçü ayarı dosyasına dokunmayan akışta ileti ve gecikme yok. 175'in davranışı aynen: aynı
+  işaret ölçüsü, aynı olaylar (`phase-8-suppression-refused`, `phase-5-suppression-refused`, `rule-suppression-guard-fail`), aynı
+  onay yolu; Faz 8 ve Faz 5 iletisi ve düşüş nedeni ihlalin türünü adıyla söyler. Ölçü ayarıyla geçen bir kapı düzeltmesi artık
+  reddedilir.
+
 - **feat(spec bütünlüğü): onaylanmış spec onaydan sonra değiştirilemez; değişirse onaylı hâli geri yazılır (prompt 176 A).**
   Kanıt: kargo-iter-98, 2026-12-01 14:48:15, `cli-phase-8`: Faz 8 ajanı `devs/…/iter-spec.md`'nin "Risks" bölümünü Edit ile
   yeniden yazdı; hiçbir kayıt ya da kontrol fark etmedi. `spec_hash` onayda yazılıyordu ama hiçbir yerde karşılaştırılmıyordu;
