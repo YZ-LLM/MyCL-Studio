@@ -24,12 +24,21 @@ import type { QaAskqBackend } from "./base/qa-askq-controller.js";
 import { createQaAskqBackend } from "./base/qa-askq-cli-backend.js";
 import {
   collectIterationTechDebt,
+  collectRegressionInputs,
+  renderRegressionInputs,
   renderChangedFilesList,
   renderTechDebtFindings,
 } from "./phase-9-tech-debt.js";
 import { type ToolDef } from "./claude-api.js";
 import { backendForRole, type MyclConfig } from "./config.js";
-import { runDebateReview, DEBATE_AXES, isScopeBlockedRisk, OUT_OF_SCOPE_PREFIX, type DebateFinding } from "./phase-9-debate-review.js";
+import {
+  runDebateReview,
+  DEBATE_AXES,
+  isScopeBlockedRisk,
+  OUT_OF_SCOPE_PREFIX,
+  withRegressionBoundary,
+  type DebateFinding,
+} from "./phase-9-debate-review.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
@@ -395,6 +404,29 @@ export class Phase9Controller {
         "system",
         `🔬 Risk incelemesi çok-ajanlı modda — ${DEBATE_AXES.length} uzman bulucu (STRIDE tehdit-modeli dahil) paralel tarıyor, sonra her bulgu bağımsız çürütücüyle doğrulanıyor (yanlış-pozitif elenir).`,
       );
+      // Prompt 173: "bu istek eskiyi bozdu mu" merceğinin kesin girdileri — bağımlı dosyalar ve değişen ya da silinen eski
+      // testler. Sayılar denetim kaydında; eski test değiştiyse sohbette görünür (hesaplanamayan girdi "n/a").
+      const regression = await collectRegressionInputs(this.state);
+      const oldChanged = regression.oldTests?.filter((t) => t.status === "M") ?? [];
+      const oldDeleted = regression.oldTests?.filter((t) => t.status === "D") ?? [];
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 9,
+        event: "phase-9-regression-inputs",
+        caller: "mycl-orchestrator",
+        detail:
+          `dependents=${regression.dependents?.length ?? "n/a"} ` +
+          `old_tests_changed=${regression.oldTests ? oldChanged.length : "n/a"} old_tests_deleted=${regression.oldTests ? oldDeleted.length : "n/a"}`,
+      });
+      if (oldChanged.length + oldDeleted.length > 0) {
+        const names = [...oldChanged.map((t) => t.path), ...oldDeleted.map((t) => `${t.path} (silindi)`)];
+        emitChatMessage(
+          "system",
+          `🧪 Bu istekte daha önce var olan ${names.length} test değişti ya da silindi: ${names.slice(0, 10).join(", ")}` +
+            (names.length > 10 ? ` … (+${names.length - 10})` : "") +
+            ". Eski davranışın bozulup bozulmadığı Faz 9'da ayrıca inceleniyor.",
+        );
+      }
       const review = await runDebateReview(
         this.state.project_root,
         escMe.modelId,
@@ -409,6 +441,8 @@ export class Phase9Controller {
           changedFiles: renderChangedFilesList(techDebt),
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
           externalFindings,
+          regressionInputs: renderRegressionInputs(regression),
+          oldTestChanges: regression.oldTests,
         },
       );
       if (!review.ok) {
@@ -430,7 +464,8 @@ export class Phase9Controller {
       if (refutedLens.length > 0) {
         emitChatMessage("system", `🔎 Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi (gerekçeler denetim kaydında).`);
       }
-      const decisions: RiskDecision[] = review.findings.map((f) => ({
+      // Prompt 173: regression düzeltmesine "eski testi değiştirme, üretim kodunu düzelt" sınırı eklenir (öteki bulgular aynen).
+      const decisions: RiskDecision[] = review.findings.map(withRegressionBoundary).map((f) => ({
         risk: f.risk,
         decision: f.decision,
         detail: f.detail,

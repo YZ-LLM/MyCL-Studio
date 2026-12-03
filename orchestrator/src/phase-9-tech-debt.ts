@@ -16,8 +16,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { hasSourceExt } from "./fix/evidence.js";
-import { isGitRepo } from "./git.js";
-import { workChangedFiles, workBaseLabel } from "./fix/scope.js";
+import { isGitRepo, statusChangesSinceIterationBase, type StatusChange } from "./git.js";
+import { resolveWorkBase, workChangedFiles, workBaseLabel } from "./fix/scope.js";
+import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
+import { inNonSourceDir } from "./file-classify.js";
 import { log } from "./logger.js";
 import {
   isTestPath,
@@ -265,4 +267,186 @@ export function renderTechDebtFindings(td: IterationTechDebt): string {
 export function renderChangedFilesList(td: IterationTechDebt): string {
   if (td.scannedFiles.length === 0) return "(none — no changed production files this iteration)";
   return td.scannedFiles.map((f) => `- ${f}`).join("\n");
+}
+
+// ───────── Prompt 173: "bu istek eskiyi bozdu mu" merceğinin kesin girdileri ─────────
+// Ümit (2026-12-03): "faz 9 un başka görevi de var. projenin eski halinde ne bozuldu onu da bulması gerekiyor." Mercek iki
+// kesin girdiyle çalışır: değişen üretim dosyalarını import eden dosyalar (bağımlılık grafiği) ve bu istekte içeriği değişen
+// ya da silinen ESKİ testler (istek tabanında var olan). Hesaplanamayan girdi sessiz boş kalmaz: "hesaplanamadı" + neden.
+
+/** Bağımlı dosya listesinin tavanı (aşımı görünür not edilir). */
+export const MAX_DEPENDENTS = 30;
+
+export interface OldTestChange {
+  path: string;
+  status: "M" | "D";
+  deleted: number | null;
+  added: number | null;
+}
+
+export interface RegressionInputs {
+  /** null → hesaplanamadı (neden `dependentsReason`). */
+  dependents: string[] | null;
+  dependentsReason?: string;
+  /** Tavan aşıldı mı (ilk MAX_DEPENDENTS verildi). */
+  dependentsTruncated: boolean;
+  /**
+   * Bu istekte SİLİNEN üretim dosyaları: içe aktarma grafiği var olmayan dosyaya kenar kurmaz, bunları içe aktaranlar
+   * grafikten bulunamaz → listede açıkça yazılır (ajan arar). Boş dizi = yok.
+   */
+  deletedProd: string[];
+  /** Değişen ama içe aktarma grafiğinde olmayan üretim dosyaları (bunları import edenler hesaplanmadı). Boş/undefined = yok. */
+  untracedSeeds?: string[];
+  /** null → hesaplanamadı (neden `oldTestsReason`). */
+  oldTests: OldTestChange[] | null;
+  oldTestsReason?: string;
+}
+
+/** SAF: üretim kaynağı mı (teknik borç taramasıyla aynı süzgeç: kaynak uzantısı, test değil). */
+function isProdSource(f: string): boolean {
+  return hasSourceExt(f) && !isTestPath(f);
+}
+
+/**
+ * SAF: bağımlı dosyalar — `getAffected` (derinlik 2) çıktısından bu istekte değişen HER dosya (test dahil) ve kaynak dışı
+ * klasörler çıkar, risk sırası korunur. Tohumlar: değişen ve hâlâ var olan üretim dosyaları. `available=false` ya da tohumların
+ * hiçbiri grafikte yoksa hesaplanamadı.
+ */
+export function selectDependents(
+  graph: Pick<DependencyGraph, "available" | "forward" | "reverse" | "fileCount">,
+  root: string,
+  seedsProd: readonly string[],
+  changedAll: readonly string[] = seedsProd,
+): { list: string[] | null; reason?: string; truncated: boolean; untraced?: string[] } {
+  if (seedsProd.length === 0) return { list: [], truncated: false };
+  if (!graph.available) return { list: null, reason: "bağımlılık grafiği bu dilde kurulamadı", truncated: false };
+  const seeds = seedsProd.map((f) => join(root, f));
+  if (!seeds.some((s) => graph.forward.has(s))) {
+    return { list: null, reason: "değişen dosyalar bağımlılık grafiğinde yok", truncated: false };
+  }
+  // Grafiğin görmediği tohumlar (çözümleyicisi olmayan dil, grafik dosya tavanı) sessiz atlanmaz: adları ayrıca döner.
+  const untraced = seedsProd.filter((f) => !graph.forward.has(join(root, f)));
+  const changed = new Set([...changedAll, ...seedsProd]);
+  const all = getAffected(graph as DependencyGraph, seeds, 2, root)
+    .map((a) => a.module)
+    .filter((m) => !changed.has(m) && !inNonSourceDir(m));
+  return { list: all.slice(0, MAX_DEPENDENTS), truncated: all.length > MAX_DEPENDENTS, ...(untraced.length > 0 ? { untraced } : {}) };
+}
+
+/** SAF: istek tabanında var olan test dosyalarından değişen (M) ya da silinen (D) olanlar; yeni eklenen test (A) girmez. */
+export function selectOldTestChanges(changes: readonly StatusChange[]): OldTestChange[] {
+  return changes
+    .filter((c) => (c.status === "M" || c.status === "D") && isTestPath(c.path))
+    .map((c) => ({ path: c.path, status: c.status as "M" | "D", deleted: c.deleted, added: c.added }));
+}
+
+/**
+ * İmpure: iki girdiyi hesaplar. Değişen dosyalar istek tabanına göre (A/M/D, silinenler dahil, tavansız); taban yoksa bugünkü
+ * değişen dosya yolu (`workChangedFiles`, silinenler görünmez). Git yoksa ya da liste alınamazsa bağımlılar hesaplanamadı
+ * (sessiz "yok" değil). Eski testler YALNIZ istek tabanına göre (düzeltme checkpoint'i bu sorunun tabanı değil: "istekten önce
+ * var olan test"); taban yoksa hesaplanamadı.
+ */
+export async function collectRegressionInputs(state: State): Promise<RegressionInputs> {
+  const root = state.project_root;
+  let oldTests: OldTestChange[] | null = null;
+  let oldTestsReason: string | undefined;
+  let changedAll: string[] | null = null;
+  let deletedProd: string[] = [];
+  let changedReason: string | undefined;
+  const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
+  if (base.kind !== "iteration") {
+    oldTestsReason = `istek tabanı yok (${"reason" in base ? base.reason : base.kind})`;
+  } else {
+    try {
+      const r = await statusChangesSinceIterationBase(root, base.ref);
+      if (r.ok) {
+        oldTests = selectOldTestChanges(r.changes);
+        changedAll = r.changes.map((c) => c.path);
+        deletedProd = r.changes.filter((c) => c.status === "D" && isProdSource(c.path)).map((c) => c.path);
+      } else oldTestsReason = r.reason;
+    } catch (err) {
+      oldTestsReason = String(err).slice(0, 160);
+    }
+  }
+  if (changedAll === null) {
+    // İstek tabanı yok ya da okunamadı → bugünkü değişen dosya yolu (silinenler görünmez). Git yoksa hesaplanamadı.
+    let git = false;
+    try {
+      git = await isGitRepo(root);
+    } catch {
+      git = false;
+    }
+    if (!git) changedReason = "proje bir git deposu değil, değişen dosyalar belirlenemedi";
+    else {
+      try {
+        changedAll = (await workChangedFiles(state)).files;
+        // `getChangedFiles` git komutu düşünce de boş döner → boş liste "değişiklik yok" diye okunmaz.
+        if (changedAll.length === 0) {
+          changedAll = null;
+          changedReason = "istek tabanı yok ve değişen dosya listesi boş; değişiklik olmadığı mı, listenin alınamadığı mı ayırt edilemedi";
+        }
+      } catch (err) {
+        changedReason = `değişen dosyalar alınamadı: ${String(err).slice(0, 120)}`;
+      }
+    }
+  }
+  let dependents: string[] | null = null;
+  let dependentsReason: string | undefined = changedReason;
+  let dependentsTruncated = false;
+  let untracedSeeds: string[] | undefined;
+  if (changedAll !== null) {
+    const seeds = changedAll.filter((f) => isProdSource(f) && existsSync(join(root, f)));
+    try {
+      const d = selectDependents(await buildReverseImportGraph(root), root, seeds, changedAll);
+      dependents = d.list;
+      dependentsReason = d.reason;
+      dependentsTruncated = d.truncated;
+      untracedSeeds = d.untraced;
+    } catch (err) {
+      dependentsReason = `bağımlılık grafiği kurulamadı: ${String(err).slice(0, 120)}`;
+    }
+  }
+  return { dependents, dependentsReason, dependentsTruncated, deletedProd, untracedSeeds, oldTests, oldTestsReason };
+}
+
+/** Bulucu bağlamındaki iki başlık (testler bu metni arar). */
+export const DEPENDENTS_HEADING = "## Files that depend on the changed files";
+export const OLD_TESTS_HEADING = "## Pre-existing tests changed or deleted in THIS request";
+
+function lineCounts(t: OldTestChange): string {
+  if (t.status === "D") return `deleted (${t.deleted ?? "?"} line(s) removed)`;
+  return `changed (${t.deleted ?? "?"} line(s) removed or changed, ${t.added ?? "?"} added)`;
+}
+
+/** SAF: bulucu bağlamına giden iki bölüm (hesaplanamayan girdi "hesaplanamadı" + nedenle yazılır). */
+export function renderRegressionInputs(r: RegressionInputs): string {
+  const dep =
+    r.dependents === null
+      ? `hesaplanamadı (dependents could not be computed: ${r.dependentsReason ?? "unknown"})`
+      : r.dependents.length === 0
+        ? "(none — no file imports the changed production files, or nothing changed)"
+        : r.dependents.map((d) => `- ${d}`).join("\n") +
+          (r.dependentsTruncated ? `\n> NOTE: more than ${MAX_DEPENDENTS} dependents; only the first ${MAX_DEPENDENTS} (highest risk) are listed.` : "");
+  const untraced =
+    !r.untracedSeeds || r.untracedSeeds.length === 0 || r.dependents === null
+      ? ""
+      : "\n> Changed production files the import graph does NOT cover (no analyzer for the language, or graph file cap) — their " +
+        "importers were NOT computed; search for them yourself:\n" +
+        r.untracedSeeds.map((d) => `- ${d}`).join("\n");
+  const deleted =
+    r.deletedProd.length === 0
+      ? ""
+      : "\n> Production files DELETED in this request (the import graph cannot trace who imported them — search for imports of " +
+        "these paths yourself):\n" +
+        r.deletedProd.map((d) => `- ${d}`).join("\n");
+  const old =
+    r.oldTests === null
+      ? `hesaplanamadı (could not be computed: ${r.oldTestsReason ?? "unknown"})`
+      : r.oldTests.length === 0
+        ? "(none)"
+        : r.oldTests.map((t) => `- ${t.path} — ${lineCounts(t)}`).join("\n");
+  return (
+    `${DEPENDENTS_HEADING} (importers up to 2 levels; untouched code that may rely on what changed)\n---\n${dep}${untraced}${deleted}\n---\n\n` +
+    `${OLD_TESTS_HEADING} (they existed before this request)\n---\n${old}\n---\n\n`
+  );
 }

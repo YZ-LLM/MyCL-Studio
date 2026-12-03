@@ -44,6 +44,9 @@ export interface DebateAxis {
   wave: 1 | 2;
 }
 
+/** Prompt 173: "eski davranış bozuldu mu" merceğinin anahtarı (sert sinyal bulguları da bu eksenle gelir). */
+export const REGRESSION_AXIS = "regression";
+
 /** phase-09-risk.md'nin eksenleri — her birine bir uzman bulucu. (YZLLM 2026-06-15: STRIDE eklendi → 7 eksen.) */
 export const DEBATE_AXES: DebateAxis[] = [
   { key: "correctness", wave: 1, label: "Correctness", focus: "Does the code actually satisfy EVERY acceptance criterion (not just run)? Unimplemented/partial ACs, wrong logic, off-by-one, broken edge cases." },
@@ -57,7 +60,23 @@ export const DEBATE_AXES: DebateAxis[] = [
   { key: "performance", wave: 1, label: "Performance & resources", focus: "N+1 queries, unbounded loops/allocations, missing indexes, memory/handle leaks, blocking I/O on hot paths." },
   { key: "maintainability", wave: 1, label: "Maintainability", focus: "Duplicated logic, dead code, unclear contracts, leaky/missing abstractions, over-complex flow, shotgun changes." },
   { key: "tech-debt", wave: 2, label: "Technical debt", focus: "TODO/FIXME/HACK markers, prod-mock, hardcoded credentials/config, empty catch, skipped/disabled tests, loosened assertions, lowered thresholds." },
+  // Prompt 173 (Ümit, 2026-12-03): "projenin eski halinde ne bozuldu onu da bulması gerekiyor." Girdileri kesin hesaplanır
+  // (bağımlı dosyalar, değişen ya da silinen eski testler; `renderRegressionInputs`). Dalga 1: kendi başına temel bir soru.
+  { key: REGRESSION_AXIS, wave: 1, label: "Regression of existing behavior", focus: "Which EXISTING behavior did this request's changes break? Check (1) the files listed under 'Files that depend on the changed files': does any caller still assume what changed — function signature, return shape, field names, class or CSS selector names, ordering, default values? (2) every file under 'Pre-existing tests changed or deleted in THIS request': what did the old version expect (git show the base version or read the diff) and does the current production code still satisfy it? (3) earlier features on the same page or endpoint that the change touches. Report ONLY breaks with a demonstrable causal link: which changed line → which existing behavior. A regression is decision 'fix' aimed at RESTORING the old behavior, unless the spec explicitly asks for that behavior change; never propose editing the old test's expectation. ALSO, in the same JSON block, add an \"old_test_verdicts\" array with one entry per file listed under 'Pre-existing tests changed or deleted': {\"path\":\"<as listed>\",\"spec_asks\":true|false,\"reason\":\"<does the spec / user intent explicitly ask for the behavior change this test edit reflects?>\"}. Omit the array only when that list is empty or could not be computed." },
 ];
+
+/**
+ * Prompt 173: kapsam kuralının istisnası — bütün bulucular ve çürütücü AYNI metni görür. Dokunulmamış kod kapsam dışı kalır;
+ * ama bu isteğin değişikliğinin dokunulmamış kodda ya da eski bir özellikte yol açtığı bozulma kapsam içidir.
+ */
+export const REGRESSION_SCOPE_EXCEPTION =
+  "EXCEPTION: a breakage that THIS request's change causes in untouched code or in an earlier feature (a caller relying on a " +
+  "changed signature, return shape, field/class/selector name, ordering or default; a pre-existing test whose expectation no " +
+  "longer holds) IS in scope — it must name which changed line breaks which existing behavior.";
+
+/** Prompt 173: regression bulgusunun düzeltme metnine HER ZAMAN eklenen sınır. */
+export const REGRESSION_FIX_BOUNDARY =
+  "\n\nDo NOT edit or delete a test that existed before this request to make it pass; fix the production code so the old expectation holds.";
 
 /** Dalga 1 = temel eksenler (paralel, bağımsız). Dalga 2 = rafine eksenler (Dalga-1 bulgularını görür). */
 export const WAVE1_AXES = DEBATE_AXES.filter((a) => a.wave === 1);
@@ -84,6 +103,16 @@ export interface DebateReviewContext {
    * girip aynı tekilleştirme, kapsam denetimi ve çürütücüden geçer. Yoksa bugünkü davranış.
    */
   externalFindings?: DebateFinding[];
+  /**
+   * Prompt 173: regression merceğinin kesin girdileri (`renderRegressionInputs` metni: bağımlı dosyalar + değişen ya da silinen
+   * eski testler). Verilmezse bağlam bugünkü gibi.
+   */
+  regressionInputs?: string;
+  /**
+   * Prompt 173: bu istekte değişen ya da silinen eski testler (sert sinyal). Her biri için regression merceğinden açık hüküm
+   * beklenir; hüküm yoksa ya da "şartname istemiyor" ise bulgu olur ve çürütücüden geçer. null/undefined → hesaplanamadı.
+   */
+  oldTestChanges?: ReadonlyArray<{ path: string; status: "M" | "D"; deleted: number | null }> | null;
 }
 
 export interface DebateReviewResult {
@@ -189,6 +218,7 @@ export function contextBlock(ctx: DebateReviewContext): string {
     "## Phase 9 audit (recent events)\n---\n" + ctx.phase9Audit + "\n---\n\n" +
     "## Technical-debt deterministic scan (THIS iteration's changed files)\n---\n" + ctx.techDebtFindings + "\n---\n\n" +
     "## Changed files you may inspect (THIS iteration only)\n" + ctx.changedFiles + "\n" +
+    (ctx.regressionInputs ? "\n" + ctx.regressionInputs : "") +
     edd
   );
 }
@@ -202,7 +232,8 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     "## Discipline\n" +
     "- INSPECT the actual code (Grep/Glob to locate, Read to confirm, Bash for read-only checks only). DO NOT modify anything.\n" +
     "- Ground EVERY finding in concrete evidence you observed (file path, line, function, value). No speculation.\n" +
-    "- Scope is STRICTLY this iteration's changed files (listed below). Do NOT raise issues about pre-existing untouched code.\n" +
+    "- Scope is STRICTLY this iteration's changed files (listed below). Do NOT raise issues about pre-existing untouched code. " +
+    REGRESSION_SCOPE_EXCEPTION + "\n" +
     "- Hunt false greens: shallow/mock tests that pass without exercising the real path, skipped gates, loosened assertions.\n" +
     "- If you cannot point to the concrete guard/test that makes something safe, it is NOT safe — report it.\n" +
     "- Report ONLY real risks. If your lens finds nothing genuine, return an empty findings array (do NOT invent noise).\n\n" +
@@ -234,7 +265,8 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     "- Read the cited file/lines yourself. If the claimed problem is NOT actually present (already guarded, validated, " +
     "tested, or the claim misread the code), it is a FALSE POSITIVE → is_real=false.\n" +
     "- Only confirm is_real=true if you can SEE the concrete unsafe code/missing guard with your own eyes.\n" +
-    "- If you cannot verify either way after reading, default to is_real=false (we drop unprovable findings — better than noise).\n\n" +
+    "- If you cannot verify either way after reading, default to is_real=false (we drop unprovable findings — better than noise).\n" +
+    "- Issues in pre-existing untouched code are not real findings for this review. " + REGRESSION_SCOPE_EXCEPTION + "\n\n" +
     "## Also check the spec (the user's request wins)\n" +
     "- Besides 'is it really in the code', check: does the PROPOSED FIX conflict with the spec — would it add something the " +
     "spec leaves OUT OF SCOPE, or act against an explicit request in the user intent? If so set conflicts_with_spec=true and " +
@@ -279,6 +311,75 @@ export function parseFindings(text: string, axis: string): DebateFinding[] {
   return out;
 }
 
+/**
+ * SAF (prompt 173): regression bulucusunun `old_test_verdicts` dizisi → yol başına hüküm. Biçimi bozuk girdi atlanır (hükmü
+ * yok sayılır → sert sinyal bulguya döner; kuşkuda bulgu).
+ */
+export function parseOldTestVerdicts(text: string): Map<string, { specAsks: boolean; reason: string }> {
+  const out = new Map<string, { specAsks: boolean; reason: string }>();
+  const block = extractKindBlock(text, ["findings"]);
+  const arr = block?.old_test_verdicts;
+  if (!Array.isArray(arr)) return out;
+  for (const raw of arr as unknown[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    const path = typeof r.path === "string" ? r.path.trim() : "";
+    if (!path || typeof r.spec_asks !== "boolean") continue;
+    out.set(path, { specAsks: r.spec_asks, reason: typeof r.reason === "string" ? r.reason.trim() : "" });
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 173): değişen ya da silinen eski testler SERT SİNYAL — her biri için regression merceğinin açık "şartname bu
+ * değişikliği istiyor" hükmü yoksa (mercek koşmadı, hüküm vermedi ya da "hayır" dedi) bir `fix` bulgusu üretilir; çürütücüden
+ * geçer. Mercek o dosyayı zaten bir bulguda adlandırdıysa ikinci bulgu üretilmez (aynı düzeltme iki kez koşmasın).
+ */
+export function oldTestSignalFindings(
+  oldTests: ReadonlyArray<{ path: string; status: "M" | "D"; deleted: number | null }>,
+  regressionText: string | null,
+  regressionFindings: readonly DebateFinding[],
+): DebateFinding[] {
+  const verdicts = regressionText === null ? new Map<string, { specAsks: boolean; reason: string }>() : parseOldTestVerdicts(regressionText);
+  const out: DebateFinding[] = [];
+  for (const t of oldTests) {
+    const v = verdicts.get(t.path);
+    if (v?.specAsks === true) continue;
+    if (regressionFindings.some((f) => f.risk.includes(t.path) || (f.detail ?? "").includes(t.path))) continue;
+    const what = t.status === "D" ? "deleted" : `changed (${t.deleted ?? "?"} line(s) removed or changed)`;
+    const verdictNote =
+      regressionText === null
+        ? "the regression lens did not run"
+        : v
+          ? `regression lens: the spec does not ask for this change — ${v.reason || "no reason given"}`
+          : "the regression lens gave no verdict for this test";
+    out.push({
+      risk: `Pre-existing test ${t.path} was ${t.status === "D" ? "deleted" : "changed"} in this request without the spec asking for it — the old behavior it guarded may now be broken`,
+      decision: "fix",
+      fix_phase: "code",
+      severity: "high",
+      axis: REGRESSION_AXIS,
+      detail:
+        `${t.path} existed before this request and was ${what}; ${verdictNote}. Compare the old test expectation (base version) ` +
+        "with the current production code; if the production change broke it, restore the old behavior so the original expectation holds.",
+    });
+  }
+  return out;
+}
+
+/** `dispatchRiskFixes` bulgu metnini bu uzunlukta keser (index.ts `.slice(0, 2000)`); sınır cümlesi kesilmesin diye gövde kısalır. */
+export const RISK_FIX_DETAIL_MAX = 2000;
+
+/**
+ * SAF (prompt 173): regression `fix` bulgusunun düzeltme metnine sınır eklenir (öteki bulgular aynen). Gövde, sınırla birlikte
+ * `RISK_FIX_DETAIL_MAX`'ı aşmayacak kadar kısaltılır — düzeltme dağıtımının kesmesi sınırı düşürmesin.
+ */
+export function withRegressionBoundary<T extends { axis?: string; decision: string; detail?: string; risk: string }>(f: T): T {
+  if (f.axis !== REGRESSION_AXIS || f.decision !== "fix") return f;
+  const body = (f.detail?.trim() || f.risk).slice(0, RISK_FIX_DETAIL_MAX - REGRESSION_FIX_BOUNDARY.length);
+  return { ...f, detail: `${body}${REGRESSION_FIX_BOUNDARY}` };
+}
+
 /** YZLLM 2026-06-30: Dalga-2 bulucularına Dalga-1 bulgularını "zaten raporlandı, TEKRAR ETME" olarak enjekte et →
  *  rafine eksen kendi açısına odaklanır (mükerrer iş↓, daha hızlı/ucuz/temiz kafa). Boş → "" (enjeksiyon yok). */
 function priorFindingsBlock(prior: DebateFinding[]): string {
@@ -306,7 +407,7 @@ async function runFinderWave(
   extraEnv: Record<string, string> | undefined,
   projectRoot: string,
   effort: string | undefined,
-): Promise<{ findings: DebateFinding[]; axisOk: number }> {
+): Promise<{ findings: DebateFinding[]; axisOk: number; texts: Map<string, string> }> {
   const settled = await Promise.allSettled(
     axes.map((a) =>
       withAgentRun({ label: a.label, group: "Faz 9 İnceleme — Bulucular", phase: 9 }, async () => {
@@ -330,6 +431,7 @@ async function runFinderWave(
     ),
   );
   const findings: DebateFinding[] = [];
+  const texts = new Map<string, string>();
   let axisOk = 0;
   settled.forEach((r, i) => {
     const axis = axes[i].key;
@@ -342,9 +444,10 @@ async function runFinderWave(
       return;
     }
     axisOk++;
+    texts.set(axis, r.value.text);
     findings.push(...parseFindings(r.value.text, axis));
   });
-  return { findings, axisOk };
+  return { findings, axisOk, texts };
 }
 
 /**
@@ -378,7 +481,13 @@ export async function runDebateReview(
   );
   // Prompt 119/130: dış bulgular (düşman testi, kör nokta merceği) buluculardan bağımsız olarak çürütücüye gider (fail-closed
   // kuralı aşağıda aynen).
-  const raw = [...wave1.findings, ...wave2.findings, ...(ctx.externalFindings ?? [])];
+  // Prompt 173: değişen ya da silinen eski testler sert sinyal — regression merceğinin açık hükmü yoksa bulgu olur.
+  const oldTestFindings = oldTestSignalFindings(
+    ctx.oldTestChanges ?? [],
+    wave1.texts.get(REGRESSION_AXIS) ?? null,
+    wave1.findings.filter((f) => f.axis === REGRESSION_AXIS),
+  );
+  const raw = [...wave1.findings, ...wave2.findings, ...oldTestFindings, ...(ctx.externalFindings ?? [])];
   const externalAxes = new Set((ctx.externalFindings ?? []).map((f) => f.axis));
   const refutedExternal: Array<{ axis: string; risk: string; reason: string }> = [];
   const axisOk = wave1.axisOk + wave2.axisOk;

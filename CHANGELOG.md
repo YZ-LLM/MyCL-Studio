@@ -1,5 +1,30 @@
 ## 2026-11-28
 
+- **feat(Faz 9): eski davranışın bozulup bozulmadığı da incelenir (prompt 173).**
+  Ümit'in isteği: "faz 9 un başka görevi de var. projenin eski halinde ne bozuldu onu da bulması gerekiyor." Faz 9'un çok
+  ajanlı incelemesine birinci dalgada sekizinci bulucu eklendi (`regression`, "Regression of existing behavior"); yeni
+  mercek Ümit'in açık isteğidir. İki kesin girdi alır (`collectRegressionInputs`, `renderRegressionInputs`): değişen üretim
+  dosyalarını iki halkaya kadar import eden dosyalar (`getAffected`, değişen dosyalar ve kaynak dışı klasörler hariç, en çok
+  30, risk sırası) ve istek tabanında var olup bu istekte içeriği değişen ya da silinen testler (dosya başına satır sayısıyla;
+  istek tabanına göre, `statusChangesSinceIterationBase` + saf `parseStatusChanges`). Hesaplanamayan girdi bağlamda
+  "hesaplanamadı" ve nedeniyle yazılır. Sayılar `phase-9-regression-inputs` olayına düşer; eski test değiştiyse sohbette adlarıyla
+  bir satır görünür. Kapsam kuralına istisna eklendi (`REGRESSION_SCOPE_EXCEPTION`, bütün bulucularda ve çürütücüde aynı
+  metin): bu değişikliğin dokunulmamış kodda ya da eski özellikte yol açtığı bozulma kapsam içidir. Değişen ya da silinen
+  her eski test sert sinyaldir: mercek `old_test_verdicts` ile "şartname istiyor" demedikçe bulgu olur ve çürütücüden geçer
+  (`oldTestSignalFindings`). Regression düzeltme metnine sabit sınır eklenir (`REGRESSION_FIX_BOUNDARY`, karar eşlemesinde
+  `withRegressionBoundary`). Yeni modül yok: işlevler var olan `git.ts`, `phase-9-tech-debt.ts`, `phase-9-debate-review.ts`
+  ve `phase-9.ts` içinde. İnceleme bulgularıyla: değişen dosyalar istek tabanından tavansız ve silinenler dahil alınır (taban
+  yoksa bugünkü değişen dosya yolu; git yoksa bağımlılar "hesaplanamadı"); bu istekte değişen test dosyaları bağımlı sayılmaz;
+  silinen üretim dosyaları ayrıca listelenir (grafik onları import edenleri bulamaz); sınır cümlesi düzeltme dağıtımının
+  2000 karakter kesmesinde düşmesin diye gövde kısaltılır. İkinci incelemeyle: grafiğin görmediği değişen dosyalar (çözümleyicisi
+  olmayan dil) adlarıyla yazılır; taban yokken yedek yol boş liste dönerse bu "yok" değil "hesaplanamadı" sayılır (git komutu
+  düşünce de boş döndüğü için).
+  Davranış (önce → sonra): eski yedi merceğin metni ve sırası aynen, yalnız kapsam cümlesine istisna eklendi; bulucu sayısını
+  söyleyen ileti ve "N/N eksen" sayımları `DEBATE_AXES.length` ile 8 olur; Dalga 1 tümüyle düşerse fail-closed aynen (regression
+  de Dalga 1'dedir); regression dışı bulguların düzeltme metni bayt bayt aynı; girdi verilmeyen çağıranda bağlam aynen; yabancı
+  projenin EDD zemini aynen; API yolunun tek ajanı değişmedi (mercek yalnız abonelik yolunda). Değişen üretim dosyası yoksa
+  mercek bugünkü öteki bulucular gibi koşar, bağımlı listesi boş yazılır; eski test sinyali yine işler.
+
 - **feat(gerçek uygulama doğrulaması): düşüşün kanıtı yakalanır ve yeniden denemeye taşınır (prompt 172).**
   Koşu 151'de doğrulama "Test timeout of 30000ms exceeded" ile düştü; hangi adımda beklendiği kayıtta yoktu ve yeniden deneme
   yalnız 120 karakterlik bir cümle gördü. `verifyIntentAgainstApp` düşüşte iki koşunun (ilk koşu ve onarımdan sonraki koşu)

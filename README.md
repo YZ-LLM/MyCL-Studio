@@ -14,7 +14,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Kodu yazan ajanı bir kum havuzunda çalıştırır ve test düzeneğini gevşeten düzeltmeleri reddeder.
 - Arayüz kurduğunda uygulamayı açar ve Faz 6'da senin incelemeni bekler.
 - Her işin başında süre tahmini ve faz başına model planı verir; iş bitince tahmini gerçekle karşılaştırır.
-- Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır.
+- Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar.
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.
 - Varsayılan olarak modellerle doğrudan Türkçe konuşur; arada çevirmen yoktur (Ayarlar → Özellikler → "Türkçe" kapatılırsa modeller İngilizce çalışır ve çevirmen devreye girer).
 

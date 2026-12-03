@@ -17,7 +17,7 @@ import { templatePath } from "../src/phase-registry.js";
 import { substitute } from "../src/template-engine.js";
 
 describe("Faz 9 dalga bölünmesi (YZLLM 2026-06-30)", () => {
-  it("Dalga 1 + Dalga 2 TÜM eksenleri örtüşmesiz kapsar (7 eksen, bulgu düşmez)", () => {
+  it("Dalga 1 + Dalga 2 TÜM eksenleri örtüşmesiz kapsar (8 eksen, bulgu düşmez)", () => {
     expect(WAVE1_AXES.length + WAVE2_AXES.length).toBe(DEBATE_AXES.length);
     const keys1 = new Set(WAVE1_AXES.map((a) => a.key));
     const keys2 = new Set(WAVE2_AXES.map((a) => a.key));

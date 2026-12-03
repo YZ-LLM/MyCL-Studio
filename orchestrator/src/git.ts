@@ -921,6 +921,66 @@ export async function changedSinceIterationBase(
   }
 }
 
+/** Prompt 173: tabandan bu yana değişen bir dosya — durum ve satır sayıları (ikili dosyada sayılar null). */
+export interface StatusChange {
+  path: string;
+  status: "A" | "M" | "D";
+  added: number | null;
+  deleted: number | null;
+}
+
+/**
+ * SAF (prompt 173): `git diff --name-status -z` ve `git diff --numstat -z` (ikisi de `--no-renames`) çıktılarını birleştirir.
+ * Yalnız A/M/D durumları alınır (tür değişimi gibi öteki durumlar M sayılır); `isExcludedScopePath` aynı kapsam dışlaması.
+ */
+export function parseStatusChanges(nameStatusZ: string, numstatZ: string): StatusChange[] {
+  const counts = new Map<string, { added: number | null; deleted: number | null }>();
+  // numstat -z: "<eklenen>\t<silinen>\t<yol>\0" — ikili dosyada sayılar "-".
+  for (const rec of numstatZ.split("\0")) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.+)$/s.exec(rec);
+    if (!m) continue;
+    counts.set(m[3]!, { added: m[1] === "-" ? null : Number(m[1]), deleted: m[2] === "-" ? null : Number(m[2]) });
+  }
+  // name-status -z: "<durum>\0<yol>\0" çiftleri.
+  const parts = nameStatusZ.split("\0");
+  const out: StatusChange[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const code = parts[i]!.trim().charAt(0);
+    const path = parts[i + 1]!;
+    if (!code || !path || isExcludedScopePath(path)) continue;
+    const status: StatusChange["status"] = code === "A" ? "A" : code === "D" ? "D" : "M";
+    const c = counts.get(path) ?? { added: null, deleted: null };
+    out.push({ path, status, ...c });
+  }
+  return out;
+}
+
+/**
+ * Prompt 173: tabandan (istek tabanı commit'i) bu yana EKLENEN, DEĞİŞEN ve SİLİNEN dosyalar, durum ve satır sayılarıyla —
+ * `changedSinceIterationBase` ile aynı karşılaştırma (taban ağacı ↔ şimdiki ağaç). Faz 9'un "eski testler değişti mi"
+ * girdisi bunu okur. Taban yoksa ya da bir adım düşerse neden döner.
+ */
+export async function statusChangesSinceIterationBase(
+  projectRoot: string,
+  baseRef: string,
+): Promise<{ ok: true; changes: StatusChange[] } | { ok: false; reason: string }> {
+  if (!/^[0-9a-f]{40}$/i.test(baseRef)) return { ok: false, reason: "taban kimliği geçersiz" };
+  try {
+    const has = await runGit(projectRoot, ["cat-file", "-e", `${baseRef}^{commit}`]);
+    if (has.code !== 0) return { ok: false, reason: "taban nesnesi bulunamadı" };
+    const snap = await snapshotWorkTree(projectRoot);
+    if ("error" in snap) return { ok: false, reason: snap.error };
+    const common = ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--relative"];
+    const ns = await runGit(projectRoot, [...common, "--name-status", "-z", `${baseRef}^{tree}`, snap.tree]);
+    if (ns.code !== 0) return { ok: false, reason: `git diff exit ${ns.code}: ${ns.stderr.slice(0, 120)}` };
+    const num = await runGit(projectRoot, [...common, "--numstat", "-z", `${baseRef}^{tree}`, snap.tree]);
+    if (num.code !== 0) return { ok: false, reason: `git diff exit ${num.code}: ${num.stderr.slice(0, 120)}` };
+    return { ok: true, changes: parseStatusChanges(ns.stdout, num.stdout) };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
+}
+
 /** SAF: git'in C kaçışlı yolunu çözer (`\\n`, `\\t`, `\\"`, `\\\\`, sekizlik bayt `\\NNN` → UTF-8). */
 export function unquoteGitPath(s: string): string {
   const bytes: number[] = [];
