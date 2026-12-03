@@ -926,6 +926,38 @@ export async function changedSinceIterationBase(
   }
 }
 
+/**
+ * Prompt 177: istek tabanından bu yana eklenen ya da değişen satırlar, taşıma ve kopya tespitiyle (`-M -C --find-copies-harder`):
+ * bu istekte taşınan ya da eski bir dosyadan kopyalanan dosyada yalnız kaynağına göre değişen satırlar döner (tamamı "yeni"
+ * sayılmaz). Anahtar dosyanın şimdiki yoludur; değişmeden taşınan dosyanın kaydı yoktur. Kapsam dışlaması `changedSinceIterationBase`
+ * ile aynı.
+ */
+export async function addedLinesSinceRefWithCopies(
+  projectRoot: string,
+  baseRef: string,
+): Promise<{ ok: true; lines: Map<string, Set<number>> } | { ok: false; reason: string }> {
+  if (!/^[0-9a-f]{40}$/i.test(baseRef)) return { ok: false, reason: "taban kimliği geçersiz" };
+  try {
+    const snap = await snapshotWorkTree(projectRoot);
+    if ("error" in snap) return { ok: false, reason: snap.error };
+    const diff = await runGit(projectRoot, [
+      "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "-M", "-C", "--find-copies-harder", "--diff-filter=ACMR",
+      "--relative", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `${baseRef}^{tree}`, snap.tree,
+    ]);
+    if (diff.code !== 0) return { ok: false, reason: `git diff exit ${diff.code}: ${diff.stderr.slice(0, 120)}` };
+    // Dosya sayısı `diff.renameLimit`i aşınca git kopya aramasını daraltır (yalnız uyarı, çıkış 0): kopyalanan eski dosya
+    // bütünüyle "yeni" görünürdü. Uyarı ölçülemedi sayılır (sessiz geri düşüş yok).
+    if (/too many files|renameLimit/i.test(diff.stderr)) {
+      return { ok: false, reason: `taşıma ve kopya tespiti daraldı: ${diff.stderr.trim().slice(0, 120)}` };
+    }
+    const lines = parseAddedLines(diff.stdout);
+    for (const k of [...lines.keys()]) if (isExcludedScopePath(k)) lines.delete(k);
+    return { ok: true, lines };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
+}
+
 /** Prompt 173: tabandan bu yana değişen bir dosya — durum ve satır sayıları (ikili dosyada sayılar null). */
 export interface StatusChange {
   path: string;

@@ -81,6 +81,16 @@ Faz 4'te onaylanan spec (`devs/_pending/<zaman>/iter-spec.md`) sonradan değişt
 - **Korunacak onay yoksa.** Ne onaylı özet ne iterasyon damgası varsa (ör. iterasyon sıfırlandıktan sonra) denetim sessizce geçer.
 - **Hesaplanamazsa.** İterasyon sürüyor ama onaylı özet ya da kopya yoksa (ör. bu özellikten önce onaylanmış spec) ya da dosya okunamazsa sohbete bir kez "denetlenemedi" yazılır ve `spec-integrity-unverified` düşer; akış sürer, spec dosyası olduğu gibi kullanılır.
 
+### Kabul ölçütü kapsaması
+
+Faz 8 kapısının "her kabul ölçütü testle kapsandı" ölçüsü abonelik (CLI) kipinde, düzeltme kipi dışında ve spec'te ölçüt varken test dosyalarından okunur ([phase-8.ts](../orchestrator/src/phase-8.ts) `acTestEvidence`); ajanın `MYCL_TEST_RESULT: green: AC1,…` satırındaki adlar kanıt değildir.
+
+- **Kanıt.** Her ölçütün adı, bir test dosyasının bu istekte eklenen ya da değişen bir satırında (istek tabanına göre fark) geçmeli: bir dizede (test, grup ya da senaryo adı; Python belge dizesi dahil) ya da test işlevinin adında (`def test_ac4_…`, `func TestAC4…`). Yorumdaki ad sayılmaz. Aralık açılır: ikinci uç `AC` önekliyse (`AC1-AC5`, `AC1 – AC5`) ya da boşluksuz yalın sayıysa (`AC1-5`); "AC3 - 5 karakter" aralık değildir. `AC2, AC4` ayrı ayrı sayılır. Dokunulmamış eski satırdaki ad sayılmaz (ölçüt adları her istekte yeniden başlar); var olan testin adı yerinde değiştirildiyse sayılır. Çok satırlı dizede ad, geçtiği satırda sayılır. Bu istekte taşınan ya da eski testten kopyalanan dosyada yalnız değişen satırlar sayılır (git taşıma ve kopya tespiti). Test dosyası test yolu deseniyle tanınır (`.test.mjs`, `.spec.cts` gibi modül uzantıları dahil); testini kaynak dosyada tutan dillerde (Rust `#[test]`, Deno `Deno.test(`) işaret taşıyan değişen kaynak dosyası da aranır. Kanıt her kapıda dosyalardan yeniden okunur.
+- **Karar.** Kapsama tam ve MyCL'in kendi son koşusu yeşilse yeşil ölçüsü tutar. Kanıtsız ölçüt varsa kapı "testsiz kabul kriterleri" iletisiyle düşer; ileti ölçütü ve aranan test dosyalarını söyler. `phase-8-complete` ayrıntısı kaynağı yazar (`ölçü=ac-kapsama 5/5 kaynak=test-dosyası`). Ajanın bildirdiği ama dosyada olmayan ölçüt `ac-claim-unbacked` olayına yazılır.
+- **Beklenmeyen ölçüt.** Spec yalnız bu isteğin ölçütlerini taşır. Davranış onayında "Hayır, dokunma" denen ölçüt bu istekte test beklemez; kapsamaya sayılmaz ve istek başına bir kez görünür yazılır (`ac-not-expected`). Bütün ölçütler beklenmiyorsa ölçü yine kapsamadır (`0/0`); yeşil sonuç sayısı eşiğine düşmez.
+- **Ölçülemezse.** İstek tabanı yoksa, değişen satırlar okunamazsa ya da git dosya çokluğundan kopya aramasını daraltırsa sohbete bir kez neden yazılır ve `ac-evidence-unmeasured` düşer; kapı ajanın satırındaki adları kullanır (`kaynak=beyan`).
+- **Bugünkü gibi kalanlar.** API (SDK) kipinde ölçüt adları ajanın bildirimidir; düzeltme kipinde ve spec'te ölçüt yokken yeşil sonuç sayısı eşiği aynen geçerlidir.
+
 ### Ölçü bütünlüğü
 
 Kapının ölçtüğü şey değiştirilerek kapı geçilemez. Üç tür ölçülür: var olan testin beklentisi, kod içi kural susturma işareti ve ölçü ayarı gevşetmesi. Üçü de aynı formülü kullanır: istek tabanına (`refs/mycl/iteration-base`) göre net artış; bu istekte önce yapılmış ve geri alınmış değişiklik ihlal değildir. Üçü de kapı düzeltmesinde ret, geri alma ve tek ek deneme yolunu ve hükümden önce akış sonu emniyetini (Faz 17'ye `-fail` olayı, hüküm PASS olamaz) izler. Kural susturma ve ölçü ayarı Faz 8 ve Faz 5 kapılarında da ölçülür; eski testin beklentisi Faz 8 düzeltme kipinde ölçülür ve davranış değişecekse soru yolu vardır (Faz 5'te ölçülmez). Hesaplanamayan durum görünür yazılır, düşüş üretilmez.
@@ -144,6 +154,8 @@ MyCL her olayı `.mycl/audit.log` dosyasına satır başına bir JSON olarak ekl
 | Proje türü arayüz sunmuyor ve Faz 15 entegrasyon testi bulamadı | PARTIAL |
 | Gerçek uygulama doğrulaması geçmedi ve Faz 16'da koşan tek test MyCL'in genel açılış testi ya da giriş bilgisi yer tutucu (isteğin kendisi çalışan uygulamada sınanmadı) | PARTIAL |
 | Hiçbiri | PASS |
+
+Doğrulama testinin tek onarma denemesi beklentiyi azaltamaz: onarımdan önceki ve sonraki test karşılaştırılır; `expect(` sayısı azaldıysa ya da bir eşleştirici daha az geçiyorsa (ör. `toHaveText` kayboldu) geçen sonuç "geçti" sayılmaz. Gerçek uygulama doğrulamasında sonuç "kanıtlayamadım" olur (`cannot_run`, `guard_tripped`), elle istenen özellik doğrulamasında "doğrulayamadım" yazılır; ikisinde de `verify-repair-weakened` düşer. Yalnız seçici, gezinme ya da test verisi değişikliği serbesttir ([verify-feature.ts](../orchestrator/src/verify-feature.ts) `repairExpectationLoss`).
 
 Gerçek uygulama doğrulaması düşünce MyCL iki koşunun (ilk koşu ve onarımdan sonraki koşu) ham çıktısını, Playwright'ın hata bağlamı dosyasının başını (proje içindeyse) ve bekleyen adımı (kod çerçevesinin `>` satırı ya da "waiting for" satırı; yoksa "bekleyen adım çıktıdan okunamadı") `.mycl/traces/realapp-fail-…md` dosyasına yazar; yol denetim kaydına, sohbete ve işin sonraki denemesine giden nota girer, sonraki denemenin ajanı dosyayı okuyabilir. Dosya yazılamazsa bu görünür yazılır; hüküm ve yeniden deneme değişmez.
 

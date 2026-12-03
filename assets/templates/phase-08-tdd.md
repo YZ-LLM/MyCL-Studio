@@ -22,9 +22,17 @@ ek işi için test ekle.
 
 ### Tespit prosedürü
 
-1. **Mevcut test envanteri**: `find . -name "*.test.*" -o -name "*.spec.*" | head -30` ve `npm test` çıktısını incele. Hangi AC'ler zaten test ediliyor?
-2. **Spec.md ile karşılaştır**: spec'teki AC'leri mevcut testlerle eşleştir. Eksik olanlar → BU iterasyonun konusu.
-3. **Edge case — her şey zaten green**: Eğer `npm test` zaten her şeyin yeşil olduğunu gösteriyorsa ve bu iterasyon sadece refactor/dokümantasyon ise → tek bir smoke test eklemen yeterli; final suite koş + dur. Phase tamamlanır.
+1. **Mevcut test envanteri**: `find . -name "*.test.*" -o -name "*.spec.*" | head -30` ve test komutunun çıktısını incele (eski testleri bozmamak için).
+2. **Spec.md = bu isteğin ölçütleri**: spec yalnız BU isteğin yeni ya da değişen ölçütlerini taşır (önceki isteklerin ölçütleri
+   orada yok). Spec'teki HER ölçüt bu istekte bir test ister — davranış onayında "dokunma" denen ölçüt hariç.
+3. **Edge case — her şey zaten green**: Eğer `npm test` zaten her şeyin yeşil olduğunu gösteriyorsa ve bu iterasyon sadece refactor/dokümantasyon ise → tek bir smoke test eklemen yeterli (adında spec'teki ölçüt adları ya da aralığı geçsin, örn. `(AC1-AC3)`); final suite koş + dur. Phase tamamlanır.
+
+**KAPSAMA ÖLÇÜSÜ (MyCL kapıda dosyalardan kendisi ölçer):** her ölçütün adı (`AC1`, `AC2` …), BU İSTEKTE yazdığın ya da
+değiştirdiğin bir test dosyasında testin ya da test grubunun ADINDA geçmeli — örn. `it('AC4 ücret alanı boş kalamaz', …)`;
+bütünsel test birden çok ölçütü kapsıyorsa grubun adında hepsi ya da aralık: `describe('randevu ücreti (AC1-AC5)', …)`
+(`AC1-AC5` = AC1…AC5; `AC2, AC4` da olur). Python/Go gibi test adını işlev adında taşıyan dillerde `def test_ac4_…`,
+`func TestAC4…` ya da belge dizesi. **Yorum satırındaki ad sayılmaz**; eski bir test dosyasında zaten duran `AC1` bu isteğin
+ölçütünü kapsamaz (ölçüt adları her istekte yeniden başlar). Adı geçmeyen ölçüt = testsiz ölçüt → kapı düşer.
 
 BU iterasyonda eklenen/değişen AC'ler için **gerçek, çalışan testler** yaz;
 önceki iterasyonların testlerine güvenme (onlar bu işi kapsamaz). MyCL testleri
@@ -55,8 +63,8 @@ Given/When/Then alanlarıdır:
 Gherkin anahtar kelimeleri (Feature/Scenario/Given/When/Then/And) İNGİLİZCE kalır
 (standart), açıklama metni TÜRKÇE yazılır (parser yok → serbest metin). Dosyayı,
 onu doğrulayan teste yorum satırıyla bağla (ayrı bağlama kodu YOK, sadece konvansiyon):
-başa testin yolunu yaz, örn. `# test: tests/auth.test.ts`. Test tarafında da AC-id ile
-etiketle (aşağıda) ki davranış → test → AC izlenebilir olsun. Örnek:
+başa testin yolunu yaz, örn. `# test: tests/auth.test.ts`. Test tarafında da AC-id'yi testin
+ADINA yaz (yukarıdaki KAPSAMA ÖLÇÜSÜ) ki davranış → test → AC izlenebilir olsun. Örnek:
 
     # features/giris.feature
     # test: tests/auth.test.ts   (kaynak: spec.md AC3, AC4)

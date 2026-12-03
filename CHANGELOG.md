@@ -1,5 +1,59 @@
 ## 2026-11-28
 
+- **feat(Faz 8): kabul ölçütü kapsamasının kanıtı test dosyaları; doğrulama testinin onarımı beklenti kaybettiremez (prompt 177).**
+  Kanıt (koşu kayıtları, veteriner-uzun-140): her istekte tek satır `tdd-green | green: AC1,AC2,AC3,AC4,AC5`, ardından
+  `phase-8-complete … ac=true ölçü=ac-kapsama 5/5`. Ölçüt adları ajanın kendi `MYCL_TEST_RESULT` satırıydı (`acCoverage`); MyCL
+  yalnız takımın yeşil olduğunu kendisi ölçüyordu, her ölçütün bir testi olup olmadığına bakmıyordu (kodda "BİLİNEN SINIR" notu).
+  Test adları ölçüt adını zaten taşıyordu (`appointmentFee.test.ts > appointment fee field (AC1-AC5) > AC5`).
+  Kapsama artık kesin kanıta bağlı (saf, `phase-8.ts`; yeni modül yok): abonelik (CLI) kipinde, düzeltme kipi dışında ve ölçüt
+  listesi boş değilken her ölçütün adı bu istekte eklenen ya da değişen bir test dosyasında (istek tabanına göre;
+  `workChangedFiles` + `isTestPath`) BU İSTEKTE eklenen ya da değişen bir satırında geçmeli (`acTestEvidence`; satırlar istek
+  tabanına göre farktan, `workChangedFiles().lines`): dizede (test, grup, senaryo adı; Python belge dizesi) ya da test işlevinin
+  adında (`def test_ac4_…`, `func TestAC4…` — stack bağımsız). Testini kaynak dosyada tutan dillerde (Rust `#[test]` /
+  `#[cfg(test)]`, Deno `Deno.test(`; `hasInlineTestMarker`) işaret taşıyan değişen kaynak dosyası da aranır — test yolu deseni
+  (`isTestPath`) bunları tanımaz, değiştirilmedi. Yorumdaki ad sayılmaz (`testTokenLines`, 174'ün sözcükleyicisi). Aralık açılır:
+  ikinci uç `AC` önekliyse (`AC1-AC5`, `AC1 – AC5`, `AC1..AC5`) ya da boşluksuz yalın sayıysa (`AC1-5`); 50'den geniş aralıkta
+  yalnız uçlar; `AC2, AC4` ayrı ayrı (`acNamesInText`, `acNamesByLine`). Dokunulmamış eski satırdaki ad sayılmaz; var olan testin
+  adı yerinde değiştirildiyse sayılır. İnceleme bulguları: ilk sürüm "AC3 - 5 karakterden kısa ad" adını AC3…AC5 aralığı
+  sayıyordu (sahte geçiş); ad sayısını tabanla karşılaştırdığı için yerinde yeniden adlandırılan testi saymıyordu (sahte düşüş);
+  Rust ve Deno testlerini aramıyordu; ikinci incelemede: çok satırlı dizenin (şablon dizesi, belge dizesi) adı dizenin bittiği
+  satıra yazılıyordu (`testTokenLines` 174'ün ölçüsü için değiştirilmedi; satır `acNamesByLine`da dizedeki satır sonlarından
+  geri hesaplanır), `.test.mjs`/`.spec.cts` gibi node modül uzantıları aranmıyordu (`isTestPath` değiştirilmedi, filtreye yerel
+  desen), taşınan ya da kopyalanan eski test dosyası bütünüyle yeni sayılıyordu — eklenen satırlar artık taşıma ve kopya
+  tespitli farktan (`addedLinesSinceRefWithCopies`, `git.ts`'teki var olan fark okuyucularının yanına; yeni modül yok); üçüncü
+  incelemede: dosya çokluğunda git kopya aramasını yalnız uyarıyla daraltıyordu (`diff.renameLimit`, çıkış 0) — uyarı artık
+  "ölçülemedi" sayılır, beyan yolu görünür notla çalışır. Kapsama +
+  MyCL'in kendi son koşusunun yeşil olması kapıyı geçirir; kanıtsız ölçütte kapı bugünkü "testsiz kabul kriterleri" iletisiyle düşer,
+  ileti aranan test dosyalarını (ilk beş) ya da "bu istekte eklenen ya da değişen test dosyası yok" der. Ajanın satırı ve
+  yeşil/kırmızı işareti öteki kullanımlarıyla (yeşil sayısı, son olay, düzeltme kipi) aynen kalır.
+  Kayıt: ölçü metni kaynağı yazar (`ölçü=ac-kapsama 5/5 kaynak=test-dosyası` ya da `kaynak=beyan`); ajanın bildirdiği ama dosyada
+  olmayan ölçüt `ac-claim-unbacked` olayına yazılır (sıklık ölçülsün).
+  Taban yoksa (istek tabanı kaydedilmemiş ya da başka isteğe ait, git düştü, değişen satırlar okunamadı, kopya araması daraldı, ölçüm hatası): ajanın
+  beyan yolu çalışır, istek başına bir kez sohbete neden ve `ac-evidence-unmeasured` (165'teki `iteration-base-missing` notu da
+  `workChangedFiles`ten aynen gelir).
+  Şablon (`phase-08-tdd.md`) ve CLI kipi talimatı ölçüyü açıkça söyler (her ölçüt adı bu istekte yazdığın testin adında; aralık
+  kabul; yorum ve eski dosya sayılmaz); şablonun "hangi AC'ler zaten test ediliyor, eksikler bu iterasyonun konusu" adımı "spec
+  yalnız bu isteğin ölçütlerini taşır, her ölçüt bu istekte test ister" oldu.
+  Doğrulama testi onarımı (`verify-feature.ts`): onarımdan önceki ve sonraki içerik karşılaştırılır (`repairExpectationLoss`,
+  `expectationProfile`; `expect(` / `expect.soft(` / `expect.poll(` sayısı ve eşleştirici adlarının çoklu kümesi; yorum ve dize
+  sayılmaz). Kayıp varsa geçen sonuç "geçti" sayılmaz: gerçek uygulama doğrulamasında `cannot_run` / `guard_tripped`, elle istenen
+  özellik doğrulamasında "doğrulayamadım" iletisi; ikisinde `verify-repair-weakened`. Seçici, gezinme, veri değişikliği ve beklenti
+  eklemek serbest.
+  Davranış (önce → sonra): talimata uyup testleri ölçüt adıyla adlandıran ajan aynen geçer (koşu kayıtlarındaki `(AC1-AC5)` ve
+  tekil `AC5` adları tabloda sınandı); bütünsel test birden çok ölçütü kapsıyorsa adında hepsi ya da aralığı geçmeli (bugünkü "tek
+  satırda virgülle bildir" kolaylığının karşılığı test adındaki aralık); testleri adlandırmayan CLI ajanı artık düşer (eskiden
+  satırdaki adlarla ya da adsız satırda yeşil sayısıyla geçiyordu) — ileti ve talimat düzeltmeyi söyler. Düzeltme kipi, ölçüt listesi
+  boş, API (SDK) kipi: bugünkü karar aynen (ölçü metnine yalnız `kaynak=beyan` eklendi). Yeniden koşan Faz 8 (kapı düştü, kapı içi
+  düzeltme): kanıt her kapıda dosyalardan yeniden okunur, önbellek yok. Spec yalnız bu isteğin ölçütlerini taşır (Faz 4 şablonu:
+  "covers ONLY the user's stated task"; prompt 121: yineleme spec'i fark spec'idir) — değişmeyen eski ölçüt spec'te yoktur. Davranış
+  onayında "Hayır, dokunma" denen ölçüt (bu yinelemenin `behavior-consent.jsonl` kaydı, imza `normalizeBehaviorSig` ile spec'teki
+  ölçüte eşlenir; `refusedAcIds`) bu istekte test beklemez: kapsamaya sayılmaz, istek başına bir kez "bu istekte test beklemiyor"
+  yazılır (`ac-not-expected`); onay kaydı okunamazsa ölçüt dışlanmaz ve iz kaydına yazılır. Bütün ölçütler dışlandıysa ölçü yine
+  kapsamadır (`ölçü=ac-kapsama 0/0 kaynak=test-dosyası`); sayım eşiğine düşmez (inceleme bulgusu: ilk sürümde koşu 18'in sahte
+  "yeşil sonuç bildirimi yetersiz: 2/3" düşüşü geri geliyordu). Doğrulama testi: onarım beklenti kaybettirmiyorsa akış aynen; elle doğrulamada "Doğrulanan senaryolar"
+  listesi artık onarımdan sonraki dosyadan okunur (eskiden onarımdan önceki başlıklar gösteriliyordu). Kapsam dışı: `minGreens` ve
+  düzeltme kipinin ölçüsü.
+
 - **feat(kapılar): ölçü ayarı gevşetilerek kapı geçilemez; ölçü bütünlüğünün üçüncü türü (prompt 176 B).**
   Kanıt (83 deneme projesinin iz kayıtları): kapı düzelticisi `playwright.config.ts`'e `testMatch: ['**/*.spec.ts']` ekledi (hangi
   testlerin koşacağı daraldı), `.semgrepignore`'a dizin ekledi, Faz 5 `vitest.config.js` `exclude` listesini düzenledi. Yasak yalnız

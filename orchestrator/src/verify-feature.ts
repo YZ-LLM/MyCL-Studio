@@ -52,6 +52,7 @@ import { managedAppInstruction } from "./tool-policy.js";
 import { translate } from "./translator.js";
 import type { State } from "./types.js";
 import { stripAnsi } from "./strip-ansi.js";
+import { testTokenLines } from "./gate-autofix.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -144,6 +145,46 @@ export function hasSubstantiveTest(content: string): boolean {
   if (!/\bexpect(?:\.\w+)?\s*\(/.test(content)) return false; // hiç assertion yok = vacuous
   return true;
 }
+
+/**
+ * SAF (prompt 177): testin beklenti profili — `expect(` çağrı sayısı (`expect.soft(` / `expect.poll(` dahil) ve eşleştirici
+ * adlarının (`toHaveText`, `toBeVisible` …) çoklu kümesi. Yorum ve dize içindeki metin sayılmaz (`testTokenLines`). Ölçü,
+ * MyCL'in kendi ürettiği Playwright testleri içindir.
+ */
+export function expectationProfile(content: string, rel = "test.ts"): { expects: number; matchers: Map<string, number> } {
+  const toks = testTokenLines(content, rel).flat();
+  let expects = 0;
+  const matchers = new Map<string, number>();
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (t === "expect" && toks[i - 1] !== ".") {
+      if (toks[i + 1] === "(" || (toks[i + 1] === "." && /^(?:soft|poll)$/.test(toks[i + 2] ?? "") && toks[i + 3] === "(")) expects++;
+    } else if (toks[i - 1] === "." && /^to[A-Z]\w*$/.test(t) && toks[i + 1] === "(") {
+      matchers.set(t, (matchers.get(t) ?? 0) + 1);
+    }
+  }
+  return { expects, matchers };
+}
+
+/**
+ * SAF (prompt 177): doğrulama testinin onarım turu beklenti kaybettirdi mi — `expect(` sayısı azaldıysa ya da bir eşleştirici
+ * onarımdan sonra daha az geçiyorsa (ör. `toHaveText` kayboldu). Seçici, gezinme ya da test verisi değişikliği (aynı sayıda ve
+ * türde beklenti) kayıp değildir. Boş dizi → kayıp yok.
+ */
+export function repairExpectationLoss(before: string, after: string, rel = "test.ts"): string[] {
+  const b = expectationProfile(before, rel);
+  const a = expectationProfile(after, rel);
+  const out: string[] = [];
+  if (a.expects < b.expects) out.push(`expect sayısı ${b.expects}→${a.expects}`);
+  for (const [m, n] of b.matchers) {
+    const left = a.matchers.get(m) ?? 0;
+    if (left < n) out.push(`${m} ${n}→${left}`);
+  }
+  return out;
+}
+
+/** Olay adı: onarım turu beklenti kaybettirdi (prompt 177). */
+export const VERIFY_REPAIR_WEAKENED_EVENT = "verify-repair-weakened";
 
 /** Üretilen spec'ten `test('...')` / `test("...")` başlıklarını çıkar. */
 export function extractTestTitles(content: string): string[] {
@@ -486,7 +527,9 @@ export async function verifyFeatureHandler(
   let run = await runGeneratedTest(state.project_root, specRel);
 
   // 7. Fail → tek tamir denemesi (gerçek hata çıktısıyla)
+  let repairLoss: string[] = [];
   if (!run.ok) {
+    const beforeRepair = await safeRead(specAbs);
     emitChatMessage(
       "system",
       "Test başarısız oldu — bir kez düzeltmeyi deniyorum (selector/assertion gerçek uygulamaya göre)…",
@@ -499,6 +542,23 @@ export async function verifyFeatureHandler(
       { state, config, modelId, apiKey, toolCtx },
     );
     run = await runGeneratedTest(state.project_root, specRel);
+    // Prompt 177: onarım beklenti kaybettirdiyse yeşil "GEÇTİ" denmez (aşağıda dürüst "doğrulayamadım").
+    specContent = await safeRead(specAbs);
+    if (run.ok) repairLoss = repairExpectationLoss(beforeRepair, specContent, specRel);
+  }
+  if (repairLoss.length > 0) {
+    emitChatMessage(
+      "system",
+      `❌ "${targetFeatureTr}" testi onarımdan sonra geçti ama onarım testin beklentisini azalttı (${repairLoss.join(", ")}) — gevşetilmiş testin geçmesi kanıt değil. Bu özelliği doğrulayamadım.`,
+    );
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: VERIFY_PHASE_ID,
+      event: VERIFY_REPAIR_WEAKENED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `${specRel}: ${repairLoss.join(", ")}`.slice(0, 300),
+    });
+    return { statePatch: dev.statePatch };
   }
 
   // 8. Dürüst rapor
@@ -805,7 +865,10 @@ export async function verifyIntentAgainstApp(
   if (aborted()) return { result: { outcome: "cannot_run", reason: "aborted" } };
   let run = await runGeneratedTest(state.project_root, specRel);
   const firstRunOutput = run.ok ? null : run.output; // prompt 172: düşüşte kanıt dosyasına (onarımdan önceki koşu)
+  // Prompt 177: onarım turundan önceki içerik — onarım beklenti kaybettirdiyse yeşil "pass" sayılmaz.
+  let beforeRepair: string | null = null;
   if (!run.ok && !aborted()) {
+    beforeRepair = await safeRead(specAbs);
     await clearHistory(state.project_root, VERIFY_PHASE_ID);
     await runCodegen(
       sysPrompt +
@@ -831,6 +894,19 @@ export async function verifyIntentAgainstApp(
     const finalSpec = await safeRead(specAbs);
     if (containsMocking(finalSpec) || !hasSubstantiveTest(finalSpec)) {
       // YEŞİL koşumdan SONRA hile yakalandı (MAHKEME BULGU 2) — en kritik sahte-yeşil sinyali → guard_tripped.
+      return { result: { outcome: "cannot_run", reason: "guard_tripped" } };
+    }
+    // Prompt 177: "seçiciyi düzelt, beklentiyi koru" yalnız talimattı. Onarım beklenti kaybettirdiyse (expect sayısı ya da
+    // eşleştirici azaldı) yeşil, gevşetilmiş testin yeşilidir → dürüst "kanıtlayamadım".
+    const lost = beforeRepair !== null ? repairExpectationLoss(beforeRepair, finalSpec, specRel) : [];
+    if (lost.length > 0) {
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: VERIFY_PHASE_ID,
+        event: VERIFY_REPAIR_WEAKENED_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300),
+      });
       return { result: { outcome: "cannot_run", reason: "guard_tripped" } };
     }
     return { result: { outcome: "pass" } };

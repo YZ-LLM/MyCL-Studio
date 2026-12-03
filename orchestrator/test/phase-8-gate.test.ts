@@ -97,7 +97,7 @@ describe("decideTddGate — yeşil ölçüsü", () => {
     expect(d.pass).toBe(true);
     expect(d.measure).toBe("ac-kapsama");
     expect(d.score).toBe(100);
-    expect(d.measureText).toBe("ölçü=ac-kapsama 6/6");
+    expect(d.measureText).toBe("ölçü=ac-kapsama 6/6 kaynak=beyan");
     expect(d.reasons).toEqual([]);
   });
 

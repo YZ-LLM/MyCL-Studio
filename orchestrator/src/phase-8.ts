@@ -40,7 +40,7 @@ import {
   isRuntimeProdFile,
 } from "./file-classify.js";
 import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
-import { fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef } from "./git.js";
+import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -104,8 +104,10 @@ import {
   reportIntegrityGaps,
   reportIntegrityMeasureGaps,
   runGateAutofix,
+  testTokenLines,
 } from "./gate-autofix.js";
 import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
+import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
 import { isNeverAsk } from "./auto-answer.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
@@ -163,6 +165,158 @@ export function acCoverage(
   };
 }
 
+// ───────── Kabul ölçütü kapsamasının kesin kanıtı (prompt 177) ─────────
+// Koşu kayıtları (veteriner-uzun-140): her istekte `tdd-green | green: AC1,…,AC5` + `phase-8-complete … ölçü=ac-kapsama 5/5`.
+// Ölçüt adları ajanın kendi `MYCL_TEST_RESULT` satırıydı; MyCL her ölçütün bir testi olup olmadığına bakmıyordu. Kanıt artık
+// test dosyalarıdır: ölçüt adı bu istekte eklenen ya da değişen bir test dosyasında, bir dizede (test ya da grup adı) ya da test
+// işlevinin adında yeni geçmeli. Yorumdaki ad sayılmaz (`testTokenLines` yorumu atar, dizeyi tek sözcük tutar).
+
+/** Aralık yazımında açılacak en geniş aralık (daha genişi yazım hatası sayılır, yalnız uçlar alınır). */
+const AC_RANGE_MAX = 50;
+
+/**
+ * SAF: bir metin parçasındaki kabul ölçütü adları (büyük-küçük harf duyarsız, `AC<n>` biçiminde döner). Aralık açılır:
+ * `AC1-AC5`, `AC1–AC5`, `AC1..AC5`, `AC1-5` → AC1…AC5; `AC2, AC4` ayrı ayrı. Tekrarlar korunur (sayım için).
+ */
+export function acNamesInText(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\bAC(\d+)\b/gi)) out.push(`AC${Number(m[1])}`);
+  // Aralık yalnız iki biçimde: ikinci uç da `AC` önekli (`AC1-AC5`, `AC1 – AC5`) ya da boşluksuz yalın sayı (`AC1-5`). "AC3 - 5
+  // karakterden kısa ad" gibi açıklaması sayıyla başlayan ad aralık DEĞİLDİR (inceleme bulgusu: AC4, AC5 testsiz kapsanıyordu).
+  for (const m of text.matchAll(/\bAC(\d+)(?:\s*(?:-|–|—|\.\.)\s*AC(\d+)|(?:-|–|\.\.)(\d+))\b/gi)) {
+    const a = Number(m[1]);
+    const b = Number(m[2] ?? m[3]);
+    if (b > a && b - a <= AC_RANGE_MAX) {
+      // Uçlar yukarıda sayıldı (`AC1-5`te 5 sayılmadı); iç değerler ve önek almamış uç eklenir.
+      for (let k = a + 1; k < b; k++) out.push(`AC${k}`);
+      if (m[3] !== undefined) out.push(`AC${b}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * SAF: test kaynağında ölçüt adlarının geçtiği yerler — dizeler (test, grup ve senaryo adları; Python belge dizesi dahil) ve
+ * işlev ya da değişken adları (`test_ac1_fee`, `TestAC1Fee`; stack bağımsız: pytest ve Go testleri adı işlev adında taşır).
+ * Yorum satırındaki ad sayılmaz.
+ */
+export function acNamesInTestSource(text: string, rel: string): string[] {
+  return acNamesByLine(text, rel).flat();
+}
+
+/**
+ * SAF: `acNamesInTestSource`in satır satır hâli (dizin 0 = 1. satır). Ad, metinde GEÇTİĞİ satıra yazılır: çok satırlı dizede
+ * (şablon dizesi, Python belge dizesi) adın bulunduğu satır. `testTokenLines` çok satırlı dizenin satırını dizenin bittiği satıra
+ * yazar (174'ün ölçüsü için yeterli, değiştirilmedi); başlangıç satırı burada satırdaki dizelerin satır sonu sayısından çıkarılır.
+ */
+export function acNamesByLine(text: string, rel: string): string[][] {
+  const rows = testTokenLines(text, rel);
+  const out: string[][] = rows.map(() => []);
+  const nl = (t: string) => (t.match(/\n/g) ?? []).length;
+  rows.forEach((row, i) => {
+    let line = i - row.reduce((a, t) => a + nl(t), 0);
+    for (const tok of row) {
+      const c = tok[0];
+      if (c === '"' || c === "'" || c === "`") {
+        tok.split("\n").forEach((seg, k) => {
+          const at = line + k;
+          if (at >= 0 && at < out.length) out[at]!.push(...acNamesInText(seg));
+        });
+      } else if (/^[A-Za-z_$][\w$]*$/.test(tok) && line >= 0 && line < out.length) {
+        for (const m of tok.matchAll(/(?:^|_|(?<=[a-z]))AC(\d+)(?=$|_|[A-Z])/g)) out[line]!.push(`AC${Number(m[1])}`);
+        for (const m of tok.matchAll(/(?:^|_)ac(\d+)(?=$|_)/g)) out[line]!.push(`AC${Number(m[1])}`);
+      }
+      line += nl(tok);
+    }
+  });
+  return out;
+}
+
+/**
+ * SAF: testini kaynak dosyanın içinde tutan dillerin işareti (Rust `#[test]` / `#[cfg(test)]`, Deno `Deno.test(`). Test yolu
+ * deseni (`isTestPath`) bu dosyaları tanımaz; işaret taşıyan değişen kaynak dosyası da kanıt için aranır (stack bağımsız).
+ */
+export function hasInlineTestMarker(text: string): boolean {
+  return /#\[(?:cfg\()?test\)?\]|\bDeno\.test\s*\(/.test(text);
+}
+
+export interface AcTestFile {
+  rel: string;
+  /** Şimdiki içerik (null: silindi). */
+  after: string | null;
+  /** Bu istekte eklenen ya da değişen satırlar (1'den başlar; istek tabanına göre fark). Yeni dosyada bütün satırlar. */
+  added: ReadonlySet<number>;
+}
+
+/**
+ * SAF (prompt 177): her ölçüt için kesin kanıt — ölçüt adı bir test dosyasının BU İSTEKTE eklenen ya da değişen bir satırında geçiyor
+ * (yeni test, ya da var olan testin adı yerinde değiştirildi). Dokunulmamış eski satırdaki ad sayılmaz: ölçüt adları her istekte
+ * yeniden başlar, eski bir `AC1` bu isteğin ölçütünü kapsamaz. `searched`: bakılan test dosyaları (iletide gösterilir).
+ */
+export function acTestEvidence(
+  acIds: readonly string[],
+  files: readonly AcTestFile[],
+): { covered: string[]; uncovered: string[]; searched: string[] } {
+  const found = new Set<string>();
+  const searched: string[] = [];
+  for (const f of files) {
+    if (f.after === null) continue;
+    searched.push(f.rel);
+    acNamesByLine(f.after, f.rel).forEach((names, i) => {
+      if (f.added.has(i + 1)) for (const id of names) found.add(id);
+    });
+  }
+  return {
+    covered: acIds.filter((id) => found.has(id)),
+    uncovered: acIds.filter((id) => !found.has(id)),
+    searched,
+  };
+}
+
+/** Kesin kanıtın sonucu: ölçüldü ya da ölçülemedi (neden görünür yazılır, ajanın beyanı kullanılır). */
+export type AcFileEvidence =
+  | { kind: "ok"; expected: string[]; notExpected: string[]; covered: string[]; uncovered: string[]; searched: string[] }
+  | { kind: "unmeasured"; reason: string };
+
+/** Olay adları (prompt 177). */
+export const AC_CLAIM_UNBACKED_EVENT = "ac-claim-unbacked";
+export const AC_EVIDENCE_UNMEASURED_EVENT = "ac-evidence-unmeasured";
+export const AC_NOT_EXPECTED_EVENT = "ac-not-expected";
+
+const acNotesWritten = new Set<string>();
+
+/**
+ * Prompt 177: kapsama kanıtının ölçülemediği ya da ölçütün bu istekte beklenmediği notu — istek başına bir kez sohbete ve
+ * denetim kaydına (Faz 8 yeniden koşsa da tekrar yazılmaz; ölçünün kendisi her kapıda yeniden yapılır).
+ */
+async function noteAcEvidenceOnce(root: string, iterTs: number | undefined, event: string, detail: string, chat: string): Promise<void> {
+  const key = `${root}|${iterTs ?? 0}|${event}|${detail}`;
+  if (acNotesWritten.has(key)) return;
+  acNotesWritten.add(key);
+  emitChatMessage("system", chat);
+  await appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail: detail.slice(0, 300) });
+}
+
+/**
+ * Prompt 177: davranış onayında kullanıcının "Hayır, dokunma" dediği ölçütler — bu istekte test BEKLENMEZ (ajan o davranışa
+ * dokunmamalı). Kayıt ölçütün imzasıyla tutulur (`normalizeBehaviorSig`); spec'teki ölçütlerle imza eşleştirilerek ad bulunur.
+ */
+export function refusedAcIds(
+  specMd: string,
+  records: readonly { iteration: number; scope?: string; decision: string; sig: string }[],
+  iteration: number,
+): string[] {
+  const sigs = new Set(
+    records
+      .filter((r) => r.iteration === iteration && (r.scope ?? "behavior-consent") === "behavior-consent" && r.decision === "no")
+      .map((r) => r.sig),
+  );
+  if (sigs.size === 0) return [];
+  return parseAcRecords(specMd)
+    .filter((ac) => sigs.has(normalizeBehaviorSig(ac)))
+    .map((ac) => ac.id);
+}
+
 /** Kapının yeşil ölçüsü: bildirilen kabul ölçütü kapsaması mı, yeşil sonuç olayı sayısı mı. */
 export type TddGreenMeasure = "ac-kapsama" | "yeşil-sayısı";
 
@@ -171,6 +325,13 @@ export interface TddGateInput {
   /** Spec'teki kabul ölçütü adları (boş olabilir). */
   acIds: string[];
   acCov: { tagged: boolean; covered: string[]; uncovered: string[] };
+  /**
+   * Prompt 177: kapsamanın kaynağı. "test-dosyası": bu istekte eklenen ya da değişen test dosyalarındaki ölçüt adları (kesin kanıt;
+   * `acTestEvidence`). "beyan" (varsayılan): ajanın `MYCL_TEST_RESULT` satırındaki adlar (SDK kipi ya da istek tabanı yokken).
+   */
+  acSource?: "test-dosyası" | "beyan";
+  /** "test-dosyası" kaynağında bakılan test dosyaları (düşüş iletisinde gösterilir). */
+  acSearched?: string[];
   greens: number;
   minGreens: number;
   reds: number;
@@ -214,9 +375,10 @@ export interface TddGateDecision {
  * yeşil ölçüsü sayım değil ÖLÇÜT KAPSAMASIDIR: sayım eşiği kapıyı düşürmez; kapsanmayan ölçüt varsa kapıyı
  * `acCoverageOk` düşürür ("testsiz kabul kriterleri" iletisi). Ölçüt adı yoksa, ölçüt listesi boşsa ya da düzeltme
  * kipindeyse sayım eşiği AYNEN (`greens >= minGreens`).
- * BİLİNEN SINIR: ölçüt adları da yeşil sayısı da ajanın kendi bildirimidir; bu kural kapıyı güçlendirmez, yalnız
- * talimata uyan ajanın biçim yüzünden düşmesini kaldırır. Gerçek kanıt MyCL'in kendi son koşusudur (`finalSuiteRun`,
- * son olayın yeşil olması).
+ * Prompt 177: CLI kipinde (düzeltme kipi dışında, ölçüt listesi boş değilken) kapsamanın kaynağı test dosyalarıdır
+ * (`acSource: "test-dosyası"`, `acTestEvidence`): ölçüt adı bu istekte yazılan bir testin adında geçmeli; ajanın satırındaki
+ * adlar kanıt değildir. Kapsama + MyCL'in kendi son koşusunun yeşil olması (`finalSuiteRun`, son olay yeşil) birlikte kapıyı
+ * geçirir. SDK kipinde ve istek tabanı yokken ölçüt adları ajanın bildirimidir (`acSource: "beyan"`, görünür not).
  */
 // ───────── Uygulama bütün hâlinde yanıt veriyor mu (2026-11-29, prompt 50) ─────────
 // Koşu 50: uygulama Faz 5'te (sunucu dosyası henüz yokken) bir kez başlatıldı, Faz 8 arka ucu yazıp testlerini geçti,
@@ -492,7 +654,9 @@ export function probeDeferNote(reason: string): string {
 }
 
 export function decideTddGate(i: TddGateInput): TddGateDecision {
-  const byCoverage = !i.isFixMode && i.acIds.length > 0 && i.acCov.tagged;
+  // Prompt 177: test dosyası kaynağında ölçüt listesi boş olabilir (hepsi davranış onayında "dokunma" dendiği için beklenmiyor) —
+  // o durumda da ölçü kapsamadır (beklenen ölçüt yok → tam); sayım eşiğine düşmez (koşu 18'in sahte düşüşü geri gelmesin).
+  const byCoverage = !i.isFixMode && (i.acIds.length > 0 || i.acSource === "test-dosyası") && i.acCov.tagged;
   const measure: TddGreenMeasure = byCoverage ? "ac-kapsama" : "yeşil-sayısı";
   const greensOk = byCoverage ? true : i.greens >= i.minGreens;
   const tddOk = greensOk && i.lastEvent === "tdd-green";
@@ -500,8 +664,9 @@ export function decideTddGate(i: TddGateInput): TddGateDecision {
   // YZLLM 2026-06-12: FIX modunda tüm-spec AC kapsama ZORUNLU DEĞİL (bkz. çağıran).
   const acCoverageOk = i.isFixMode || !i.acCov.tagged || i.acCov.uncovered.length === 0;
   const pass = tddOk && debtOk && i.finalSuiteRun && i.reproOk && acCoverageOk;
+  const fromFiles = i.acSource === "test-dosyası";
   const measureText = byCoverage
-    ? `ölçü=ac-kapsama ${i.acCov.covered.length}/${i.acIds.length}`
+    ? `ölçü=ac-kapsama ${i.acCov.covered.length}/${i.acIds.length} kaynak=${fromFiles ? "test-dosyası" : "beyan"}`
     : `ölçü=yeşil-sayısı ${i.greens}/${i.minGreens}`;
 
   const reasons: string[] = [];
@@ -529,15 +694,26 @@ export function decideTddGate(i: TddGateInput): TddGateDecision {
       );
     }
     if (!i.reproOk) reasons.push("repro-first ihlali: bug'ı yeniden üreten failing test (kırmızı→yeşil) yok");
-    if (!acCoverageOk)
-      reasons.push(
-        `testsiz kabul kriterleri (AC→test): ${i.acCov.uncovered.join(", ")} — ilgili testi yaz veya bütünsel testi AC ile etiketle (MYCL_TEST_RESULT: green: ACx)`,
-      );
+    if (!acCoverageOk) {
+      if (fromFiles) {
+        const searched = i.acSearched ?? [];
+        const where =
+          searched.length === 0
+            ? "bu istekte eklenen ya da değişen test dosyası yok"
+            : `aranan test dosyaları: ${searched.slice(0, 5).join(", ")}${searched.length > 5 ? ` (+${searched.length - 5})` : ""}`;
+        reasons.push(
+          `testsiz kabul kriterleri (AC→test): ${i.acCov.uncovered.join(", ")} — ${where}; her ölçüt adı bu istekte yazdığın bir testin adında geçmeli (örn. it('AC4 …'), describe('… (AC1-AC5)'), def test_ac4_…)`,
+        );
+      } else
+        reasons.push(
+          `testsiz kabul kriterleri (AC→test): ${i.acCov.uncovered.join(", ")} — ilgili testi yaz veya bütünsel testi AC ile etiketle (MYCL_TEST_RESULT: green: ACx)`,
+        );
+    }
   }
   const codeQualityFail = !greensOk || i.lastEvent !== "tdd-green" || !i.finalSuiteRun || !debtOk || !i.reproOk;
   const suiteGreen = i.finalSuiteRun && i.lastEvent === "tdd-green" && greensOk && i.reproOk;
   // Puan: ölçü × 100 − teknik borç cezası (5 puan/bulgu). Min 0.
-  const ratio = byCoverage ? i.acCov.covered.length / i.acIds.length : i.greens / Math.max(1, i.minGreens);
+  const ratio = byCoverage ? (i.acIds.length === 0 ? 1 : i.acCov.covered.length / i.acIds.length) : i.greens / Math.max(1, i.minGreens);
   const score = Math.max(0, Math.min(100, Math.round(ratio * 100)) - i.techDebtCount * 5);
   return { pass, measure, greensOk, tddOk, acCoverageOk, reasons, codeQualityFail, suiteGreen, score, measureText };
 }
@@ -2054,6 +2230,44 @@ export class Phase8Controller {
     return this.acIdsCache;
   }
 
+  /**
+   * Prompt 177: kabul ölçütü kapsamasının kesin kanıtı — bu istekte eklenen ya da değişen test dosyaları (istek tabanına göre;
+   * `workChangedFiles` + `isTestPath`), şimdiki içerik ile tabandaki içerik karşılaştırılarak (`acTestEvidence`). Her kapıda
+   * dosyalardan yeniden okunur (önbellek yok). İstek tabanı yoksa ya da bir tabandaki içerik okunamazsa "ölçülemedi".
+   */
+  private async acFileEvidence(acIds: string[]): Promise<AcFileEvidence> {
+    const root = this.state.project_root;
+    let notExpected: string[] = [];
+    try {
+      const specMd = await readSpecForGate(this.state);
+      notExpected = refusedAcIds(specMd, await readBehaviorConsent(root), this.state.iteration_count ?? 1).filter((id) =>
+        acIds.includes(id),
+      );
+    } catch (e) {
+      // Onay kaydı okunamazsa ölçüt dışlanmaz (yanlış düşüş olabilir ama sessiz geçiş olmaz); görünür iz.
+      log.warn("phase-8", "ac evidence: davranış onayı okunamadı", e);
+    }
+    const expected = acIds.filter((id) => !notExpected.includes(id));
+    const wc = await workChangedFiles(this.state);
+    if (wc.base.kind !== "iteration") {
+      return { kind: "unmeasured", reason: wc.base.kind === "head" ? wc.base.reason : "düzeltme yedeği tabanı (istek tabanı değil)" };
+    }
+    // Satırlar taşıma ve kopya tespitiyle: bu istekte taşınan ya da eski testten kopyalanan dosyanın eski satırları "yeni" sayılmaz.
+    const added = await addedLinesSinceRefWithCopies(root, wc.base.ref);
+    if (!added.ok) return { kind: "unmeasured", reason: `değişen satırlar okunamadı: ${added.reason}` };
+    const files: AcTestFile[] = [];
+    for (const rel of wc.files) {
+      // `isTestPath` `.test.mjs`/`.spec.cts` gibi modül uzantılarını tanımaz (node --test projeleri); burada eklenir.
+      const test = isTestPath(rel) || /\.(?:test|spec)\.[cm][tj]sx?$/.test(rel);
+      if (!test && !isProdPath(rel)) continue;
+      const after = await readFile(join(root, rel), "utf-8").catch(() => null);
+      // Test yolu deseninde olmayan kaynak dosyası yalnız içinde test işareti varsa aranır (Rust, Deno).
+      if (!test && (after === null || !hasInlineTestMarker(after))) continue;
+      files.push({ rel, after, added: added.lines.get(rel) ?? new Set<number>() });
+    }
+    return { kind: "ok", expected, notExpected, ...acTestEvidence(expected, files) };
+  }
+
   // v15.7 (2026-05-25): countAcsForRetry + countGreensSoFar retry loop ile
   // birlikte kaldırıldı (kullanıcı: "3 kere denemesin").
 
@@ -2104,10 +2318,13 @@ export class Phase8Controller {
         "Araçların çıktısı MyCL'e test exit-code'unu taşımaz. Bu yüzden HER test " +
         "koşumundan (`npm test` vb.) SONRA, gördüğün gerçek çıktıya göre TEK satır yaz:\n" +
         "- Testler GEÇTİYSE (exit 0, PASS): `MYCL_TEST_RESULT: green: <kapsanan AC-id'ler; örn. AC3 veya AC3,AC4>`\n" +
-        "  (AC→test izlenebilirliği: hangi kabul kriterini doğruladığını yaz; bütünsel test birden çok AC kapsıyorsa virgülle.)\n" +
-        "- Spec'teki HER kabul kriteri en az bir yeşil sonuç satırında adıyla geçmeli. Kapsama için satır sayısı önemli " +
-        "değil: tek koşuda hepsi geçtiyse tek satırda virgülle yaz; kriter çoksa birden çok satıra bölebilirsin. Yine de " +
-        "HER test koşumundan sonra bir satır yaz — düzeltme işinde kapı yeşil sonuç satırlarının SAYISINA da bakar.\n" +
+        "  (hangi kabul kriterini doğruladığını yaz; bütünsel test birden çok AC kapsıyorsa virgülle.)\n" +
+        "- KAPSAMA ÖLÇÜSÜ test dosyalarıdır, bu satır DEĞİL: spec'teki HER kabul kriterinin adı, BU İSTEKTE yazdığın ya da " +
+        "değiştirdiğin bir test dosyasında testin ya da test grubunun ADINDA geçmeli — örn. `it('AC4 ücret alanı boş kalamaz', …)`, " +
+        "bütünsel test için `describe('randevu ücreti (AC1-AC5)', …)` (aralık yazımı kabul: AC1-AC5 = AC1…AC5; `AC2, AC4` da olur), " +
+        "Python'da `def test_ac4_ucret_bos_kalamaz` ya da belge dizesi. Yorum satırındaki ad SAYILMAZ; eski bir test dosyasında " +
+        "zaten duran ad bu isteğin ölçütünü kapsamaz. MyCL kapıda dosyaları kendisi okur.\n" +
+        "- Yine de HER test koşumundan sonra bir satır yaz — düzeltme işinde kapı yeşil sonuç satırlarının SAYISINA bakar.\n" +
         "- Testler BAŞARISIZSA: `MYCL_TEST_RESULT: red: <kısa neden>`\n" +
         "Test çıktısında PASS görmeden ASLA green deme. MyCL son testi KENDİ de koşup " +
         "doğrular — yanlış green gate'i geçirmez, sadece teknik borç gizler.";
@@ -2440,14 +2657,57 @@ export class Phase8Controller {
       uncovered: [],
     };
     let acIds: string[] = [];
+    // Prompt 177: kapsamanın kaynağı (test dosyaları ya da ajanın beyanı) ve bakılan test dosyaları.
+    let acSource: "test-dosyası" | "beyan" = "beyan";
+    let acSearched: string[] = [];
     // Prompt 176 A: kapı ölçütleri okumadan hemen önce onaylı spec ile dosya karşılaştırılır.
     await verifyApprovedSpec(this.state, 8);
     try {
       acIds = await this.getAcIds();
-      acCov = acCoverage(
-        acIds,
-        p9.filter((e) => e.event === "tdd-green").map((e) => e.detail ?? ""),
-      );
+      const greenDetails = p9.filter((e) => e.event === "tdd-green").map((e) => e.detail ?? "");
+      acCov = acCoverage(acIds, greenDetails);
+      // Prompt 177: CLI kipinde (ajan testleri ölçüt adıyla adlandırır), düzeltme kipi dışında ve ölçüt listesi boş değilken
+      // kapsamanın kanıtı test dosyalarıdır; ajanın satırındaki adlar kanıt değildir. SDK kipi ve düzeltme kipi bugünkü gibi.
+      if (this.cliMode && !this.isFixMode && acIds.length > 0) {
+        const ev: AcFileEvidence = await this.acFileEvidence(acIds).catch((e: unknown) => ({
+          kind: "unmeasured" as const,
+          reason: `ölçüm hatası: ${String(e).slice(0, 120)}`,
+        }));
+        const root = this.state.project_root;
+        const iterTs = this.state.iteration_started_at;
+        if (ev.kind === "ok") {
+          if (ev.notExpected.length > 0)
+            await noteAcEvidenceOnce(
+              root,
+              iterTs,
+              AC_NOT_EXPECTED_EVENT,
+              ev.notExpected.join(","),
+              `ℹ️ Faz 8: ${ev.notExpected.join(", ")} bu istekte test beklemiyor — davranış onayında "dokunma" dendi; kapsamaya sayılmaz.`,
+            );
+          const claimed = acCoverage(ev.expected, greenDetails).covered;
+          const unbacked = claimed.filter((id) => !ev.covered.includes(id));
+          if (unbacked.length > 0)
+            await appendAudit(root, {
+              ts: Date.now(),
+              phase: 8,
+              event: AC_CLAIM_UNBACKED_EVENT,
+              caller: "mycl-orchestrator",
+              detail: unbacked.join(","),
+            });
+          acIds = ev.expected;
+          acCov = { tagged: true, covered: ev.covered, uncovered: ev.uncovered };
+          acSource = "test-dosyası";
+          acSearched = ev.searched;
+        } else {
+          await noteAcEvidenceOnce(
+            root,
+            iterTs,
+            AC_EVIDENCE_UNMEASURED_EVENT,
+            ev.reason,
+            `ℹ️ Faz 8: kabul ölçütü kapsaması test dosyalarından ölçülemedi (${ev.reason}) — ajanın test sonucu satırındaki ölçüt adları kullanılıyor.`,
+          );
+        }
+      }
     } catch (e) {
       log.warn("phase-8", "AC coverage hesaplanamadı (non-blocking)", e);
     }
@@ -2518,6 +2778,8 @@ export class Phase8Controller {
       isFixMode: this.isFixMode,
       acIds,
       acCov,
+      acSource,
+      acSearched,
       greens,
       minGreens,
       reds,
