@@ -29,6 +29,7 @@ import {
 } from "./config.js";
 import { loadOrInit, save as saveState } from "./state.js";
 import { ensurePendingIterationDir, currentSpecPath, specRequiredMessage } from "./devs-paths.js";
+import { verifyApprovedSpec } from "./phase-artifacts.js";
 import {
   runBehaviorConsentGate,
   resolveConsentAnswer,
@@ -4113,6 +4114,8 @@ async function resumeInterruptedPhase(
   let resolvedPhase = phaseId;
   // spec-gerektiren faza (>4: UI/DB/TDD/risk) resume ama iter-spec DOSYASI yoksa → Faz 4'ten (spec'i yeniden üret).
   if (resolvedPhase > 4) {
+    // Prompt 176 A: silinmiş ya da değişmiş onaylı spec önce onaylı kopyadan geri yazılır (Faz 4'ün yeniden üretmesi yerine).
+    await verifyApprovedSpec(runtime.state, resolvedPhase).catch((e: unknown) => log.warn("orchestrator", "onaylı spec denetimi koşamadı", e));
     const specPath = currentSpecPath(runtime.state);
     const specExists = await import("node:fs/promises").then((m) =>
       m.access(specPath).then(() => true).catch(() => false),
@@ -12095,6 +12098,10 @@ async function emitPhaseRunAskq(phaseId: number, directRun = false): Promise<voi
  *  aynı ölçütü kullanır (yönlendirme, başlayamayacak bir faza geçmek için çalışan akışı bitirmesin). */
 async function phaseMissingRequiredSpec(phaseId: PhaseId): Promise<boolean> {
   if (!runtime.state || ![4, 5, 6, 7, 9, 10].includes(phaseId)) return false;
+  // Prompt 176 A: silinmiş onaylı spec, faz "spec yok" diye engellenmeden önce onaylı kopyadan geri yazılır.
+  if (phaseId > 4) {
+    await verifyApprovedSpec(runtime.state, phaseId).catch((e: unknown) => log.warn("orchestrator", "onaylı spec denetimi koşamadı", e));
+  }
   const specMdPath = currentSpecPath(runtime.state);
   return import("node:fs/promises").then((m) =>
     m.access(specMdPath).then(
@@ -12731,6 +12738,12 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       // (genuine bu-iterasyon fail'i pencere içinde kalır → doğru sarı). İlk-ever (set yok) → tümü (geriye-uyumlu).
       // Prompt 174 B: akış sonu eski test emniyeti — onaysız değişen ya da silinen eski test varsa düşüş olayı yazılır (hüküm
       // aşağıda bu kayıttan hesaplanır → PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
+      // Prompt 176 A: hükümden önce onaylı spec ile dosya karşılaştırılır (değişmişse onaylı içerik geri yazılır, görünür).
+      // Hükümden sonraki akış sonu belge adımları (devs-finalize, devs-spec-refresh) bu denetimden geçmez.
+      await verifyApprovedSpec(state, 17).catch((err) => {
+        log.error("orchestrator", "onaylı spec denetimi koşamadı", err);
+        emitChatMessage("system", `⚠️ Onaylı spec denetimi koşamadı: ${String(err).slice(0, 160)}`);
+      });
       await runOldTestGuard(state).catch((err) => {
         log.error("orchestrator", "eski test emniyeti koşamadı", err);
         emitChatMessage("system", `⚠️ Eski test emniyeti koşamadı: ${String(err).slice(0, 160)}`);

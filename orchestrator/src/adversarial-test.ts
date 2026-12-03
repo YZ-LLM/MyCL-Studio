@@ -5,12 +5,11 @@
 // Yazdığı testler projede KALIR (kalıcı düşman-kapsam). Sandbox'lı (cli-run --settings); proje-dışına çıkamaz.
 
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import { isTestPath } from "./file-classify.js";
 import { runClaudeCli } from "./cli-run.js";
-import { currentSpecPath } from "./devs-paths.js";
+import { readSpecForGate } from "./phase-artifacts.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
 import { backendForRole } from "./config.js";
 import { VERIFY_BEFORE_CLAIM } from "./agent-language.js";
@@ -233,7 +232,8 @@ export async function runAdversarialTester(
 ): Promise<AdversarialResult> {
   let spec: string;
   try {
-    spec = await readFile(currentSpecPath(state), "utf-8");
+    // Prompt 176 A: saldırının dayanağı onaylı spec (kopyası özetle uyuşuyorsa), yoksa dosya.
+    spec = await readSpecForGate(state);
   } catch {
     return { ran: false, note: "spec yok — düşman testi atlandı" };
   }

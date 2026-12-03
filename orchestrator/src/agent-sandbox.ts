@@ -21,6 +21,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, posix as pathPosix, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { existingPendingDevsDir } from "./devs-paths.js";
 import { emitChatMessage } from "./ipc.js";
 
 export type SandboxPolicy = "enforce" | "warn" | "off";
@@ -546,6 +547,8 @@ export function buildAgentSandboxSettings(params: {
           deny: [
             ...evidenceDirs.map((d) => editDenyRule(d, { subtree: true })),
             ...agentInstructionPermDeny(projectRoot),
+            // Prompt 176 A: sürmekte olan yineleme klasörü, onaylı spec dahil (yalnız Faz 4 onayıyla değişir).
+            ...existingPendingDevsDir(projectRoot).map((d) => editDenyRule(d, { subtree: true })),
             // Salt okunur rol: yazma araçları zaten yasak; araç katmanında proje yazma reddi ikinci kat (kabuk açık kalır —
             // kum havuzu kapalıyken çekirdek güvence YOK; sandboxSettingsArgs bunu görünür uyarır).
             ...(caps?.readOnlyProject ? [editDenyRule(projectRoot, { subtree: true })] : []),
@@ -641,6 +644,7 @@ export function buildAgentSandboxSettings(params: {
   // süreci) .mycl yazımı etkilenmez — bu yalnız AJAN sandbox'ı. READ açık (spec.md/patterns.md okunur).
   const myclDir = pathPosix.join(projectRoot, ".mycl");
   const instr = agentInstructionPaths(projectRoot);
+  const pendingDirs = existingPendingDevsDir(projectRoot);
   const denyWrite = [
     // Salt okunur rol (prompt 40): proje kökünün TAMAMI kabuk yazmasına kapalı (.git/.mycl/talimatlar zaten altında).
     ...(caps?.readOnlyProject ? [projectRoot, `${projectRoot}/**`] : []),
@@ -651,6 +655,8 @@ export function buildAgentSandboxSettings(params: {
     // Ajan talimat yüzeyi (CLAUDE.md / .claude / .mcp.json) — gerekçe yukarıda agentInstructionPaths.
     ...instr.files,
     ...instr.dirs.flatMap((d) => [d, `${d}/**`]),
+    // Prompt 176 A: sürmekte olan yineleme klasörü (onaylı spec dahil) — ajan kabuktan da yazamaz, silemez, taşıyamaz.
+    ...pendingDirs.flatMap((d) => [d, `${d}/**`]),
   ];
   // npm/araç paket-cache YAZMA izni (YZLLM 2026-06-17): sandbox default YALNIZ cwd + $TMPDIR'e yazdırır → npm cache
   // ~/.npm (home-altı) write-deny → `npm install` EPERM ("root-owned" yanıltıcı; gerçekte sandbox write-deny).
@@ -689,6 +695,7 @@ export function buildAgentSandboxSettings(params: {
         editDenyRule(gitDir, { subtree: true }),
         editDenyRule(myclDir, { subtree: true }),
         ...agentInstructionPermDeny(projectRoot),
+        ...pendingDirs.map((d) => editDenyRule(d, { subtree: true })),
         ...(caps?.readOnlyProject ? [editDenyRule(projectRoot, { subtree: true })] : []),
       ],
       allow: permAllow,

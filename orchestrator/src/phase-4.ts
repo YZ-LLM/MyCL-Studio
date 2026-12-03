@@ -17,6 +17,7 @@ import { escalatedModelEffort } from "./escalation.js";
 import { modelChoiceLineIfChanged } from "./model-catalog.js";
 import { blindspotLensDecision, specIsConsequential } from "./pre-commit-lens-gate.js";
 import { withDevsPath } from "./devs-paths.js";
+import { APPROVED_SPEC_REL, saveApprovedSpec } from "./phase-artifacts.js";
 import { runBlindspotLens, lensActions, lensHighAuditDetail } from "./pre-commit-lens.js";
 import { buildRelevantEngineeringBrief } from "./relevance/injectors.js";
 import { substitute } from "./template-engine.js";
@@ -393,11 +394,29 @@ export class Phase4Controller {
         log.error("phase-4", "spec karar-kaydı (ADR) yazılamadı — orkestratör belleği eksik kalabilir", err);
         emitChatMessage("system", "⚠️ Faz 4: spec karar kaydı yazılamadı (disk/izin?) — orkestratör belleği eksik kalabilir.");
       }
+      // Prompt 176 A: onaylı içeriğin kopyası `.mycl/` altına (ajan yazamaz); `spec_hash` o içeriğin özeti. Sonraki fazlar
+      // dosyayı bu özetle karşılaştırır, değişmişse kopyadan geri yazar. Yeniden onay kopyayı ve özeti birlikte yeniler.
+      let specHash = outcome.artifact_hash;
+      try {
+        specHash = await saveApprovedSpec(this.state);
+        if (specHash !== outcome.artifact_hash) {
+          log.warn("phase-4", "onaylı spec içeriği yazıldığı andan farklı — özet diskteki onaylı içerikten alındı", {
+            written: outcome.artifact_hash,
+            approved: specHash,
+          });
+        }
+      } catch (err) {
+        log.error("phase-4", "onaylı spec kopyası yazılamadı", err);
+        emitChatMessage(
+          "system",
+          `⚠️ Faz 4: onaylı spec kopyası \`${APPROVED_SPEC_REL}\` yazılamadı (${String(err).slice(0, 120)}) — spec değişirse geri yazılamaz, yalnız görünür bildirilir.`,
+        );
+      }
       this.statePatch = {
         spec_approved: true,
-        spec_hash: outcome.artifact_hash,
+        spec_hash: specHash,
       };
-      log.info("phase-4", "complete", { spec_hash: outcome.artifact_hash });
+      log.info("phase-4", "complete", { spec_hash: specHash });
       return "complete";
     }
     if (outcome.kind === "cancelled") {

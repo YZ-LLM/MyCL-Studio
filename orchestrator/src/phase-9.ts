@@ -16,6 +16,7 @@ import { readFile } from "node:fs/promises";
 import { appendAudit, readAuditLog } from "./audit.js";
 import { checkConsentStaleArtifacts } from "./behavior-consent-gate.js";
 import { currentSpecPath } from "./devs-paths.js";
+import { verifyApprovedSpec } from "./phase-artifacts.js";
 import {
   buildRelevantPhase9Audit,
   getSpecSectionMarkdown,
@@ -284,6 +285,8 @@ export class Phase9Controller {
 
   async run(): Promise<"complete" | "fail"> {
     log.info("phase-9", "run start");
+    // Prompt 176 A: risk incelemesi onaylı spec'in Risks/Scope bölümlerini okur — önce dosya onaylı içerikle karşılaştırılır.
+    await verifyApprovedSpec(this.state, 9);
 
     if (!this.spec.askq_config) {
       emitError("Faz 10 soru yapılandırması eksik", null);

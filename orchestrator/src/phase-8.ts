@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
+import { readSpecForGate, verifyApprovedSpec } from "./phase-artifacts.js";
 import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import {
   mutationAttemptDetail,
@@ -1913,6 +1914,8 @@ export class Phase8Controller {
   async run(): Promise<"complete" | "fail"> {
     log.info("phase-8", "run start");
 
+    // Prompt 176 A: onaylı spec onaydan sonra değişmişse onaylı içerik geri yazılır (görünür); uyuşuyorsa ileti yok.
+    await verifyApprovedSpec(this.state, 8);
     const specPath = currentSpecPath(this.state);
     try {
       await stat(specPath);
@@ -2012,8 +2015,8 @@ export class Phase8Controller {
   private async getAcCount(): Promise<number> {
     if (this.acCountCache !== null) return this.acCountCache;
     try {
-      const specMdPath = currentSpecPath(this.state);
-      const specMd = await readFile(specMdPath, "utf-8");
+      // Prompt 176 A: kabul ölçütleri onaylı içerikten (dosya değiştirilmiş olsa da).
+      const specMd = await readSpecForGate(this.state);
       this.acCountCache = countAcceptanceCriteria(specMd);
     } catch (e) {
       // Faz 8'de spec.md OLMALI (Faz 4 yazar). Okunamaması anomali — sessizce AC=0 sayıp yeşil-eşiğini
@@ -2034,10 +2037,8 @@ export class Phase8Controller {
   private async getAcIds(): Promise<string[]> {
     if (this.acIdsCache !== null) return this.acIdsCache;
     try {
-      const specMd = await readFile(
-        currentSpecPath(this.state),
-        "utf-8",
-      );
+      // Prompt 176 A: kabul ölçütleri onaylı içerikten (dosya değiştirilmiş olsa da).
+      const specMd = await readSpecForGate(this.state);
       this.acIdsCache = parseAcIds(specMd);
     } catch (e) {
       this.acIdsCache = [];
@@ -2435,6 +2436,8 @@ export class Phase8Controller {
       uncovered: [],
     };
     let acIds: string[] = [];
+    // Prompt 176 A: kapı ölçütleri okumadan hemen önce onaylı spec ile dosya karşılaştırılır.
+    await verifyApprovedSpec(this.state, 8);
     try {
       acIds = await this.getAcIds();
       acCov = acCoverage(

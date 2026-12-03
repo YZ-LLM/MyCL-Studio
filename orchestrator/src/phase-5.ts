@@ -23,6 +23,7 @@ import {
   type PlacedFile,
 } from "./code-map.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
+import { verifyApprovedSpec } from "./phase-artifacts.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { scanCspViolations, ensureCspMeta } from "./csp-compliance.js";
 import { runVisualDesignAgent } from "./visual-design-agent.js";
@@ -469,6 +470,8 @@ export class Phase5Controller {
     log.info("phase-5", "run start");
     const runStartedAt = Date.now(); // bu koşunun engel olaylarını öncekilerden ayırır
 
+    // Prompt 176 A: onaylı spec onaydan sonra değişmişse onaylı içerik geri yazılır (görünür); uyuşuyorsa ileti yok.
+    await verifyApprovedSpec(this.state, 5);
     const specPath = currentSpecPath(this.state);
     try {
       await stat(specPath);

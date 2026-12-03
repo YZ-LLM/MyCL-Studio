@@ -160,7 +160,35 @@ const INSTRUCTION_WRITE_RULES: DenyRule[] = [
   },
 ];
 
+/**
+ * SÜREN YİNELEME KLASÖRÜ YAZMA DESENLERİ (prompt 176 A). Onaylı spec `devs/_pending/<ts>/iter-spec.md`'dedir; API arka ucunda
+ * Write/Edit bu klasörü reddediyor (tool-handlers `isPendingDevsRel`), Bash yan yoldan yazabiliyor, silebiliyor ya da
+ * taşıyabiliyordu. DÜRÜST SINIR: yukarıdaki kurallarla aynı — düzenli ifade, güvenlik sınırı DEĞİL. Emniyet ağı: fazların
+ * başındaki onaylı spec denetimi (`verifyApprovedSpec`) değişen ya da silinen spec'i onaylı kopyadan geri yazar.
+ */
+const PENDING_TARGET = String.raw`["']?(?:[^\s;&|"']*/)?devs/_pending(?:/[^\s;&|"']*)?["']?`;
+const PENDING_HINT_RE = /devs\/_pending/i;
+const PENDING_WRITE_RULES: DenyRule[] = [
+  {
+    re: new RegExp(String.raw`>{1,2}\s*${PENDING_TARGET}(?=$|[\s;&|)])`, "i"),
+    reason: "approved spec write (redirect into devs/_pending) not allowed",
+  },
+  {
+    re: new RegExp(String.raw`\b(?:tee|sed\s+-i|perl\s+-i|truncate|rm|rmdir|mv|touch|shred)\b[^\n;&|]*\s${PENDING_TARGET}(?=$|[\s;&|)])`, "i"),
+    reason: "approved spec rewrite (devs/_pending) not allowed",
+  },
+  {
+    re: new RegExp(String.raw`\b(?:cp|ln|install|rsync)\b[^\n;&|]*\s${PENDING_TARGET}\s*(?=$|[;&|)])`, "i"),
+    reason: "approved spec overwrite (copy into devs/_pending) not allowed",
+  },
+];
+
 export function inspectBashCommand(cmd: string): BashGuardResult {
+  if (PENDING_HINT_RE.test(cmd)) {
+    for (const rule of PENDING_WRITE_RULES) {
+      if (rule.re.test(cmd)) return { blocked: true, reason: rule.reason };
+    }
+  }
   if (EVIDENCE_DIR_RE.test(cmd)) {
     for (const rule of EVIDENCE_WRITE_RULES) {
       if (rule.re.test(cmd)) return { blocked: true, reason: rule.reason };

@@ -18,6 +18,7 @@ import { inspectBashCommand } from "./bash-guard.js";
 import { AGENT_INSTRUCTION_DIRS, AGENT_INSTRUCTION_FILES } from "./agent-sandbox.js";
 import { getActiveOverlay } from "./gate-overlay/compile.js";
 import { buildGuardRules, decideWrite, isWriteTool, writeToolTargetPath } from "./gate-overlay/decide.js";
+import { isPendingDevsRel } from "./devs-paths.js";
 import { log } from "./logger.js";
 import { getRecordPhase } from "./record-context.js";
 import { safeEnv } from "./safe-env.js";
@@ -138,6 +139,11 @@ function normalizeAndCheck(
   }
   if (forWrite && isAgentInstructionPath(rel)) {
     return { error: `path is agent instruction surface (CLAUDE.md / .claude / .mcp.json) — write denied: ${rel}` };
+  }
+  // Prompt 176 A: sürmekte olan yinelemenin klasörü (onaylı spec dahil) yalnız MyCL'indir; hiçbir ajan aracı yazamaz (faz istisnası
+  // da ezmez). Spec yalnız Faz 4'ün yeniden onayıyla değişir.
+  if (forWrite && isPendingDevsRel(rel)) {
+    return { error: `path is MyCL's iteration folder (approved spec; changes only through Phase 4 re-approval) — write denied: ${rel}` };
   }
   if (forWrite) {
     // Faz-özel İSTİSNA (YZLLM 2026-06-18 login-istisnası): match → PHASE-deny'ı (extra_denied_paths/

@@ -12,7 +12,7 @@
 // ve Faz 8 scope bu değere dayanır; ikinci bir Date.now() ile AYRI etiket üretmek resume'da
 // klasör-eşleşmesini koparır → her zaman iteration_started_at'ten türet.
 
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { join, basename } from "node:path";
 import type { ProductionConfig, State } from "./types.js";
 
@@ -90,6 +90,39 @@ export function currentSpecPath(
   return state.iteration_started_at
     ? pendingSpecPath(state.project_root, state.iteration_started_at)
     : join(state.project_root, ".mycl", "spec.md");
+}
+
+/**
+ * SAF (prompt 176 A): proje köküne göre yol sürmekte olan yinelemelerin klasöründe mi (`devs/_pending`, onaylı spec
+ * `devs/_pending/<ts>/iter-spec.md` burada). Ajan yazma engelinin tek kaynağı: SDK yazma araçları (`tool-handlers.ts`), SDK kabuk
+ * muhafızı (`bash-guard.ts`) ve CLI kum havuzu (`agent-sandbox.ts`). Bu klasöre yalnız MyCL'in kendisi yazar (Faz 4 onay akışı,
+ * akış sonu taşıması); hiçbir ajan aracı yazmaz. Klasörün tamamı kapalı: dosyayı korumak klasörün silinmesini ya da taşınmasını
+ * önlemez.
+ */
+export function isPendingDevsRel(rel: string): boolean {
+  // Büyük küçük harf duyarsız: macOS dosya sistemi `Devs/_Pending/…` yazımını aynı klasöre götürür.
+  return /^devs\/_pending(?:\/|$)/i.test(rel.split("\\").join("/").replace(/^(?:\.\/)+/, ""));
+}
+
+/** Var olan `devs/_pending` klasörünün mutlak yolu (CLI kum havuzunun yazma yasağı); yoksa boş liste (ayar birebir eski). */
+export function existingPendingDevsDir(projectRoot: string): string[] {
+  const pending = join(projectRoot, DEVS_DIR, PENDING);
+  return existsSync(pending) ? [pending] : [];
+}
+
+/**
+ * Akış sonu taşıması (`devs-finalize`) bu yinelemenin spec'ini birim klasörüne taşıdı mı: `devs/<zaman>/iter-spec.md` ya da
+ * `devs/<pages|endpoints|tables>/<ad>/<zaman>/iter-spec.md`. Taşındıysa `_pending` klasörünün yokluğu meşrudur.
+ */
+export async function finalizedSpecExists(projectRoot: string, ts: number): Promise<boolean> {
+  const label = formatIterationTs(ts);
+  const root = join(projectRoot, DEVS_DIR);
+  if (existsSync(join(root, label, SPEC_ARTIFACT_NAME))) return true;
+  for (const type of ["pages", "endpoints", "tables"]) {
+    const keys = await fs.readdir(join(root, type)).catch(() => [] as string[]);
+    if (keys.some((k) => existsSync(join(root, type, k, label, SPEC_ARTIFACT_NAME)))) return true;
+  }
+  return false;
 }
 
 /** Codegen-okur spec'in projectRoot-RELATIVE yolu — agent prompt'unda "Read ..." için. */

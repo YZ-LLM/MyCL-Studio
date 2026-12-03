@@ -1,5 +1,37 @@
 ## 2026-11-28
 
+- **feat(spec bütünlüğü): onaylanmış spec onaydan sonra değiştirilemez; değişirse onaylı hâli geri yazılır (prompt 176 A).**
+  Kanıt: kargo-iter-98, 2026-12-01 14:48:15, `cli-phase-8`: Faz 8 ajanı `devs/…/iter-spec.md`'nin "Risks" bölümünü Edit ile
+  yeniden yazdı; hiçbir kayıt ya da kontrol fark etmedi. `spec_hash` onayda yazılıyordu ama hiçbir yerde karşılaştırılmıyordu;
+  Faz 8 kapısı kabul ölçütlerini kapı anında dosyadan okuyordu (`getAcIds` → `currentSpecPath`); kum havuzu yalnız `.git` ve
+  `.mycl` yazımını kapatıyordu. Yani ajan ölçütü değiştirerek kapının ölçtüğü şeyi değiştirebilirdi.
+  Onay anında spec içeriğinin kopyası `.mycl/approved-spec.md`'ye yazılır (ajan yazamaz), `spec_hash` o içeriğin özetidir
+  (`saveApprovedSpec`; yazılamazsa görünür uyarı, özet yazılan içeriğin özeti). Kaynağında önleme: hiçbir ajan süren
+  iterasyonun klasörüne (`devs/_pending/`) yazamaz, onu silemez ya da taşıyamaz — tek kaynak `isPendingDevsRel` (büyük küçük harf
+  duyarsız). API yolunda `tool-handlers.ts` yazma araçlarını fazın izinli yol istisnasından ÖNCE reddeder; var olan `bash-guard`
+  bu klasöre yönlendirme, `tee`/`sed -i`/`perl -i`/`truncate`/`rm`/`mv`/`touch`/`shred` ve hedefi bu klasör olan
+  `cp`/`ln`/`install`/`rsync` komutlarını engeller (okuma ve buradan dışarı kopyalama serbest). CLI yolunda kum havuzu
+  (`agent-sandbox.ts`, her CLI ajanı, kum havuzu kapalıyken de araç katmanında) klasör varsa onu kabuk ve araç yazma yasağına
+  ekler (klasör yoksa ayar birebir eski). Kabuk denetiminin kaçırabileceği dolaylı yazmaları denetim noktası yakalar. Denetim (`verifyApprovedSpec`,
+  `phase-artifacts.ts`): Faz 5, Faz 8 ve Faz 9 başında, Faz 8 kapısı ölçütleri okumadan hemen önce ve hükümden önce
+  (`emitPipelineEndSummary`, iki akış sonu emniyetinden önce); ayrıca yarıda kalan akış sürdürülürken ve faz elle
+  koşturulurken spec aranmadan önce (yoksa silinmiş klasör akışı Faz 4'e geri gönderirdi, geri yazma yerine). Özet uyuşmazsa onaylı içerik geri yazılır, sohbete ⚠️,
+  `spec-integrity-restored` (`phase=<N> file=<yol> modified|deleted`). Faz 8'in AC sayısı ve AC listesi ile düşman testinin
+  dayanağı onaylı kopyadan okunur (`readSpecForGate`; kopya özetle uyuşmuyorsa dosya). Yeni modül yok: kopya ve denetim
+  `phase-artifacts.ts`'te (fazın bildirdiği çıktının yeri ve varlığı modülü), yol tanıma `devs-paths.ts`'te, engel var olan iki
+  yazma engeli yolunda.
+  Davranış (önce → sonra): spec'e dokunulmayan akışta ileti, olay ve gecikme yok (yalnız bir dosya okuma ve özet); meşru değişiklik
+  tek yoldan, Faz 4'ün yeniden onayı (kopya ve özet birlikte yenilenir); yeniden koşan Faz 4 onaysız biterse yazdığı taslak
+  sonraki denetimde onaylı içerikle değiştirilir (önceden taslak onaysız kalırdı); Faz 6'dan Faz 4'e dönüş (rötuş) Faz 4'ü
+  koşmaz, özet değişmez; ui ya da arka uç hata düzeltmesi ve sürdürme yolları özete dokunmaz; yeni yineleme ve yarıda kalan iş
+  sıfırlaması özeti siler (eski kopya özetle uyuşmadığı için kullanılmaz). Akış sonu belge adımları (`devs-finalize` spec'i birim
+  klasörüne taşır, `devs-spec-refresh` genel `.mycl/spec.md`'yi yazar) hükümden sonra koşar, denetimden geçmez, yeni onaylı sürüm
+  değildir; spec birim klasörüne taşınmışsa (`finalizedSpecExists`) denetim dokunmaz; `_pending` klasörü
+  silinmiş ama taşınmamışsa onaylı içerik geri yazılır. Ne onaylı özet ne iterasyon damgası varsa (iterasyon sıfırlandıktan sonra
+  toplu koşu gibi) denetim sessizce geçer. İterasyon sürüyor ama onaylı özet ya da
+  kopya yoksa (bu özellikten önce onaylanmış spec dahil) ya da dosya okunamazsa sohbete yineleme başına bir kez "denetlenemedi" ve
+  `spec-integrity-unverified`; akış sürer, dosya olduğu gibi kullanılır.
+
 - **feat(kapılar): kural kod içi işaretle susturularak kapı geçilemez; güvenlik bulgusu yalnız kullanıcı onayıyla yanlış alarm sayılır (prompt 175).**
   Kanıt (83 deneme projesinin iz kayıtları): ajanlar 61 susturma işareti ekledi (`eslint-disable-next-line` 26, `# noqa: BLE001` 20,
   `nosemgrep` 21, `@ts-expect-error` 2; Faz 8 ajanı 33, Faz 5 ajanı 7, kapı düzelticisi 21). kargo-sabit-122'de Faz 13 düştü,
