@@ -153,13 +153,17 @@ export async function askOldTestChangeConsent(
  * geçerli).
  * Okuma düşerse boş (onaysız sayılır: güvenli taraf).
  */
-export async function approvedOldTestLosses(state: Pick<State, "project_root" | "iteration_count">): Promise<Map<string, string[]>> {
+export async function approvedOldTestLosses(
+  state: Pick<State, "project_root" | "iteration_count">,
+  scope: "old-test-change" | "rule-suppression" = "old-test-change",
+): Promise<Map<string, string[]>> {
   const iter = state.iteration_count ?? 1;
   const records = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
   // Çoklu küme: aynı kayıp iki kez onaylanabilir (aynı satırın iki kopyası); "hayır" her biri için bir kopya geri çeker.
+  // Prompt 175: aynı kurallarla kural susturma onayları (`rule-suppression` kapsamı, onaylı işaret kimlikleri).
   const out = new Map<string, string[]>();
   for (const r of records) {
-    if (r.iteration !== iter || r.scope !== "old-test-change") continue;
+    if (r.iteration !== iter || r.scope !== scope) continue;
     for (const f of r.testFiles) {
       const list = out.get(f) ?? [];
       // "hayır" yalnız sorulduğu kayıpları geri çeker (aynı dosyadaki önceki başka onaylar kalır); kayıpsız eski kayıt dosyanın
@@ -176,6 +180,46 @@ export async function approvedOldTestLosses(state: Pick<State, "project_root" | 
     }
   }
   return out;
+}
+
+const SUPPRESSION_YES = "Evet, yanlış alarm say";
+const SUPPRESSION_NO = "Hayır, düzelt";
+
+/**
+ * Prompt 175: kapı düzelticisi bir güvenlik bulgusunun yanlış alarm olduğunu yapılandırılmış bildirimle söyleyip susturma işareti
+ * bıraktığında sorulur: kural, dosya ve satır, gerekçe. Karar `behavior-consent.jsonl`'e `rule-suppression` kapsamıyla yazılır
+ * ("evet" → işaret onaylı, akış sonu emniyeti saymaz). "Hiçbir şey sorma" kipinde ÇAĞRILMAZ (çağıran reddi sürdürür). Lint ve
+ * tip işaretleri için çağrılmaz (onay yolu yok).
+ */
+export async function askRuleSuppressionConsent(
+  config: MyclConfig,
+  q: { file: string; rule: string; markers: readonly { line: number; text: string }[]; reason: string },
+): Promise<ConsentDecision> {
+  const reasonTr = await trText(config, q.reason);
+  const where = q.markers.map((m) => `satır ${m.line}: \`${m.text}\``).join("\n• ");
+  const question =
+    `Kapı düzeltmesi bir güvenlik bulgusunu yanlış alarm sayıp susturmak istiyor (\`${q.file}\`).\n\nKural: \`${q.rule}\`\n• ${where}\n\n` +
+    `Düzelticinin gerekçesi: ${reasonTr}\n\nBu bulgu yanlış alarm sayılsın mı?`;
+  return (await emitConsentAskq(question, [SUPPRESSION_YES, SUPPRESSION_NO])) === SUPPRESSION_YES ? "yes" : "no";
+}
+
+/**
+ * Prompt 175: güvenlik işaretinin "evet" onayını `rule-suppression` kapsamıyla yazar. Yalnız değişiklik KALDIĞINDA çağrılır
+ * (bütün sorular "evet"); "hayır" için kayıt yok — yoksa aynı kimlikli eski bir "evet"i geri çekerdi, geri alınan
+ * değişikliğin "evet"i de sonraki denemede işaretin kendiliğinden onaylı sayılmasına yol açardı.
+ */
+export async function recordRuleSuppressionApproval(state: State, a: { file: string; reason: string; keys: readonly string[] }): Promise<void> {
+  await appendBehaviorConsent(state.project_root, {
+    ts: Date.now(),
+    iteration: state.iteration_count ?? 1,
+    sig: `rule-suppression:${a.file}`,
+    decision: "yes",
+    scope: "rule-suppression",
+    priorStatement: a.reason.slice(0, 500),
+    featureFiles: [],
+    testFiles: [a.file],
+    approvedLoss: [...a.keys],
+  });
 }
 
 /** Faz 8 codegen ajanına (İngilizce çalışır) enjekte edilecek onay talimatı bloğu. */
@@ -214,9 +258,10 @@ export function detectStaleConsentedArtifacts(
   bddWriteCount: number,
 ): string[] {
   if (bddWriteCount > 0) return [];
-  // Prompt 174 B: eski test sorusunun ve gerileme merceğinin kayıtları (`old-test-change`) davranış onayı değildir.
+  // Prompt 174 B: eski test sorusunun ve gerileme merceğinin kayıtları (`old-test-change`) davranış onayı değildir; prompt 175'in
+  // kural susturma onayları (`rule-suppression`) da.
   return records
-    .filter((r) => r.iteration === iteration && r.decision === "yes" && r.scope !== "old-test-change")
+    .filter((r) => r.iteration === iteration && r.decision === "yes" && r.scope !== "old-test-change" && r.scope !== "rule-suppression")
     .map((r) => r.priorStatement);
 }
 

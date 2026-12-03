@@ -247,11 +247,12 @@ describe("özet, istek ve Faz 8 akışı", () => {
     // inceleme bulguları: tutmayan tur geri alınır; tur yeni geri alma noktası kurduysa kaldırılır
     expect(body.indexOf("restoreSnapshot(fix.snapshot!, this.state.project_root)")).toBeLessThan(body.indexOf("if (res.code !== 0) {"));
     // tutmayan tur: yedek varsa her zaman geri al (Write/Bash ile yazılan test de); gevşetme reddinde onun geri alma sonucu
-    // Prompt 174 B: eski test reddi de kendini geri aldı → onun sonucu kullanılır
-    expect(body).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length;");
+    // Prompt 174 B: eski test reddi de kendini geri aldı → onun sonucu kullanılır; prompt 175: susturma reddi de
+    expect(body).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length;");
     expect(body).toContain("const needRestore = fix.snapshot !== undefined && !refusedSelf;");
     expect(body).toContain("? fix.loosenedRestored !== false");
     expect(body).toContain("? fix.oldTestRestored !== false");
+    expect(body).toContain("? fix.suppressionRestored !== false");
     const wrap = p8.slice(p8.indexOf("private async strengthenTestsForSurvivors("), p8.indexOf("private async strengthenTurn("));
     expect(wrap).toContain("if (rollbackBefore === null && peekRollback() !== null) disarmRollback();");
     // kapı penceresi son test sonucuna kadar (güven katmanı izleri yeşil çapayı itemez)

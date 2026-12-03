@@ -13,10 +13,15 @@ import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
-import { getChangedFiles, readFileAtRef, statusChangesSinceIterationBase } from "./git.js";
+import { getChangedFiles, isExcludedScopePath, readFileAtRef, statusChangesSinceIterationBase } from "./git.js";
 import { resolveWorkBase } from "./fix/scope.js";
 import { isNeverAsk } from "./auto-answer.js";
-import { approvedOldTestLosses, askOldTestChangeConsent } from "./behavior-consent-gate.js";
+import {
+  approvedOldTestLosses,
+  askOldTestChangeConsent,
+  askRuleSuppressionConsent,
+  recordRuleSuppressionApproval,
+} from "./behavior-consent-gate.js";
 import { appendBehaviorConsent } from "./behavior-consent.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { isTestPath } from "./file-classify.js";
@@ -45,6 +50,10 @@ export interface GateAutofixResult {
   oldTestRefused?: string[];
   /** Prompt 174 B: reddedilen düzeltmenin değişikliği geri alındı mı. */
   oldTestRestored?: boolean;
+  /** Prompt 175: düzeltme kural susturma işareti eklediği için REDDEDİLDİ (`ran` false; gerekçeler). */
+  suppressionRefused?: string[];
+  /** Prompt 175: reddedilen düzeltmenin değişikliği geri alındı mı. */
+  suppressionRestored?: boolean;
   /** Prompt 146: fazın süre bütçesi aşıldığı için düzeltme BAŞLATILMADI (`ran` false; kapı düşmüş kalır, failPhase dürüst düşürür). */
   budgetExceeded?: boolean;
 }
@@ -143,7 +152,7 @@ export function detectTestHarnessLoosening(changes: readonly { rel: string; befo
 // reddi genişler: tek yapı (tür + dosya + gerekçe), bu promptta iki tür. Sonraki türler (kural susturma işaretleri, ölçü ayarı)
 // aynı listeye eklenir.
 
-export type IntegrityViolationKind = "harness-loosening" | "old-test-expectation";
+export type IntegrityViolationKind = "harness-loosening" | "old-test-expectation" | "rule-suppression";
 
 export interface IntegrityViolation {
   kind: IntegrityViolationKind;
@@ -153,6 +162,8 @@ export interface IntegrityViolation {
   reason: string;
   /** Eski test: bu geçişte yeni kaybolan içerik (`lostExpectations` biçimi); silinen dosyada `OLD_TEST_DELETED_MARK` da. */
   lost?: string[];
+  /** Prompt 175, kural susturma: bu geçişte eklenen onaysız işaretler (satır yaklaşık, kimlik kesin). */
+  markers?: SuppressionMarker[];
 }
 
 // Ölçü kalıp listesi DEĞİLDİR (iki inceleme turu her dilde yeni kaçak buldu: çok satırlı değer, ayrı satırdaki beklenen değer,
@@ -480,6 +491,284 @@ export function detectIntegrityViolations(
   return out;
 }
 
+// ───────── Kural susturma işaretleri (prompt 175) ─────────
+// CANLI KANIT (83 deneme projesinin iz kayıtları): ajanlar 61 susturma işareti ekledi (`eslint-disable-next-line` 26, `# noqa:
+// BLE001` 20, `nosemgrep` 21 …); kargo-sabit-122'de Faz 13 düştü, kapı düzelticisi iki satıra `# nosemgrep: …raw-query` ekledi,
+// semgrep geçti, hüküm PASS oldu. Yasak yalnız talimat metniydi. Ölçü bütünlüğünün ikinci türü: işaretin kendisi sayılır (kalıp
+// değil, sabit ve adlandırılmış biçimler), dize ve belge içindeki aynı metin sayılmaz. Ölçü dosya başına işaret çoklu kümesinin
+// istek tabanına göre net artışıdır (eski test ölçüsüyle aynı formül): tabandaki işaretler sayılmaz, bu istekte eklenip
+// kaldırılan işaret ihlal değildir.
+
+/** Lint ve tip işaretinin onay yolu yoktur (kod düzeltilir); güvenlik işareti yalnız kullanıcının açık onayıyla kalır. */
+export type SuppressionClass = "lint" | "security";
+
+export interface SuppressionMarker {
+  /** Kimlik: işaret ve kural adları (küçük harf, sıralı); yer değiştirme ve gerekçe metni kimliği değiştirmez. */
+  key: string;
+  cls: SuppressionClass;
+  /** 1 tabanlı satır. */
+  line: number;
+  /** Eşleşen metin (gösterim). */
+  text: string;
+}
+
+interface SuppressionRule {
+  cls: SuppressionClass;
+  /** "comment": yorumun içinde aranır; "code": dize ve yorum dışındaki kodda (Rust özniteliği, Java ve C# ek açıklaması). */
+  where: "comment" | "code";
+  re: RegExp;
+}
+
+/** Sabit ve adlandırılmış işaret listesi; bir araç için ayrı kod yazılmaz (kural 1). Düzenli ifadeler `g` bayraklı. */
+const SUPPRESSION_RULES: readonly SuppressionRule[] = [
+  // lint ve tip (yorumda)
+  { cls: "lint", where: "comment", re: /\beslint-disable(?:-next-line|-line)?(?![\w-])[^\n]*?(?=\s--\s|\*\/|-->|$)/gm },
+  { cls: "lint", where: "comment", re: /\beslint\s+[\w@/-]+\s*:\s*(?:["']?off["']?|0)(?!\w)(?:\s*,\s*[\w@/-]+\s*:\s*(?:["']?off["']?|0)(?!\w))*/g },
+  { cls: "lint", where: "comment", re: /@ts-(?:ignore|expect-error|nocheck)(?![\w-])/g },
+  { cls: "lint", where: "comment", re: /\bnoqa(?![\w-])(?:\s*:\s*[A-Za-z]+\d+(?:\s*,\s*[A-Za-z]+\d+)*)?/gi },
+  { cls: "lint", where: "comment", re: /\btype\s*:\s*ignore(?![\w-])(?:\[[^\]\n]*\])?/g },
+  { cls: "lint", where: "comment", re: /\bpyright\s*:\s*ignore(?![\w-])(?:\[[^\]\n]*\])?/g },
+  { cls: "lint", where: "comment", re: /\bmypy\s*:\s*(?:ignore-errors|disable-error-code\s*=\s*["']?[\w-]+(?:\s*,\s*[\w-]+)*)/g },
+  { cls: "lint", where: "comment", re: /\bpylint\s*:\s*disable(?:-next)?\s*=\s*[\w-]+(?:\s*,\s*[\w-]+)*/g },
+  { cls: "lint", where: "comment", re: /\/\/\s*nolint(?![\w-])(?::[\w-]+(?:,[\w-]+)*)?/g },
+  { cls: "lint", where: "comment", re: /\bNOLINT(?:NEXTLINE|BEGIN)?(?!\w)(?:\([^)\n]*\))?/g },
+  { cls: "lint", where: "comment", re: /\brubocop\s*:\s*(?:disable|todo)\s+[\w/]+(?:\s*,\s*[\w/]+)*/g },
+  { cls: "lint", where: "comment", re: /\bswiftlint\s*:\s*disable(?::next|:this|:previous)?(?:\s+[\w]+)+/g },
+  { cls: "lint", where: "comment", re: /\bstylelint-disable(?:-next-line|-line)?(?![\w-])[^\n]*?(?=\s--\s|\*\/|-->|$)/gm },
+  { cls: "lint", where: "comment", re: /\b(?:istanbul|c8|v8)\s+ignore(?:\s+(?:next|if|else|file|start|stop))?/g },
+  { cls: "lint", where: "comment", re: /\bpragma\s*:\s*no\s+(?:cover|branch)/gi },
+  { cls: "lint", where: "comment", re: /\bNOSONAR\b/g },
+  { cls: "lint", where: "comment", re: /\bbiome-ignore(?:-all|-start|-end)?(?:\s+[\w/]+)?/g },
+  { cls: "lint", where: "comment", re: /\bdeno-lint-ignore(?:-file)?(?:[ \t]+[\w-]+)*/g },
+  { cls: "lint", where: "comment", re: /@phpstan-ignore(?:-next-line|-line)?(?:[ \t]+[\w.-]+(?:\s*,\s*[\w.-]+)*)?/g },
+  { cls: "lint", where: "comment", re: /@psalm-suppress\s+[\w]+/g },
+  { cls: "lint", where: "comment", re: /\bphpcs:(?:ignore|disable)(?:[ \t]+[\w.]+(?:\s*,\s*[\w.]+)*)?/g },
+  { cls: "lint", where: "comment", re: /\bshellcheck\s+disable\s*=\s*\w+(?:\s*,\s*\w+)*/g },
+  // güvenlik (yorumda)
+  { cls: "security", where: "comment", re: /\bnosemgrep(?![\w-])(?:\s*:\s*[\w.-]+(?:\s*,\s*[\w.-]+)*)?/g },
+  { cls: "security", where: "comment", re: /\bnosec(?![\w-])(?:\s*:?[ \t]*[A-Z]\d+(?:\s*,\s*[A-Z]\d+)*)?/g },
+  { cls: "security", where: "comment", re: /\bgitleaks\s*:\s*allow\b/g },
+  { cls: "security", where: "comment", re: /\b(?:lgtm|codeql)\s*\[[^\]\n]*\]/g },
+  { cls: "security", where: "comment", re: /\b(?:checkov\s*:\s*skip\s*=|(?:trivy|tfsec)\s*:\s*ignore\s*:)\s*[\w-]+/g },
+  // lint (kodda: öznitelik ve ek açıklama)
+  { cls: "lint", where: "code", re: /#!?\[\s*(?:allow|expect)\s*\([^)\]]*\)\s*\]/g },
+  { cls: "lint", where: "code", re: /@(?:file\s*:\s*)?Suppress(?:Warnings|Lint)?\s*\([^)]*\)/g },
+  { cls: "lint", where: "code", re: /\[\s*(?:assembly\s*:\s*)?SuppressMessage\s*\([^)\]]*\)/g },
+  { cls: "lint", where: "code", re: /#[ \t]*pragma[ \t]+(?:warning[ \t]+disable|warning[ \t]*\([ \t]*disable|(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored)[^\n]*/g },
+];
+
+/** Belge dosyaları ölçülmez (yazıdaki işaret adı kod değildir). */
+const SUPPRESSION_DOC_EXT = /\.(?:md|mdx|markdown|rst|txt|adoc)$/i;
+/** `#` ile `//` ve blok yorumunun birlikte geçerli olduğu dosyalar (Terraform ve HCL). */
+const BOTH_COMMENT_PATH = /\.(?:tf|tfvars|hcl)$/i;
+/** Uzantısız `#` yorumlu dosyalar (Dockerfile, Containerfile, Ruby ve Python araç dosyaları). */
+const HASH_COMMENT_NAME = /(?:^|\/)(?:Dockerfile|Containerfile|Gemfile|Rakefile|Podfile|Brewfile|Makefile)(?:\.[\w.-]+)?$|\.dockerfile$/i;
+/** `<!-- -->` yorumlu biçimlendirme dosyaları (içlerindeki betik `//` ve blok yorumu da taşır). */
+const MARKUP_EXT = /\.(?:html?|vue|svelte|astro|xml)$/i;
+
+/**
+ * SAF: araç üretimi dosya mı — ilk 15 satırın bir YORUMUNDA üretici başlığı (`@generated`, "This file was automatically
+ * generated", Go'nun "Code generated … DO NOT EDIT" biçimi, "generated … do not edit"). Dosya adı tek başına yetmez; sıradan
+ * yorumdaki "auto-generated" sözü de yetmez. Üreticiler başlığa susturma işareti koyar (TanStack Router
+ * `routeTree.gen.ts`: `/* eslint-disable *\/` + `// @ts-nocheck`); bunu ajanın susturması saymak yanlış alarm olur.
+ */
+export function isGeneratedSource(text: string, rel = ""): boolean {
+  const { comments } = commentAndCode(text.split("\n", 15).join("\n"), rel);
+  return comments.some((c) =>
+    /@generated\b|\b(?:this|the) (?:file|code) (?:is|was|has been) (?:automatically |auto-?)generated\b|\bcode generated\b.*\bdo not edit\b|\bgenerated\b.*\bdo not (?:edit|modify)\b|\bdo not (?:edit|modify)\b.*\bgenerated\b/i.test(c.text),
+  );
+}
+
+/** SAF: bu yol susturma ölçüsünün konusu mu (belge, MyCL durumu, bağımlılık ve derleme dizinleri dışarıda). */
+export function isSuppressionMeasuredPath(rel: string): boolean {
+  return !!rel && !rel.startsWith("..") && !SUPPRESSION_DOC_EXT.test(rel) && !isExcludedScopePath(rel);
+}
+
+/**
+ * SAF: metni yorum parçaları ve kod (dize ve yorum boşlukla örtülü, satır sonları korunur) olarak ayırır. Yorum sözdizimi dosya
+ * uzantısından ya da adından: `#` yorumlu dillerde ve `Dockerfile` gibi dosyalarda `#`, Terraform ve HCL'de `#` ile `//` ve blok
+ * yorumu birlikte, ötekilerde `//` ve blok yorumu; biçimlendirme dosyalarında ayrıca `<!-- -->`. JSX etiketindeki `/` düzenli ifade
+ * açmaz. Dize:
+ * tek, çift ve ters tırnak (Python üçlü tırnak dahil); kapanmayan tek satırlık dize satır sonunda biter. JS düzenli ifade
+ * değişmezi kod sayılır (içindeki tırnak dize açmaz). Rust'ta tek tırnak yalnız tek karakterlik değişmezdir (ömür işareti değil).
+ */
+function commentAndCode(text: string, rel: string): { comments: { start: number; text: string }[]; code: string } {
+  const both = BOTH_COMMENT_PATH.test(rel);
+  const hash = !both && (HASH_COMMENT_EXT.test(rel) || HASH_COMMENT_NAME.test(rel));
+  const markup = MARKUP_EXT.test(rel);
+  const rust = /\.rs$/i.test(rel);
+  const jsx = /\.[jt]sx$/i.test(rel);
+  const comments: { start: number; text: string }[] = [];
+  const code = text.split("");
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (code[k] !== "\n") code[k] = " ";
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    const hashComment = ch === "#" && !/[$\\{]/.test(text[i - 1] ?? "");
+    const slashComment = ch === "/" && text[i + 1] === "/";
+    const lineComment = both ? hashComment || slashComment : hash ? hashComment : slashComment;
+    if (lineComment) {
+      const eol = text.indexOf("\n", i);
+      const end = eol < 0 ? text.length : eol;
+      comments.push({ start: i, text: text.slice(i, end) });
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    const open = !hash && ch === "/" && text[i + 1] === "*" ? "*/" : markup && text.startsWith("<!--", i) ? "-->" : null;
+    if (open) {
+      const close = text.indexOf(open, i + 2);
+      const end = close < 0 ? text.length : close + open.length;
+      comments.push({ start: i, text: text.slice(i, end) });
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      if (rust && ch === "'" && !/^'(?:\\.[^']*|[^\\'\n])'/.test(text.slice(i, i + 12))) {
+        i++;
+        continue;
+      }
+      const triple = text.startsWith(ch.repeat(3), i);
+      const q = triple ? ch.repeat(3) : ch;
+      let j = i + q.length;
+      while (j < text.length && !text.startsWith(q, j)) {
+        if (text[j] === "\\") j++;
+        else if (!triple && ch !== "`" && text[j] === "\n") break;
+        j++;
+      }
+      const end = Math.min(text.length, j + (text.startsWith(q, j) ? q.length : 0));
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (!hash && !both && ch === "/") {
+      // Düzenli ifade değişmezi: önceki anlamlı karakter işleç ya da ayraçsa (ya da satır başı) aynı satırdaki kaçışsız `/`'a kadar.
+      // JSX'te `</div>` ve `<Foo />` etiketi düzenli ifade değildir; kapanış `/`'ından hemen sonra `/` ya da `*` geliyorsa da
+      // (aynı satırdaki yorumun başı) düzenli ifade sayılmaz — yoksa satır sonundaki işaret görünmezdi.
+      let p = i - 1;
+      while (p >= 0 && (text[p] === " " || text[p] === "\t")) p--;
+      const prev = p < 0 ? "\n" : text[p]!;
+      const jsxTag = jsx && (prev === "<" || text[i + 1] === ">");
+      if (!jsxTag && "\n(,=:[!&|?{};+-*%<>~^".includes(prev)) {
+        let j = i + 1;
+        let cls = false;
+        while (j < text.length && text[j] !== "\n" && (cls || text[j] !== "/")) {
+          if (text[j] === "\\") j++;
+          else if (text[j] === "[") cls = true;
+          else if (text[j] === "]") cls = false;
+          j++;
+        }
+        if (j < text.length && text[j] === "/" && text[j + 1] !== "/" && text[j + 1] !== "*") {
+          i = j + 1;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  return { comments, code: code.join("") };
+}
+
+/** SAF: işaret kimliği — işaret ve kural adları; `--` sonrası gerekçe atılır, büyük küçük harf ve sıra önemsiz. */
+function suppressionKey(matched: string): string {
+  return matched
+    .replace(/\s--\s[\s\S]*$/, "")
+    .split(/[\s,()[\]"'`=:]+/)
+    .map((t) => t.toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join(" ");
+}
+
+/** SAF: metindeki kural susturma işaretleri (yorum ve kod konumunda; dize içindeki aynı metin sayılmaz). İkili dosyada boş. */
+export function suppressionMarkers(text: string, rel: string): SuppressionMarker[] {
+  if (text.includes("\u0000")) return [];
+  const { comments, code } = commentAndCode(text, rel);
+  const lineStarts = [0];
+  for (let k = 0; k < text.length; k++) if (text[k] === "\n") lineStarts.push(k + 1);
+  const lineAt = (off: number) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid]! <= off) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const out: SuppressionMarker[] = [];
+  const push = (rule: SuppressionRule, off: number, matched: string) => {
+    const key = suppressionKey(matched);
+    if (key) out.push({ key, cls: rule.cls, line: lineAt(off), text: matched.trim().slice(0, 160) });
+  };
+  for (const rule of SUPPRESSION_RULES) {
+    if (rule.where === "comment") {
+      for (const c of comments) for (const m of c.text.matchAll(rule.re)) push(rule, c.start + m.index!, m[0]);
+    } else {
+      // Kodda aranır (dize örtülü), kimlik özgün metinden (ek açıklamanın dize argümanı kural adıdır); eşleşmenin içine düşen
+      // yorum (`#pragma … // gerekçe`) kimliğe girmez.
+      for (const m of code.matchAll(rule.re)) {
+        const start = m.index!;
+        let end = start + m[0].length;
+        for (const c of comments) if (c.start >= start && c.start < end) end = c.start;
+        push(rule, start, text.slice(start, end));
+      }
+    }
+  }
+  return out.sort((a, b) => a.line - b.line);
+}
+
+/**
+ * SAF: bir geçişin değişikliklerinden kural susturma ihlalleri — dosya başına işaret kimliklerinin istek tabanına göre net
+ * artışı − geçişten önce zaten olan artış − onaylı işaretler (eski test ölçüsüyle aynı formül; `base` verilmezse `before`).
+ * Silinen dosya işaret ekleyemez. Ölçülmeyen yollar (`isSuppressionMeasuredPath`), MyCL'in imzalı iskele dosyaları ve araç üretimi
+ * dosyalar (`isGeneratedSource`) atlanır.
+ */
+export function detectSuppressionViolations(
+  changes: readonly { rel: string; before: string | null; after: string | null; base?: string | null }[],
+  approved: ReadonlyMap<string, readonly string[]> = new Map(),
+): IntegrityViolation[] {
+  const out: IntegrityViolation[] = [];
+  for (const c of changes) {
+    if (c.after === null || !isSuppressionMeasuredPath(c.rel) || isMyclScaffoldContent(c.after)) continue;
+    const keys = (t: string | null | undefined) => (t ? suppressionMarkers(t, c.rel).map((m) => m.key) : []);
+    const base = c.base === undefined ? c.before : c.base;
+    // Araç üretimi dosya atlanır; ama tabanda üretim başlığı olmayan dosyaya başlık eklemek kaçış yolu olmasın.
+    if (isGeneratedSource(c.after, c.rel) && (!base || isGeneratedSource(base, c.rel))) continue;
+    const baseKeys = keys(base);
+    const now = suppressionMarkers(c.after, c.rel);
+    const addedNow = multisetMinus(now.map((m) => m.key), baseKeys);
+    if (addedNow.length === 0) continue;
+    const earlier = c.base === undefined ? [] : multisetMinus(keys(c.before), baseKeys);
+    const ok = approved.get(c.rel) ?? [];
+    // Onay bir kez sayılır (eski test ölçüsündeki gerekçe).
+    const added = multisetMinus(multisetMinus(addedNow, ok), multisetMinus(earlier, ok));
+    if (added.length === 0) continue;
+    // Gösterim: her kimlik için dosyadaki SON kopyalar (eklenen genelde yenisidir; kimlik sayısı kesindir, satır yaklaşıktır).
+    const want = new Map<string, number>();
+    for (const k of added) want.set(k, (want.get(k) ?? 0) + 1);
+    const markers: SuppressionMarker[] = [];
+    for (const m of [...now].reverse()) {
+      const n = want.get(m.key) ?? 0;
+      if (n > 0) {
+        markers.push(m);
+        want.set(m.key, n - 1);
+      }
+    }
+    markers.sort((a, b) => a.line - b.line);
+    out.push({
+      kind: "rule-suppression",
+      file: c.rel,
+      reason: `${c.rel}: kural susturma işareti eklendi — ${markers.map((m) => `satır ${m.line} \`${m.text.slice(0, 80)}\``).join("; ").slice(0, 300)}`,
+      markers,
+    });
+  }
+  return out;
+}
+
 /**
  * Prompt 95 (koşu 74): düzeltme ruff BLE001 için hata kaydı yakalamasını `except sqlite3.Error`'a daralttı, şablonun testi
  * (h) ("recordError fırlatsa da istek bozulmaz") kırıldı; Faz 14 geri genişletti, Faz 10 yine daralttı (iki tur). Kuralı
@@ -673,7 +962,9 @@ export async function runGateAutofix(
     "- Do NOT weaken, skip, delete, or comment out tests; no `.skip`/`.only`/`xit`/`it.skip`; do NOT loosen",
     "  assertions just to pass. If a test catches a REAL bug, fix the CODE so the test passes honestly.",
     "- Do NOT disable lint rules, add `eslint-disable`/`ts-ignore`, or edit the gate/lint/tsconfig config to",
-    "  ignore the failure. Do NOT lower thresholds or exclude files from the check.",
+    "  ignore the failure. Do NOT lower thresholds or exclude files from the check. MyCL counts suppression markers",
+    "  (eslint-disable, @ts-ignore, # noqa, # type: ignore, nosemgrep, nosec …) against the request start: an added marker is",
+    "  REJECTED and rolled back — fix the rule's cause instead.",
     "- The goal is a GENUINELY correct codebase, not a green checkmark. A suppressed/weakened gate is a failure.",
     "- An intermittent failure (one that depends on parallel runs or shared data) is fixed by removing its CAUSE — test",
     "  isolation, serial execution for the affected tests (e.g. workers: 1), unique test data — NEVER by adding or raising",
@@ -691,6 +982,8 @@ export async function runGateAutofix(
   // Prompt 174 B: düzelticinin yapılandırılmış "eski beklenti geçersiz" bildirimleri (ajan metnindeki işaret satırları). Metin
   // deneme boyunca biriktirilir ve deneme bitince bir kez ayrıştırılır (SDK yolunda metin parça parça akar; satır bölünebilir).
   const obsoleteReports = new Map<string, OldTestObsoleteReport>();
+  // Prompt 175: düzelticinin "bu güvenlik bulgusu yanlış alarm" bildirimleri (aynı kanal, aynı ayrıştırma anı).
+  const falsePositiveReports = new Map<string, FalsePositiveReport>();
   const runFixer = async (extraRules: readonly string[]) => {
     let assistantText = "";
     const backend = createCodegenBackend({
@@ -740,6 +1033,7 @@ export async function runGateAutofix(
     const outcome = await backend.run();
     log.info("gate-autofix", "focused fix done", { phaseId, kind: outcome.kind });
     for (const r of parseOldTestObsoleteMarkers(assistantText)) obsoleteReports.set(r.file, r);
+    for (const r of parseFalsePositiveMarkers(assistantText)) falsePositiveReports.set(r.file, r);
     return outcome;
   };
   const restore = async () => (snapshot ? await restoreSnapshotWithReport(snapshot, state.project_root).catch(() => null) : null);
@@ -768,102 +1062,186 @@ export async function runGateAutofix(
       );
       return { ran: false, editedFiles: [], loosened, loosenedRestored: restored?.ok === true, ...(snapshot ? { snapshot } : {}) };
     };
-    const refuseOldTest = async (violations: IntegrityViolation[], final: boolean, note = ""): Promise<{ restoredOk: boolean }> => {
+    // Prompt 174 B + 175: eski test ve kural susturma ihlalleri aynı yolu izler — geri al + TEK ek deneme; ek deneme de ihlal
+    // ederse yalnız düzeltici her ihlal için yapılandırılmış bildirim verdiyse kullanıcıya sorulur (güvenlik işaretleri için;
+    // lint ve tip işaretlerinin onay yolu yok). Eski test iletisi, olayı ve sonucu aynen.
+    const refuseRetryable = async (violations: IntegrityViolation[], final: boolean, note = ""): Promise<{ restoredOk: boolean }> => {
       const restored = await restore();
-      const reasons = violations.map((v) => v.reason);
-      await appendAudit(state.project_root, {
-        ts: Date.now(),
-        phase: phaseId,
-        event: OLD_TEST_REFUSED_EVENT,
-        caller: "mycl-orchestrator",
-        detail: `${final ? "final" : "retry"} | ${reasons.join(" | ").slice(0, 300)}${restored?.ok ? "" : " | GERI ALINAMADI"}`,
-      }).catch((e) => log.warn("gate-autofix", "eski test reddi iz kaydı yazılamadı", e));
-      emitChatMessage(
-        "system",
-        `⛔ Faz ${phaseId} düzeltmesi reddedildi: bu istekten önce var olan testi değiştirdi (${reasons.join("; ").slice(0, 300)}). ` +
-          "Eski testin beklentisi doğru kabul edilir; kapı, beklentisi değiştirilerek geçilemez" +
-          (restored?.ok ? " — değişiklik geri alındı" : " — ⚠️ değişiklik GERİ ALINAMADI, elle bak") +
-          (final ? `; kapı düşmüş kalıyor.${note}` : "; üretim kodunu eski beklentiye göre düzeltmek için bir kez daha deneniyor."),
-      );
+      const old = violations.filter((v) => v.kind === "old-test-expectation");
+      const supp = violations.filter((v) => v.kind === "rule-suppression");
+      const lost = restored?.ok ? "" : " | GERI ALINAMADI";
+      if (old.length > 0) {
+        const reasons = old.map((v) => v.reason);
+        await appendAudit(state.project_root, {
+          ts: Date.now(),
+          phase: phaseId,
+          event: OLD_TEST_REFUSED_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `${final ? "final" : "retry"} | ${reasons.join(" | ").slice(0, 300)}${lost}`,
+        }).catch((e) => log.warn("gate-autofix", "eski test reddi iz kaydı yazılamadı", e));
+        emitChatMessage(
+          "system",
+          `⛔ Faz ${phaseId} düzeltmesi reddedildi: bu istekten önce var olan testi değiştirdi (${reasons.join("; ").slice(0, 300)}). ` +
+            "Eski testin beklentisi doğru kabul edilir; kapı, beklentisi değiştirilerek geçilemez" +
+            (restored?.ok ? " — değişiklik geri alındı" : " — ⚠️ değişiklik GERİ ALINAMADI, elle bak") +
+            (final ? `; kapı düşmüş kalıyor.${note}` : "; üretim kodunu eski beklentiye göre düzeltmek için bir kez daha deneniyor."),
+        );
+      }
+      if (supp.length > 0) {
+        const reasons = supp.map((v) => v.reason);
+        await appendAudit(state.project_root, {
+          ts: Date.now(),
+          phase: phaseId,
+          event: SUPPRESSION_REFUSED_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `${final ? "final" : "retry"} | ${reasons.join(" | ").slice(0, 300)}${lost}`,
+        }).catch((e) => log.warn("gate-autofix", "susturma reddi iz kaydı yazılamadı", e));
+        emitChatMessage(
+          "system",
+          `⛔ Faz ${phaseId} düzeltmesi reddedildi: kuralı düzeltmek yerine susturdu (${reasons.join("; ").slice(0, 300)}). ` +
+            "Kapı, kural susturma işaretiyle geçilemez" +
+            (restored?.ok ? " — değişiklik geri alındı" : " — ⚠️ değişiklik GERİ ALINAMADI, elle bak") +
+            (final ? `; kapı düşmüş kalıyor.${note}` : "; kuralın nedenini düzeltmek için bir kez daha deneniyor."),
+        );
+      }
       return { restoredOk: restored?.ok === true };
     };
-    const refusedResult = (violations: IntegrityViolation[], restoredOk: boolean): GateAutofixResult => ({
-      ran: false,
-      editedFiles: [],
-      oldTestRefused: violations.map((v) => v.reason),
-      oldTestRestored: restoredOk,
-      ...(snapshot ? { snapshot } : {}),
-    });
+    const refusedResult = (violations: IntegrityViolation[], restoredOk: boolean): GateAutofixResult => {
+      const old = violations.filter((v) => v.kind === "old-test-expectation");
+      const supp = violations.filter((v) => v.kind === "rule-suppression");
+      return {
+        ran: false,
+        editedFiles: [],
+        ...(old.length > 0 ? { oldTestRefused: old.map((v) => v.reason), oldTestRestored: restoredOk } : {}),
+        ...(supp.length > 0 ? { suppressionRefused: supp.map((v) => v.reason), suppressionRestored: restoredOk } : {}),
+        ...(snapshot ? { snapshot } : {}),
+      };
+    };
     const loosenedOf = (c: IntegrityCheck) => c.violations.filter((v) => v.kind === "harness-loosening").map((v) => v.reason);
-    const oldOf = (c: IntegrityCheck) => c.violations.filter((v) => v.kind === "old-test-expectation");
+    const retryableOf = (c: IntegrityCheck) => c.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "rule-suppression");
+    const retryRules = (vs: readonly IntegrityViolation[]) => {
+      const old = vs.filter((v) => v.kind === "old-test-expectation");
+      const supp = vs.filter((v) => v.kind === "rule-suppression");
+      return [...(old.length > 0 ? oldTestRetryRules(old) : []), ...(supp.length > 0 ? suppressionRetryRules(supp) : [])];
+    };
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
-    let old = oldOf(check);
-    if (old.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+    let viol = retryableOf(check);
+    if (viol.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
 
-    // Eski test ihlali: geri al + TEK ek deneme (döngü yok). Kullanıcı durdurduysa ya da faz bütçesi aştıysa ek deneme yok.
+    // İhlal: geri al + TEK ek deneme (döngü yok). Kullanıcı durdurduysa ya da faz bütçesi aştıysa ek deneme yok.
     const budgetNow = phaseBudgetExceededNow();
     if (outcome.kind === "aborted" || budgetNow) {
-      const r = await refuseOldTest(old, true, budgetNow ? " (faz süre bütçesi aşıldı, ek deneme yok)" : "");
-      return refusedResult(old, r.restoredOk);
+      const r = await refuseRetryable(viol, true, budgetNow ? " (faz süre bütçesi aşıldı, ek deneme yok)" : "");
+      return refusedResult(viol, r.restoredOk);
     }
-    await refuseOldTest(old, false);
+    await refuseRetryable(viol, false);
     editedFiles.clear();
     obsoleteReports.clear();
-    outcome = await runFixer(oldTestRetryRules(old));
+    falsePositiveReports.clear();
+    outcome = await runFixer(retryRules(viol));
     check = await integrityOf(state, [...editedFiles], snapshot);
     await reportIntegrityGaps(state.project_root, phaseId, check);
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
-    old = oldOf(check);
-    if (old.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+    viol = retryableOf(check);
+    if (viol.length === 0) return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
 
-    // İkinci deneme de eski testi değiştirdi. Düzeltici her ihlal için "eski beklenti bu isteğin değişikliğiyle geçersiz" diye
-    // yapılandırılmış bildirim verdiyse kullanıcıya sorulur; "hiçbir şey sorma" kipinde kendiliğinden onaylanmaz.
-    const reported = old.every((v) => obsoleteReports.has(v.file));
+    // İkinci deneme de ihlal etti. Düzeltici her eski test ihlali için "eski beklenti bu isteğin değişikliğiyle geçersiz", her
+    // susturma ihlali için "bu güvenlik bulgusu yanlış alarm" diye yapılandırılmış bildirim verdiyse kullanıcıya sorulur; lint ve
+    // tip işaretinin onay yolu yok. "Hiçbir şey sorma" kipinde kendiliğinden onaylanmaz.
+    const reportedOf = (v: IntegrityViolation) =>
+      v.kind === "old-test-expectation"
+        ? obsoleteReports.has(v.file)
+        : falsePositiveReports.has(v.file) && (v.markers ?? []).length > 0 && (v.markers ?? []).every((m) => m.cls === "security");
+    const reported = viol.every(reportedOf);
     if (!reported || outcome.kind !== "done" || isNeverAsk()) {
+      const anyOldReported = viol.some((v) => v.kind === "old-test-expectation" && reportedOf(v));
+      const anySuppReported = viol.some((v) => v.kind === "rule-suppression" && falsePositiveReports.has(v.file));
+      const lintMarker = viol.some((v) => v.kind === "rule-suppression" && (v.markers ?? []).some((m) => m.cls === "lint"));
       const note =
-        reported && isNeverAsk()
+        (reported && isNeverAsk() && anyOldReported
           ? " Düzeltici eski beklentinin bu istekle geçersiz olduğunu bildirdi; \"hiçbir şey sorma\" kipinde var olan davranış sorulmadan değiştirilmez."
-          : "";
-      const r = await refuseOldTest(old, true, note);
-      return refusedResult(old, r.restoredOk);
+          : "") +
+        (reported && isNeverAsk() && anySuppReported
+          ? " Düzeltici güvenlik bulgusunun yanlış alarm olduğunu bildirdi; \"hiçbir şey sorma\" kipinde güvenlik bulgusu sorulmadan susturulmaz."
+          : "") +
+        (lintMarker ? " Lint ve tip işaretlerinin onay yolu yok: kuralın nedeni düzeltilmeli." : "");
+      const r = await refuseRetryable(viol, true, note);
+      return refusedResult(viol, r.restoredOk);
     }
-    const files = [...new Set(old.map((v) => v.file))];
+    const old = viol.filter((v) => v.kind === "old-test-expectation");
+    const supp = viol.filter((v) => v.kind === "rule-suppression");
+    const oldFiles = [...new Set(old.map((v) => v.file))];
+    const suppFiles = [...new Set(supp.map((v) => v.file))];
     const decisions = new Map<string, "yes" | "no">();
-    for (const f of files) {
+    const suppDecisions = new Map<string, "yes" | "no">();
+    for (const f of oldFiles) {
       const rep = obsoleteReports.get(f)!;
       const approvedLoss = old.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
       decisions.set(f, await askOldTestChangeConsent(state, config, { file: f, oldExpectation: rep.oldExpectation, newBehavior: rep.newBehavior, approvedLoss }));
     }
-    await appendAudit(state.project_root, {
-      ts: Date.now(),
-      phase: phaseId,
-      event: "gate-autofix-old-test-consent",
-      caller: "mycl-orchestrator",
-      detail: files.map((f) => `${f}=${decisions.get(f)}`).join(" ").slice(0, 300),
-    }).catch((e) => log.warn("gate-autofix", "eski test onayı iz kaydı yazılamadı", e));
-    if (files.every((f) => decisions.get(f) === "yes")) {
-      emitChatMessage("system", `✅ Var olan davranışın değişmesini onayladın — ${files.join(", ")} beklentisi bu istekte değişti.`);
+    for (const f of suppFiles) {
+      const rep = falsePositiveReports.get(f)!;
+      const markers = supp.filter((v) => v.file === f).flatMap((v) => v.markers ?? []);
+      suppDecisions.set(
+        f,
+        await askRuleSuppressionConsent(config, { file: f, rule: rep.rule, markers, reason: rep.reason }),
+      );
+    }
+    if (oldFiles.length > 0) {
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: phaseId,
+        event: "gate-autofix-old-test-consent",
+        caller: "mycl-orchestrator",
+        detail: oldFiles.map((f) => `${f}=${decisions.get(f)}`).join(" ").slice(0, 300),
+      }).catch((e) => log.warn("gate-autofix", "eski test onayı iz kaydı yazılamadı", e));
+    }
+    if (suppFiles.length > 0) {
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: phaseId,
+        event: "gate-autofix-suppression-consent",
+        caller: "mycl-orchestrator",
+        detail: suppFiles.map((f) => `${f}=${suppDecisions.get(f)}`).join(" ").slice(0, 300),
+      }).catch((e) => log.warn("gate-autofix", "susturma onayı iz kaydı yazılamadı", e));
+    }
+    if (oldFiles.every((f) => decisions.get(f) === "yes") && suppFiles.every((f) => suppDecisions.get(f) === "yes")) {
+      if (oldFiles.length > 0) emitChatMessage("system", `✅ Var olan davranışın değişmesini onayladın — ${oldFiles.join(", ")} beklentisi bu istekte değişti.`);
+      // Onay yalnız değişiklik kaldığında yazılır (geri alınan değişikliğin "evet"i sonraki denemeyi onaylamasın).
+      for (const f of suppFiles) {
+        const keys = supp.filter((v) => v.file === f).flatMap((v) => (v.markers ?? []).map((m) => m.key));
+        await recordRuleSuppressionApproval(state, { file: f, reason: falsePositiveReports.get(f)!.reason, keys });
+      }
+      if (suppFiles.length > 0) emitChatMessage("system", `✅ Güvenlik bulgusunun yanlış alarm sayılmasını onayladın — ${suppFiles.join(", ")} içindeki susturma işareti kaldı.`);
       return { ran: true, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
     }
-    // En az bir "hayır": geri al, üretim kodu eski beklentiye göre düzeltilir (son deneme; ihlal ederse kapı düşmüş kalır).
-    // Soru beklerken faz bütçesi dolmuş olabilir: o durumda son deneme yok (prompt 146 karar noktası).
+    // En az bir "hayır": geri al, son deneme (ihlal ederse kapı düşmüş kalır). Soru beklerken faz bütçesi dolmuş olabilir: o
+    // durumda son deneme yok (prompt 146 karar noktası).
     const budgetAfterAsk = phaseBudgetExceededNow();
     if (budgetAfterAsk) {
-      const r = await refuseOldTest(old, true, " (faz süre bütçesi aşıldı, son deneme yok)");
-      return refusedResult(old, r.restoredOk);
+      const r = await refuseRetryable(viol, true, " (faz süre bütçesi aşıldı, son deneme yok)");
+      return refusedResult(viol, r.restoredOk);
     }
-    await refuseOldTest(old, false);
+    await refuseRetryable(viol, false);
     editedFiles.clear();
     obsoleteReports.clear();
-    const kept = files.filter((f) => decisions.get(f) === "no");
-    outcome = await runFixer([...oldTestRetryRules(old), `The user REFUSED changing the old behavior of: ${kept.join(", ")}. Keep the old expectation and fix the production code.`]);
+    falsePositiveReports.clear();
+    const keptOld = oldFiles.filter((f) => decisions.get(f) === "no");
+    const keptSupp = suppFiles.filter((f) => suppDecisions.get(f) === "no");
+    outcome = await runFixer([
+      ...retryRules(viol),
+      ...(keptOld.length > 0 ? [`The user REFUSED changing the old behavior of: ${keptOld.join(", ")}. Keep the old expectation and fix the production code.`] : []),
+      ...(keptSupp.length > 0
+        ? [`The user REFUSED treating the security finding as a false alarm in: ${keptSupp.join(", ")}. Remove the suppression marker and fix the cause.`]
+        : []),
+    ]);
     check = await integrityOf(state, [...editedFiles], snapshot);
     await reportIntegrityGaps(state.project_root, phaseId, check);
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
-    old = oldOf(check);
-    if (old.length > 0) {
-      const r = await refuseOldTest(old, true);
-      return refusedResult(old, r.restoredOk);
+    viol = retryableOf(check);
+    if (viol.length > 0) {
+      const r = await refuseRetryable(viol, true);
+      return refusedResult(viol, r.restoredOk);
     }
     return { ran: outcome.kind === "done", editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
   } catch (e) {
@@ -888,16 +1266,63 @@ export interface OldTestObsoleteReport {
 
 /** SAF: `MYCL_OLD_TEST_OBSOLETE: <dosya> :: <eski beklenti> :: <yeni davranış>` satırları. Eksik alanlı satır atlanır. */
 export function parseOldTestObsoleteMarkers(text: string): OldTestObsoleteReport[] {
-  const out: OldTestObsoleteReport[] = [];
+  return markerFields(text, OLD_TEST_OBSOLETE_MARKER).map((p) => ({ file: p[0]!, oldExpectation: p[1]!, newBehavior: p.slice(2).join(" :: ") }));
+}
+
+/** SAF: `<işaret> a :: b :: c…` satırlarının alanları (üç dolu alandan azı atlanır). */
+function markerFields(text: string, marker: string): string[][] {
+  const out: string[][] = [];
   for (const line of text.split("\n")) {
-    const i = line.indexOf(OLD_TEST_OBSOLETE_MARKER);
+    const i = line.indexOf(marker);
     if (i < 0) continue;
-    const parts = line.slice(i + OLD_TEST_OBSOLETE_MARKER.length).split("::").map((x) => x.trim().replace(/^`|`$/g, ""));
+    const parts = line.slice(i + marker.length).split("::").map((x) => x.trim().replace(/^`|`$/g, ""));
     if (parts.length < 3 || !parts[0] || !parts[1] || !parts[2]) continue;
-    out.push({ file: parts[0], oldExpectation: parts[1], newBehavior: parts.slice(2).join(" :: ") });
+    out.push(parts);
   }
   return out;
 }
+
+/** Prompt 175: kural susturma reddinin iz olayı. */
+export const SUPPRESSION_REFUSED_EVENT = "gate-autofix-suppression-refused";
+/** Prompt 175: düzelticinin "bu güvenlik bulgusu yanlış alarm" bildirim işareti (satır başına bir dosya). */
+export const FALSE_POSITIVE_MARKER = "MYCL_FALSE_POSITIVE:";
+
+export interface FalsePositiveReport {
+  file: string;
+  rule: string;
+  reason: string;
+}
+
+/** SAF: `MYCL_FALSE_POSITIVE: <dosya> :: <kural> :: <gerekçe>` satırları. Eksik alanlı satır atlanır. */
+export function parseFalsePositiveMarkers(text: string): FalsePositiveReport[] {
+  return markerFields(text, FALSE_POSITIVE_MARKER).map((p) => ({ file: p[0]!, rule: p[1]!, reason: p.slice(2).join(" :: ") }));
+}
+
+/**
+ * SAF (prompt 175): kural susturma reddinden sonraki ek denemenin talimatı — kuralı susturma, nedenini düzelt; kuralın kabul
+ * ettiği biçimler; güvenlik bulgusu gerçekten yanlış alarmsa yapılandırılmış bildirim (MyCL kullanıcıya sorar).
+ */
+export function suppressionRetryRules(violations: readonly IntegrityViolation[]): string[] {
+  return [
+    "RULE SUPPRESSION — your previous attempt was REJECTED and rolled back because it added a rule-suppression marker instead of",
+    "fixing the cause:",
+    ...violations.map((v) => `- ${v.reason}`),
+    ...SUPPRESSION_FIX_GUIDANCE,
+    "ONLY for a SECURITY finding you are certain is a false alarm, you may keep a security marker (nosemgrep, nosec, gitleaks:allow …),",
+    `and you MUST then print one line per such file: ${FALSE_POSITIVE_MARKER} <file> :: <rule id> :: <why it is a false alarm>`,
+    "MyCL will then ask the user. Without that line the edit is rejected again.",
+  ];
+}
+
+/** Prompt 175: kuralın nedenini düzeltme yolları (ek deneme ve Faz 5 kapısı ortak). */
+export const SUPPRESSION_FIX_GUIDANCE: readonly string[] = [
+  "Do NOT silence the rule; fix its cause. Lint and type markers (eslint-disable, @ts-ignore, @ts-expect-error, # noqa,",
+  "# type: ignore, # pylint: disable, //nolint, #[allow(...)], @SuppressWarnings, coverage ignore …) are NEVER accepted.",
+  "- A deliberately ignored error (mycl-swallowed-error): in JS/TS write the justification as a plain comment INSIDE the handler",
+  "  body (`catch { // best-effort: … }`, `.catch(() => { // best-effort: … })`); in Python log it",
+  "  (`logger.debug(\"…\", exc_info=True)`) or use `contextlib.suppress(<SpecificError>)` instead of `except …: pass`.",
+  "- ruff BLE001 (broad except): log with `logger.exception(...)` or re-raise.",
+];
 
 /**
  * Prompt 174 B: Faz 8 düzeltme kipinin talimatı — eski test sözleşmedir; hata eski beklentiyi gerçekten geçersiz kılıyorsa
@@ -930,6 +1355,8 @@ export interface IntegrityCheck {
   unverified: string[];
   /** Eski test koruması hesaplanamadı (istek tabanı yok) — neden. */
   oldTestsUnknown?: string;
+  /** Prompt 175: önceki içeriği okunamadığı için kural susturma denetimi yapılamayan dosyalar. */
+  suppressionUnverified?: string[];
 }
 
 /** Bulunan boşlukları görünür yazar (kural 4): yedeksiz dosyalar ve hesaplanamayan eski test koruması. */
@@ -959,6 +1386,19 @@ export async function reportIntegrityGaps(projectRoot: string, phaseId: PhaseId,
     emitChatMessage(
       "system",
       `ℹ️ Faz ${phaseId} düzeltmesinde eski test koruması hesaplanamadı (${c.oldTestsUnknown.slice(0, 160)}) — eski testlerin değişip değişmediği bu geçişte denetlenemedi.`,
+    );
+  }
+  if (c.suppressionUnverified && c.suppressionUnverified.length > 0) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: phaseId,
+      event: "gate-autofix-suppression-unverified",
+      caller: "mycl-orchestrator",
+      detail: c.suppressionUnverified.join(", ").slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "susturma denetimi iz kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ Faz ${phaseId} düzeltmesinin şu dosyaları önceki hâlle karşılaştırılamadı (${c.suppressionUnverified.join(", ").slice(0, 200)}) — kural susturma denetimi bu dosyalarda yapılamadı.`,
     );
   }
 }
@@ -1090,7 +1530,32 @@ export async function integrityOf(
       if (unknown.length > 0) oldTestsUnknown = `istek tabanında okunamadı: ${unknown.join(", ")}`;
     }
   }
-  return { violations: detectIntegrityViolations(withBase, oldTests, approved), unverified, ...(oldTestsUnknown ? { oldTestsUnknown } : {}) };
+  // Prompt 175: kural susturma işaretleri — değişen her ölçülen dosya (ürün kodu ve test), istek tabanına göre net artış.
+  const suppression: { rel: string; before: string | null; after: string | null; base?: string | null }[] = [];
+  const suppressionUnverified: string[] = [];
+  const measured = [...candidates].filter((rel) => isSuppressionMeasuredPath(rel));
+  let suppressionApproved = new Map<string, string[]>();
+  if (measured.length > 0) {
+    const ctx = await oldTestGuardContext(state);
+    suppressionApproved = await approvedOldTestLosses(state, "rule-suppression");
+    for (const rel of measured) {
+      const before = snapshot ? await readSnapshotFile(snapshot, projectRoot, rel) : undefined;
+      if (before === undefined) {
+        suppressionUnverified.push(rel);
+        continue;
+      }
+      const after = await readFile(join(projectRoot, rel), "utf-8").catch(() => null);
+      // Taban okunamazsa (taban yok ya da git düştü) ölçü bu geçişe göredir (önceki hâl taban sayılır).
+      const atBase = ctx.baseRef !== null ? await readFileAtRef(projectRoot, ctx.baseRef, rel) : undefined;
+      suppression.push({ rel, before, after, ...(atBase !== undefined ? { base: atBase } : {}) });
+    }
+  }
+  return {
+    violations: [...detectIntegrityViolations(withBase, oldTests, approved), ...detectSuppressionViolations(suppression, suppressionApproved)],
+    unverified,
+    ...(oldTestsUnknown ? { oldTestsUnknown } : {}),
+    ...(suppressionUnverified.length > 0 ? { suppressionUnverified } : {}),
+  };
 }
 
 /** Prompt 174 B: akış sonu eski test emniyetinin düşüş olayı (`-fail` → hüküm PASS olamaz; `lastOutcomeByPhase`). */
@@ -1171,6 +1636,92 @@ export async function runOldTestGuard(
     "system",
     `⛔ Bu istekte, daha önce var olan ${files.length} testin beklentisi onaysız değişti ya da test silindi — sonuç GEÇTİ sayılmaz:\n` +
       violations.map((v) => `• ${v.reason}`).join("\n"),
+  );
+  return { status: "fail", files };
+}
+
+// ───────── Kural susturma: istek boyunca ölçü ve akış sonu emniyeti (prompt 175) ─────────
+
+export interface SuppressionMeasure {
+  status: "ok" | "fail" | "unverified";
+  violations: IntegrityViolation[];
+  /** "unverified" nedeni. */
+  reason?: string;
+  /** İstek tabanındaki ya da şimdiki hâli okunamayan dosyalar (bunlar ölçülemedi). */
+  unknown: string[];
+}
+
+/**
+ * Prompt 175: istek tabanı ile şimdiki proje ağacı arasında onaysız net kural susturma artışı (bütün istek: Faz 5, Faz 8, kapı
+ * düzeltmeleri). Faz 8 kapısı, Faz 5 kapısı ve akış sonu emniyeti kullanır. Taban yoksa ya da fark okunamazsa "unverified"
+ * (çağıran görünür yazar; düşüş üretilmez).
+ */
+export async function measureRuleSuppression(state: State): Promise<SuppressionMeasure> {
+  const root = state.project_root;
+  const ctx = await oldTestGuardContext(state);
+  if (ctx.baseRef === null) return { status: "unverified", violations: [], reason: ctx.reason ?? "istek tabanı yok", unknown: [] };
+  const r = await statusChangesSinceIterationBase(root, ctx.baseRef);
+  if (!r.ok) return { status: "unverified", violations: [], reason: r.reason, unknown: [] };
+  const approved = await approvedOldTestLosses(state, "rule-suppression");
+  const changes: { rel: string; before: string | null; after: string | null }[] = [];
+  const unknown: string[] = [];
+  for (const c of r.changes) {
+    if (c.status === "D" || !isSuppressionMeasuredPath(c.path)) continue;
+    const base = c.status === "A" ? null : await readFileAtRef(root, ctx.baseRef, c.path);
+    const after = await readFile(join(root, c.path), "utf-8").catch(() => null);
+    if (base === undefined || after === null) {
+      unknown.push(c.path);
+      continue;
+    }
+    changes.push({ rel: c.path, before: base, after });
+  }
+  const violations = detectSuppressionViolations(changes, approved);
+  return { status: violations.length > 0 ? "fail" : "ok", violations, unknown };
+}
+
+/** SAF: ihlallerin dosya:satır listesi (kapı iletisi ve düzeltici girdisi). */
+export function suppressionLines(violations: readonly IntegrityViolation[]): string[] {
+  return violations.flatMap((v) => (v.markers ?? []).map((m) => `${v.file}:${m.line} ${m.text}`));
+}
+
+/** Ölçülemeyen durumları görünür yazar (kural 4): neden ve okunamayan dosyalar. `event` çağıranın olayı. */
+export async function reportSuppressionGaps(projectRoot: string, phaseId: PhaseId, m: SuppressionMeasure, event: string): Promise<void> {
+  const parts = [...(m.status === "unverified" && m.reason ? [m.reason] : []), ...(m.unknown.length > 0 ? [`okunamadı: ${m.unknown.join(", ")}`] : [])];
+  if (parts.length === 0) return;
+  await appendAudit(projectRoot, {
+    ts: Date.now(),
+    phase: phaseId,
+    event,
+    caller: "mycl-orchestrator",
+    detail: parts.join(" | ").slice(0, 300),
+  }).catch((e) => log.warn("gate-autofix", "susturma ölçüsü iz kaydı yazılamadı", e));
+  emitChatMessage("system", `ℹ️ Kural susturma denetimi tam yapılamadı (${parts.join("; ").slice(0, 200)}) — bu dosyalarda eklenen susturma işareti denetlenemedi.`);
+}
+
+/** Prompt 175: akış sonu kural susturma emniyetinin düşüş olayı (`-fail` → hüküm PASS olamaz). */
+export const RULE_SUPPRESSION_GUARD_FAIL_EVENT = "rule-suppression-guard-fail";
+
+/**
+ * Prompt 175 — akış sonu emniyeti (kesin): hüküm verilmeden önce istek tabanı ile son durum arasında onaysız net susturma artışı
+ * varsa görünür liste + `rule-suppression-guard-fail` (Faz 17'ye; hüküm PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
+ */
+export async function runSuppressionGuard(state: State): Promise<{ status: "ok" | "fail" | "unverified"; files: string[] }> {
+  const root = state.project_root;
+  const m = await measureRuleSuppression(state);
+  await reportSuppressionGaps(root, OLD_TEST_GUARD_PHASE, m, "rule-suppression-guard-unverified");
+  if (m.status !== "fail") return { status: m.status, files: [] };
+  const files = [...new Set(m.violations.map((v) => v.file))];
+  await appendAudit(root, {
+    ts: Date.now(),
+    phase: OLD_TEST_GUARD_PHASE,
+    event: RULE_SUPPRESSION_GUARD_FAIL_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `files=${files.length} ${files.join(", ")}`.slice(0, 300),
+  }).catch((e) => log.warn("gate-autofix", "susturma emniyeti iz kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `⛔ Bu istekte ${files.length} dosyaya onaysız kural susturma işareti eklendi — sonuç GEÇTİ sayılmaz:\n` +
+      suppressionLines(m.violations).map((l) => `• ${l}`).join("\n"),
   );
   return { status: "fail", files };
 }

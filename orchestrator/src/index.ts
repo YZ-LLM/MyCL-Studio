@@ -249,7 +249,7 @@ import {
 import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
-import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, type GateAutofixResult } from "./gate-autofix.js";
+import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, runSuppressionGuard, type GateAutofixResult } from "./gate-autofix.js";
 import { courtGateStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
@@ -9973,6 +9973,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
                       ? courtFix.oldTestRestored
                         ? "; düzeltme bu istekten önce var olan testin beklentisini değiştirdiği için reddedildi ve geri alındı, bugünkü yola dönülüyor."
                         : "; düzeltme eski testin beklentisini değiştirdiği için reddedildi ama değişiklik GERİ ALINAMADI, bugünkü yola dönülüyor."
+                    : courtFix?.suppressionRefused?.length
+                      ? courtFix.suppressionRestored
+                        ? "; düzeltme kuralı susturduğu için reddedildi ve geri alındı, bugünkü yola dönülüyor."
+                        : "; düzeltme kuralı susturduğu için reddedildi ama değişiklik GERİ ALINAMADI, bugünkü yola dönülüyor."
                     : courtFix?.loosened?.length
                       ? courtFix.loosenedRestored
                         ? "; düzeltme test düzeneğini gevşettiği için reddedildi ve geri alındı, bugünkü yola dönülüyor."
@@ -12730,6 +12734,11 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       await runOldTestGuard(state).catch((err) => {
         log.error("orchestrator", "eski test emniyeti koşamadı", err);
         emitChatMessage("system", `⚠️ Eski test emniyeti koşamadı: ${String(err).slice(0, 160)}`);
+      });
+      // Prompt 175: akış sonu kural susturma emniyeti — onaysız eklenen susturma işareti varsa düşüş olayı (hüküm PASS olamaz).
+      await runSuppressionGuard(state).catch((err) => {
+        log.error("orchestrator", "kural susturma emniyeti koşamadı", err);
+        emitChatMessage("system", `⚠️ Kural susturma emniyeti koşamadı: ${String(err).slice(0, 160)}`);
       });
       const ledgerBefore = await verifyLedger(auditLogPath(state.project_root));
       const allEvents = await readAuditLog(state.project_root);

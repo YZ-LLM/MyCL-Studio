@@ -59,7 +59,7 @@ import {
   type OsBlocked,
 } from "./service-provision.js";
 import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
-import { runGateAutofix } from "./gate-autofix.js";
+import { measureRuleSuppression, reportSuppressionGaps, runGateAutofix, SUPPRESSION_FIX_GUIDANCE, suppressionLines } from "./gate-autofix.js";
 import { clearHistory } from "./history.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
 import { applyPrototype, surfacePrototypeModuleSearch } from "./prototype-cache.js";
@@ -241,8 +241,8 @@ export function classifyEmptyTweak(input: {
     : "fail";
 }
 
-/** Faz 5'in kesin kapıları (2026-11-28, prompt 39): politika (CSP) taraması ve bağımlılık kurulumu. */
-export type Phase5Gate = "csp" | "install";
+/** Faz 5'in kesin kapıları (2026-11-28, prompt 39): politika (CSP) taraması ve bağımlılık kurulumu; prompt 175: kural susturma. */
+export type Phase5Gate = "csp" | "install" | "suppression";
 export type Phase5GateStep = "pass" | "fix-and-rerun" | "fail";
 
 /**
@@ -419,7 +419,7 @@ export class Phase5Controller {
 
   /** Düzeltme sonrası aynı kapının sonucu — görünür + denetim kaydı (prompt 39). */
   private async reportGateFix(gate: Phase5Gate, resolved: boolean): Promise<void> {
-    const name = gate === "csp" ? "politika (CSP) taraması" : "bağımlılık kurulumu";
+    const name = gate === "csp" ? "politika (CSP) taraması" : gate === "suppression" ? "kural susturma denetimi" : "bağımlılık kurulumu";
     emitChatMessage(
       "system",
       resolved
@@ -1006,6 +1006,43 @@ export class Phase5Controller {
         event: "phase-5-csp-violation",
         caller: "mycl-orchestrator",
         detail: `${cspViolations.length} ihlal: ${[...new Set(cspViolations.map((v) => v.kind))].join(",")}`,
+      });
+      return "fail";
+    }
+    // KURAL SUSTURMA (prompt 175): bu istekte eklenen onaysız susturma işareti (eslint-disable, # noqa, nosemgrep …) Faz 5'i
+    // geçirmez. Ölçü bütün istektir (istek tabanına göre net artış); CSP kapısıyla aynı yol: fazın içinde TEK düzeltme (işareti
+    // kaldır, kuralın nedenini düzelt), sonra yeniden ölçüm; geçmezse dosya ve satır listesiyle düşüş. Normal ve rötuş kipi.
+    let supp = await measureRuleSuppression(this.state);
+    await reportSuppressionGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified");
+    if (phase5GateStep(supp.status === "fail", "suppression", this.gateAutofixTried) === "fix-and-rerun") {
+      const all = suppressionLines(supp.violations).join("\n");
+      const ran = await this.fixGateInPlace(
+        "suppression",
+        `kural susturma işareti: ${supp.violations.length} dosya`,
+        `Rule-suppression markers added in this request (a rule must not be silenced; REMOVE each marker and fix the rule's cause at the given file:line):\n${all}\n` +
+          SUPPRESSION_FIX_GUIDANCE.join("\n"),
+      );
+      if (this.userAborted) return this.abortedDuringGateFix();
+      if (ran) {
+        supp = await measureRuleSuppression(this.state);
+        await reportSuppressionGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified");
+      }
+      await this.reportGateFix("suppression", ran && supp.status !== "fail");
+    }
+    if (supp.status === "fail") {
+      const lines = suppressionLines(supp.violations);
+      emitChatMessage(
+        "error",
+        `⛔ Faz 5: bu istekte kural susturma işareti eklendi (${lines.length}) — kural susturularak kapı geçilemez, nedeni düzeltilmeli. Faz 5 başarısız sayıldı.\n` +
+          lines.slice(0, 10).map((l) => `• ${l}`).join("\n"),
+      );
+      this.lastFailReason = `rule suppression added: ${lines.join("; ")}`.slice(0, 600);
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 5,
+        event: "phase-5-suppression-refused",
+        caller: "mycl-orchestrator",
+        detail: lines.join(" | ").slice(0, 300),
       });
       return "fail";
     }

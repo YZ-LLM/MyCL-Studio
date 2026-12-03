@@ -1,5 +1,46 @@
 ## 2026-11-28
 
+- **feat(kapılar): kural kod içi işaretle susturularak kapı geçilemez; güvenlik bulgusu yalnız kullanıcı onayıyla yanlış alarm sayılır (prompt 175).**
+  Kanıt (83 deneme projesinin iz kayıtları): ajanlar 61 susturma işareti ekledi (`eslint-disable-next-line` 26, `# noqa: BLE001` 20,
+  `nosemgrep` 21, `@ts-expect-error` 2; Faz 8 ajanı 33, Faz 5 ajanı 7, kapı düzelticisi 21). kargo-sabit-122'de Faz 13 düştü,
+  düzeltici iki satıra `# nosemgrep: …sqlalchemy-execute-raw-query` ekledi, kapı geçti, hüküm PASS oldu (odunc-api-python-73,
+  film-sunucu-53, envanter-sunucu-63 aynı yol). Yasak yalnız talimat metniydi. Ümit: "bunun gibi açıkları gözden kaçırma."
+  Ölçü bütünlüğünün ikinci türü (`IntegrityViolation` türü `rule-suppression`): sabit ve adlandırılmış işaret listesi (lint ve
+  tip: eslint, ts, noqa, type/pyright/mypy, pylint, nolint, NOLINT, rubocop, swiftlint, stylelint, biome, deno, phpstan,
+  psalm, phpcs, shellcheck, kapsama dışlama, NOSONAR; kodda Rust `#[allow]`, `@SuppressWarnings`/`@Suppress`/`@SuppressLint`,
+  `SuppressMessage`, `#pragma` kapatmaları; güvenlik: nosemgrep, nosec, gitleaks:allow, lgtm, codeql, checkov, trivy, tfsec).
+  Yorum sözdizimi uzantıdan ya da addan (Terraform ve HCL'de `#` ile `//` birlikte, `Dockerfile` ve benzerlerinde `#`; JSX
+  etiketindeki `/` düzenli ifade sayılmaz); dize ve belge dizesindeki aynı metin sayılmaz. İşaret kimliği işaret ve kural adlarıdır (satır taşıma,
+  `--` gerekçesi ve `#pragma` satırının sonundaki yorum kimliği değiştirmez). Ölçü dosya başına işaret çoklu kümesinin istek tabanına göre net artışı − geçişten önceki
+  artış − onaylı işaretler (174'ün formülü; onay bir kez sayılır). Uygulama: kapı düzeltmesi (ret + geri alma +
+  `gate-autofix-suppression-refused` + TEK ek deneme; 174'ün yolu, `refuseOldTest` iki türü taşıyan `refuseRetryable` oldu),
+  Faz 8 kapısı (ana geçiş ve düzeltme kipi, geçmeden önce bütün istek; `phase-8-suppression-refused`, düşüş nedeni dosya:satır
+  listesi), Faz 5 (CSP kapısından sonra, aynı "fazın içinde tek düzeltme" yolu; `Phase5Gate` "suppression"), akış sonu emniyeti
+  (`runSuppressionGuard`, Faz 17'ye `rule-suppression-guard-fail` → hüküm PASS olamaz). Onay yolu yalnız güvenlik işaretinde:
+  ek denemede düzelticinin `MYCL_FALSE_POSITIVE: <dosya> :: <kural> :: <gerekçe>` satırı (174'ün bildirim kanalı ve ayrıştırıcısı,
+  ortak `markerFields`) → var olan soru yolu (`askRuleSuppressionConsent`: kural, dosya ve satır, gerekçe; "Evet, yanlış alarm
+  say" / "Hayır, düzelt") → bütün sorular "evet" ve değişiklik kaldığında `behavior-consent.jsonl`'e `rule-suppression` kapsamı ("hayır" kaydı
+  yazılmaz: eski bir "evet"i geri çekmez; geri alınan değişikliğin "evet"i sonraki denemeyi onaylamaz) (`approvedOldTestLosses` kapsam parametresi
+  aldı; bayat davranış onayı sinyaline sayılmaz). Lint ve tip işaretinin onay yolu yok. Doğru talimat kaynağında: kalite kuralı
+  iletileri (`code-quality.yml`) artık `nosemgrep`/`@ts-expect-error` önermiyor (Python için günlüğe yazma ya da
+  `contextlib.suppress`), Faz 5 ve Faz 8 şablonları yasağı ve kuralın kabul ettiği biçimi söylüyor, düzeltici talimatı ölçüyü
+  bildiriyor. Yeni modül yok: ölçü `gate-autofix.ts`'in ölçü bütünlüğü yapısında, soru ve kayıt `behavior-consent-gate.ts`'in var
+  olan soru yolu ve deposunda, Faz 5 kapısı var olan CSP ve kurulum kapılarının yolunda.
+  Davranış (önce → sonra): tabanda zaten var olan işaretler dokunulmaz ve sayılmaz; bu istekte eklenip sonra kaldırılan işaret
+  ihlal değil; gövdesinde gerekçe yorumu olan işaretsiz `catch` aynen geçerli (kural zaten kabul ediyor); MyCL'in projeye kopyaladığı
+  dosyalarda işaret yok (`assets/scripts/mycl-runtime-error-plugin.cjs`, Playwright iskeleleri; `assets/` altındaki öteki dosyalar
+  projeye kopyalanmıyor), imzalı iskele yolu (`isMyclScaffoldContent`) yine uygulanır; araç üretimi dosyalar (ilk 15 satırın bir yorumunda `@generated`,
+  "This file was automatically generated", "Code generated … DO NOT EDIT" başlığı; ör. TanStack `routeTree.gen.ts`; ad tek başına
+  ve sıradan "auto-generated" sözü yetmez) ölçülmez,
+  tabanda başlıksız dosyaya başlık eklemek muafiyet vermez; belge, bağımlılık ve derleme dizinleri ile `.mycl/` ölçülmez ("bu
+  istekte değişenler" kapsamıyla aynı liste). Faz 10 ve Faz 13: işaretle geçen düzeltme artık reddedilir; kapı çözülmezse bugünkü
+  "Kabul et, devam et" → KISMÎ yolu aynen — geçmişte PASS çıkan bazı akışlar artık KISMÎ çıkar, beklenen ve istenen sonuç budur.
+  Mahkemenin "yanlış alarm" hükmü işaret yazma izni değil (`mahkeme_false_positive_suppressed` yolu aynen). Eski test reddi, olayı,
+  iletisi, sorusu ve sonucu aynen (iki tür birlikte gelirse iki ileti); gevşetme reddi aynen. Taban yok, git yok, yedek yok →
+  "hesaplanamadı" görünür (`gate-autofix-suppression-unverified`, `phase-8-suppression-unverified`,
+  `phase-5-suppression-unverified`, `rule-suppression-guard-unverified`), akış sürer; kapı düzeltmesinde taban okunamazsa ölçü
+  düzeltmeden önceki hâle göredir. "Hiçbir şey sorma" kipinde sorulmaz, kendiliğinden onaylanmaz.
+
 - **feat(kapılar): eski testin beklentisi değiştirilerek kapı geçilemez; davranış değişecekse sorulur (prompt 174 B).**
   Koşu 150: kapı düzeltmesi önceki isteğin testindeki `toHaveText(String(feeValue))` beklentisini değiştirdi, kapı geçti,
   hüküm PASS oldu. Ümit: "bu çok önemli bi açık. bunun gibi açıkları gözden kaçırma." Var olan gevşetme reddi tek bir ölçü

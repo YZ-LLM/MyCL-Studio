@@ -90,14 +90,19 @@ export interface BehaviorConsentRecord {
   iteration: number;
   sig: string;
   decision: ConsentDecision;
-  /** Prompt 174 B: "old-test-change" → kapı düzeltmesinin eski test beklentisini değiştirmesine verilen karar (`testFiles` tek dosya). */
-  scope: "behavior-consent" | "old-test-change";
+  /**
+   * Prompt 174 B: "old-test-change" → kapı düzeltmesinin eski test beklentisini değiştirmesine verilen karar (`testFiles` tek dosya).
+   * Prompt 175: "rule-suppression" → güvenlik bulgusunun yanlış alarm sayılıp susturma işaretinin kalmasına verilen karar
+   * (`testFiles` işaretin bulunduğu tek dosya; ad tarihsel, dosya test olmak zorunda değil).
+   */
+  scope: "behavior-consent" | "old-test-change" | "rule-suppression";
   priorStatement: string;
   featureFiles: string[];
   testFiles: string[];
   /**
    * Prompt 174 B, yalnız "old-test-change": onaylanan beklenti kayıpları (istek tabanına göre normalize birimler; silinen dosyada
-   * `<deleted>`). Onay dosyanın tamamını değil yalnız bu birimleri kapsar.
+   * `<deleted>`). Onay dosyanın tamamını değil yalnız bu birimleri kapsar. Prompt 175, "rule-suppression": onaylanan işaret
+   * kimlikleri (`suppressionMarkers` anahtarı).
    */
   approvedLoss?: string[];
 }

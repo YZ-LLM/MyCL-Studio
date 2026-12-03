@@ -8,12 +8,12 @@
 #     yazılır — `} catch { /* best-effort: logging must never throw */ }` ya da çok satırlı blokta
 #     `// best-effort: …` satırı. Bloğun DIŞINDAKİ (önce/sonra) yorum sayılmaz. Şablonlar
 #     (phase-05-ui.md, phase-08-tdd.md) bu biçimi öğretir; kural onunla çelişmesin.
-#   • Öteki durumlar için `// nosemgrep: <kural-id>` (Python'da `# nosemgrep: <id>`) + GEREKÇE.
-#     semgrep eşleşmenin BAŞLANGIÇ satırında bastırır → yönergeyi DOĞRU satıra koy:
-#   • JS/TS promise `.catch(() => {})`: aynı satıra yönerge + gerekçe (gövdedeki yorum sayılmaz).
-#   • Python hata yutma: `try:` satırına (Python except tek başına pattern olamaz → kural
-#     try/except bloğunu eşler, başlangıç `try:` satırıdır).
-#   • Tek-satır kurallar (debugger, @ts-ignore): kendi satırına.
+#   • JS/TS promise `.catch(() => {})`: aynı biçim, gerekçe işleyicinin gövdesinde (prompt 77).
+#   • Python hata yutma: gerekçe yorumu yetmez (gövde yine `pass`); hata günlüğe yazılır
+#     (`logger.debug(..., exc_info=True)`) ya da `contextlib.suppress(<özgül hata>)` kullanılır.
+#   • Susturma işareti (`nosemgrep`, `eslint-disable`, `# noqa`, `@ts-expect-error` …) KULLANILMAZ (prompt 175):
+#     MyCL bu istekte eklenen işareti sayar, kapıyı geçirmez; güvenlik bulgusu yalnız kullanıcı onayıyla
+#     yanlış alarm sayılır.
 # Bu "sessiz yutma yasak ama AÇIKÇA gerekçelendirilen istisna serbest" (Florian) ilkesini zorlar.
 #
 # KAPSAM NOTU: console.log kasıtlı olarak DAHİL DEĞİL — JS/TS'de hem debug artığı hem meşru
@@ -63,8 +63,8 @@ rules:
     severity: ERROR
     message: >
       İstisna sessizce yutuluyor (`except: pass`/`...`). Hatayı işle/logla/yeniden-fırlat.
-      Bilerek ise `try:` SATIRINA `# nosemgrep: mycl-swallowed-error-python` + gerekçe ekle
-      (Python except tek başına pattern olamaz → muafiyet try satırına).
+      Bilerek yutuluyorsa günlüğe yaz (`logger.debug("…", exc_info=True)`) ya da
+      `contextlib.suppress(<özgül hata>)` kullan; susturma işareti (`# nosemgrep`) kabul edilmez.
     # Prompt 91 (koşu 73): eski kalıplar gövdeye `...` koyuyordu; semgrep'te `...` "herhangi bir deyim dizisi" demek, bu yüzden
     # `except ValueError: raise HttpError(...)` gibi her except bulgu sayılıyordu (mahkeme yanlış alarm dedi). Artık gövde TEK
     # deyim ($BODY) ve yalnız `pass` ya da `...` (Ellipsis) ise bulgu; else/finally kuyrukları da kapsanır. Davranış kilidi:
@@ -164,8 +164,7 @@ rules:
     languages: [javascript, typescript]
     severity: ERROR
     message: >
-      `debugger` ifadesi commit'e sızmış (debug artığı) — kaldır. Bilerek ise
-      `// nosemgrep: mycl-leftover-debugger` ekle.
+      `debugger` ifadesi commit'e sızmış (debug artığı) — kaldır.
     pattern: debugger
 
   # ── Tip-denetimi kaçağı: @ts-ignore / @ts-nocheck ─────────────────────────
@@ -173,9 +172,8 @@ rules:
     languages: [javascript, typescript]
     severity: ERROR
     message: >
-      `@ts-ignore`/`@ts-nocheck` tip hatasını gizler (gerçek bug saklanır). Hatayı
-      düzelt; gerçekten gerekiyorsa hata mesajını DOĞRULAYAN `@ts-expect-error` kullan
-      veya `// nosemgrep: mycl-ts-suppression` + gerekçe ekle.
+      `@ts-ignore`/`@ts-nocheck` tip hatasını gizler (gerçek bug saklanır). Tip hatasını
+      düzelt; susturma işareti (`@ts-expect-error`, `nosemgrep` dahil) kabul edilmez.
     # Yalnız YORUM başlangıcını hedefle (// veya /* sonrası) → string/template-literal
     # içindeki "@ts-ignore" metni yanlış-bloklanmaz (düşman-gözü K1b doğruladı).
     patterns:

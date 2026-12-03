@@ -535,6 +535,9 @@ Observability adds two things on top:
    one-line comment stating why the swallow is safe. A commented best-effort
    catch (e.g. private-mode `localStorage`) is fine; a bare `catch {}` is not
    (the tech-debt scan flags it).
+   Never silence a rule with a marker (`eslint-disable`, `@ts-ignore`,
+   `@ts-expect-error`, `nosemgrep` …): MyCL counts the markers added in this
+   request and fails the phase — fix the rule's cause instead.
 
 ## Responsive (mobile + tablet) + Dark/Light mode — MANDATORY (every project)
 

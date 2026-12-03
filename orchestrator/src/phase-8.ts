@@ -94,10 +94,13 @@ import {
   fixHeld,
   installAfterFixIfNeeded,
   integrityOf,
+  measureRuleSuppression,
   OLD_TEST_FIX_NOTE,
   parseOldTestObsoleteMarkers,
   reportIntegrityGaps,
+  reportSuppressionGaps,
   runGateAutofix,
+  suppressionLines,
 } from "./gate-autofix.js";
 import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
 import { isNeverAsk } from "./auto-answer.js";
@@ -1871,6 +1874,8 @@ export class Phase8Controller {
             ? `in-phase fix refused: it loosened the test harness (${fix.loosened.join("; ").slice(0, 200)})`
             : fix.oldTestRefused?.length
               ? `in-phase fix refused: it changed a test that existed before this request (${fix.oldTestRefused.join("; ").slice(0, 200)})`
+              : fix.suppressionRefused?.length
+              ? `in-phase fix refused: it added a rule-suppression marker (${fix.suppressionRefused.join("; ").slice(0, 200)})`
               : fix.budgetExceeded
               ? "in-phase fix not started: the phase time budget was exceeded"
               : "in-phase fix did not complete";
@@ -2588,6 +2593,34 @@ export class Phase8Controller {
         return "fail";
       }
     }
+    // Prompt 175: kural susturma işareti eklenerek kapı geçilemez (ana geçiş ve düzeltme kipi). Ölçü bütün istektir (istek
+    // tabanına göre onaysız net artış); ihlal varsa kapı düşer, dosya ve satır listesi düşüş nedenine girer — sonraki deneme ve
+    // var olan düzeltme yolu işareti kaldırıp kuralın nedenini düzeltir. Hesaplanamazsa görünür not (akış sonu emniyeti de ölçer).
+    if (gate.pass) {
+      const supp = await measureRuleSuppression(this.state);
+      await reportSuppressionGaps(this.state.project_root, 8, supp, "phase-8-suppression-unverified");
+      if (supp.status === "fail") {
+        const lines = suppressionLines(supp.violations);
+        this.lastFailReason = `rule suppression added: ${lines.join("; ")}`.slice(0, 600);
+        this.lastFailEscalatable = true; // kuralın nedeni kodda düzeltilebilir
+        this.lastFailSuiteGreen = false; // işaretle alınan yeşil sayılmaz
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "phase-8-suppression-refused",
+          caller: "mycl-orchestrator",
+          detail: lines.join(" | ").slice(0, 300),
+        });
+        emitChatMessage(
+          "system",
+          `⛔ Faz 8 geçmedi: bu istekte kural susturma işareti eklendi — kural susturularak kapı geçilemez, nedeni düzeltilmeli:\n` +
+            lines.slice(0, 20).map((l) => `• ${l}`).join("\n"),
+        );
+        await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
+        await this.rollbackFixIfNeeded();
+        return "fail";
+      }
+    }
     if (gate.pass) {
       if (repro.reproSource === "baseline-fixed") {
         emitChatMessage(
@@ -3186,13 +3219,15 @@ export class Phase8Controller {
       // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
       // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
       // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
-      // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol).
-      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length;
+      // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol); prompt 175'in susturma reddi de.
+      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length;
       const needRestore = fix.snapshot !== undefined && !refusedSelf;
       const restored = fix.loosened?.length
         ? fix.loosenedRestored !== false
         : fix.oldTestRefused?.length
           ? fix.oldTestRestored !== false
+          : fix.suppressionRefused?.length
+          ? fix.suppressionRestored !== false
           : needRestore
           ? await restoreSnapshot(fix.snapshot!, this.state.project_root).catch(() => false)
           : true;
@@ -3202,6 +3237,8 @@ export class Phase8Controller {
           ? "test duzenegi gevsetildi (reddedildi)"
           : fix.oldTestRefused?.length
             ? "eski test degistirildi (reddedildi)"
+            : fix.suppressionRefused?.length
+            ? "kural susturuldu (reddedildi)"
             : "duzeltme tutmadi") +
           (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
       );

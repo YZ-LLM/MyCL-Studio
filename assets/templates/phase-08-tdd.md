@@ -190,7 +190,14 @@ production code:
     store) — do NOT duplicate it, and do NOT leave the hardcoded dev seed or the
     dev-only credential hint in production paths.
 - **No empty `catch {}` blocks or `// ignore` swallows** — every catch must
-  log, rethrow, or document why silent (single-line comment WITH reason).
+  log, rethrow, or document why silent (single-line comment WITH reason, INSIDE
+  the handler body). In Python a comment is not enough (the body is still
+  `pass`): log it (`logger.debug("…", exc_info=True)`) or use
+  `contextlib.suppress(<SpecificError>)`.
+- **No rule-suppression markers** — `eslint-disable`, `@ts-ignore`,
+  `@ts-expect-error`, `# noqa`, `# type: ignore`, `nosemgrep`, `nosec`,
+  coverage-ignore comments and the like. MyCL counts the markers added in this
+  request and fails the phase; fix the rule's cause instead.
 - **No unused imports / unused declarations / dead branches** — clean before
   declaring AC complete.
 - **No "ileride lazım olur" abstractions** — implement only what the current
