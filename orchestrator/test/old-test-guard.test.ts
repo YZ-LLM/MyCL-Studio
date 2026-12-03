@@ -1,0 +1,428 @@
+// Prompt 174 B (koşu 150; Ümit: "bu çok önemli bi açık. bunun gibi açıkları gözden kaçırma."): kapı düzeltmesi ÖNCEKİ isteğin
+// testinde `toHaveText(String(feeValue))` beklentisini değiştirdi, kapı geçti, hüküm PASS oldu. Artık bu istekten önce var olan
+// testin beklentisi değiştirilerek ya da test silinerek kapı geçilemez. Geçici git depoları; düzeltici ajan sahtelenir.
+
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  attempts: [] as Array<(root: string, onText: (t: string) => void) => Promise<void>>,
+  prompts: [] as string[],
+  neverAsk: false,
+  consent: vi.fn(async () => "yes" as "yes" | "no"),
+}));
+vi.mock("../src/codegen/backend.js", async (orig) => ({
+  ...(await orig<typeof import("../src/codegen/backend.js")>()),
+  createCodegenBackend: (opts: { systemPrompt: string; state: { project_root: string }; onAssistantText?: (t: string) => void }) => {
+    h.prompts.push(opts.systemPrompt);
+    const step = h.attempts.shift();
+    return {
+      abort() {},
+      async run() {
+        if (step) await step(opts.state.project_root, (t) => opts.onAssistantText?.(t));
+        return { kind: "done" as const, turns: 1 };
+      },
+    };
+  },
+}));
+vi.mock("../src/ipc.js", async (orig) => ({
+  ...(await orig<typeof import("../src/ipc.js")>()),
+  emitChatMessage: vi.fn(),
+  emitAskq: vi.fn(),
+}));
+vi.mock("../src/auto-answer.js", async (orig) => ({
+  ...(await orig<typeof import("../src/auto-answer.js")>()),
+  isNeverAsk: () => h.neverAsk,
+}));
+vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
+  ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
+  askOldTestChangeConsent: h.consent,
+}));
+
+import {
+  OLD_TEST_DELETED_MARK,
+  OLD_TEST_GUARD_FAIL_EVENT,
+  OLD_TEST_OBSOLETE_MARKER,
+  detectIntegrityViolations,
+  lostExpectations,
+  parseOldTestObsoleteMarkers,
+  recordRegressionOldTestApprovals,
+  runGateAutofix,
+  runOldTestGuard,
+  testTokenLines,
+} from "../src/gate-autofix.js";
+import { readAuditLog } from "../src/audit.js";
+import { appendBehaviorConsent } from "../src/behavior-consent.js";
+import { approvedOldTestLosses } from "../src/behavior-consent-gate.js";
+import { registerPhaseBudgetGuard } from "../src/phase-budget.js";
+import { recordIterationBase } from "../src/git.js";
+import { computeVerdict } from "../src/harness-verdict.js";
+import { decideRevertOrKeep } from "../src/revert-decision.js";
+import type { MyclConfig } from "../src/config.js";
+import type { State } from "../src/types.js";
+import { codeText } from "./helpers/source-text.js";
+
+const git = (dir: string, ...args: string[]) =>
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf-8" });
+
+describe("saf ölçü: eski test içeriğinin kaybı (prompt 174 B)", () => {
+  // Ölçü kalıp listesi değil: istek tabanındaki eski test içeriğinden silinen ya da değişen her parça kayıptır. Serbest: ekleme,
+  // boşluk ve satır kırma, yorum, içe aktarma, son virgül, bütün satırların yer değiştirmesi. [ad, dosya, taban, sonra, kayıp var mı]
+  const cases: Array<[string, string, string, string | null, boolean]> = [
+  ["beklenti değeri değişti", "a.test.ts", "expect(fee).toHaveText(String(feeValue));\n", "expect(fee).toHaveText(fmt(feeValue));\n", true],
+  ["beklenti silindi", "a.test.ts", "expect(a).toBe(1);\nexpect(b).toBe(2);\n", "expect(a).toBe(1);\n", true],
+  ["satırlar yer değiştirdi", "a.test.ts", "expect(a).toBe(1);\nexpect(b).toBe(2);\n", "expect(b).toBe(2);\nexpect(a).toBe(1);\n", false],
+  ["test bloğu taşındı", "a.test.ts", "test('a', () => {\n  expect(a).toBe(1);\n});\ntest('b', () => {\n  expect(b).toBe(2);\n});\n", "test('b', () => {\n  expect(b).toBe(2);\n});\ntest('a', () => {\n  expect(a).toBe(1);\n});\n", false],
+  ["girinti ve iç boşluk", "a.test.ts", "  expect(a).toBe( 1 );\n", "\t\texpect(a).toBe(1);\n", false],
+  ["yeni beklenti eklendi", "a.test.ts", "test('x', () => {\n  expect(a).toBe(1);\n});\n", "test('x', () => {\n  expect(a).toBe(1);\n  expect(c).toBe(3);\n});\n", false],
+  ["yeni test eklendi", "a.test.ts", "test('x', () => {\n  expect(a).toBe(1);\n});\n", "test('x', () => {\n  expect(a).toBe(1);\n});\n\ntest('y', () => {\n  expect(b).toBe(2);\n});\n", false],
+  ["çağrıya argüman eklendi", "a.spec.ts", "await page.goto('/');\n", "await page.goto('/', { waitUntil: 'load' });\n", false],
+  ["içe aktarma silindi", "a.test.ts", "import assert from 'node:assert';\nexpect(a).toBe(1);\n", "expect(a).toBe(1);\n", false],
+  ["yorum eklendi ve değişti", "a.test.ts", "// eski not\nconst x = 1;\nexpect(x).toBe(1);\n", "// yeni not\nconst x = 1; // c\nexpect(x).toBe(1);\n", false],
+  ["kurulum verisi değişti (sözleşme)", "a.test.ts", "const start = new Date(2024, 0, 1).toISOString();\nexpect(a).toBe(1);\n", "const start = uniqueDate();\nexpect(a).toBe(1);\n", true],
+  ["beklenen değer ayrı satırda (koşu 150)", "a.spec.ts", "const feeValue = 1500;\nexpect(fee).toHaveText(String(feeValue));\n", "const feeValue = '1.500 TL';\nexpect(fee).toHaveText(String(feeValue));\n", true],
+  ["alt satırdaki değer değişti", "a.spec.ts", "await expect(page.getByTestId('fee')).toHaveText(\n  String(feeValue),\n);\n", "await expect(page.getByTestId('fee')).toHaveText(\n  formatFee(feeValue),\n);\n", true],
+  ["yalnız satır kırma", "a.test.ts", "expect(screen.getByRole('button', { name: 'Save' })).toBeVisible();\n", "expect(\n  screen.getByRole('button', { name: 'Save' }),\n).toBeVisible();\n", false],
+  ["zincir alt satırlara kırıldı", "a.test.ts", "expect(x).toEqual({ a: 1 });\n", "expect(x)\n  .toEqual({\n    a: 1,\n  });\n", false],
+  ["satırlar tek satırda birleşti", "a.test.ts", "expect(x).toEqual({\n  a: 1,\n});\n", "expect(x).toEqual({ a: 1 });\n", false],
+  ["dize içindeki boşluk", "a.test.ts", "expect(t).toHaveText('Total: 10');\n", "expect(t).toHaveText('Total:10');\n", true],
+  ["dosya silindi", "a.test.ts", "expect(a).toBe(1);\nexpect(b).toBe(2);\n", null, true],
+  ["Python assert", "test_a.py", "def test_t():\n    assert total == 10\n", "def test_t():\n    assert total == 11\n", true],
+  ["Python sözlük beklentisi alt satırda", "test_a.py", "assert result == {\n    \"a\": 1,\n}\n", "assert result == {\n    \"a\": 2,\n}\n", true],
+  ["Python üçlü tırnak", "test_a.py", "assert render() == \"\"\"\nHello\nWorld\n\"\"\"\n", "assert render() == \"\"\"\nHello\nEarth\n\"\"\"\n", true],
+  ["Python taban bölme yorum değil", "test_a.py", "assert total // 2 == 5\n", "assert total // 2 == 6\n", true],
+  ["Python # yorumu", "test_a.py", "assert x == 1  # eski\n", "assert x == 1  # yeni\n", false],
+  ["unittest setUp değeri", "test_a.py", "        self.expected = {\"a\": 1}\n", "        self.expected = {\"a\": 2}\n", true],
+  ["Rust assert_eq!", "tests/a.rs", "assert_eq!(sum(1, 2), 3);\n", "assert_eq!(sum(1, 2), 4);\n", true],
+  ["Rust should_panic", "tests/a.rs", "#[should_panic(expected = \"divide by zero\")]\nfn t() {}\n", "#[should_panic(expected = \"\")]\nfn t() {}\n", true],
+  ["Go want değişkeni", "a_test.go", "want := 5\nif got := Add(2, 3); got != want {\n\tt.Errorf(\"x\")\n}\n", "want := 6\nif got := Add(2, 3); got != want {\n\tt.Errorf(\"x\")\n}\n", true],
+  ["Go tablo satırı", "a_test.go", "tests := []struct{ in, want int }{\n\t{1, 2},\n}\n", "tests := []struct{ in, want int }{\n\t{1, 3},\n}\n", true],
+  ["Java generic tanım", "ATest.java", "Map<String, Integer> expected = Map.of(\"a\", 1);\n", "Map<String, Integer> expected = Map.of(\"a\", 2);\n", true],
+  ["RSpec let", "a_spec.rb", "let(:expected) { 5 }\n", "let(:expected) { 6 }\n", true],
+  ["RSpec is_expected", "a_spec.rb", "it { is_expected.to eq(5) }\n", "it { is_expected.to eq(6) }\n", true],
+  ["AVA t.is", "a.test.js", "t.is(add(2, 3), 5);\n", "t.is(add(2, 3), 6);\n", true],
+  ["yardımcı fonksiyondaki beklenti", "a.test.ts", "const checkTotal = (cart) => {\n  expect(cart.total).toBe(10);\n};\n", "const checkTotal = (cart) => {\n  expect(cart.total).toBe(11);\n};\n", true],
+  ["satır içi anlık görüntüden sonra ekleme", "a.test.ts", "it('x', () => {\n  expect(x).toMatchInlineSnapshot(`\n    \"hello\"\n  `);\n});\n", "it('x', () => {\n  expect(x).toMatchInlineSnapshot(`\n    \"hello\"\n  `);\n  expect(y).toBe(1);\n});\n", false],
+  ["satır içi anlık görüntü değişti", "a.test.ts", "expect(x).toMatchInlineSnapshot(`\n  \"hello\"\n`);\n", "expect(x).toMatchInlineSnapshot(`\n  \"bye\"\n`);\n", true],
+  ["blok yorum", "a.test.ts", "/* eski\n açıklama */\nexpect(a).toBe(1);\n", "/* yeni */\nexpect(a).toBe(1);\n", false],
+  ["Python tek elemanlı demet skalere döndü", "test_a.py", "assert f() == (1,)\n", "assert f() == (1)\n", true],
+  ["çok satırlı içe aktarmadan ad silindi", "a.test.ts", "import {\n  foo,\n  bar,\n} from './x';\nexpect(foo()).toBe(1);\n", "import {\n  foo,\n} from './x';\nexpect(foo()).toBe(1);\n", false],
+  ["Go içe aktarma bloğu değişti", "a_test.go", "import (\n\t\"strings\"\n\t\"testing\"\n)\n", "import (\n\t\"testing\"\n)\n", false],
+  ["dize içinde 'from' ile başlayan satır değişti", "test_a.py", "rows = db.execute(\"\"\"\nselect name\nfrom users where active = 1\n\"\"\")\n", "rows = db.execute(\"\"\"\nselect name\nfrom users where active = 0\n\"\"\")\n", true],
+  ["C# using deyimi içe aktarma değil", "CartTests.cs", "using (var c = new Client(\"expected\"))\n{\n}\n", "using (var c = new Client(\"other\"))\n{\n}\n", true],
+  ["düzenli ifadedeki kaçırılmış eğik çizgi yorum değil", "a.test.ts", "expect(u).toMatch(/^https:\\/\\//); expect(n).toBe(3);\n", "expect(u).toMatch(/^https:\\/\\//); expect(n).toBe(4);\n", true],
+  ["bölünen satır ile silinen ikiz satır (taşıma sayılmaz)", "a.test.ts", "test('a', () => {\n  expect(x).toBe(1); expect(y).toBe(2);\n});\ntest('b', () => {\n  expect(x).toBe(1);\n});\n", "test('a', () => {\n  expect(x).toBe(1);\n  expect(y).toBe(2);\n});\ntest('b', () => {\n});\n", true],
+  ["içe aktarma satırının yorumundaki kesme işareti dosyanın kalanını gizlemez", "a.test.ts", "import x from './x'; // it's the helper\ntest('a', () => { expect(1).toBe(1) })\n", "import x from './x'; // it's the helper\ntest('a', () => { })\n", true],
+  ["içe aktarma satırının yorumu değişti", "a.test.ts", "import x from './x'; // it's the helper\ntest('a', () => { expect(1).toBe(1) })\n", "import x from './x'; // helper\ntest('a', () => { expect(1).toBe(1) })\n", false],
+  ["Python içe aktarma yorumundaki parantez dosyanın kalanını gizlemez", "test_a.py", "import os  # it's (os\ndef test_a():\n    assert f() == 1\n", "import os  # it's (os\ndef test_a():\n    assert f() == 2\n", true],
+  ["skip eklenmesi değil, beklenti silinmesi", "a.test.ts", "test('x', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n", "test('x', () => {\n  expect(a).toBe(1);\n});\n", true],
+  ];
+  for (const [name, rel, base, after, lost] of cases) it(name, () => expect(lostExpectations(base, after, rel).length > 0).toBe(lost));
+  it("kayıt silinen parçayı ve tabandaki satırı gösterir; sözcükler dize dışındaki boşluktan bağımsız", () => {
+    expect(lostExpectations("expect(fee).toHaveText(String(feeValue));\n", "expect(fee).toHaveText(fmt(feeValue));\n", "a.test.ts")).toEqual([
+      "String ⟵ expect ( fee ) . toHaveText ( String ( feeValue ) ) ;",
+    ]);
+    expect(testTokenLines("  expect( a ).toBe( 'x y' )\n", "a.test.ts")[0]).toEqual(["expect", "(", "a", ")", ".", "toBe", "(", "'x y'", ")"]);
+  });
+  it("çok büyük fark: satır çoklu kümesine düşer (güvenli taraf), değişen satır yine kayıp", () => {
+    const r = lostExpectations("x\n".repeat(3000) + "expect(a).toBe(1);\n", "y\n".repeat(3000) + "expect(a).toBe(2);\n", "a.test.ts");
+    expect(r).toContain("expect ( a ) . toBe ( 1 ) ; ⟵ expect ( a ) . toBe ( 1 ) ;");
+  });
+  const L = (b: string, a: string | null) => lostExpectations(b, a, "t/a.test.ts");
+  it("ihlal listesi: yalnız eski ve onaysız test; gevşetme türü aynen; yeni dosya ihlal değil", () => {
+    const old = new Set(["t/a.test.ts", "t/b.test.ts"]);
+    const changes = [
+      { rel: "t/a.test.ts", before: "expect(a).toBe(1);", after: "expect(a).toBe(2);" },
+      { rel: "t/b.test.ts", before: "expect(b).toBe(1);", after: null },
+      { rel: "t/new.test.ts", before: null, after: "expect(n).toBe(1);" },
+      { rel: "t/c.test.ts", before: "expect(c).toBe(1);", after: "expect(c).toBe(9);" }, // eski değil
+      { rel: "playwright.config.ts", before: "retries: 0", after: "retries: 2" },
+    ];
+    const v = detectIntegrityViolations(changes, old);
+    expect(v.map((x) => [x.kind, x.file])).toEqual([
+      ["old-test-expectation", "t/a.test.ts"],
+      ["old-test-expectation", "t/b.test.ts"],
+      ["harness-loosening", "playwright.config.ts"],
+    ]);
+    expect(v[0]!.lost).toEqual(L("expect(a).toBe(1);", "expect(a).toBe(2);"));
+    expect(v[1]!.lost).toContain(OLD_TEST_DELETED_MARK);
+    expect(v[2]!.reason).toBe("playwright.config.ts: yeniden deneme 0 → 2");
+    // taban yok → eski test denetimi yapılmaz (gevşetme yine)
+    expect(detectIntegrityViolations(changes, null).map((x) => x.kind)).toEqual(["harness-loosening"]);
+  });
+  it("ölçü istek tabanına göre: bu istekte eklenen içeriği düzeltmek ve tabandakini geri getirmek ihlal değil", () => {
+    const old = new Set(["t/a.test.ts"]);
+    const base = "expect(a).toBe(1);\n";
+    const added = { rel: "t/a.test.ts", base, before: "expect(a).toBe(1);\nexpect(n).toBe(5);\n", after: "expect(a).toBe(1);\nexpect(n).toBe(6);\n" };
+    expect(detectIntegrityViolations([added], old)).toEqual([]);
+    const restored = { rel: "t/a.test.ts", base, before: "expect(a).toBe(2);\n", after: "expect(a).toBe(1);\n" };
+    expect(detectIntegrityViolations([restored], old)).toEqual([]);
+    // geçişten önce zaten olan kayıp bu geçişe yazılmaz; bu geçişin kaybı yazılır
+    const b2 = "expect(a).toBe(1);\nexpect(b).toBe(1);\n";
+    const more = { rel: "t/a.test.ts", base: b2, before: "expect(a).toBe(2);\nexpect(b).toBe(1);\n", after: "expect(a).toBe(2);\nexpect(b).toBe(2);\n" };
+    expect(detectIntegrityViolations([more], old)[0]!.lost).toEqual(L("expect(b).toBe(1);", "expect(b).toBe(2);"));
+  });
+  it("onay kayıp başınadır: onaylı kayıp çıkar, aynı dosyada başka yer değişirse yine ihlal", () => {
+    const old = new Set(["t/a.test.ts"]);
+    const base = "expect(a).toBe(1);\nexpect(b).toBe(1);\n";
+    const oneAfter = "expect(a).toBe(2);\nexpect(b).toBe(1);\n";
+    const approved = new Map([["t/a.test.ts", L(base, oneAfter)]]);
+    expect(detectIntegrityViolations([{ rel: "t/a.test.ts", base, before: base, after: oneAfter }], old, approved)).toEqual([]);
+    const two = { rel: "t/a.test.ts", base, before: base, after: "expect(a).toBe(2);\nexpect(b).toBe(2);\n" };
+    expect(detectIntegrityViolations([two], old, approved)[0]!.lost).toEqual(L("expect(b).toBe(1);", "expect(b).toBe(2);"));
+    const del = { rel: "t/a.test.ts", base, before: base, after: null };
+    expect(detectIntegrityViolations([del], old, new Map([["t/a.test.ts", [OLD_TEST_DELETED_MARK]]]))).toEqual([]);
+    // onay çoklu kümedir: aynı satırın iki kopyasından birini onaylamak ötekinin silinmesini onaylamaz
+    const twin = "expect(s).toBe(200);\nexpect(s).toBe(200);\n";
+    const one = L(twin, "expect(s).toBe(200);\n");
+    expect(one).toHaveLength(1);
+    expect(detectIntegrityViolations([{ rel: "t/a.test.ts", base: twin, before: twin, after: "" }], old, new Map([["t/a.test.ts", one]]))[0]!.lost).toEqual(one);
+    // onaylı ve geçişten önce yapılmış kayıp bir kez çıkar: ikinci kopyanın bu geçişteki değişikliği yine ihlal
+    const twinB = "expect(s).toBe(200);\nexpect(s).toBe(201);\n";
+    const approvedOne = new Map([["t/a.test.ts", L(twin, twinB)]]);
+    const second = { rel: "t/a.test.ts", base: twin, before: twinB, after: "expect(s).toBe(201);\nexpect(s).toBe(201);\n" };
+    expect(detectIntegrityViolations([second], old, approvedOne)[0]!.lost).toEqual(L(twin, twinB));
+    expect(detectIntegrityViolations([{ ...second, after: twinB }], old, approvedOne)).toEqual([]);
+  });
+  it("yapılandırılmış bildirim ayrıştırıcısı", () => {
+    const t = `ok\n${OLD_TEST_OBSOLETE_MARKER} t/a.test.ts :: expects raw 1500 :: shows formatted 1.500 TL\n${OLD_TEST_OBSOLETE_MARKER} eksik :: alan\n`;
+    expect(parseOldTestObsoleteMarkers(t)).toEqual([{ file: "t/a.test.ts", oldExpectation: "expects raw 1500", newBehavior: "shows formatted 1.500 TL" }]);
+  });
+});
+
+describe("geri alma kararı (prompt 174 B)", () => {
+  it("eski test ihlali 'tut' kararını engeller; verilmezse bugünkü karar", () => {
+    const clean = { anchor: { cleanVsBaseline: true, newRegressions: [] }, deletedTestFiles: [] };
+    expect(decideRevertOrKeep(clean).action).toBe("keep");
+    expect(decideRevertOrKeep({ ...clean, oldTestViolations: ["t/a.test.ts"] }).action).toBe("revert");
+    expect(decideRevertOrKeep({ ...clean, oldTestViolations: [] }).action).toBe("keep");
+  });
+});
+
+describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () => {
+  let dir: string;
+  let state: State;
+  const config = { selected_models: { main: "m" }, api_keys: { main: "" }, claude_code_flags: { betas: [] } } as unknown as MyclConfig;
+  const OLD = "import { x } from '../src/x';\ntest('x', () => {\n  expect(x()).toBe(1);\n  expect(typeof x).toBe('function');\n});\n";
+  const editOld = async (root: string) => writeFile(join(root, "tests", "x.test.ts"), OLD.replace("toBe(1)", "toBe(2)"));
+  const editOther = async (root: string) => writeFile(join(root, "tests", "x.test.ts"), OLD.replace("toBe(1)", "toBe(2)").replace("'function'", "'object'"));
+  /** Ana geçişin bu istekte yaptığı (taban sonrası) değişikliği işler: düzeltme yedeği (HEAD) bunu içerir. */
+  const commitNow = () => {
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "this request");
+  };
+  const fixProd = async (root: string) => writeFile(join(root, "src", "x.ts"), "export const x = () => 1;\n");
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "mycl-oldtest-"));
+    git(dir, "init", "-q");
+    await mkdir(join(dir, "src"), { recursive: true });
+    await mkdir(join(dir, "tests"), { recursive: true });
+    await writeFile(join(dir, ".gitignore"), ".mycl/\n");
+    await writeFile(join(dir, "src", "x.ts"), "export const x = () => 2;\n");
+    await writeFile(join(dir, "tests", "x.test.ts"), OLD);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "base");
+    // Temiz ağaç → düzeltme yedeği git noktasıdır (gerçek ~/.mycl/backups kopyasına düşmez).
+    expect(git(dir, "status", "--porcelain").stdout).toBe("");
+    const base = await recordIterationBase(dir, 1000);
+    if (!base.ok) throw new Error(base.reason);
+    state = {
+      project_root: dir,
+      iteration_started_at: 1000,
+      iteration_base_ref: base.ref,
+      iteration_base_ts: 1000,
+      iteration_count: 1,
+    } as unknown as State;
+    h.attempts = [];
+    h.prompts = [];
+    h.neverAsk = false;
+    h.consent.mockReset();
+    h.consent.mockImplementation(async () => "yes");
+  });
+  afterEach(async () => {
+    registerPhaseBudgetGuard(null);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const testText = () => readFile(join(dir, "tests", "x.test.ts"), "utf-8");
+
+  it("eski test değişirse ret + geri alma + tek ek deneme; ek deneme üretim kodunu düzeltirse geçer", async () => {
+    h.attempts = [editOld, fixProd];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[1]).toContain("OLD TEST PROTECTION");
+    expect(r.ran).toBe(true);
+    expect(await testText()).toBe(OLD); // eski test geri alındı
+    expect(await readFile(join(dir, "src", "x.ts"), "utf-8")).toContain("=> 1");
+    const audit = await readAuditLog(dir);
+    expect(audit.some((e) => e.event === "gate-autofix-old-test-refused" && String(e.detail).startsWith("retry"))).toBe(true);
+  });
+  it("ek deneme de eski testi değiştirirse (bildirimsiz) kapı düşmüş kalır; döngü yok", async () => {
+    h.attempts = [editOld, editOld, editOld];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(2);
+    expect(r.ran).toBe(false);
+    expect(r.oldTestRefused?.[0]).toContain("tests/x.test.ts");
+    expect(r.oldTestRestored).toBe(true);
+    expect(await testText()).toBe(OLD);
+    expect(h.consent).not.toHaveBeenCalled();
+  });
+  it("test silinirse de ihlal", async () => {
+    h.attempts = [async (root) => unlink(join(root, "tests", "x.test.ts")), async (root) => unlink(join(root, "tests", "x.test.ts"))];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(r.ran).toBe(false);
+    expect(r.oldTestRefused?.[0]).toContain("silindi");
+    expect(await testText()).toBe(OLD);
+  });
+  // SDK yolunda metin parça parça akar: işaret satırı iki parçaya bölünür (deneme bitince bir kez ayrıştırılır).
+  const reportObsolete = async (root: string, onText: (t: string) => void) => {
+    await editOld(root);
+    onText(`önce açıklama\n${OLD_TEST_OBSOLETE_MARKER} tests/x.test.ts :: x() ret`);
+    onText("urns 1 :: x() returns 2 as requested\n");
+  };
+  it("ek denemede yapılandırılmış bildirim + kullanıcı 'evet' → değişiklik kalır", async () => {
+    h.attempts = [editOld, reportObsolete];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.consent).toHaveBeenCalledTimes(1);
+    expect(h.consent).toHaveBeenCalledWith(state, config, {
+      file: "tests/x.test.ts",
+      oldExpectation: "x() returns 1",
+      newBehavior: "x() returns 2 as requested",
+      approvedLoss: lostExpectations(OLD, OLD.replace("toBe(1)", "toBe(2)"), "tests/x.test.ts"),
+    });
+    expect(r.ran).toBe(true);
+    expect(await testText()).toContain("toBe(2)");
+  });
+  it("kullanıcı 'hayır' → geri alınır, üretim kodu eski beklentiye göre son kez düzeltilir", async () => {
+    h.consent.mockImplementation(async () => "no");
+    h.attempts = [editOld, reportObsolete, fixProd];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(3);
+    expect(h.prompts[2]).toContain("The user REFUSED changing the old behavior of: tests/x.test.ts");
+    expect(r.ran).toBe(true);
+    expect(await testText()).toBe(OLD);
+  });
+  it("soru beklerken faz bütçesi dolduysa 'hayır'dan sonra son deneme yok", async () => {
+    h.consent.mockImplementation(async () => {
+      registerPhaseBudgetGuard(() => ({ phase: 16, elapsedMs: 2, budgetMs: 1, exceeded: true }));
+      return "no";
+    });
+    h.attempts = [editOld, reportObsolete, fixProd];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(2);
+    expect(r.ran).toBe(false);
+    expect(await testText()).toBe(OLD);
+  });
+  it("ölçü istek tabanına göre: ana geçişin değiştirdiği eski beklentiyi geri getirmek ihlal değil", async () => {
+    await editOld(dir);
+    commitNow(); // düzeltme yedeği toBe(2) içerir
+    h.attempts = [async (root) => writeFile(join(root, "tests", "x.test.ts"), OLD)];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+    expect(await testText()).toBe(OLD);
+  });
+  it("bu istekte eski test dosyasına eklenen beklentiyi düzeltmek ihlal değil", async () => {
+    const withNew = OLD.replace("});\n", "  expect(x() + 1).toBe(3);\n});\n");
+    await writeFile(join(dir, "tests", "x.test.ts"), withNew);
+    commitNow();
+    h.attempts = [async (root) => writeFile(join(root, "tests", "x.test.ts"), withNew.replace("toBe(3)", "toBe(2)"))];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+  });
+  it("'hiçbir şey sorma' kipinde sorulmaz, kendiliğinden onaylanmaz", async () => {
+    h.neverAsk = true;
+    h.attempts = [editOld, reportObsolete];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.consent).not.toHaveBeenCalled();
+    expect(r.ran).toBe(false);
+    expect(await testText()).toBe(OLD);
+  });
+  it("yeni test dosyası (tabanda yok) serbestçe düzenlenir; tek deneme", async () => {
+    h.attempts = [async (root) => writeFile(join(root, "tests", "new.test.ts"), "expect(1).toBe(1);\n")];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+  });
+
+  it("akış sonu: onaysız değişen eski test → düşüş olayı, hüküm PASS değil; mercek onayı o anki kaybı kapsar", async () => {
+    await editOld(dir);
+    const r = await runOldTestGuard(state);
+    expect(r).toMatchObject({ status: "fail", files: ["tests/x.test.ts"] });
+    const events = await readAuditLog(dir);
+    const fail = events.find((e) => e.event === OLD_TEST_GUARD_FAIL_EVENT);
+    expect(fail?.detail).toBe("files=1 tests/x.test.ts");
+    const complete = { ts: 1, phase: 17 as const, event: "phase-17-complete", caller: "mycl-orchestrator" as const };
+    expect(computeVerdict([complete]).verdict).toBe("PASS");
+    const verdict = computeVerdict([complete, fail!]);
+    expect(verdict.verdict).toBe("PARTIAL");
+    expect(verdict.gateFailures.map((g) => g.phase)).toEqual([17]);
+
+    // Faz 9 merceği "şartname istiyor" dedi → o anki kayıp onaylı; sonradan aynı dosyada başka beklenti değişirse yine düşüş.
+    await recordRegressionOldTestApprovals(state, ["tests/x.test.ts"]);
+    expect((await readAuditLog(dir)).some((e) => e.event === "regression-old-test-approved" && e.detail === "tests/x.test.ts units=1")).toBe(true);
+    expect((await runOldTestGuard(state)).status).toBe("ok");
+    // mercek ikinci kez aynı hükmü verirse yalnız yeni kayıp yazılır: aynı kayıp iki kez onaylanmaz
+    const onceApproved = (await approvedOldTestLosses(state)).get("tests/x.test.ts");
+    await recordRegressionOldTestApprovals(state, ["tests/x.test.ts"]);
+    expect((await approvedOldTestLosses(state)).get("tests/x.test.ts")).toEqual(onceApproved);
+    await editOther(dir);
+    const again = await runOldTestGuard(state);
+    expect(again.status).toBe("fail");
+  });
+  it("onay kaydı: 'hayır' yalnız sorulduğu kayıpları geri çeker; Faz 4 davranış onayı eski testi onaylamaz", async () => {
+    const rec = (sig: string, decision: "yes" | "no", approvedLoss: string[] | undefined, scope: "old-test-change" | "behavior-consent" = "old-test-change") =>
+      appendBehaviorConsent(dir, { ts: 1, iteration: 1, sig, decision, scope, priorStatement: "", featureFiles: [], testFiles: ["t/a.test.ts"], ...(approvedLoss ? { approvedLoss } : {}) });
+    await rec("regression-lens:t/a.test.ts", "yes", ["U"]);
+    await rec("old-test:t/a.test.ts", "no", ["V"]);
+    await rec("ac-1", "yes", ["W"], "behavior-consent");
+    expect((await approvedOldTestLosses(state)).get("t/a.test.ts")).toEqual(["U"]);
+    await rec("regression-lens:t/a.test.ts", "yes", ["U"]);
+    await rec("old-test:t/a.test.ts", "no", ["U"]);
+    expect((await approvedOldTestLosses(state)).get("t/a.test.ts")).toEqual(["U"]); // çoklu küme: bir kopya kaldı
+    await rec("old-test:t/a.test.ts", "no", undefined);
+    expect((await approvedOldTestLosses(state)).get("t/a.test.ts")).toEqual([]);
+  });
+  it("akış sonu: MyCL iskele dosyası ve kayıpsız taşınan test eski test değişikliği sayılmaz", async () => {
+    await mkdir(join(dir, "mycl-e2e"), { recursive: true });
+    await writeFile(join(dir, "mycl-e2e", "smoke.e2e.ts"), "// MyCL scaffold v1.0 — bu dosya MyCL Studio tarafından oluşturuldu.\ntest('s', () => {});\n");
+    commitNow();
+    const base = await recordIterationBase(dir, 2000);
+    if (!base.ok) throw new Error(base.reason);
+    const s2 = { ...state, iteration_started_at: 2000, iteration_base_ts: 2000, iteration_base_ref: base.ref } as State;
+    await writeFile(join(dir, "mycl-e2e", "smoke.e2e.ts"), "// MyCL scaffold v9.9 — yenilendi\ntest('s2', () => {});\n");
+    await mkdir(join(dir, "tests", "moved"), { recursive: true });
+    await writeFile(join(dir, "tests", "moved", "x.test.ts"), OLD);
+    await unlink(join(dir, "tests", "x.test.ts"));
+    expect(await runOldTestGuard(s2)).toMatchObject({ status: "ok" });
+  });
+  it("akış sonu: istek tabanı yoksa hesaplanamadı (görünür), düşüş yok", async () => {
+    const r = await runOldTestGuard({ project_root: dir, iteration_started_at: 1000 } as unknown as State);
+    expect(r.status).toBe("unverified");
+    expect((await readAuditLog(dir)).some((e) => e.event === OLD_TEST_GUARD_FAIL_EVENT)).toBe(false);
+  });
+});
+
+describe("kablolama (prompt 174 B)", () => {
+  it("Faz 8 düzeltme kipi kapısı ve sorusu, akış sonu emniyeti, güçlendirme isteği ve gerileme hükmü kaydı", () => {
+    const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
+    expect(p8).toContain("if (gate.pass && this.isFixMode && this.fixSnapshot && this.fixSnapshot.method !== \"none\") {");
+    expect(p8).toContain('event: "phase-8-old-test-refused",');
+    expect(p8).toContain("const decision = decideRevertOrKeep({ anchor: this.anchorEvidence, deletedTestFiles, oldTestViolations: this.oldTestViolationsForRevert });");
+    const idx = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
+    expect(idx.indexOf("await runOldTestGuard(state).catch((err) => {")).toBeLessThan(idx.indexOf("const allEvents = await readAuditLog(state.project_root);"));
+    const tv = codeText(readFileSync(new URL("../src/test-validity.ts", import.meta.url), "utf-8"));
+    expect(tv).toContain("Do NOT change or delete an existing expectation of a test that existed before this request");
+    const p9 = codeText(readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8"));
+    expect(p9).toContain("await recordRegressionOldTestApprovals(this.state, review.oldTestApproved ?? []).catch((e) =>");
+    // Faz 8 düzeltme kipi: talimat ve bildirimle soru yolu
+    expect(p8).toContain("if (this.isFixMode) fixModeNote += OLD_TEST_FIX_NOTE;");
+    expect(p8).toContain("if (oldViolations.length > 0 && !isNeverAsk() && oldViolations.every((v) => reports.has(v.file))) {");
+    expect(p8.indexOf('event: "phase-8-old-test-consent",')).toBeLessThan(p8.indexOf('event: "phase-8-old-test-refused",'));
+  });
+});

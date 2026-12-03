@@ -113,6 +113,71 @@ async function askOneBehavior(
   return (await emitConsentAskq(q, [CHANGE_YES, CONSENT_NO])) === CHANGE_YES ? "yes" : "no";
 }
 
+// ── Prompt 174 B: eski test beklentisi değişikliği sorusu ──
+const OLD_TEST_YES = "Evet, davranış değişsin";
+const OLD_TEST_NO = "Hayır, eski davranış kalsın";
+
+/**
+ * Kapı düzelticisi "eski beklenti bu isteğin değişikliğiyle geçersiz" dediğinde (yapılandırılmış bildirim) sorulur: eski beklenti,
+ * yeni davranış, iki seçenek. Karar `behavior-consent.jsonl`'e `old-test-change` kapsamıyla yazılır (akış sonu emniyeti okur).
+ * "Hiçbir şey sorma" kipinde ÇAĞRILMAZ (çağıran reddi sürdürür; şartname farkından gelmeyen değişiklik kendiliğinden onaylanmaz).
+ */
+export async function askOldTestChangeConsent(
+  state: State,
+  config: MyclConfig,
+  q: { file: string; oldExpectation: string; newBehavior: string; approvedLoss: readonly string[] },
+): Promise<ConsentDecision> {
+  const [oldTr, newTr] = await Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)]);
+  const question =
+    `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${q.file}\`):\n\n` +
+    `• Eski beklenti: ${oldTr}\n• Yeni davranış: ${newTr}\n\nVar olan davranış değişsin mi?`;
+  const decision: ConsentDecision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
+  await appendBehaviorConsent(state.project_root, {
+    ts: Date.now(),
+    iteration: state.iteration_count ?? 1,
+    sig: `old-test:${q.file}`,
+    decision,
+    scope: "old-test-change",
+    priorStatement: q.oldExpectation.slice(0, 500),
+    featureFiles: [],
+    testFiles: [q.file],
+    approvedLoss: [...q.approvedLoss],
+  });
+  return decision;
+}
+
+/**
+ * Prompt 174 B: bu yinelemede onaylı eski test beklenti kayıpları, dosya başına (yalnız `old-test-change` kayıtları: eski test
+ * sorusunun kararları ve Faz 9 gerileme merceğinin "şartname istiyor" hükmü). Faz 4 davranış onayı kayıtları sayılmaz: onların
+ * `testFiles` alanı doldurulmaz, bir dosyaya bağlanamazlar. "Hayır" yalnız sorulduğu kayıpları geri çeker (o kayıplarda son karar
+ * geçerli).
+ * Okuma düşerse boş (onaysız sayılır: güvenli taraf).
+ */
+export async function approvedOldTestLosses(state: Pick<State, "project_root" | "iteration_count">): Promise<Map<string, string[]>> {
+  const iter = state.iteration_count ?? 1;
+  const records = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
+  // Çoklu küme: aynı kayıp iki kez onaylanabilir (aynı satırın iki kopyası); "hayır" her biri için bir kopya geri çeker.
+  const out = new Map<string, string[]>();
+  for (const r of records) {
+    if (r.iteration !== iter || r.scope !== "old-test-change") continue;
+    for (const f of r.testFiles) {
+      const list = out.get(f) ?? [];
+      // "hayır" yalnız sorulduğu kayıpları geri çeker (aynı dosyadaki önceki başka onaylar kalır); kayıpsız eski kayıt dosyanın
+      // bütün onayını kaldırır (güvenli taraf).
+      if (r.decision !== "yes") {
+        if (!r.approvedLoss) list.length = 0;
+        else
+          for (const u of r.approvedLoss) {
+            const k = list.indexOf(u);
+            if (k >= 0) list.splice(k, 1);
+          }
+      } else list.push(...(r.approvedLoss ?? []));
+      out.set(f, list);
+    }
+  }
+  return out;
+}
+
 /** Faz 8 codegen ajanına (İngilizce çalışır) enjekte edilecek onay talimatı bloğu. */
 function buildConsentNote(yes: BehaviorChange[], no: BehaviorChange[]): string {
   let s = "";
@@ -149,7 +214,10 @@ export function detectStaleConsentedArtifacts(
   bddWriteCount: number,
 ): string[] {
   if (bddWriteCount > 0) return [];
-  return records.filter((r) => r.iteration === iteration && r.decision === "yes").map((r) => r.priorStatement);
+  // Prompt 174 B: eski test sorusunun ve gerileme merceğinin kayıtları (`old-test-change`) davranış onayı değildir.
+  return records
+    .filter((r) => r.iteration === iteration && r.decision === "yes" && r.scope !== "old-test-change")
+    .map((r) => r.priorStatement);
 }
 
 /** I/O: consent.jsonl + bu iterasyonun audit'lerinden bayat-artefakt sinyalini hesapla (Faz 9 çağırır). */

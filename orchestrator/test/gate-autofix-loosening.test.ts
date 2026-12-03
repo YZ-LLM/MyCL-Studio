@@ -89,7 +89,8 @@ describe("kablolama (runGateAutofix ortak yol) ve talimat", () => {
   const src = readFileSync(new URL("../src/gate-autofix.ts", import.meta.url), "utf-8");
   it("ajan bittikten sonra karşılaştırma; gevşetmede geri alma, iz kaydı, görünür neden ve ran:false", () => {
     const run = src.indexOf("const outcome = await backend.run();");
-    const check = src.indexOf("await harnessLooseningOf(state.project_root, [...editedFiles], snapshot);", run);
+    // Prompt 174 B: karşılaştırma ölçü bütünlüğü yapısına taşındı (gevşetme türü aynen).
+    const check = src.indexOf("let check = await integrityOf(state, [...editedFiles], snapshot);", run);
     expect(run).toBeGreaterThan(0);
     expect(check).toBeGreaterThan(run);
     expect(src).toContain("await restoreSnapshotWithReport(snapshot, state.project_root)");
@@ -97,8 +98,11 @@ describe("kablolama (runGateAutofix ortak yol) ve talimat", () => {
     expect(src).toContain("return { ran: false, editedFiles: [], loosened, loosenedRestored: restored?.ok === true, ...(snapshot ? { snapshot } : {}) };");
     expect(src).toContain('event: "gate-autofix-loosening-unverified",');
     // İnceleme bulgusu: Write/Bash ile yapılan değişiklik de görülür (yedeğe göre değişen dosyalar)
-    expect(src).toContain("for (const f of await getChangedFiles(projectRoot, snapshot.ref)");
-    expect(src).toContain("for (const f of (await changedFilesVsSnapshot(snapshot, projectRoot)");
+    expect(src).toContain("const changedGit = await getChangedFiles(projectRoot, snapshot.ref, { onFailure: () => (gitFailed = true) })");
+    expect(src).toContain('if (gitFailed) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");');
+    expect(src).toContain("const changed = await changedFilesVsSnapshot(snapshot, projectRoot).catch(() => null);");
+    // Prompt 174 B: okunamazsa sessiz boş liste değil, görünür "hesaplanamadı"
+    expect(src).toContain('if (changed === null) unverified.push("(yedeğe göre değişen dosyalar hesaplanamadı)");');
     expect(src).toContain("loosenedRestored: restored?.ok === true,");
   });
   it("A2: aralıklı düşüşte nedeni gider, yeniden deneme ekleme", () => {

@@ -575,5 +575,7 @@ export function mutationFixRequest(survived: ReadonlyArray<{ file: string } & Li
     "",
     "Write a NEW test, or strengthen an existing one, so that EACH of these changes would make a test FAIL.",
     "Do NOT change the production code for these lines. Do NOT loosen, skip, retry or delete any test.",
+    // Prompt 174 B: güçlendirme turu eski testin beklentisini değiştirmesin (kapı düzeltmesinin ölçü bütünlüğü reddi bunu ölçer).
+    "Do NOT change or delete an existing expectation of a test that existed before this request; add a new test or a new expectation instead.",
   ].join("\n");
 }

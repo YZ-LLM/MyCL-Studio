@@ -249,7 +249,7 @@ import {
 import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
-import { fixHeld, installAfterFixIfNeeded, runGateAutofix, type GateAutofixResult } from "./gate-autofix.js";
+import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, type GateAutofixResult } from "./gate-autofix.js";
 import { courtGateStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
@@ -9969,6 +9969,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               : `⚖️ Mahkemenin gerekçesiyle yapılan düzeltme tutmadı (${reason})` +
                   (reverted
                     ? "; değişiklikler geri alındı, bugünkü yola dönülüyor."
+                    : courtFix?.oldTestRefused?.length
+                      ? courtFix.oldTestRestored
+                        ? "; düzeltme bu istekten önce var olan testin beklentisini değiştirdiği için reddedildi ve geri alındı, bugünkü yola dönülüyor."
+                        : "; düzeltme eski testin beklentisini değiştirdiği için reddedildi ama değişiklik GERİ ALINAMADI, bugünkü yola dönülüyor."
                     : courtFix?.loosened?.length
                       ? courtFix.loosenedRestored
                         ? "; düzeltme test düzeneğini gevşettiği için reddedildi ve geri alındı, bugünkü yola dönülüyor."
@@ -12721,6 +12725,12 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       // okuyup ÖNCEKİ iterasyonun gate-fail'lerini (örn. iter#1'de sarı kalan Faz 11/12/16) BU iterasyona
       // taşıyordu → gate gerçekte temiz geçse bile "yine sarı"/PARTIAL. iteration_started_at'tan itibaren süz
       // (genuine bu-iterasyon fail'i pencere içinde kalır → doğru sarı). İlk-ever (set yok) → tümü (geriye-uyumlu).
+      // Prompt 174 B: akış sonu eski test emniyeti — onaysız değişen ya da silinen eski test varsa düşüş olayı yazılır (hüküm
+      // aşağıda bu kayıttan hesaplanır → PASS olamaz). Hesaplanamazsa görünür not, düşüş yok.
+      await runOldTestGuard(state).catch((err) => {
+        log.error("orchestrator", "eski test emniyeti koşamadı", err);
+        emitChatMessage("system", `⚠️ Eski test emniyeti koşamadı: ${String(err).slice(0, 160)}`);
+      });
       const ledgerBefore = await verifyLedger(auditLogPath(state.project_root));
       const allEvents = await readAuditLog(state.project_root);
       // BOŞ-BUILD KORUMASI (2026-06-24): deliverable üretilmediyse (Faz 5 yanlış atlandı vb.) hüküm FAIL —

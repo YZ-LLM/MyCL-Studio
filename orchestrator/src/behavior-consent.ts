@@ -90,10 +90,16 @@ export interface BehaviorConsentRecord {
   iteration: number;
   sig: string;
   decision: ConsentDecision;
-  scope: "behavior-consent";
+  /** Prompt 174 B: "old-test-change" → kapı düzeltmesinin eski test beklentisini değiştirmesine verilen karar (`testFiles` tek dosya). */
+  scope: "behavior-consent" | "old-test-change";
   priorStatement: string;
   featureFiles: string[];
   testFiles: string[];
+  /**
+   * Prompt 174 B, yalnız "old-test-change": onaylanan beklenti kayıpları (istek tabanına göre normalize birimler; silinen dosyada
+   * `<deleted>`). Onay dosyanın tamamını değil yalnız bu birimleri kapsar.
+   */
+  approvedLoss?: string[];
 }
 
 // ============================ SAF: ayrıştırma ============================

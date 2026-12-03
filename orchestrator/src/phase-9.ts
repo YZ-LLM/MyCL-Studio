@@ -39,6 +39,7 @@ import {
   withRegressionBoundary,
   type DebateFinding,
 } from "./phase-9-debate-review.js";
+import { recordRegressionOldTestApprovals } from "./gate-autofix.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
@@ -450,6 +451,11 @@ export class Phase9Controller {
         emitError("Faz 9 inceleme tartışması başarısız", review.reason ?? null);
         return "fail";
       }
+      // Prompt 174 B: gerileme merceğinin "şartname bu değişikliği istiyor" dediği eski testlerin O ANKİ beklenti kayıpları onaylanır
+      // (onaylı davranış değişikliğinin eski testi bu hükümle dosyaya ve beklentiye bağlanır; akış sonu emniyeti çıkarır).
+      await recordRegressionOldTestApprovals(this.state, review.oldTestApproved ?? []).catch((e) =>
+        log.warn("phase-9", "gerileme onayı kaydedilemedi", e),
+      );
       // Prompt 130: çürütülen mercek görüşü sessiz düşmez — her biri için denetim olayı (gerekçeyle) ve tek sayım satırı.
       const refutedLens = (review.refutedExternal ?? []).filter((r) => r.axis === "blindspot-lens");
       for (const r of refutedLens) {

@@ -279,4 +279,7 @@ describe("detectStaleConsentedArtifacts (Layer C) — SAF", () => {
   it("başka iterasyonun YES'i bu iterasyonu etkilemez", () => {
     expect(detectStaleConsentedArtifacts([rec(1, "yes")], 2, 0)).toEqual([]);
   });
+  it("prompt 174 B: eski test kaydı (old-test-change) davranış onayı sayılmaz → bayat bayrağı yok", () => {
+    expect(detectStaleConsentedArtifacts([{ ...rec(2, "yes"), scope: "old-test-change", testFiles: ["t/a.test.ts"] }], 2, 0)).toEqual([]);
+  });
 });

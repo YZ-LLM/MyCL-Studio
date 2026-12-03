@@ -41,9 +41,12 @@ const TEST_PATH_PATTERNS: RegExp[] = [
   // 2026-11-28: MyCL'in E2E dosyaları `mycl-e2e/*.e2e.ts` (birim test desenleriyle çakışmasın diye).
   /\.e2e\.[cm]?[tj]sx?$/,
   /_test\.(py|go|rs)$/,
-  /test_.*\.py$/,
+  // Prompt 174 B (inceleme bulgusu): dosya adının başında — `latest_prices.py`, `contest_rules.py` üretim kodudur.
+  /(^|\/)test_[^/]*\.py$/,
   /(^|\/)__tests__\//,
-  /(^|\/)tests?\//,
+  // SwiftPM `Tests/`, .NET `App.Tests/` test projeleri (büyük harf ve `.Tests` eki).
+  /(^|\/)tests?\//i,
+  /(^|\/)[^/]+\.Tests?\//,
   /(^|\/)spec\//,
 ];
 

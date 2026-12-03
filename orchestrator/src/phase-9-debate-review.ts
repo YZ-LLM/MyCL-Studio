@@ -132,6 +132,11 @@ export interface DebateReviewResult {
    * denetim olayı ve sayım satırı yazar (sessiz düşüş yok). Yoksa boş.
    */
   refutedExternal?: Array<{ axis: string; risk: string; reason: string }>;
+  /**
+   * Prompt 174 B: regression merceğinin "şartname bu değişikliği istiyor" dediği eski testler (yalnız `oldTestChanges` içindekiler).
+   * Faz 9 bunları denetime yazar; akış sonu emniyeti onay sayar. Yoksa boş.
+   */
+  oldTestApproved?: string[];
   reason?: string;
 }
 
@@ -524,6 +529,13 @@ export async function runDebateReview(
     wave1.findings.filter((f) => f.axis === REGRESSION_AXIS),
   );
   const raw = [...wave1.findings, ...wave2.findings, ...oldTestFindings, ...(ctx.externalFindings ?? [])];
+  // Prompt 174 B: "şartname istiyor" hükmü kayda geçsin diye döner (yalnız gerçekten değişen eski testler).
+  const regressionText = wave1.texts.get(REGRESSION_AXIS);
+  const askedPaths = new Set((ctx.oldTestChanges ?? []).map((t) => t.path));
+  const oldTestApproved =
+    regressionText === undefined
+      ? []
+      : [...parseOldTestVerdicts(regressionText)].filter(([p, v]) => v.specAsks && askedPaths.has(p)).map(([p]) => p);
   const externalAxes = new Set((ctx.externalFindings ?? []).map((f) => f.axis));
   const refutedExternal: Array<{ axis: string; risk: string; reason: string }> = [];
   const axisOk = wave1.axisOk + wave2.axisOk;
@@ -554,7 +566,7 @@ export async function runDebateReview(
   }
 
   if (raw.length === 0) {
-    return { ok: true, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0, scopeBlockedCount: 0 };
+    return { ok: true, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0, scopeBlockedCount: 0, oldTestApproved };
   }
 
   // 2. DEDUP — metin-birebir (saf, test edilebilir; muhafazakâr → yalnız AYNI riski birleştirir). YZLLM 2026-06-30:
@@ -634,5 +646,6 @@ export async function runDebateReview(
     confirmedCount: confirmed.length,
     scopeBlockedCount: confirmed.filter(isScopeBlockedRisk).length,
     refutedExternal,
+    oldTestApproved,
   };
 }

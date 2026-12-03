@@ -753,6 +753,11 @@ function isLegacyMyclConfig(content: string): boolean {
  *   - toHaveTitle(/.+/)
  *   - size < 400 char
  */
+/** Prompt 174 B: MyCL'in kendi imzalı iskele dosyası (MyCL yeniler ya da taşır; kullanıcının eski testi sayılmaz). */
+export function isMyclScaffoldContent(content: string): boolean {
+  return hasMyclMarker(content) || isLegacyMyclSmoke(content);
+}
+
 function isLegacyMyclSmoke(content: string): boolean {
   if (content.length > 400) return false;
   return (

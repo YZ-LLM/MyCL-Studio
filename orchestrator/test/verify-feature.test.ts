@@ -345,7 +345,8 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
     }
     // Faz 8 kapı düzeltmesi (faz 16), Faz 16 kapı oto düzeltmesi ve Faz 5 rötuşu aynı sabiti import eder (128'in kablolaması).
     for (const f of ["../src/phase-8.ts", "../src/gate-autofix.ts", "../src/phase-5.ts"]) {
-      expect(readSrc128(new URL(f, import.meta.url), "utf-8")).toContain('import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";');
+      // Prompt 174 B: gate-autofix aynı satırda iskele imzası denetimini de içe aktarır.
+      expect(readSrc128(new URL(f, import.meta.url), "utf-8")).toMatch(/import \{ E2E_UNIQUE_DATA_RULES(?:, \w+)* \} from "\.\/playwright-setup\.js";/);
     }
   });
   it("prompt 138 (koşu 125): ortak veride toplam/en uç değer iddiası kendi kapsamında ya da uygulamanın verisinden; uç değerle kaçmak yasak", () => {

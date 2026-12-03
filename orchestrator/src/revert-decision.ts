@@ -33,6 +33,11 @@ export interface RevertEvidence {
    * null = değişen-dosya listesi elde edilemedi/güvenilmez → TUT kanıtı eksik → geri al.
    */
   deletedTestFiles: string[] | null;
+  /**
+   * Prompt 174 B: düzeltmenin beklentisini değiştirdiği ya da sildiği, bu istekten önce var olan testler. Doluysa GERİ AL (eski
+   * beklenti değiştirilerek alınan "temiz" görüntü tutulmaz). Verilmezse bugünkü karar.
+   */
+  oldTestViolations?: string[];
 }
 
 export type RevertAction = "revert" | "keep";
@@ -82,6 +87,13 @@ export function decideRevertOrKeep(e: RevertEvidence): RevertDecision {
     return {
       action: "revert",
       reason_tr: `düzeltme test dosyası silmiş (${shown}) — "temiz" görüntü kapsam kaybıyla alınmış olabilir, tutulmaz`,
+    };
+  }
+  if (e.oldTestViolations && e.oldTestViolations.length > 0) {
+    const shown = e.oldTestViolations.slice(0, 3).join(", ");
+    return {
+      action: "revert",
+      reason_tr: `düzeltme bu istekten önce var olan testin beklentisini değiştirdi (${shown}) — eski beklenti değiştirilerek alınan yeşil tutulmaz`,
     };
   }
   return {

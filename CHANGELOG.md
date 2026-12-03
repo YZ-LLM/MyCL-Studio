@@ -1,5 +1,46 @@
 ## 2026-11-28
 
+- **feat(kapılar): eski testin beklentisi değiştirilerek kapı geçilemez; davranış değişecekse sorulur (prompt 174 B).**
+  Koşu 150: kapı düzeltmesi önceki isteğin testindeki `toHaveText(String(feeValue))` beklentisini değiştirdi, kapı geçti,
+  hüküm PASS oldu. Ümit: "bu çok önemli bi açık. bunun gibi açıkları gözden kaçırma." Var olan gevşetme reddi tek bir ölçü
+  bütünlüğü yapısına genişledi (`IntegrityViolation`: tür + dosya + gerekçe + kaybolan birimler; `harnessLooseningOf` yerine
+  `integrityOf`). Saf ölçü iddia kalıbı listesi DEĞİL (iki inceleme turu kalıplarda her dilde yeni kaçak buldu: alt satırdaki değer,
+  ayrı satırdaki beklenen değer, test tablosu, yardımcı fonksiyon, Python sözlük ve üçlü tırnak, RSpec `let`, AVA `t.is` …): eski
+  test dosyasının tamamı sözleşmedir. Taban ile şimdiki içerik sözcük düzeyinde karşılaştırılır (`testTokenLines`, `lcsPairs`,
+  `lostExpectations`: satır düzeyinde değişen bölümler, sonra bölüm içinde sözcük farkı); silinen ya da değişen her parça kayıp.
+  Serbest: ekleme, boşluk ve satır kırma, yorum (`#` yorumlu dillerde `#`, ötekilerde `//` ve blok yorumu), içe aktarma, son
+  virgül, bütün satırların yer değiştirmesi. Ölçü istek tabanına göredir (`resolveWorkBase`, düzeltme noktası değil): ihlal =
+  tabana göre şimdiki kayıp − geçişten önceki kayıp − onaylı kayıplar; bu istekte eklenen içeriği düzeltmek ve tabandakini geri
+  getirmek ihlal değil.
+  Kapı düzeltmesinde ihlal → geri al + `gate-autofix-old-test-refused` + TEK ek deneme (eski beklenti doğru kabul edilir); ek
+  deneme de ihlal ederse kapı düşmüş kalır, yalnız düzeltici dosya başına `MYCL_OLD_TEST_OBSOLETE:` satırı bildirdiyse (var olan
+  `onAssistantText` kanalı, deneme sonunda biriken metinden) kullanıcıya sorulur (`askOldTestChangeConsent`); "hayır"dan sonraki
+  son deneme faz bütçesine bakar. Faz 8 düzeltme kipi aynı talimatı (`OLD_TEST_FIX_NOTE`) ve aynı soruyu alır, kapı geçmeden önce
+  ölçer, ihlalde düşer ve geri alma kararı "tut" olamaz. Akış sonu emniyeti (`runOldTestGuard`) hükümden önce bütün isteği ölçer,
+  onaysız ihlalde Faz 17'ye `old-test-guard-fail` yazar (açık düşüş → KISMÎ).
+  Onay kayıp başınadır (dosyanın tamamı değil; "hayır" yalnız sorulduğu kayıpları geri çeker): soru "evet"i ve Faz 9 eski davranış merceğinin "şartname istiyor" hükmü
+  (`recordRegressionOldTestApprovals`, o anki henüz onaylı olmayan kayıp) var olan `behavior-consent.jsonl` deposuna `old-test-change` kapsamı ve
+  `approvedLoss` alanıyla yazılır; bu kayıtlar bayat davranış onayı sinyaline sayılmaz. `BehaviorChange.testFiles` hiçbir zaman
+  doldurulmadığı için Faz 4 davranış onayı bir test dosyasına bağlanamaz; dosyaya ve beklentiye bağlanabilen en güvenli kanıt
+  merceğin dosya başına hükmüdür. Yeni modül yok: ölçü `gate-autofix.ts`'teki gevşetme denetiminin yerine geçen ortak yapı, soru
+  ve onay kaydı `behavior-consent-gate.ts`'in var olan soru yolu ve deposu.
+  İçe aktarma deyimleri satır başında, dize dışında ve çok satırlı hâliyle atlanır (deyimin yorumundaki tırnak ya da parantez deyimi uzatmaz); MyCL'in imzalı iskele dosyaları
+  (`isMyclScaffoldContent`) ve kayıpsız başka test dosyasına taşınan eski test eski test değişikliği sayılmaz. Onay çoklu
+  kümedir (aynı satırın iki kopyasından biri onaylanınca öteki onaylı sayılmaz; geçişten önce yapılmış onaylı kayıp bir kez çıkar). `getChangedFiles` git düşüşünü `onFailure` ile
+  bildirir (dönüş aynen boş liste; öteki çağıranlar değişmez); eski test ölçüsü bunu "hesaplanamadı" diye görünür yazar.
+  Test dosyası tanıma (`file-classify.ts`, tek kaynak) düzeltildi: `test_` dosya adının başında (önceden `latest_prices.py` gibi
+  üretim dosyaları test sayılıyordu), `Tests/` ve `App.Tests/` dizinleri test (SwiftPM ve .NET; önceden üretim sayılıyordu) —
+  bütün `isTestPath` kullanıcıları için geçerli.
+  Faz 8'in iki kapı düzeltmesi çağıranı reddi adıyla yazar ve reddin kendi geri almasını kullanır; Faz 8 düzeltme kipinde
+  karşılaştırılamayan dosyalar ve yedeğe göre değişen dosyaların okunamaması görünür yazılır (önceden sessiz boş liste).
+  Davranış (önce → sonra): bu istekte yazılan yeni test dosyaları serbest (aynen); eski teste ekleme, satır taşıma ve kırma,
+  girinti, yorum ve içe aktarma değişikliği ihlal değil; eski testin kurulum verisini ya da seçicisini değiştirmek artık eski
+  test değişikliğidir (önceden kapı düzeltmesi serbestçe değiştirebiliyordu; davranış gerçekten değişiyorsa bildirim + soru); ana Faz 8 geçişi engellenmez (Faz 9
+  ve akış sonu emniyeti değerlendirir); gevşetme reddi, olayı ve iletisi aynen; yeniden deneme ve atlama reddi aynen; taban yok,
+  git yok ya da yedek yok → "hesaplanamadı" görünür yazılır (`gate-autofix-old-test-unverified`, `old-test-guard-unverified`) ve
+  akış sürer; tek ek deneme yeni; yabancı proje ve hata düzeltme akışları aynı kurala bağlı (hata düzeltmesinde eski test hatalı
+  davranışı doğruluyorsa bildirim + soru); "hiçbir şey sorma" kipinde sorulmaz, kendiliğinden onaylanmaz.
+
 - **feat(Faz 9): çerçeve ya da bağımlılık klasörüne dokunan bulgu öneri olur (prompt 174 A).**
   Ümit'in kararı: "performans için kendiliğinden düzeltilsin. node modules gibi framework klasörü hakkındaki bakım için öneri
   olarak yazılsın." Çürütücü hükmünden sonra saf adım (`frameworkFolderToSuggestion`): `fix` bulgusunun risk ve ayrıntısından

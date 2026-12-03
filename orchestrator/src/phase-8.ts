@@ -90,7 +90,17 @@ import { computeChangedScope, resolveWorkBase, workChangedFiles } from "./fix/sc
 import type { PhaseDeps } from "./phase-deps.js";
 import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
 import { readdir } from "node:fs/promises";
-import { fixHeld, installAfterFixIfNeeded, runGateAutofix } from "./gate-autofix.js";
+import {
+  fixHeld,
+  installAfterFixIfNeeded,
+  integrityOf,
+  OLD_TEST_FIX_NOTE,
+  parseOldTestObsoleteMarkers,
+  reportIntegrityGaps,
+  runGateAutofix,
+} from "./gate-autofix.js";
+import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
+import { isNeverAsk } from "./auto-answer.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
 import { stopActiveDevServer } from "./dev-server-launcher.js";
@@ -1548,6 +1558,8 @@ export class Phase8Controller {
   // YZLLM 2026-06-12 ("kullanıcı hiç bir şeyi elle yapmayacak"): rollback artık git-only DEĞİL. FixSnapshot
   // git temizse checkpoint, git yoksa ~/.mycl/backups kaynak-kopyası kullanır → her durumda OTOMATİK geri alma.
   private fixSnapshot: FixSnapshot | null = null;
+  /** Prompt 174 B: geri alma kararına giden eski test ihlalleri (bir kez tüketilir). */
+  private oldTestViolationsForRevert: string[] = [];
   // YZLLM 2026-06-12: regresyon baseline — fix ÖNCESİ tam-suite'in fail seti (+ yeşil miydi). Anchor fix SONRASI
   // yalnız YENİ düşen testte fail eder; önceden-kırık/alakasız fix'in suçu sayılmaz. null = baseline kurulamadı
   // (test komutu yok / runner ayrıştırılamadı) → anchor mutlak davranışa düşer (güvenli).
@@ -1857,7 +1869,9 @@ export class Phase8Controller {
           ? `post-fix install failed: ${inst.cmd} — ${inst.reason}`
           : fix.loosened?.length
             ? `in-phase fix refused: it loosened the test harness (${fix.loosened.join("; ").slice(0, 200)})`
-            : fix.budgetExceeded
+            : fix.oldTestRefused?.length
+              ? `in-phase fix refused: it changed a test that existed before this request (${fix.oldTestRefused.join("; ").slice(0, 200)})`
+              : fix.budgetExceeded
               ? "in-phase fix not started: the phase time budget was exceeded"
               : "in-phase fix did not complete";
       await audit("phase-8-app-check-autofix-result", `unresolved ${why}`);
@@ -1973,6 +1987,8 @@ export class Phase8Controller {
         `Mantık dosyası değiştiyse gate kırmızı-önce-yeşil sırası arar; eski testleri kırma.`;
       log.info("phase-8", "ui fix mode active (repro-first if logic + checkpoint)");
     }
+    // Prompt 174 B: düzeltme kipinde eski test koruması ve "eski beklenti geçersiz" bildirimi (kapı geçmeden önce ölçülür).
+    if (this.isFixMode) fixModeNote += OLD_TEST_FIX_NOTE;
     this.pendingFixNote = fixModeNote;
 
     // v15.7 (2026-05-25): Retry loop KALDIRILDI. Kullanıcı talebi: "3 kere
@@ -2513,6 +2529,65 @@ export class Phase8Controller {
       await this.rollbackFixIfNeeded();
       return "fail";
     }
+    // Prompt 174 B: düzeltme kipinde (Faz 9 risk düzeltmesi, hata düzeltmesi) bu istekten önce var olan testin beklentisi
+    // değiştirildiyse ya da test silindiyse kapı geçmez: düzeltme yedeği ile geçiş sonu karşılaştırılır, ihlal görünür yazılır,
+    // geri alma yolu çalışır (eski test ihlali "tut" kararını engeller). Onaylı eski testler sayılmaz.
+    if (gate.pass && this.isFixMode && (!this.fixSnapshot || this.fixSnapshot.method === "none")) {
+      // Düzeltme yedeği yok → bu geçişin eski test karşılaştırması yapılamadı; görünür (kural 4). Akış sonu emniyeti yine ölçer.
+      await reportIntegrityGaps(this.state.project_root, 8, { violations: [], unverified: [], oldTestsUnknown: "düzeltme yedeği yok" });
+    }
+    if (gate.pass && this.isFixMode && this.fixSnapshot && this.fixSnapshot.method !== "none") {
+      let integ = await integrityOf(this.state, [], this.fixSnapshot);
+      // Hesaplanamayan karşılaştırmalar görünür yazılır (kapı düzeltmesiyle aynı satır ve denetim olayı; kural 4).
+      await reportIntegrityGaps(this.state.project_root, 8, integ);
+      let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation");
+      // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur ("hiçbir şey sorma"
+      // kipinde sorulmaz, kendiliğinden onaylanmaz). Hepsi "evet" → onay kaydı yazılır, ölçü yeniden yapılır.
+      const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
+      if (oldViolations.length > 0 && !isNeverAsk() && oldViolations.every((v) => reports.has(v.file))) {
+        const files = [...new Set(oldViolations.map((v) => v.file))];
+        let allYes = true;
+        for (const f of files) {
+          const rep = reports.get(f)!;
+          const approvedLoss = oldViolations.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
+          const d = await askOldTestChangeConsent(this.state, this.config, { file: f, oldExpectation: rep.oldExpectation, newBehavior: rep.newBehavior, approvedLoss });
+          if (d !== "yes") allYes = false;
+        }
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "phase-8-old-test-consent",
+          caller: "mycl-orchestrator",
+          detail: `${allYes ? "yes" : "no"} ${files.join(", ")}`.slice(0, 300),
+        });
+        if (allYes) {
+          integ = await integrityOf(this.state, [], this.fixSnapshot);
+          oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation");
+        }
+      }
+      if (oldViolations.length > 0) {
+        const reasons = oldViolations.map((v) => v.reason);
+        this.lastFailReason = `old test changed: ${reasons.join("; ")}`.slice(0, 600);
+        this.lastFailEscalatable = true; // üretim kodu eski beklentiye göre düzeltilebilir
+        this.lastFailSuiteGreen = false; // eski beklenti değiştirilerek alınan yeşil sayılmaz
+        this.oldTestViolationsForRevert = [...new Set(oldViolations.map((v) => v.file))];
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "phase-8-old-test-refused",
+          caller: "mycl-orchestrator",
+          detail: reasons.join(" | ").slice(0, 300),
+        });
+        emitChatMessage(
+          "system",
+          `⛔ Faz 8 düzeltmesi geçmedi: bu istekten önce var olan testi değiştirdi (${reasons.join("; ").slice(0, 300)}). ` +
+            "Eski testin beklentisi doğru kabul edilir; düzeltme geri alınıyor.",
+        );
+        await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
+        await this.rollbackFixIfNeeded();
+        return "fail";
+      }
+    }
     if (gate.pass) {
       if (repro.reproSource === "baseline-fixed") {
         emitChatMessage(
@@ -2643,7 +2718,8 @@ export class Phase8Controller {
         );
       }
     }
-    const decision = decideRevertOrKeep({ anchor: this.anchorEvidence, deletedTestFiles });
+    const decision = decideRevertOrKeep({ anchor: this.anchorEvidence, deletedTestFiles, oldTestViolations: this.oldTestViolationsForRevert });
+    this.oldTestViolationsForRevert = [];
     const decisionAudit = (detail: string) =>
       appendAudit(this.state.project_root, {
         ts: Date.now(),
@@ -3110,15 +3186,23 @@ export class Phase8Controller {
       // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
       // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
       // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
-      const needRestore = fix.snapshot !== undefined && !fix.loosened?.length;
+      // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol).
+      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length;
+      const needRestore = fix.snapshot !== undefined && !refusedSelf;
       const restored = fix.loosened?.length
         ? fix.loosenedRestored !== false
-        : needRestore
+        : fix.oldTestRefused?.length
+          ? fix.oldTestRestored !== false
+          : needRestore
           ? await restoreSnapshot(fix.snapshot!, this.state.project_root).catch(() => false)
           : true;
       await this.recordProbeTrace(
         "mutation-probe-fix-not-held",
-        (fix.loosened?.length ? "test duzenegi gevsetildi (reddedildi)" : "duzeltme tutmadi") +
+        (fix.loosened?.length
+          ? "test duzenegi gevsetildi (reddedildi)"
+          : fix.oldTestRefused?.length
+            ? "eski test degistirildi (reddedildi)"
+            : "duzeltme tutmadi") +
           (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
       );
       if (!restored) {

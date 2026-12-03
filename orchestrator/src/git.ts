@@ -602,7 +602,11 @@ export async function getChangedFiles(
   projectRoot: string,
   since?: string,
   /** Prompt 166: true → kapsam dışlaması (derleme çıktısı vb. de atılır); yoksa bugünkü kural (güvenlik denetimleri). */
-  opts?: { sourceScope?: boolean },
+  opts?: {
+    sourceScope?: boolean;
+    /** Prompt 174 B: git komutu düştüğünde çağrılır (boş liste "değişiklik yok" ile karışmasın; çağıran görünür yazar). */
+    onFailure?: () => void;
+  },
 ): Promise<string[]> {
   // since yalnız geçerli sha ise kullanılır (option injection engeli); değilse HEAD.
   const base = since && /^[0-9a-f]{4,40}$/i.test(since) ? since : "HEAD";
@@ -637,6 +641,7 @@ export async function getChangedFiles(
       untrackedCode: untracked.code,
       stderr: `${diff.stderr ?? ""} ${untracked.stderr ?? ""}`.trim().slice(0, 200),
     });
+    opts?.onFailure?.();
     return [];
   }
   return [...files].filter((f) => !(opts?.sourceScope ? isExcludedScopePath(f) : isMyclOrEnvPath(f)));

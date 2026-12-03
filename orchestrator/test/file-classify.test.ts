@@ -50,6 +50,12 @@ describe("isTestPath (birleşim = tech-debt-scanner üst kümesi)", () => {
     expect(isTestPath("src/util_test.py")).toBe(true);
     expect(isTestPath("src/mod_test.rs")).toBe(true);
     expect(isTestPath("src/test_helpers.py")).toBe(true);
+    // Prompt 174 B: `test_` dosya adının başında; SwiftPM `Tests/`, .NET `App.Tests/`
+    expect(isTestPath("app/latest_prices.py")).toBe(false);
+    expect(isTestPath("contest_rules.py")).toBe(false);
+    expect(isTestPath("test_app.py")).toBe(true);
+    expect(isTestPath("Tests/AppTests/CartTests.swift")).toBe(true);
+    expect(isTestPath("App.Tests/UnitTest1.cs")).toBe(true);
     expect(isTestPath("src/spec/foo.rb")).toBe(true);
   });
 
