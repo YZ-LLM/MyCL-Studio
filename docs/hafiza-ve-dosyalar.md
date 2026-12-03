@@ -45,7 +45,7 @@ Kullanıcı klasörü: macOS'ta `~/.mycl`; Linux'ta `$XDG_CONFIG_HOME/mycl`, tan
 | `.mycl/spec.md`, `features.md`, `tech-doc.md`, `user-guide.md`, `user-guide.en.md`, `help-pages.json`, `docs-stamp.json` | Projenin genel spec'i ve yaşayan dökümantasyon |
 | `.mycl/decisions/ADR-NNNN-<slug>.md` | Mimari karar kayıtları (MADR biçimi) |
 | `.mycl/trace.log`, `SCHEMA.md` | Proje açıkken günlük; dosya biçimlerinin açıklaması (her açılışta yeniden kopyalanır) |
-| `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md` | Düşen gerçek uygulama doğrulamasının kanıtı: iki koşunun ham çıktısı (koşu başına son 20 bin karakter), hata bağlamının ilk 3000 karakteri, bekleyen adım ([ayrıntı](kapilar-ve-hukum.md#hüküm-ve-denetim-kaydı)) |
+| `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md` | Düşen gerçek uygulama doğrulamasının kanıtı: bütün koşuların ham çıktısı (ilk koşu ve en çok üç onarım turundan sonraki koşular; koşu başına son 20 bin karakter), hata bağlamının ilk 3000 karakteri, bekleyen adım ([ayrıntı](kapilar-ve-hukum.md#hüküm-ve-denetim-kaydı)) |
 | `devs/_pending/<zaman>/iter-spec.md` | Süren iterasyonun spec'i. Onaylandıktan sonra yalnız Faz 4'ün yeniden onayıyla değişir; kod yazan ajanlar bu klasöre yazamaz ([ayrıntı](kapilar-ve-hukum.md#onaylı-specin-bütünlüğü)) |
 | `.mycl/approved-spec.md` | Son Faz 4 onayındaki spec içeriğinin kopyası; `.mycl/state.json` içindeki `spec_hash` bu içeriğin özetidir. Spec dosyası onaydan sonra değişirse buradan geri yazılır |
 | `devs/pages`, `devs/endpoints` ya da `devs/tables` altında `<ad>/<zaman>/` | Biten iterasyonun `iter-spec.md` ve `meta.json` dosyaları |

@@ -68,6 +68,27 @@ describe("eski birim kayıtlarının onarımı (saf)", () => {
   });
 });
 
+describe("haritaya ortak birim girmez (prompt 179)", () => {
+  it("yalnız ortak birime düşen dosya sahte kayıttan çıkar ama `shared:` birimi açılmaz; iter-spec adı da düşer", () => {
+    const records = new Map<string, Set<string>>([
+      ["page:ghost", new Set(["src/pages/Ghost.test.jsx"])],
+      ["page:home", new Set(["src/pages/Home.jsx"])],
+    ]);
+    const legacy = new Map([
+      ["src/pages/Ghost.test.jsx", ["page:ghost"]],
+      ["src/pages/Home.jsx", ["page:home"]],
+    ]);
+    const fixed = new Map([
+      ["src/pages/Ghost.test.jsx", ["shared:_shared"]],
+      ["src/pages/Home.jsx", ["page:home"]],
+    ]);
+    const r = repairUnitRecords(records, legacy, fixed);
+    expect([...r.units.keys()]).toEqual(["page:home"]);
+    expect([...r.units.keys()].some((k) => k.startsWith("shared:"))).toBe(false);
+    expect(repairSpecUnits(["page:ghost", "page:home"], r.moved, new Set(r.units.keys()))).toEqual(["page:home"]);
+  });
+});
+
 describe("harita okuyucu: dört sahte birim kaydı (geçici dizin)", () => {
   it("var olmayan sayfa birimleri gerçek sayfaya taşınır; uç nokta değişmez; ölçüt etiketi düzelir", async () => {
     const root = await tmpProject({

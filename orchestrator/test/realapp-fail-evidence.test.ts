@@ -73,7 +73,7 @@ describe("kanıt dosyası (prompt 172)", () => {
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
   });
-  it("iki koşunun çıktısı ve hata bağlamının başı tek dosyada", async () => {
+  it("koşuların çıktısı ve hata bağlamının başı tek dosyada", async () => {
     await mkdir(join(root, "test-results", "bug-toplamlar-chromium"), { recursive: true });
     const ctx = "PAGE SNAPSHOT\n" + "x".repeat(EVIDENCE_CONTEXT_MAX_CHARS + 500);
     await writeFile(join(root, "test-results", "bug-toplamlar-chromium", "error-context.md"), ctx);
@@ -84,14 +84,14 @@ describe("kanıt dosyası (prompt 172)", () => {
       now: 222,
       runs: [
         { label: "first run", output: "FIRST OUTPUT\nTest timeout of 30000ms exceeded." },
-        { label: "run after repair", output: FRAME_OUT },
+        { label: "run after repair 1", output: FRAME_OUT },
       ],
     });
     expect(r).toEqual({ path: join(".mycl", "traces", "realapp-fail-111-222-verify-toplamlar.md") });
     const text = await readFile(join(root, (r as { path: string }).path), "utf-8");
     expect(text).toContain("## Output — first run");
     expect(text).toContain("FIRST OUTPUT");
-    expect(text).toContain("## Output — run after repair");
+    expect(text).toContain("## Output — run after repair 1");
     expect(text).toContain("Waiting step: > 41 |   await page.getByRole('button', { name: 'Ödendi' }).click();");
     expect(text).toContain("PAGE SNAPSHOT");
     expect(text).not.toContain("x".repeat(EVIDENCE_CONTEXT_MAX_CHARS + 1));

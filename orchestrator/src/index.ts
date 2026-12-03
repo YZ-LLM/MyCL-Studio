@@ -7779,7 +7779,7 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
         (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : "") +
         `\nBekleyen adım: ${result.waitingStep ?? WAITING_STEP_UNKNOWN}` +
         (result.evidencePath
-          ? `\nKanıt dosyası (iki koşunun çıktısı ve hata bağlamı): ${result.evidencePath}`
+          ? `\nKanıt dosyası (koşuların çıktısı ve hata bağlamı): ${result.evidencePath}`
           : result.evidenceError
             ? `\n⚠️ Kanıt dosyası yazılamadı: ${result.evidenceError.slice(0, 160)}`
             : ""),

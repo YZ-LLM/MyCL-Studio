@@ -186,6 +186,76 @@ export function repairExpectationLoss(before: string, after: string, rel = "test
 /** Olay adı: onarım turu beklenti kaybettirdi (prompt 177). */
 export const VERIFY_REPAIR_WEAKENED_EVENT = "verify-repair-weakened";
 
+// ───────── Prompt 179: doğrulama testinin onarım turları ─────────
+// Deneme 151 ve 152: tek onarım turu ilk hatayı (kapalı düğme) düzeltti, onarımdan sonraki koşu başka bir test yazım hatasıyla
+// (strict mode violation) düştü ve bütün iş Faz 1'den yeniden koştu. Onarım en çok bu kadar tur, her tur EN SON koşunun
+// çıktısıyla; ilk yeşilde durur. İki çağrı yeri (`verifyFeatureHandler`, `verifyIntentAgainstApp`) aynı döngüyü kullanır.
+
+/** En çok onarım turu (her tur: onarım ajanı + testin yeniden koşusu). */
+export const VERIFY_REPAIR_MAX_ROUNDS = 3;
+/** Olay adı: en az bir onarım turu koştuysa doğrulama başına bir kez (`rounds=<n> result=<…> spec=<yol>`; hükme anlam yüklenmez). */
+export const VERIFY_REPAIR_ROUNDS_EVENT = "verify-repair-rounds";
+
+export interface VerifyTestRun {
+  ok: boolean;
+  output: string;
+}
+
+/** SAF: ikinci ve sonraki turun ek notu (İngilizce); ilk tur "" → ilk onarım iletisi bugünküyle aynı. */
+export function repairRoundNote(round: number, max = VERIFY_REPAIR_MAX_ROUNDS): string {
+  if (round <= 1) return "";
+  return (
+    `\n\nREPAIR ROUND ${round} of ${max}: your previous fix did not make the test pass. The failure below is from the LATEST ` +
+    "run, after your previous fix — do NOT repeat the same fix; find what is still wrong."
+  );
+}
+
+/**
+ * Onarım döngüsü: koşu kırmızıyken ve tur sınırın altındayken onarım (`repair`, en son koşunun çıktısıyla) ve yeniden koşu
+ * (`rerun`); ilk yeşilde durur. İptal (`aborted`) yeni tur başlatmaz; başlamış tur yeniden koşuyla biter (bugünkü kural). `runs`:
+ * kanıt dosyasının koşuları (`first run`, `run after repair N`; onarım yoksa tek `run`).
+ */
+export async function runRepairRounds(p: {
+  first: VerifyTestRun;
+  repair: (latestOutput: string, round: number) => Promise<void>;
+  rerun: () => Promise<VerifyTestRun>;
+  aborted?: () => boolean;
+  onRound?: (round: number) => void;
+  max?: number;
+}): Promise<{ run: VerifyTestRun; rounds: number; runs: Array<{ label: string; output: string }> }> {
+  const max = p.max ?? VERIFY_REPAIR_MAX_ROUNDS;
+  let run = p.first;
+  const runs = [{ label: "first run", output: run.output }];
+  let rounds = 0;
+  while (!run.ok && rounds < max && !(p.aborted?.() ?? false)) {
+    rounds++;
+    p.onRound?.(rounds);
+    await p.repair(run.output, rounds);
+    run = await p.rerun();
+    runs.push({ label: `run after repair ${rounds}`, output: run.output });
+  }
+  return { run, rounds, runs: rounds === 0 ? [{ label: "run", output: run.output }] : runs };
+}
+
+export type RepairRoundsResult = "pass" | "fail" | "weakened" | "aborted" | "guard_tripped";
+
+/** SAF: `verify-repair-rounds` ayrıntısı. */
+export function repairRoundsDetail(rounds: number, result: RepairRoundsResult, specRel: string): string {
+  return `rounds=${rounds} result=${result} spec=${specRel}`.slice(0, 300);
+}
+
+/** Onarım turu koştuysa (`rounds` ≥ 1) `verify-repair-rounds` olayı; koşmadıysa olay yok. */
+async function recordRepairRounds(root: string, rounds: number, result: RepairRoundsResult, specRel: string): Promise<void> {
+  if (rounds < 1) return;
+  await appendAudit(root, {
+    ts: Date.now(),
+    phase: VERIFY_PHASE_ID,
+    event: VERIFY_REPAIR_ROUNDS_EVENT,
+    caller: "mycl-orchestrator",
+    detail: repairRoundsDetail(rounds, result, specRel),
+  }).catch((e) => log.warn("verify-feature", "onarım turu kaydı yazılamadı", e));
+}
+
 /** Üretilen spec'ten `test('...')` / `test("...")` başlıklarını çıkar. */
 export function extractTestTitles(content: string): string[] {
   const titles: string[] = [];
@@ -526,25 +596,37 @@ export async function verifyFeatureHandler(
   emitChatMessage("system", `▶ Test çalıştırılıyor: \`${specRel}\`…`);
   let run = await runGeneratedTest(state.project_root, specRel);
 
-  // 7. Fail → tek tamir denemesi (gerçek hata çıktısıyla)
+  // 7. Fail → en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu (prompt 179; her tur en son koşunun gerçek hata çıktısıyla)
   let repairLoss: string[] = [];
+  let repairRounds = 0;
   if (!run.ok) {
+    // Prompt 177: karşılaştırma İLK onarımdan önceki içerikle (ara turlarla değil).
     const beforeRepair = await safeRead(specAbs);
-    emitChatMessage(
-      "system",
-      "Test başarısız oldu — bir kez düzeltmeyi deniyorum (selector/assertion gerçek uygulamaya göre)…",
-    );
-    await clearHistory(state.project_root, VERIFY_PHASE_ID);
-    await runCodegen(
-      buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
-        `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} failed:\n${buildRepairContext(run.output)}\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
-      `Fix the failing test at ${specRel} for: ${featureEn}.`,
-      { state, config, modelId, apiKey, toolCtx },
-    );
-    run = await runGeneratedTest(state.project_root, specRel);
+    const loop = await runRepairRounds({
+      first: run,
+      onRound: (n) =>
+        emitChatMessage(
+          "system",
+          `Test ${n === 1 ? "başarısız oldu" : "hâlâ başarısız"} — düzeltmeyi deniyorum (${n}/${VERIFY_REPAIR_MAX_ROUNDS}) (selector/assertion gerçek uygulamaya göre)…`,
+        ),
+      repair: async (latest, n) => {
+        await clearHistory(state.project_root, VERIFY_PHASE_ID);
+        await runCodegen(
+          buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
+            repairRoundNote(n) +
+            `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} failed:\n${buildRepairContext(latest)}\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
+          `Fix the failing test at ${specRel} for: ${featureEn}.`,
+          { state, config, modelId, apiKey, toolCtx },
+        );
+      },
+      rerun: () => runGeneratedTest(state.project_root, specRel),
+    });
+    run = loop.run;
+    repairRounds = loop.rounds;
     // Prompt 177: onarım beklenti kaybettirdiyse yeşil "GEÇTİ" denmez (aşağıda dürüst "doğrulayamadım").
     specContent = await safeRead(specAbs);
     if (run.ok) repairLoss = repairExpectationLoss(beforeRepair, specContent, specRel);
+    await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel);
   }
   if (repairLoss.length > 0) {
     emitChatMessage(
@@ -622,7 +704,7 @@ export type RealAppGateOutcome =
       failSnippet: string;
       /** Prompt 172: zaman aşımında beklenen adım (kod çerçevesi `>` satırı ya da "waiting for"); yoksa `WAITING_STEP_UNKNOWN`. */
       waitingStep?: string;
-      /** Prompt 172: iki koşunun ham çıktısı + Playwright hata bağlamı (`.mycl/traces/…`, proje köküne göreli). */
+      /** Prompt 172: koşuların ham çıktısı (prompt 179: her onarım turundan sonraki koşu da) + Playwright hata bağlamı (`.mycl/traces/…`, proje köküne göreli). */
       evidencePath?: string;
       /** Prompt 172: kanıt dosyası yazılamadıysa nedeni (görünür not). */
       evidenceError?: string;
@@ -861,30 +943,39 @@ export async function verifyIntentAgainstApp(
     }
   }
 
-  // Çalıştır (+ tek tamir denemesi: selector/assertion gerçek uygulamaya göre)
+  // Çalıştır (+ en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu, prompt 179: selector/assertion gerçek uygulamaya göre, her tur en son
+  // koşunun çıktısıyla)
   if (aborted()) return { result: { outcome: "cannot_run", reason: "aborted" } };
-  let run = await runGeneratedTest(state.project_root, specRel);
-  const firstRunOutput = run.ok ? null : run.output; // prompt 172: düşüşte kanıt dosyasına (onarımdan önceki koşu)
-  // Prompt 177: onarım turundan önceki içerik — onarım beklenti kaybettirdiyse yeşil "pass" sayılmaz.
+  const firstRun = await runGeneratedTest(state.project_root, specRel);
+  // Prompt 177: İLK onarım turundan önceki içerik — onarım beklenti kaybettirdiyse yeşil "pass" sayılmaz (ara turlarla değil, son
+  // içerikle karşılaştırılır).
   let beforeRepair: string | null = null;
-  if (!run.ok && !aborted()) {
-    beforeRepair = await safeRead(specAbs);
-    await clearHistory(state.project_root, VERIFY_PHASE_ID);
-    await runCodegen(
-      sysPrompt +
-        // Prompt 131: test iki kez koşar; ikinci koşudaki çakışma test VERİSİNİN düzeltilmesini ister (seçici değil).
-        `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(run.output)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
-      `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
-      { state, config, modelId, apiKey, toolCtx },
-    );
-    run = await runGeneratedTest(state.project_root, specRel);
-  }
+  if (!firstRun.ok && !aborted()) beforeRepair = await safeRead(specAbs);
+  const loop = await runRepairRounds({
+    first: firstRun,
+    aborted,
+    repair: async (latest, n) => {
+      await clearHistory(state.project_root, VERIFY_PHASE_ID);
+      await runCodegen(
+        sysPrompt +
+          repairRoundNote(n) +
+          // Prompt 131: test iki kez koşar; ikinci koşudaki çakışma test VERİSİNİN düzeltilmesini ister (seçici değil).
+          `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(latest)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
+        `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
+        { state, config, modelId, apiKey, toolCtx },
+      );
+    },
+    rerun: () => runGeneratedTest(state.project_root, specRel),
+  });
+  const run = loop.run;
+  const rounds = (result: RepairRoundsResult) => recordRepairRounds(state.project_root, loop.rounds, result, specRel);
 
   // MAHKEME (2026-07-22, sahte-yeşil merceği): iptal ORTADA geldiyse (kullanıcı Full Test'i durdurdu) ve koşum
-  // başarısız bittiyse, yukarıdaki tek tamir denemesi `!aborted()` yüzünden ATLANDI → bu bir GERÇEK bug değil.
+  // başarısız bittiyse, onarım turları `aborted()` yüzünden başlamadı ya da sürmedi → bu bir GERÇEK bug değil.
   // `fail` dönersek kullanıcının KENDİ iptali özelliği "bozuk" damgalar + sahte fix işi üretir (sahte-kırmızı,
   // Ümit'in nefret ettiği yanlış-pozitif). Dürüst "kanıtlayamadım" → cannot_run (verdict'i düşürmez).
   if (!run.ok && aborted()) {
+    await rounds("aborted");
     return { result: { outcome: "cannot_run", reason: "aborted" } };
   }
 
@@ -894,6 +985,7 @@ export async function verifyIntentAgainstApp(
     const finalSpec = await safeRead(specAbs);
     if (containsMocking(finalSpec) || !hasSubstantiveTest(finalSpec)) {
       // YEŞİL koşumdan SONRA hile yakalandı (MAHKEME BULGU 2) — en kritik sahte-yeşil sinyali → guard_tripped.
+      await rounds("guard_tripped");
       return { result: { outcome: "cannot_run", reason: "guard_tripped" } };
     }
     // Prompt 177: "seçiciyi düzelt, beklentiyi koru" yalnız talimattı. Onarım beklenti kaybettirdiyse (expect sayısı ya da
@@ -907,20 +999,21 @@ export async function verifyIntentAgainstApp(
         caller: "mycl-orchestrator",
         detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300),
       });
+      await rounds("weakened");
       return { result: { outcome: "cannot_run", reason: "guard_tripped" } };
     }
+    await rounds("pass");
     return { result: { outcome: "pass" } };
   }
-  // Prompt 172 (koşu 151): zaman aşımında hangi adımda beklendiği kayıtta yoktu; iki koşunun ham çıktısı ve Playwright'ın hata
+  await rounds("fail");
+  // Prompt 172 (koşu 151): zaman aşımında hangi adımda beklendiği kayıtta yoktu; koşuların ham çıktısı ve Playwright'ın hata
   // bağlamı kanıt dosyasına yazılır, bekleyen adım ayrı alanda taşınır. Özet (`failSnippet`) aynen.
   const ev = await writeRealAppFailEvidence({
     projectRoot: state.project_root,
     requestTs: state.iteration_started_at,
     slug,
-    runs: [
-      ...(firstRunOutput !== null && firstRunOutput !== run.output ? [{ label: "first run", output: firstRunOutput }] : []),
-      { label: firstRunOutput !== null && firstRunOutput !== run.output ? "run after repair" : "run", output: run.output },
-    ],
+    // Prompt 179: bütün koşular (`first run`, `run after repair 1..N`).
+    runs: loop.runs,
   });
   return {
     result: {

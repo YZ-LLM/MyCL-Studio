@@ -354,7 +354,7 @@ function unitsByFile(units: readonly ResolvedUnit[]): Map<string, string[]> {
 /**
  * SAF (prompt 162): eski birim kayıtlarının onarımı. Prompt 162'den önce çözücü sayfa klasöründeki test dosyasını sayfa saydı →
  * kayıtlarda var olmayan sayfa birimleri. Bir dosya bir kayıttan YALNIZ o kaydın adı eski çözümde (`legacy`) olup düzeltilmiş
- * çözümde (`fixed`) yoksa çıkar ve düzeltilmiş çözümün birimlerine taşınır; öteki her dosya kaydında kalır (rota ayarı değişmiş
+ * çözümde (`fixed`) yoksa çıkar ve düzeltilmiş çözümün birimlerine taşınır (ortak birime düşen dosya haritaya girmez); öteki her dosya kaydında kalır (rota ayarı değişmiş
  * ya da dosyası silinmiş doğru kayıt yeniden adlandırılmaz). Dosyasının hepsi taşınan kayıt haritadan düşer. `moved`: eski ad →
  * dosyalarının taşındığı birimler (iter-spec birimlerinin onarımı için). Diskteki kayıtlara dokunulmaz.
  */
@@ -371,8 +371,11 @@ export function repairUnitRecords(
     for (const f of files) {
       const to = fixed.get(f) ?? [];
       if ((legacy.get(f) ?? []).includes(name) && !to.includes(name) && to.length > 0) {
-        for (const t of to) put(t, f);
-        moved.set(name, new Set([...(moved.get(name) ?? []), ...to]));
+        // Prompt 179: haritada yalnız sayfa, uç nokta ve tablo birimleri olur (162 öncesi gibi) — ortak birime düşen dosya
+        // sahte kayıttan çıkar ama haritaya `shared:` birimi olarak girmez.
+        const kept = to.filter((t) => !t.startsWith("shared:"));
+        for (const t of kept) put(t, f);
+        moved.set(name, new Set([...(moved.get(name) ?? []), ...kept]));
       } else {
         put(name, f);
       }

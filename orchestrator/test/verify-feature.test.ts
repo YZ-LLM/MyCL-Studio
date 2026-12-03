@@ -386,9 +386,10 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
     expect(vf).toContain("or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.");
     expect(vf).toContain("(selectors or test data only, keep the correctness assertion intact)");
   });
-  it("davranış regresyonu: onarma tek deneme (her yolda iki koşu çağrısı), gizleme yasağı ve kalıcı son durum aynen", () => {
+  it("davranış regresyonu: ilk koşu her yolda bir kez, onarım turlarının koşusu ortak döngüde (prompt 179); gizleme yasağı ve kalıcı son durum aynen", () => {
     const vf = readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8");
-    expect(vf.split("await runGeneratedTest(state.project_root, specRel);").length - 1).toBe(4);
+    expect(vf.split("await runGeneratedTest(state.project_root, specRel);").length - 1).toBe(2);
+    expect(vf.split("rerun: () => runGeneratedTest(state.project_root, specRel),").length - 1).toBe(2);
     const feat = buildSystemPrompt("add a booking", "add-booking", "(snapshot)", false);
     expect(feat).toContain("**NO MOCKING — ABSOLUTELY FORBIDDEN.**");
     expect(feat).toContain("**SUCCESS = PERSISTED END STATE, observed independently.**");

@@ -1,5 +1,36 @@
 ## 2026-11-28
 
+- **feat(gerçek uygulama doğrulaması): doğrulama testine tek onarım yerine en son koşunun çıktısıyla en çok üç onarım turu (prompt 179).**
+  Kanıt: deneme 151 ve 152'de aynı istek iki kez `realapp-verify-fail` ile düştü. Deneme 152'nin kanıt dosyasında tek onarım turu
+  ilk hatayı (kapalı "Randevu ekle" düğmesi) düzeltti; onarımdan sonraki koşu başka bir test yazım hatasıyla düştü
+  (`strict mode violation … resolved to 2 elements`). Bütün iş Faz 1'den yeniden koştu (20 dk; Faz 8 gereksiz test ekledi).
+  Yeni modül ya da kapı yok (kural 15): var olan onarım adımının tur sayısı arttı, `verify-feature.ts` içinde.
+  `VERIFY_REPAIR_MAX_ROUNDS = 3`; ortak döngü `runRepairRounds` (`verifyIntentAgainstApp` ve `verifyFeatureHandler` aynı
+  yardımcıyı kullanır): koşu kırmızıyken ve tur sınırın altındayken onarım ajanı EN SON koşunun çıktısıyla
+  (`buildRepairContext`) çağrılır, test yeniden koşar; ilk yeşilde durur. İkinci ve üçüncü turun iletisinin başına
+  `repairRoundNote` (İngilizce: kaçıncı tur, önceki düzeltme geçirmedi, hata en son koşudan, aynı düzeltmeyi yineleme); ilk
+  turun iletisi bugünküyle aynı. Elle doğrulamanın sohbet iletisi tur numarasını söyler ("düzeltmeyi deniyorum (2/3)").
+  177 korunur: `beforeRepair` ilk onarımdan önceki içerik, `repairExpectationLoss` son içerikle karşılaştırır; yeşilden sonraki
+  sahte çağrı ve boş test denetimleri aynen. Kanıt dosyası düşüşte bütün koşuları yazar (`first run`, `run after repair 1..3`;
+  onarımsız tek koşu `run`); eski "aynı çıktıyı bir kez yaz" ayıklaması kalktı. Olay `verify-repair-rounds rounds=<n>
+  result=pass|fail|weakened|aborted spec=<yol>` (en az bir tur koştuysa, doğrulama başına bir kez; hüküm sonekleri yok).
+  Brifin ötesinde: yeşilden sonra sahte çağrı ya da boş test yakalanırsa `result=guard_tripped` (bu sonuç "weakened" değil).
+  Davranış regresyonu (kural 14): ilk koşu yeşil → tur yok, olay yok, sonuç aynı. İlk onarımdan sonra yeşil → sonuç ve yeşil
+  sonrası denetimler aynı; fark `verify-repair-rounds rounds=1`. Üç turdan sonra kırmızı → bugünkü `fail` yolu aynen (kanıt
+  dosyası, `realapp-verify-fail`, `returnTaskToPending`), yalnız iki tur daha geç. `index.ts` düşüş iletisi aynı; yalnız kanıt
+  satırındaki "iki koşunun çıktısı" sözü "koşuların çıktısı" oldu (inceleme bulgusu: dosya artık dörde kadar koşu taşır;
+  `docs/hafiza-ve-dosyalar.md` de güncellendi). İptal: tur
+  başlamadan ya da turlar arasında gelirse yeni tur yok; başlamış tur bugünkü gibi yeniden koşuyla biter; kırmızı + iptal →
+  `cannot_run` `aborted` (bugünkü kural). `runRealAppBugGate` ve Tam Test işlevsel doğrulaması çekirdeği (`verifyIntentAgainstApp`)
+  kullanır; kendi onarımları yok. Faz süre bütçesi (`phase-budget.ts`): bütçe yalnız karar noktalarında sorulur, bu adımda karar
+  noktası yok — döngü bütçeyle kesilmez, sınırı tur sayısıdır (bugünkü tek tur da öyleydi); en kötü durumda iki onarım çağrısı
+  ve iki `TEST_RUN_TIMEOUT_MS` sınırlı koşu eklenir, turlar olayda görünür.
+  162 artığı: `repairUnitRecords` ortak birime (`shared:`) düşen dosyayı sahte kayıttan çıkarır ama haritaya `shared:` birimi
+  eklemez (162 öncesi gibi haritada yalnız sayfa, uç nokta ve tablo).
+  Sınama: yeni `verify-repair-rounds.test.ts` (yeşil 0/1/2/3. turda, dördüncü onarım yok, en son çıktı, iptal, 177 ilk içerikle,
+  tur notu, olay ve hüküm etkisizliği, kablolama); `work-packet.test.ts` (shared birimi yok); değişen satırlara bakan
+  `phase-8-ac-evidence`, `verify-feature`, `realapp-fail-evidence` iddiaları güncellendi.
+
 - **feat(Faz 3 → Faz 8/5): iş paketi — kod yazan ajan önce dokunulacak var olan dosyaları okur; paket dışı yazım yalnız ölçülür (prompt 162, ilk adım).**
   Kanıt (kod): Faz 3'ün etki analizi dokunulacak birimleri ve bağımlılık genişletmesini kesin hesaplıyordu ama bu bilgi yalnız
   Faz 4 ve Faz 9'a metin olarak gidiyordu; Faz 8 ve Faz 5 ajanı projeyi baştan tarıyordu. Ayrıca çözücü (`route-resolver.ts`) sayfa

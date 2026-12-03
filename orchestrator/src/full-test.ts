@@ -433,7 +433,7 @@ export async function verifyDocumentedFeatures(state: State, deps: FullTestDeps)
           .split("\n")
           .map((l) => l.trim())
           .filter(Boolean)[0] ?? "";
-      // Prompt 172: düşüşün kanıt dosyası (iki koşunun çıktısı, hata bağlamı) yazıldıysa yolu satırda görünür.
+      // Prompt 172: düşüşün kanıt dosyası (koşuların çıktısı, hata bağlamı) yazıldıysa yolu satırda görünür.
       failures.push(
         `${intent.label_tr}${firstLine ? ` — ${firstLine.slice(0, 160)}` : ""}` +
           (outcome.evidencePath ? ` (kanıt: ${outcome.evidencePath})` : outcome.evidenceError ? " (kanıt dosyası yazılamadı)" : ""),
