@@ -1,5 +1,32 @@
 ## 2026-11-28
 
+- **fix(yapı planı): Faz 5 ajanına planın yalnız kendi payı gider; test dosyaları ve Faz 5'e yasak yollar "Faz 8'e bırakıldı" diye ayrı listelenir (prompt 182).**
+  Kanıt (deneme 154): plan dört dosyaydı (`src/lib/animalActiveAppointmentCount.js` yeni, `src/pages/HomePage.jsx` ve
+  `src/lib/i18n/messages.js` değişecek, `tests/integration/animalActiveAppointmentCount.test.ts` yeni). Faz 5 (19 araç çağrısı)
+  dördünü de yazdı, entegrasyon testi dahil; Faz 8 ana geçişi yalnız `features/…feature` yazıp `tdd-green` verdi. Neden:
+  180'de `agentFileListSection` Faz 5'e de planın tamamını veriyordu ve bölüm "Follow the plan" diyordu; test yazımı Faz 8'in
+  işidir (Faz 5 şablonu birim ya da entegrasyon testi yazdırmaz).
+  Kural 15: yeni modül, mekanizma, olay ya da kapı yok; 180'in kendi işlevi daraltıldı. Saf `phase5Share(plan, writable)`:
+  `own` = test dosyası olmayan ve Faz 5'in kendi yazma denetiminin izin verdiği dosyalar, `later` = geri kalanı (planın
+  sırasıyla). `writable` kural kopyası değil: `tool-handlers.ts` içine ince `isWriteAllowedRel(rel, ctx)` dışa aktarımı
+  (`normalizeAndCheck(rel, ctx, true)` hata dönmüyor mu; gövdeye dokunulmadı); Faz 5 bunu kendi `toolCtx`'iyle (faz yasağı +
+  giriş istisnası desenleri) çağırır. `agentFileListSection(state, { phase5Writable })` yalnız Faz 5'te verilir;
+  `structurePlanForAgent`'e isteğe bağlı pay: listeler `own`'u taşır, `later` doluysa "New dependencies" satırından sonra
+  `Planned for Phase 8 (tests and backend — do NOT write or change these files now):` bloğu. Yazma engellenmez.
+  Sessiz geri dönüş (kural 4): `sealedStructurePlan` durumda mühür özeti varken (yineleme ve `spec_hash` tutuyor) dosya yoksa
+  ya da okunamıyorsa da "mühür tutmuyor" yolunu izler (yineleme başına bir kez not + `structure-plan-none reason="mühür
+  tutmuyor"`; yeni metin ya da olay yok). Özet yokken dosyanın olmaması bugünkü gibi sessiz.
+  Davranış regresyonu (kural 14): plan yok → Faz 5 ve Faz 8 iletileri bugünküyle birebir (iş paketi). Plan var, Faz 8 → bölüm
+  aynen (planın tamamı). Plan var, Faz 5, bütün dosyalar Faz 5'in yazabildiği test dışı dosyalar → bölüm bayt bayt aynı.
+  Rötuş ve düzeltme kipinde bölüm yok (aynen). Mühür, doğrulama, onarım döngüsü, `structure-plan` ve
+  `structure-plan-coverage` olayları ve durdurma düğmesi değişmedi. Bilerek değişen: Faz 5'e test dosyaları ve yazamayacağı
+  yollar "yaz" diye verilmez; aynı dosyalar "Planned for Phase 8" bloğunda görünür ve Faz 8 planın tamamını almaya devam eder.
+  Özet varken eksik plan dosyası artık görünür not; akış yine iş paketiyle sürer.
+  Sınama: `structure-plan.test.ts` (`phase5Share` sınıflaması ve sırası, Faz 5 bölümü üç durumda, `agentFileListSection` üç yol,
+  özet varken eksik dosya notu bir kez, özet yokken sessiz); `tool-handlers.test.ts` (`isWriteAllowedRel` yazma denetimiyle
+  aynı sonuç: faz yasağı, istisna deseni, varsayılan yasak alan, talimat yüzeyi, proje dışı); `work-packet.test.ts` Faz 5
+  çağrısı iddiası yeni metne göre. Belgeler: `docs/fazlar.md`, `docs/kapilar-ve-hukum.md`. README değişmedi (özellik satırı aynı).
+
 - **fix(faz süre bütçesi): uygulanmış bir düzeltmenin kapı koşusu bütçe aşımında bir kez koşar (prompt 181).**
   Kanıt (deneme 153, `veteriner-uzun-140`): Faz 16 `e2e-fail`; mahkeme 11 dk 23 sn, hata analizi 4 dk 44 sn, Faz 0 D1 ve Faz 5
   rötuşuyla düzeltme uygulandı, `fix-return-skip failed_phase=16 skip=7,8,9`, Faz 10–15 geçti. Faz 16'ya yeniden girişte

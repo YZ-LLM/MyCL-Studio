@@ -27,6 +27,7 @@ vi.mock("../src/ipc.js", async (orig) => ({
 }));
 
 import { readAuditLog } from "../src/audit.js";
+import { emitChatMessage } from "../src/ipc.js";
 import type { MyclConfig } from "../src/config.js";
 import { computeVerdict } from "../src/harness-verdict.js";
 import { workPacketForAgent } from "../src/phase-3.js";
@@ -34,6 +35,7 @@ import type { State } from "../src/types.js";
 import {
   agentFileListSection,
   obtainStructurePlan,
+  phase5Share,
   runStructurePlanStep,
   sealedStructurePlan,
   sealStructurePlan,
@@ -248,6 +250,67 @@ describe("mühür, ajan bölümü, ölçüm", () => {
     const seal = await sealStructurePlan(root, ITER, "h1", PLAN);
     const withPlan = st({ phase3_impact: impact, structure_plan: seal });
     expect(await agentFileListSection(withPlan)).toBe(structurePlanForAgent(PLAN, withPlan));
+  });
+  // Prompt 182 (deneme 154): Faz 5 planın tamamını alıyordu ve entegrasyon testi dahil dört dosyayı yazdı; Faz 8 yalnız onayladı.
+  it("Faz 5 payı: test dosyası ve yazılamayan yol Faz 8'e; istisna yolu Faz 5'te; sıra korunur", () => {
+    const plan: StructurePlan = {
+      files: [
+        { path: "src/api/users.js", action: "modify", acs: ["AC1"], purpose: "api", adds: [] },
+        { path: "src/pages/Home.jsx", action: "modify", acs: ["AC1"], purpose: "page", adds: [] },
+        { path: "tests/integration/x.test.ts", action: "create", acs: ["AC1"], purpose: "tests", adds: [] },
+        { path: "src/api/auth/login.js", action: "create", acs: ["AC2"], purpose: "login", adds: [] },
+        { path: "src/lib/count.js", action: "create", acs: ["AC2"], purpose: "count", adds: [] },
+      ],
+      dependencies: [],
+    };
+    // Faz 5'in yazma denetimi yerine aynı biçimde karar veren sahte: src/api yasak, auth istisna
+    const writable = (rel: string) => !rel.startsWith("src/api/") || rel.includes("/auth/");
+    const s = phase5Share(plan, writable);
+    expect(s.own.map((f) => f.path)).toEqual(["src/pages/Home.jsx", "src/api/auth/login.js", "src/lib/count.js"]);
+    expect(s.later.map((f) => f.path)).toEqual(["src/api/users.js", "tests/integration/x.test.ts"]);
+  });
+  it("Faz 5 bölümü: bırakılan blok ve satırlar; bırakılan yoksa bugünkü metin; pay boşsa '- none' + blok", () => {
+    const t = structurePlanForAgent(PLAN, { iteration_started_at: ITER }, phase5Share(PLAN, () => true));
+    expect(t).toContain("Files to modify:\n- src/app.js [AC1] — wire\nFiles to create:\n- src/feature.js [AC1, AC2] — feature (adds: makeFeature, FEATURE_KEY)\n");
+    expect(t).not.toContain("Files to create:\n- src/feature.js [AC1, AC2] — feature (adds: makeFeature, FEATURE_KEY)\n- test/feature.test.js");
+    expect(t).toContain(
+      "New dependencies: left-pad (padding)\nPlanned for Phase 8 (tests and backend — do NOT write or change these files now):\n- test/feature.test.js [AC1, AC2] — tests\nRead the files to modify first.",
+    );
+    expect(t).toContain("`STRUCTURE DEVIATION: <path> — <why>`");
+    const noTests: StructurePlan = { files: PLAN.files.slice(0, 2), dependencies: PLAN.dependencies };
+    expect(structurePlanForAgent(noTests, { iteration_started_at: ITER }, phase5Share(noTests, () => true))).toBe(
+      structurePlanForAgent(noTests, { iteration_started_at: ITER }),
+    );
+    const none = structurePlanForAgent(PLAN, { iteration_started_at: ITER }, phase5Share(PLAN, () => false));
+    expect(none).toContain("Files to modify:\n- none\nFiles to create:\n- none\n");
+    expect(none).toContain("Planned for Phase 8 (tests and backend — do NOT write or change these files now):\n- src/app.js [AC1] — wire\n- src/feature.js [AC1, AC2] — feature\n- test/feature.test.js [AC1, AC2] — tests\n");
+  });
+  it("agentFileListSection üç yol: plan yok (iş paketi), plan + Faz 8 (tamamı), plan + Faz 5 (pay)", async () => {
+    const impact = {
+      iteration_started_at: ITER, map: "ok", affected: [], touched_units: [], indirect_units: [], old_tests: [],
+      work_packet: { files: ["src/app.js"], old_tests: [], indirect_units: [] },
+    } as unknown as State["phase3_impact"];
+    const writable = () => true;
+    const noPlan = st({ phase3_impact: impact });
+    expect(await agentFileListSection(noPlan, { phase5Writable: writable })).toBe(workPacketForAgent(noPlan));
+    const seal = await sealStructurePlan(root, ITER, "h1", PLAN);
+    const withPlan = st({ phase3_impact: impact, structure_plan: seal });
+    expect(await agentFileListSection(withPlan)).toBe(structurePlanForAgent(PLAN, withPlan));
+    expect(await agentFileListSection(withPlan, { phase5Writable: writable })).toBe(structurePlanForAgent(PLAN, withPlan, phase5Share(PLAN, writable)));
+    expect(await agentFileListSection(withPlan, { phase5Writable: writable })).toContain("Planned for Phase 8");
+  });
+  it("özet varken plan dosyası yoksa 'mühür tutmuyor' notu ve olayı bir kez; özet yokken sessiz", async () => {
+    const seal = { iteration_started_at: ITER, spec_hash: "h1", hash: structurePlanHash(PLAN) };
+    const chat = vi.mocked(emitChatMessage);
+    chat.mockClear();
+    expect(await sealedStructurePlan(st())).toBeNull();
+    expect(await readAuditLog(root)).toEqual([]);
+    expect(chat).not.toHaveBeenCalled();
+    expect(await sealedStructurePlan(st({ structure_plan: seal }))).toBeNull();
+    expect(await sealedStructurePlan(st({ structure_plan: seal }))).toBeNull();
+    expect(chat.mock.calls.filter((c) => String(c[1]).startsWith("⚠️ Yapı planı dosyası"))).toHaveLength(1);
+    const notes = (await readAuditLog(root)).filter((e) => e.event === STRUCTURE_PLAN_NONE_EVENT);
+    expect(notes.map((e) => e.detail)).toEqual(['reason="mühür tutmuyor"']);
   });
   it("ölçüm: dışarıda, plansız yeni, dokunulmamış, eksik ad, bağımlılık dosyası", () => {
     const c = structurePlanCoverage(

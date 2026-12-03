@@ -78,7 +78,7 @@ import { replaceActiveWatcher } from "./runtime-error-watcher.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "./vite-runtime-injector.js";
 import { log } from "./logger.js";
 import { substitute } from "./template-engine.js";
-import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
+import { isWriteAllowedRel, TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { translate } from "./translator.js";
 import { globalConfigDir } from "./paths.js";
 import { safeEnv } from "./safe-env.js";
@@ -717,7 +717,9 @@ export class Phase5Controller {
       this.mapPlaced = prep.placed;
     }
     // Prompt 180: mühürlü yapı planı varsa plan bölümü, yoksa iş paketi bölümü (prompt 162; paket yoksa "" → ileti birebir).
-    const fileListSection = isTweakMode ? "" : await agentFileListSection(this.state);
+    const fileListSection = isTweakMode
+      ? ""
+      : await agentFileListSection(this.state, { phase5Writable: (rel) => isWriteAllowedRel(rel, toolCtx) });
     const initialUserMessage = isTweakMode
       ? `UI tweak requested: ${tweakDescEn}\n\nApply only the requested change. Do NOT rewrite the whole UI. ${backendFixTweak ? "This fix plan targets backend code: backend paths are allowed for THIS fix only." : "Backend paths are denied."} Edit the minimal set of files; the dev server is already running (HMR will refresh the browser). Stop when \`${buildCmd}\` succeeds.${E2E_TWEAK_NOTE}`
       : `Begin Phase 5: build the UI. Backend paths are denied. Write all UI files AND a complete package.json — EVERY library you import MUST be listed in "dependencies" (or "devDependencies"), with the pipeline scripts from the spec. Do NOT run \`${installCmd}\`, do NOT run a build, do NOT start the dev server, do NOT touch node_modules — MyCL installs dependencies and launches the dev server itself after you stop. Stop when every file is written and package.json is complete.${designInjection}${codeMapAddition}${fileListSection}`;

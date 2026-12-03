@@ -183,6 +183,14 @@ function normalizeAndCheck(
   return { absPath: abs, relPath: rel };
 }
 
+/**
+ * Prompt 182: yol yazılabilir mi — `normalizeAndCheck(rel, ctx, true)` hata dönmüyor mu (kural kopyalanmaz; yalnız yol işlemi,
+ * dosya sistemine bakmaz). Faz 5 yapı planından kendi payını bu denetimle ayırır.
+ */
+export function isWriteAllowedRel(rel: string, ctx: ToolContext): boolean {
+  return !("error" in normalizeAndCheck(rel, ctx, true));
+}
+
 /* ============================================================
  * Tool: Read
  * Input: { file_path: string; offset?: number; limit?: number }

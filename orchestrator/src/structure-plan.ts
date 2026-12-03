@@ -243,8 +243,9 @@ const sealNotes = new Set<string>();
 const SEAL_MISMATCH_DETAIL = 'reason="mühür tutmuyor"';
 
 /**
- * Tek okuyucu: bu yinelemenin ve onaylı spec'in mühürlü planı ya da null. Dosya yoksa, yineleme ya da `spec_hash` tutmuyorsa
- * null (sessiz: plan bu isteğin değil). Mühür tutmuyorsa (dosya elle değişmiş) null + yineleme başına bir kez görünür not.
+ * Tek okuyucu: bu yinelemenin ve onaylı spec'in mühürlü planı ya da null. Özet yoksa, yineleme ya da `spec_hash` tutmuyorsa
+ * null (sessiz: plan bu isteğin değil). Özet tutuyor ama mühür tutmuyorsa (dosya elle değişmiş, yok ya da okunamıyor)
+ * null + yineleme başına bir kez görünür not.
  */
 export async function sealedStructurePlan(
   state: Pick<State, "project_root" | "iteration_started_at" | "spec_hash" | "structure_plan">,
@@ -252,11 +253,11 @@ export async function sealedStructurePlan(
   const s = state.structure_plan;
   if (!s || state.iteration_started_at === undefined || s.iteration_started_at !== state.iteration_started_at) return null;
   if (!state.spec_hash || s.spec_hash !== state.spec_hash) return null;
+  // Prompt 182: özet varken dosyanın olmaması ya da okunamaması da "mühür tutmuyor" sayılır (görünür not; eskiden sessizdi).
   const text = await fs.readFile(join(state.project_root, STRUCTURE_PLAN_REL), "utf-8").catch(() => null);
-  if (text === null) return null;
   let parsed: SealedStructurePlan | null = null;
   try {
-    parsed = JSON.parse(text) as SealedStructurePlan;
+    parsed = text === null ? null : (JSON.parse(text) as SealedStructurePlan);
   } catch {
     parsed = null;
   }
@@ -294,13 +295,36 @@ export async function sealedStructurePlan(
 
 const agentList = (xs: string[] | null) => (xs === null ? "could not be computed (dependency graph unavailable)" : xs.join(", ") || "none");
 
+/** Faz 5'in plandaki payı: kendi yazacağı dosyalar ve Faz 8'e bırakılanlar (planın sırasıyla). */
+export interface Phase5Share {
+  own: StructurePlanFile[];
+  later: StructurePlanFile[];
+}
+
+/**
+ * SAF (prompt 182): Faz 5'in payı — test dosyası olmayan ve Faz 5'in kendi yazma denetiminin (`writable`) izin verdiği plan
+ * dosyaları `own`; geri kalanı (test dosyaları, Faz 5'in yazamayacağı yollar) `later`. Test yazımı Faz 8'in işidir.
+ */
+export function phase5Share(plan: StructurePlan, writable: (rel: string) => boolean): Phase5Share {
+  const own: StructurePlanFile[] = [];
+  const later: StructurePlanFile[] = [];
+  for (const f of plan.files) (!looksLikeTestFile(f.path) && writable(f.path) ? own : later).push(f);
+  return { own, later };
+}
+
 /**
  * SAF: Faz 5 / Faz 8 ilk iletisine giden plan bölümü (İngilizce). Etki analizinin eski test ve dolaylı birim satırları bu
- * yinelemenin etki analizi varsa korunur.
+ * yinelemenin etki analizi varsa korunur. `share` (Faz 5) verilirse listeler yalnız Faz 5'in payını taşır ve Faz 8'e bırakılan
+ * dosyalar ayrı blokta yazılır; bırakılan yoksa metin payın verilmediği hâlle bayt bayt aynıdır.
  */
-export function structurePlanForAgent(plan: StructurePlan, state: Pick<State, "phase3_impact" | "iteration_started_at">): string {
-  const modify = plan.files.filter((f) => f.action === "modify");
-  const create = plan.files.filter((f) => f.action === "create");
+export function structurePlanForAgent(
+  plan: StructurePlan,
+  state: Pick<State, "phase3_impact" | "iteration_started_at">,
+  share?: Phase5Share,
+): string {
+  const files = share ? share.own : plan.files;
+  const modify = files.filter((f) => f.action === "modify");
+  const create = files.filter((f) => f.action === "create");
   const acs = (f: StructurePlanFile) => f.acs.join(", ");
   const imp = state.phase3_impact;
   const impactLines =
@@ -316,6 +340,11 @@ export function structurePlanForAgent(plan: StructurePlan, state: Pick<State, "p
     "\nNew dependencies: " +
     (plan.dependencies.map((d) => `${d.name} (${d.purpose})`).join(", ") || "none") +
     "\n" +
+    (share && share.later.length > 0
+      ? "Planned for Phase 8 (tests and backend — do NOT write or change these files now):\n" +
+        share.later.map((f) => `- ${f.path} [${acs(f)}] — ${f.purpose}`).join("\n") +
+        "\n"
+      : "") +
     impactLines +
     "Read the files to modify first. Open other project files only to understand what these files import. Follow the plan. " +
     "If the plan is wrong, do what the spec requires and report each deviation in your final report as " +
@@ -325,13 +354,16 @@ export function structurePlanForAgent(plan: StructurePlan, state: Pick<State, "p
 
 /**
  * Faz 5 ve Faz 8'in tek dosya listesi bölümü: mühürlü plan varsa plan bölümü, yoksa bugünkü iş paketi bölümü (birebir).
- * Çağıran düzeltme / rötuş kipinde çağırmaz.
+ * `opts.phase5Writable` (Faz 5'in yazma denetimi) verilirse plan bölümü Faz 5'in payını taşır (prompt 182); Faz 8 vermez ve
+ * planın tamamını alır. Çağıran düzeltme / rötuş kipinde çağırmaz.
  */
 export async function agentFileListSection(
   state: Pick<State, "project_root" | "iteration_started_at" | "spec_hash" | "structure_plan" | "phase3_impact">,
+  opts: { phase5Writable?: (rel: string) => boolean } = {},
 ): Promise<string> {
   const plan = await sealedStructurePlan(state).catch(() => null);
-  return plan ? structurePlanForAgent(plan, state) : workPacketForAgent(state);
+  if (!plan) return workPacketForAgent(state);
+  return structurePlanForAgent(plan, state, opts.phase5Writable ? phase5Share(plan, opts.phase5Writable) : undefined);
 }
 
 // ───────────── Olaylar ve iletiler (saf) ─────────────

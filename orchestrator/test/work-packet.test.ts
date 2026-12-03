@@ -239,7 +239,8 @@ describe("iş paketi metni ve ileti kablolaması", () => {
     const tweak = p5.indexOf("? `UI tweak requested:");
     const fresh = p5.indexOf(": `Begin Phase 5: build the UI.");
     expect(tweak).toBeGreaterThan(0);
-    expect(p5).toContain('const fileListSection = isTweakMode ? "" : await agentFileListSection(this.state);');
+    // Prompt 182: Faz 5 kendi yazma denetimini verir (planın yalnız kendi payı); Faz 8 planın tamamını alır.
+    expect(p5).toContain('const fileListSection = isTweakMode ? "" : await agentFileListSection(this.state, { phase5Writable: (rel) => isWriteAllowedRel(rel, toolCtx) });');
     expect(p5.indexOf("${fileListSection}`;")).toBeGreaterThan(fresh);
     expect(p5.split("agentFileListSection(").length - 1).toBe(1);
     expect(p5).not.toContain("workPacketForAgent(");

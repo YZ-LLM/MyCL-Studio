@@ -14,6 +14,7 @@ import {
   handleRead,
   handleWrite,
   inferDefaultTimeout,
+  isWriteAllowedRel,
   type ToolContext,
 } from "../src/tool-handlers.js";
 
@@ -426,6 +427,27 @@ describe("ajan talimat yüzeyi (CLAUDE.md / .claude / .mcp.json) yazmaya kapalı
       await mkdir(join(projectRoot, "src"), { recursive: true });
       const r = await handleWrite({ file_path: ok, content: "x" }, ctx);
       expect(r.is_error, ok).toBe(false);
+    }
+  });
+});
+
+// Prompt 182: Faz 5 yapı planından payını kendi yazma denetimiyle ayırır — `isWriteAllowedRel` aynı denetimin sonucudur.
+describe("isWriteAllowedRel — yazma denetimiyle aynı sonuç", () => {
+  it("yasak önek, istisna deseni, varsayılan yasak alan, ajan talimat yüzeyi ve serbest yol", async () => {
+    const c: ToolContext = { project_root: projectRoot, extra_denied_paths: ["src/api"], extra_allowed_patterns: ["**/auth/**"] };
+    const cases: Array<[string, boolean]> = [
+      ["src/api/users.js", false], // fazın yasak öneki
+      ["src/api/auth/login.js", true], // istisna deseni yasağı ezer
+      [".mycl/state.json", false], // varsayılan yasak alan (istisna ezmez)
+      ["node_modules/x/index.js", false],
+      ["CLAUDE.md", false], // ajan talimat yüzeyi
+      ["../outside.js", false], // proje dışı
+      ["src/pages/Home.jsx", true],
+    ];
+    for (const [rel, allowed] of cases) {
+      expect(isWriteAllowedRel(rel, c), rel).toBe(allowed);
+      const r = await handleWrite({ file_path: rel, content: "x" }, c);
+      expect(r.is_error, rel).toBe(!allowed);
     }
   });
 });
