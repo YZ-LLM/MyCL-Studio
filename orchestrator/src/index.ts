@@ -290,6 +290,7 @@ import {
   type WorkPacketResult,
 } from "./phase-3.js";
 import { Phase4Controller } from "./phase-4.js";
+import { runStructurePlanStep, STRUCTURE_PLAN_COVERAGE_EVENT, structurePlanCoverageEventDetail } from "./structure-plan.js";
 import {
   planRiskFixPasses,
   resolveRiskFixTarget,
@@ -8476,6 +8477,21 @@ async function recordWorkPacketCoverage(
   state: State,
   integrity: { changes?: { path: string; status: "A" | "M" | "D" }[]; reason?: string } | null,
 ): Promise<void> {
+  // Prompt 180: mühürlü yapı planı varsa plana uyum ölçülür ve iş paketi ölçümü yazılmaz (plan paketin yerine geçti).
+  const planDetail = await structurePlanCoverageEventDetail(state, integrity).catch((e) => {
+    log.warn("orchestrator", "yapı planı uyumu ölçülemedi", e);
+    return null;
+  });
+  if (planDetail !== null) {
+    await appendAuditModule(state.project_root, {
+      ts: Date.now(),
+      phase: 17,
+      event: STRUCTURE_PLAN_COVERAGE_EVENT,
+      caller: "mycl-orchestrator",
+      detail: planDetail,
+    }).catch((e) => log.warn("orchestrator", "yapı planı uyum kaydı yazılamadı", e));
+    return;
+  }
   const detail = workPacketCoverageEventDetail(state, integrity);
   if (detail === null) return;
   await appendAuditModule(state.project_root, {
@@ -8485,6 +8501,35 @@ async function recordWorkPacketCoverage(
     caller: "mycl-orchestrator",
     detail,
   }).catch((e) => log.warn("orchestrator", "iş paketi kapsama kaydı yazılamadı", e));
+}
+
+/**
+ * Prompt 180: yapı planı adımı koşarken durdurma düğmesi (faz denetleyicisi yok). Adım süren çağrıyı öldürmez (faz
+ * denetleyicileri gibi "süren tur bitince"); yeni çağrı başlatmaz, plan çıkmaz ve akış iş paketiyle sürer.
+ */
+let _structurePlanStep: { stop: boolean } | null = null;
+
+/**
+ * Prompt 180: Faz 4 onayından sonra, Faz 5'e geçmeden yapı planı (salt okunur tek çağrı + en çok iki onarım). Soru sorulmaz;
+ * plan çıkmazsa `structure-plan-none` + tek sohbet satırı ve akış bugünkü gibi sürer. Adımın koştuğu ve varsa mühür kaydedilir.
+ */
+async function runStructureCheckpoint(cfg: MyclConfig): Promise<void> {
+  const st = runtime.state;
+  if (!st) return;
+  const step = { stop: false };
+  _structurePlanStep = step;
+  const patch = await runStructurePlanStep(st, cfg, { aborted: () => step.stop })
+    .catch((e) => {
+      log.warn("orchestrator", "yapı planı adımı koşamadı", e);
+      emitChatMessage("system", `⚠️ Yapı planı adımı koşamadı (${String(e).slice(0, 160)}) — ajan bugünkü gibi iş paketiyle sürüyor.`);
+      return null;
+    })
+    .finally(() => {
+      _structurePlanStep = null;
+    });
+  if (!patch) return;
+  runtime.state = { ...(runtime.state ?? st), ...patch };
+  await saveState(runtime.state);
 }
 
 async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
@@ -8794,6 +8839,11 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       const go = await runImpactCheckpoint(cfg);
       state = runtime.state ?? state;
       if (!go) return;
+    }
+    // Prompt 180: spec onaylandı, kod yazılmadan önce değişecek ve yeni açılacak dosyalar planlanır (soru yok).
+    if (cur === 4 && next === 5) {
+      await runStructureCheckpoint(cfg);
+      state = runtime.state ?? state;
     }
     if (cur === 9 && next === 10) {
       const reopen = await maybeReopenUiReview(state);
@@ -12916,7 +12966,8 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         emitChatMessage("system", `⚠️ Kural susturma ve ölçü ayarı emniyeti koşamadı: ${String(err).slice(0, 160)}`);
         return null;
       });
-      // Prompt 162: iş paketi kapsaması — aynı farktan; yalnız ölçüm (hükme etkisi yok). Paket yoksa olay yazılmaz.
+      // Prompt 162 / 180: mühürlü yapı planı varsa plana uyum, yoksa iş paketi kapsaması — aynı farktan; yalnız ölçüm (hükme
+      // etkisi yok). İkisi de yoksa olay yazılmaz.
       await recordWorkPacketCoverage(state, integrity);
       const ledgerBefore = await verifyLedger(auditLogPath(state.project_root));
       const allEvents = await readAuditLog(state.project_root);
@@ -13224,6 +13275,12 @@ ipcRouter.register("list_phases", () => {
   handleListPhases();
 });
 ipcRouter.register("abort_phase", () => {
+  if (!runtime.controller && _structurePlanStep) {
+    // Prompt 180: yapı planı adımı (fazlar arası) — süren çağrı bitince yeni çağrı başlamaz; plan çıkmaz, akış iş paketiyle sürer.
+    _structurePlanStep.stop = true;
+    emitChatMessage("system", "⏹ Yapı planı durduruluyor: süren çağrı bitince yeni çağrı başlamaz; plan çıkmadan iş paketiyle sürüyorum.");
+    return;
+  }
   if (!runtime.controller) {
     emitChatMessage("system", "Abort: aktif faz yok.");
     return;

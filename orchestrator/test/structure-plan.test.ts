@@ -1,0 +1,420 @@
+// Prompt 180: yapı planı — spec onaylandıktan sonra, kod yazılmadan önce değişecek ve yeni açılacak dosyalar; MyCL doğrular,
+// mühürler, Faz 5 / Faz 8 ajanına iş paketi yerine verir ve istek sonunda plana uyumu ölçer (hükme etkisi yok).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeText, oneLine } from "./helpers/source-text.js";
+
+const { backendMock, stackMock } = vi.hoisted(() => ({ backendMock: vi.fn(() => "cli"), stackMock: vi.fn(() => "node-npm") }));
+vi.mock("../src/config.js", async (orig) => ({ ...(await orig<typeof import("../src/config.js")>()), backendForRole: backendMock }));
+vi.mock("../src/intent-router/handlers/command.js", async (orig) => ({
+  ...(await orig<typeof import("../src/intent-router/handlers/command.js")>()),
+  detectStack: stackMock,
+}));
+vi.mock("../src/escalation.js", async (orig) => ({
+  ...(await orig<typeof import("../src/escalation.js")>()),
+  escalatedModelEffort: () => ({ modelId: "m", modelLabel: "M", effort: "high" }),
+}));
+vi.mock("../src/ipc.js", async (orig) => ({
+  ...(await orig<typeof import("../src/ipc.js")>()),
+  emitChatMessage: vi.fn(),
+  emitClaudeStream: vi.fn(),
+  emitPhaseRunning: vi.fn(),
+  emitPhaseIdle: vi.fn(),
+}));
+
+import { readAuditLog } from "../src/audit.js";
+import type { MyclConfig } from "../src/config.js";
+import { computeVerdict } from "../src/harness-verdict.js";
+import { workPacketForAgent } from "../src/phase-3.js";
+import type { State } from "../src/types.js";
+import {
+  agentFileListSection,
+  obtainStructurePlan,
+  runStructurePlanStep,
+  sealedStructurePlan,
+  sealStructurePlan,
+  STRUCTURE_PLAN_COVERAGE_EVENT,
+  STRUCTURE_PLAN_EVENT,
+  STRUCTURE_PLAN_MAX_FILES,
+  STRUCTURE_PLAN_MAX_REPAIRS,
+  STRUCTURE_PLAN_NONE_EVENT,
+  STRUCTURE_PLAN_REL,
+  structurePlanChatLine,
+  structurePlanCoverage,
+  structurePlanCoverageDetail,
+  structurePlanEventDetail,
+  structurePlanForAgent,
+  structurePlanHash,
+  structurePlanPrecondition,
+  validateStructurePlan,
+  workPacketForPlanner,
+  type StructurePlan,
+} from "../src/structure-plan.js";
+
+const ITER = 1_700_000_000_000;
+const AC = ["AC1", "AC2"];
+const disk = new Set(["src/app.js", "test/app.test.js"]);
+const onDisk = (p: string) => disk.has(p);
+const ctx = { acIds: AC, onDisk };
+
+const file = (o: Record<string, unknown> = {}) => ({ path: "src/app.js", action: "modify", acs: ["AC1", "AC2"], purpose: "wire it", adds: [], ...o });
+const testFile = (o: Record<string, unknown> = {}) => ({ path: "test/app.test.js", action: "modify", acs: ["AC1", "AC2"], purpose: "tests", ...o });
+const raw = (files: unknown[], deps: unknown = []) => ({ kind: "structure_plan", files, dependencies: deps });
+const errs = (r: ReturnType<typeof validateStructurePlan>) => (r.ok ? [] : r.errors);
+
+const PLAN: StructurePlan = {
+  files: [
+    { path: "src/app.js", action: "modify", acs: ["AC1"], purpose: "wire", adds: [] },
+    { path: "src/feature.js", action: "create", acs: ["AC1", "AC2"], purpose: "feature", adds: ["makeFeature", "FEATURE_KEY"] },
+    { path: "test/feature.test.js", action: "create", acs: ["AC1", "AC2"], purpose: "tests", adds: [] },
+  ],
+  dependencies: [{ name: "left-pad", purpose: "padding" }],
+};
+
+describe("doğrulama (a–g)", () => {
+  it("geçerli örnek; adds ve dependencies verilmemişse boş", () => {
+    const r = validateStructurePlan({ kind: "structure_plan", files: [file(), testFile()] }, ctx);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.plan.files[1]!.adds).toEqual([]);
+      expect(r.plan.dependencies).toEqual([]);
+    }
+  });
+  it("(a) en az bir, en çok STRUCTURE_PLAN_MAX_FILES dosya", () => {
+    expect(STRUCTURE_PLAN_MAX_FILES).toBe(40);
+    expect(errs(validateStructurePlan(raw([]), ctx))).toContain("files must list at least one file");
+    const many = Array.from({ length: 41 }, (_, i) => ({ path: `src/f${i}.js`, action: "create", acs: ["AC1"], purpose: "p" }));
+    expect(errs(validateStructurePlan(raw([...many]), ctx)).some((e) => e.includes("at most 40"))).toBe(true);
+  });
+  it("(b) yol kuralları", () => {
+    for (const p of ["/abs/x.js", "src\\x.js", "../x.js", "src/../x.js", "./x.js", ".mycl/x.json", "devs/a.md", ".git/config", "node_modules/a/b.js", " src/x.js"]) {
+      const e = errs(validateStructurePlan(raw([file({ path: p, action: "create" }), testFile()]), ctx));
+      expect(e.some((x) => x.includes(`(${p})`)), p).toBe(true);
+    }
+  });
+  it("(c) aynı yol iki kez", () => {
+    expect(errs(validateStructurePlan(raw([file(), file(), testFile()]), ctx)).some((e) => e.endsWith("duplicate path"))).toBe(true);
+  });
+  it("(d) modify diskte olmalı, create olmamalı", () => {
+    expect(errs(validateStructurePlan(raw([file({ path: "src/new.js" }), testFile()]), ctx)).some((e) => e.includes('use "create"'))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file({ action: "create" }), testFile()]), ctx)).some((e) => e.includes('use "modify"'))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file({ action: "rewrite" }), testFile()]), ctx)).some((e) => e.includes('"modify" or "create"'))).toBe(true);
+  });
+  it("(e) acs boş olamaz, bilinmeyen ad olamaz, her ad en az bir dosyada", () => {
+    expect(errs(validateStructurePlan(raw([file({ acs: [] }), testFile()]), ctx)).some((e) => e.includes("acs must be a non-empty array"))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file({ acs: ["AC9"] }), testFile()]), ctx)).some((e) => e.includes("unknown acceptance criterion id AC9"))).toBe(true);
+    const e = errs(validateStructurePlan(raw([file({ acs: ["AC1"] }), testFile({ acs: ["AC1"] })]), ctx));
+    expect(e).toContain("acceptance criterion AC2 is not tied to any file");
+  });
+  it("(f) her ad en az bir test dosyasında", () => {
+    const e = errs(validateStructurePlan(raw([file(), testFile({ acs: ["AC1"] })]), ctx));
+    expect(e).toContain("acceptance criterion AC2 is not tied to any test file");
+  });
+  it("(g) amaç boş olamaz; adds ve dependencies biçimi", () => {
+    expect(errs(validateStructurePlan(raw([file({ purpose: " " }), testFile()]), ctx)).some((e) => e.includes("purpose must be"))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file({ adds: [""] }), testFile()]), ctx)).some((e) => e.includes("adds must be"))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file(), testFile()], "x"), ctx))).toContain("dependencies must be an array");
+    expect(errs(validateStructurePlan(raw([file(), testFile()], [{ name: "a" }]), ctx))).toContain("dependencies[0] must have a non-empty name and purpose");
+  });
+});
+
+describe("onarım döngüsü (sahte çağrı)", () => {
+  const good = "```json\n" + JSON.stringify(raw([file(), testFile()])) + "\n```";
+  const bad = "```json\n" + JSON.stringify(raw([file({ acs: ["AC1"] }), testFile({ acs: ["AC1"] })])) + "\n```";
+  const run = (texts: Array<string | { error: string }>, aborted?: () => boolean) => {
+    const calls: string[] = [];
+    let i = 0;
+    const p = obtainStructurePlan({
+      call: async (m) => {
+        calls.push(m);
+        const t = texts[i++]!;
+        return typeof t === "string" ? { ok: true, text: t } : { ok: false, text: "", error: t.error };
+      },
+      validate: (r) => validateStructurePlan(r, ctx),
+      aborted,
+    });
+    return { p, calls };
+  };
+  it("sınır iki onarım", () => expect(STRUCTURE_PLAN_MAX_REPAIRS).toBe(2));
+  it("0, 1, 2 onarımla geçerli plan", async () => {
+    for (const n of [0, 1, 2]) {
+      const h = run([...Array.from({ length: n }, () => bad), good]);
+      const r = await h.p;
+      expect(r.kind).toBe("ok");
+      expect(r.repairs).toBe(n);
+      expect(h.calls).toHaveLength(n + 1);
+    }
+  });
+  it("onarım iletisi önceki bloğu ve hataları taşır", async () => {
+    const h = run([bad, good]);
+    await h.p;
+    expect(h.calls[1]).toContain("Previous block:");
+    expect(h.calls[1]).toContain("- acceptance criterion AC2 is not tied to any file");
+    expect(h.calls[1]).toContain("write only the corrected structure_plan JSON block");
+  });
+  it("üç geçersiz blok → üçüncü onarım yok, plan yok, neden ilk hata", async () => {
+    const h = run([bad, bad, bad, good]);
+    const r = await h.p;
+    expect(h.calls).toHaveLength(3);
+    expect(r).toEqual({ kind: "none", reason: "plan geçersiz: acceptance criterion AC2 is not tied to any file", repairs: 2 });
+  });
+  it("çağrı düşerse ya da blok yoksa onarım denenmez", async () => {
+    const a = run([{ error: "timeout" }]);
+    expect(await a.p).toMatchObject({ kind: "none", reason: "plan çağrısı düştü: timeout" });
+    expect(a.calls).toHaveLength(1);
+    const b = run(["no json here"]);
+    expect((await b.p).kind).toBe("none");
+    expect(b.calls).toHaveLength(1);
+  });
+  it("iptal → yeni çağrı başlamaz", async () => {
+    let stop = false;
+    const first: string[] = [];
+    const p = obtainStructurePlan({
+      call: async (m) => {
+        first.push(m);
+        stop = true;
+        return { ok: true, text: bad };
+      },
+      validate: (r) => validateStructurePlan(r, ctx),
+      aborted: () => stop,
+    });
+    expect(await p).toMatchObject({ kind: "none", reason: "durduruldu" });
+    expect(first).toHaveLength(1);
+    // süren çağrı sırasında durduruldu ve çağrı geçerli blok döndürdü → yine plan yok
+    let stopped = false;
+    const late = await obtainStructurePlan({
+      call: async () => {
+        stopped = true;
+        return { ok: true, text: good };
+      },
+      validate: (r) => validateStructurePlan(r, ctx),
+      aborted: () => stopped,
+    });
+    expect(late).toMatchObject({ kind: "none", reason: "durduruldu", repairs: 0 });
+    const none = vi.fn();
+    expect(await obtainStructurePlan({ call: none, validate: (r) => validateStructurePlan(r, ctx), aborted: () => true })).toMatchObject({ kind: "none" });
+    expect(none).not.toHaveBeenCalled();
+  });
+});
+
+describe("mühür, ajan bölümü, ölçüm", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "mycl-structure-plan-"));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const st = (o: Partial<State> = {}) => ({ project_root: root, iteration_started_at: ITER, spec_hash: "h1", ...o }) as State;
+
+  it("mühür: aynı yineleme ve spec → plan; yineleme, spec_hash ya da mühür tutmazsa null", async () => {
+    const seal = await sealStructurePlan(root, ITER, "h1", PLAN);
+    expect(seal.hash).toBe(structurePlanHash(PLAN));
+    const disk = JSON.parse(readFileSync(join(root, STRUCTURE_PLAN_REL), "utf-8"));
+    expect(disk).toMatchObject({ version: 1, iteration_started_at: ITER, spec_hash: "h1", hash: seal.hash });
+    expect((await sealedStructurePlan(st({ structure_plan: seal })))?.files).toEqual(PLAN.files);
+    expect(await sealedStructurePlan(st({ structure_plan: seal, iteration_started_at: ITER + 1 }))).toBeNull();
+    expect(await sealedStructurePlan(st({ structure_plan: seal, spec_hash: "h2" }))).toBeNull();
+    expect(await sealedStructurePlan(st())).toBeNull();
+    writeFileSync(join(root, STRUCTURE_PLAN_REL), JSON.stringify({ ...disk, dependencies: [] }));
+    expect(await sealedStructurePlan(st({ structure_plan: seal }))).toBeNull();
+    await sealedStructurePlan(st({ structure_plan: seal }));
+    const notes = (await readAuditLog(root)).filter((e) => e.event === STRUCTURE_PLAN_NONE_EVENT);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.detail).toBe('reason="mühür tutmuyor"');
+  });
+  it("mühür sıralamadan bağımsız (anahtar sırası)", () => {
+    const shuffled = { dependencies: PLAN.dependencies.map((d) => ({ purpose: d.purpose, name: d.name })), files: PLAN.files };
+    expect(structurePlanHash(shuffled)).toBe(structurePlanHash(PLAN));
+  });
+  it("ajan bölümü: plan metni; plan yoksa iş paketi bölümüyle birebir", async () => {
+    const t = structurePlanForAgent(PLAN, { iteration_started_at: ITER });
+    expect(t).toContain("## Structure plan (sealed by MyCL after spec approval)");
+    expect(t).toContain("Files to modify:\n- src/app.js [AC1] — wire");
+    expect(t).toContain("- src/feature.js [AC1, AC2] — feature (adds: makeFeature, FEATURE_KEY)");
+    expect(t).toContain("New dependencies: left-pad (padding)");
+    expect(t).toContain("`STRUCTURE DEVIATION: <path> — <why>`");
+    const impact = {
+      iteration_started_at: ITER, map: "ok", affected: [], touched_units: [], indirect_units: ["page:x"], old_tests: null,
+      work_packet: { files: ["src/app.js"], old_tests: null, indirect_units: ["page:x"] },
+    } as unknown as State["phase3_impact"];
+    expect(structurePlanForAgent(PLAN, { iteration_started_at: ITER, phase3_impact: impact })).toContain(
+      "Old tests that import them: could not be computed (dependency graph unavailable)\nIndirectly affected units (names only): page:x\n",
+    );
+    const noPlan = st({ phase3_impact: impact });
+    expect(await agentFileListSection(noPlan)).toBe(workPacketForAgent(noPlan));
+    const seal = await sealStructurePlan(root, ITER, "h1", PLAN);
+    const withPlan = st({ phase3_impact: impact, structure_plan: seal });
+    expect(await agentFileListSection(withPlan)).toBe(structurePlanForAgent(PLAN, withPlan));
+  });
+  it("ölçüm: dışarıda, plansız yeni, dokunulmamış, eksik ad, bağımlılık dosyası", () => {
+    const c = structurePlanCoverage(
+      PLAN,
+      [
+        { path: "src/feature.js", status: "A" },
+        { path: "src/other.js", status: "M" },
+        { path: "src/gone.js", status: "D" },
+        { path: "src/extra.js", status: "A" },
+        { path: "package.json", status: "M" },
+        { path: ".mycl/state.json", status: "M" },
+      ],
+      (p) => (p === "src/feature.js" ? "export function makeFeature() {}" : null),
+    );
+    expect(c).toMatchObject({ modify_changed: 0, modify_planned: 1, create_created: 1, create_planned: 2, deps_planned: 1, manifest_changed: true });
+    expect(c.outside).toEqual(["package.json", "src/gone.js", "src/other.js"]);
+    expect(c.unplanned).toEqual(["src/extra.js"]);
+    expect(c.untouched).toEqual(["src/app.js", "test/feature.test.js"]);
+    expect(c.missing).toEqual(["src/feature.js:FEATURE_KEY"]);
+    expect(structurePlanCoverageDetail(c)).toBe(
+      "modify=0/1 create=1/2 outside_existing=3 unplanned_new=1 untouched=2 missing_names=1 deps_planned=1 manifest_changed=evet | " +
+        "outside: package.json, src/gone.js, src/other.js | unplanned: src/extra.js | untouched: src/app.js, test/feature.test.js | missing: src/feature.js:FEATURE_KEY",
+    );
+  });
+  it("olay ve ileti biçimi", () => {
+    expect(structurePlanEventDetail(PLAN, 1, 1234)).toBe(
+      "modify=1 create=2 tests=1 deps=1 acs=2 repairs=1 ms=1234 | src/app.js, src/feature.js, test/feature.test.js",
+    );
+    expect(structurePlanChatLine(PLAN)).toBe("🧱 Yapı planı: 1 dosya değişecek, 2 yeni dosya, 1 yeni paket.\nsrc/app.js, src/feature.js, test/feature.test.js");
+    const big = { files: Array.from({ length: 15 }, (_, i) => ({ ...PLAN.files[1]!, path: `src/f${i}.js` })), dependencies: [] };
+    expect(structurePlanChatLine(big)).toContain("(+3 dosya daha)");
+  });
+  it("üç olay hükmü değiştirmez (adlarında hüküm soneki yok)", () => {
+    const complete = { ts: 1, phase: 17 as const, event: "phase-17-complete", caller: "mycl-orchestrator" as const };
+    for (const event of [STRUCTURE_PLAN_EVENT, STRUCTURE_PLAN_NONE_EVENT, STRUCTURE_PLAN_COVERAGE_EVENT]) {
+      expect(/-(fail|pass|skipped|complete)$/.test(event)).toBe(false);
+      const ev = { ts: 2, phase: 4 as const, event, caller: "mycl-orchestrator" as const, detail: "x" };
+      expect(computeVerdict([complete, ev]).verdict).toBe(computeVerdict([complete]).verdict);
+    }
+  });
+
+  describe("denetim noktası", () => {
+    const cfg = {} as MyclConfig;
+    const SPEC = "# Spec\n\n## Acceptance criteria\n- **AC1**: one\n- **AC2**: two\n";
+    const approved = () => {
+      mkdirSync(join(root, ".mycl"), { recursive: true });
+      writeFileSync(join(root, ".mycl", "approved-spec.md"), SPEC);
+      return createHash("sha256").update(SPEC, "utf-8").digest("hex");
+    };
+    beforeEach(() => {
+      backendMock.mockReturnValue("cli");
+      stackMock.mockReturnValue("node-npm");
+    });
+    it("koşul nedenleri: API kipi, bilinmeyen stack, onaysız spec", () => {
+      backendMock.mockReturnValue("api");
+      expect(structurePlanPrecondition({ spec_approved: true, spec_hash: "h" }, cfg, "node-npm")).toBe("API kipi");
+      backendMock.mockReturnValue("cli");
+      expect(structurePlanPrecondition({ spec_approved: true, spec_hash: "h" }, cfg, "unknown")).toBe("stack bilinmiyor (ilk kurulum ya da tanınmayan proje)");
+      expect(structurePlanPrecondition({ spec_approved: false, spec_hash: "h" }, cfg, "node-npm")).toBe("kabul ölçütü adı okunamadı");
+      expect(structurePlanPrecondition({ spec_approved: true, spec_hash: "h" }, cfg, "node-npm")).toBeNull();
+    });
+    it("API kipi → structure-plan-none, çağrı yok; adımın koştuğu işaretlenir", async () => {
+      backendMock.mockReturnValue("api");
+      const call = vi.fn();
+      const hash = approved();
+      expect(await runStructurePlanStep(st({ spec_approved: true, spec_hash: hash }), cfg, { call })).toEqual({
+        structure_plan_checked: { iteration_started_at: ITER, spec_hash: hash },
+      });
+      expect(call).not.toHaveBeenCalled();
+      expect((await readAuditLog(root)).map((e) => `${e.event} ${e.detail}`)).toEqual([`${STRUCTURE_PLAN_NONE_EVENT} reason=API kipi`]);
+    });
+    it("bilinmeyen stack → structure-plan-none", async () => {
+      stackMock.mockReturnValue("unknown");
+      expect((await runStructurePlanStep(st({ spec_approved: true, spec_hash: approved() }), cfg, { call: vi.fn() }))?.structure_plan).toBeUndefined();
+      expect((await readAuditLog(root))[0]!.detail).toBe("reason=stack bilinmiyor (ilk kurulum ya da tanınmayan proje)");
+    });
+    it("rötuş kipi ve aynı yineleme ile spec için koşmuş adım → sessiz geçiş (çağrı, olay, ileti yok)", async () => {
+      const hash = approved();
+      const call = vi.fn();
+      expect(await runStructurePlanStep(st({ spec_approved: true, spec_hash: hash, pending_ui_tweak: "başlığı büyüt" }), cfg, { call })).toBeNull();
+      const checked = { iteration_started_at: ITER, spec_hash: hash };
+      expect(await runStructurePlanStep(st({ spec_approved: true, spec_hash: hash, structure_plan_checked: checked }), cfg, { call })).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+      expect(await readAuditLog(root)).toEqual([]);
+      // spec yeniden onaylandıysa (özet değişti) adım yeniden koşar
+      backendMock.mockReturnValue("api");
+      expect(await runStructurePlanStep(st({ spec_approved: true, spec_hash: hash, structure_plan_checked: { ...checked, spec_hash: "eski" } }), cfg, { call })).not.toBeNull();
+    });
+    it("plan çıkaran çağrıya iş paketi yalnız paket varken gider", () => {
+      expect(workPacketForPlanner({ iteration_started_at: ITER })).toBe("");
+      const imp = (files: string[], iter = ITER) =>
+        ({ iteration_started_at: iter, map: "ok", work_packet: { files, old_tests: [], indirect_units: [] } }) as unknown as State["phase3_impact"];
+      expect(workPacketForPlanner({ iteration_started_at: ITER, phase3_impact: imp([]) })).toBe("");
+      expect(workPacketForPlanner({ iteration_started_at: ITER, phase3_impact: imp(["src/a.js"], ITER - 1) })).toBe("");
+      expect(workPacketForPlanner({ iteration_started_at: ITER, phase3_impact: imp(["src/a.js", "src/b.js"]) })).toBe(
+        "## Existing files the Phase 3 impact analysis says this request touches\n- src/a.js\n- src/b.js\n",
+      );
+    });
+    it("geçerli plan mühürlenir ve olay yazılır; plan zaten varsa sessizce geçer", async () => {
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, "src", "app.js"), "x");
+      const block = raw([
+        { path: "src/app.js", action: "modify", acs: ["AC1"], purpose: "wire" },
+        { path: "test/app.test.js", action: "create", acs: ["AC1", "AC2"], purpose: "tests" },
+      ]);
+      const sys: string[] = [];
+      const call = vi.fn((s: string) => {
+        sys.push(s);
+        return async () => ({ ok: true, text: "```json\n" + JSON.stringify(block) + "\n```" });
+      });
+      const state = st({ spec_approved: true, spec_hash: approved() });
+      const patch = await runStructurePlanStep(state, cfg, { call });
+      const seal = patch?.structure_plan;
+      expect(seal).toBeDefined();
+      expect(patch?.structure_plan_checked).toEqual({ iteration_started_at: ITER, spec_hash: state.spec_hash });
+      expect(sys[0]).toContain("AC1, AC2");
+      expect(sys[0]).toContain("- **AC1**: one");
+      expect(sys[0]).not.toContain("Existing files the Phase 3 impact analysis");
+      const evs = (await readAuditLog(root)).filter((e) => e.event === STRUCTURE_PLAN_EVENT);
+      expect(evs).toHaveLength(1);
+      expect(evs[0]!.detail).toMatch(/^modify=1 create=1 tests=1 deps=0 acs=2 repairs=0 ms=\d+ \| src\/app\.js, test\/app\.test\.js$/);
+      const again = vi.fn();
+      expect(await runStructurePlanStep({ ...state, structure_plan: seal! }, cfg, { call: again })).toBeNull();
+      expect(again).not.toHaveBeenCalled();
+      expect((await readAuditLog(root)).length).toBe(1);
+    });
+  });
+});
+
+describe("kablolama (kaynak metni)", () => {
+  const read = (f: string) => oneLine(codeText(readFileSync(new URL(f, import.meta.url), "utf-8")));
+  const idx = read("../src/index.ts");
+  const sp = read("../src/structure-plan.ts");
+  it("Faz 4 → Faz 5 geçişinde, etki denetiminden sonra; adımın koştuğu ve mühür kaydedilir", () => {
+    const hook = idx.indexOf("if (cur === 4 && next === 5) { await runStructureCheckpoint(cfg); state = runtime.state ?? state; }");
+    expect(hook).toBeGreaterThan(idx.indexOf("if (cur === 3 && next === 4) {"));
+    expect(idx).toContain("const patch = await runStructurePlanStep(st, cfg, { aborted: () => step.stop })");
+    expect(idx).toContain("runtime.state = { ...(runtime.state ?? st), ...patch }; await saveState(runtime.state);");
+  });
+  it("durdurma düğmesi adım sürerken adıma ulaşır (faz denetleyicisi yokken)", () => {
+    const h = idx.indexOf('ipcRouter.register("abort_phase", () => {');
+    const stop = idx.indexOf("if (!runtime.controller && _structurePlanStep) { _structurePlanStep.stop = true;", h);
+    expect(stop).toBeGreaterThan(h);
+    expect(stop).toBeLessThan(idx.indexOf('emitChatMessage("system", "Abort: aktif faz yok.");', h));
+    expect(idx).toContain(".finally(() => { _structurePlanStep = null; });");
+  });
+  it("mühür notu yineleme başına bir kez, süreç yeniden başlasa da (denetim kaydına bakılır)", () => {
+    expect(sp).toContain("e.event === STRUCTURE_PLAN_NONE_EVENT && e.detail === SEAL_MISMATCH_DETAIL && (e.ts ?? 0) >= s.iteration_started_at");
+  });
+  it("istek sonunda plan varsa plana uyum, yoksa iş paketi kapsaması", () => {
+    const plan = idx.indexOf("const planDetail = await structurePlanCoverageEventDetail(state, integrity)");
+    const packet = idx.indexOf("const detail = workPacketCoverageEventDetail(state, integrity);");
+    expect(plan).toBeGreaterThan(0);
+    expect(packet).toBeGreaterThan(plan);
+    expect(idx).toContain("event: STRUCTURE_PLAN_COVERAGE_EVENT,");
+  });
+  it("salt okunur tek çağrı", () => {
+    expect(sp).toContain('allowedTools: ["Read", "Grep", "Glob"],');
+    expect(sp).toContain("disallowedTools: READ_ONLY_DISALLOWED_TOOLS,");
+    expect(sp).toContain("timeoutMs: 300_000,");
+    expect(sp).toContain('const me = escalatedModelEffort(state, config, "spec");');
+    expect(sp.split("runClaudeCli(").length - 1).toBe(1);
+  });
+  it("şablonun ana satırları", () => {
+    const t = readFileSync(new URL("../../assets/templates/structure-plan.md", import.meta.url), "utf-8");
+    expect(Buffer.byteLength(t)).toBeLessThanOrEqual(4096);
+    for (const s of ["{{SPEC}}", "{{AC_IDS}}", "{{WORK_PACKET}}{{IMPACT_CONTEXT}}", "Use the FEWEST files", '"action":"modify"', '"action":"create"', '"kind":"structure_plan"', "Do not assume a framework"])
+      expect(t).toContain(s);
+  });
+});

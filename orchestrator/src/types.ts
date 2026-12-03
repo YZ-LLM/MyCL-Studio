@@ -563,6 +563,11 @@ export interface State {
   session_id: string;                 // UUIDv4
   spec_approved: boolean;
   spec_hash?: string;
+  /** Prompt 180: bu yinelemenin mühürlü yapı planının özeti (`.mycl/structure-plan.json`; tek okuyucu `sealedStructurePlan`). */
+  structure_plan?: { iteration_started_at: number; spec_hash: string; hash: string };
+  /** Prompt 180: yapı planı adımı bu yineleme ve onaylı spec için koştu (plan çıksa da çıkmasa da); rötuş, yeniden deneme ve
+   *  sürdürme girişleri adımı yeniden koşturmaz. */
+  structure_plan_checked?: { iteration_started_at: number; spec_hash: string };
   tdd_compliance_score?: number;      // 0-100, Phase 8 sonrası
   /**
    * Faz 5 dev server'ı arka planda spawn ettiğinde pid burada saklanır.

@@ -1,5 +1,47 @@
 ## 2026-11-28
 
+- **feat(yapı planı): spec onayından sonra, kod yazılmadan önce değişecek ve yeni açılacak dosyalar çıkarılır; MyCL doğrular, mühürler, ajana verir ve sonda plana uyumu ölçer (prompt 180).**
+  Faz 4 → Faz 5 geçişinde (`index.ts`, `runImpactCheckpoint` ile aynı desende `runStructureCheckpoint`) abonelik kipinde, stack
+  biliniyorsa ve onaylı spec'in kabul ölçütü adları okunabiliyorsa tek salt okunur CLI çağrısı (`Read`/`Grep`/`Glob`,
+  `READ_ONLY_DISALLOWED_TOOLS`, 300 sn, `escalatedModelEffort(…, "spec")`) yeni şablon `assets/templates/structure-plan.md`
+  ile `structure_plan` JSON bloğu yazar. Kesin doğrulama (`validateStructurePlan`): 1–40 dosya; yol kökten göreli, `/` ile,
+  `..` yok, `.mycl/`, `devs/`, `.git/` ve `isExcludedScopePath` dışı; yineleme yok; `modify` diskte var, `create` yok; her
+  dosya bilinen ölçüte bağlı, her ölçüt en az bir dosyada ve bir test dosyasında (`looksLikeTestFile`); amaç, `adds`,
+  `dependencies` biçimi. Geçmezse hata listesiyle en çok iki onarım çağrısı; hâlâ geçmezse, çağrı düşerse ya da blok yoksa
+  `structure-plan-none reason=<…>` (koşul tutmazsa da: "API kipi", "stack bilinmiyor …", "kabul ölçütü adı okunamadı") ve tek
+  sohbet satırı; akış bugünkü gibi sürer. Durdurulduysa yeni çağrı başlamaz. Geçerli plan `.mycl/structure-plan.json`
+  (`version`, `iteration_started_at`, `spec_hash`, `files`, `dependencies`, sha256 `hash`) ve `state.structure_plan` özetiyle
+  mühürlenir; tek okuyucu `sealedStructurePlan` (yineleme, spec özeti ya da mühür tutmazsa null; mühür tutmazsa yineleme başına
+  bir kez `structure-plan-none reason="mühür tutmuyor"`). Faz 5 (rötuş dışı) ve Faz 8 (düzeltme dışı) ilk iletisine tek işlev
+  `agentFileListSection`: plan varsa `## Structure plan (sealed by MyCL after spec approval)` bölümü (değişecek ve yeni
+  dosyalar, yeni paketler, etki analizinin eski test ve dolaylı birim satırları, sapma için `STRUCTURE DEVIATION: <path> — <why>`),
+  yoksa bugünkü iş paketi bölümü birebir. Yazma engellenmez. İstek sonunda plan varsa `structure-plan-coverage` (faz 17:
+  `modify=…/… create=…/… outside_existing unplanned_new untouched missing_names deps_planned manifest_changed` ve listeler),
+  yoksa bugünkü `work-packet-coverage`. Olaylar `structure-plan`, `structure-plan-none`, `structure-plan-coverage` hükmü
+  etkilemez. Soru sorulmaz.
+  Kural 15: yeni modül `orchestrator/src/structure-plan.ts`. Yapı planı ajanın dosya listesi olarak iş paketinin YERİNE geçer
+  (plan varken paket bölümü ve `work-packet-coverage` yazılmaz; paket planı çıkaran çağrıya girdi ve plan yoksa geri dönüş
+  olarak kalır; `work-packet` / `work-packet-none` olayları aynen). Faz 3 ve Faz 4 taşıyamaz: ajanları kod okumaz, spec yol
+  taşımaz. `design-fanout.ts` taşıyamaz: yalnız ilk yinelemede ve arayüz için, ayara bağlı, doğrulanmamış serbest metin. Yeni
+  kapı, denetçi rolü ya da öğrenme deposu yok.
+  İnceleme bulguları (düzeltildi): (1) döngünün Faz 4 → Faz 5 kenarı arayüz rötuşunda ve sürdürme / yeniden deneme
+  girişlerinde de geçilir (`advanceToNextPhase(4)`); adım rötuş kipinde (`pending_ui_tweak`) ve bu yineleme ile spec için
+  zaten koştuysa (`state.structure_plan_checked`, plan çıksa da çıkmasa da) sessizce geçer — yoksa her rötuşta "plan
+  çıkarılmadı" satırı yazılır, ya da Faz 5'ten sonra stack tanınınca diske göre yeni plan çıkardı. (2) Adım fazlar arasında
+  koştuğu için durdurma düğmesi ona ulaşmıyordu ("aktif faz yok"); `abort_phase` faz denetleyicisi yokken süren adıma durdurma
+  işareti verir: süren çağrı biter (faz ajanlarındaki gibi) ama sonucu kullanılmaz, yeni çağrı başlamaz, plan çıkmaz, akış iş paketiyle sürer.
+  (3) Paket yokken plan çağrısına boş iş paketi başlığı gitmez (`workPacketForPlanner`). (4) "Mühür tutmuyor" notu süreç
+  yeniden başlasa da yineleme başına bir kez (denetim kaydına bakılır).
+  Davranış regresyonu (kural 14): plan yok → Faz 5/8 iletileri ve `work-packet-coverage` bugünküyle aynı. Faz 4 onayı,
+  `spec_hash`, `.mycl/approved-spec.md` ve spec şablonu değişmedi; `runImpactCheckpoint`, `impactContextForAgent` ve davranış
+  onayı kapısı değişmedi. Sürdürmede plan diskten okunur. Paralel modül kod üretimi ve Faz 0 → 8 düzeltme akışı değişmedi
+  (düzeltme ve rötuş kipinde bölüm eklenmez). Süre: bir çağrı (300 sn) + en çok iki onarım; olayda `ms`.
+  Sınama: yeni `structure-plan.test.ts` (a–g kuralları, onarım döngüsü 0/1/2 ve üçüncü yok, çağrı hatası ve blok yok, iptal,
+  mühür ve uyuşmazlıklar, ajan bölümü ve iş paketiyle birebirlik, uyum ölçümü, hükme etkisizlik, denetim noktası koşulları,
+  kaynak metni ve şablon iddiaları); `work-packet.test.ts` Faz 5/8 kablolama iddiaları tek işleve göre güncellendi.
+  Belgeler: `docs/fazlar.md`, `docs/kapilar-ve-hukum.md` (Yapı planı bölümü, iş paketi maddesi), `docs/hafiza-ve-dosyalar.md`,
+  `assets/mycl-schema.md`, README (özellik satırı).
+
 - **feat(gerçek uygulama doğrulaması): doğrulama testine tek onarım yerine en son koşunun çıktısıyla en çok üç onarım turu (prompt 179).**
   Kanıt: deneme 151 ve 152'de aynı istek iki kez `realapp-verify-fail` ile düştü. Deneme 152'nin kanıt dosyasında tek onarım turu
   ilk hatayı (kapalı "Randevu ekle" düğmesi) düzeltti; onarımdan sonraki koşu başka bir test yazım hatasıyla düştü

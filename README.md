@@ -14,6 +14,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Kodu yazan ajanı bir kum havuzunda çalıştırır ve test düzeneğini gevşeten düzeltmeleri reddeder. Var olan bir testin beklentisi değiştirilerek, bir kural kod içi işaretle susturularak ya da ölçü ayarı gevşetilerek kapı geçilemez; davranış değişecekse ya da güvenlik bulgusu yanlış alarmsa sorulur. Onaylanan spec sonradan değiştirilemez; değişirse onaylı hâli geri yazılır.
 - Arayüz kurduğunda uygulamayı açar ve Faz 6'da senin incelemeni bekler.
 - Her işin başında süre tahmini ve faz başına model planı verir; iş bitince tahmini gerçekle karşılaştırır.
+- Spec onaylanınca kod yazılmadan önce dosya planı çıkarılır ve iş sonunda plana uyum ölçülür.
 - Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar.
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.
 - Varsayılan olarak modellerle doğrudan Türkçe konuşur; arada çevirmen yoktur (Ayarlar → Özellikler → "Türkçe" kapatılırsa modeller İngilizce çalışır ve çevirmen devreye girer).

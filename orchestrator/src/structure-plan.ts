@@ -1,0 +1,583 @@
+// Prompt 180: yapı planı — spec onaylandıktan sonra, kod yazılmadan önce değişecek ve yeni açılacak dosyalar çıkarılır.
+// Tek bir salt okunur CLI çağrısı planı yazar; MyCL planı kesin kurallarla doğrular (en çok iki onarım çağrısı), mühürler
+// (.mycl/structure-plan.json + durumdaki özet) ve Faz 5 / Faz 8 ajanına iş paketi yerine dosya listesi olarak verir.
+// İstek sonunda plana uyum yalnız ÖLÇÜLÜR (`structure-plan-coverage`); yazma engellenmez, hükme etkisi yoktur.
+// Mühürlü plan yoksa her şey bugünkü gibidir: ajan iş paketini alır, sonda `work-packet-coverage` yazılır.
+
+import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename, join } from "node:path";
+import { appendAudit, readAuditLog } from "./audit.js";
+import { extractKindBlock } from "./cli-json.js";
+import { runClaudeCli } from "./cli-run.js";
+import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
+import { backendForRole, type MyclConfig } from "./config.js";
+import { emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle } from "./ipc.js";
+import { log } from "./logger.js";
+import { templatePath } from "./phase-registry.js";
+import { substitute } from "./template-engine.js";
+import { escalatedModelEffort } from "./escalation.js";
+import { isExcludedScopePath } from "./git.js";
+import { DEPENDENCY_MANIFEST_FILES } from "./gate-overlay/select.js";
+import { readApprovedSpec } from "./phase-artifacts.js";
+import { detectStack } from "./intent-router/handlers/command.js";
+import { impactContextForAgent, workPacketForAgent } from "./phase-3.js";
+import { looksLikeTestFile, parseAcIds } from "./phase-8.js";
+import type { State } from "./types.js";
+
+export const STRUCTURE_PLAN_REL = ".mycl/structure-plan.json";
+export const STRUCTURE_PLAN_MAX_FILES = 40;
+export const STRUCTURE_PLAN_MAX_REPAIRS = 2;
+export const STRUCTURE_PLAN_EVENT = "structure-plan";
+export const STRUCTURE_PLAN_NONE_EVENT = "structure-plan-none";
+export const STRUCTURE_PLAN_COVERAGE_EVENT = "structure-plan-coverage";
+/** Plan mesajında ve olayda gösterilen en çok dosya adı; fazlası sayıyla söylenir. */
+const SHOWN_PATHS_MAX = 12;
+const DETAIL_MAX = 2000;
+
+export interface StructurePlanFile {
+  path: string;
+  action: "modify" | "create";
+  acs: string[];
+  purpose: string;
+  adds: string[];
+}
+export interface StructurePlanDependency {
+  name: string;
+  purpose: string;
+}
+export interface StructurePlan {
+  files: StructurePlanFile[];
+  dependencies: StructurePlanDependency[];
+}
+/** `.mycl/structure-plan.json` biçimi. */
+export interface SealedStructurePlan extends StructurePlan {
+  version: 1;
+  iteration_started_at: number;
+  spec_hash: string;
+  hash: string;
+}
+
+export type StructurePlanValidation = { ok: true; plan: StructurePlan } | { ok: false; errors: string[] };
+
+// ───────────── Doğrulama (saf) ─────────────
+
+const FORBIDDEN_ROOTS = new Set([".mycl", "devs", ".git"]);
+
+/** SAF: yol kuralı ihlali (İngilizce) ya da null. */
+function pathError(p: string): string | null {
+  if (p.trim() !== p || p === "") return "path must be a non-empty string without surrounding spaces";
+  if (p.includes("\\")) return "path must use '/' as separator";
+  if (p.startsWith("/") || /^[A-Za-z]:/.test(p)) return "path must be relative to the project root";
+  const segs = p.split("/");
+  if (segs.some((s) => s === "" || s === "." || s === "..")) return "path must not contain empty, '.' or '..' segments";
+  if (FORBIDDEN_ROOTS.has(segs[0]!)) return `path must not be under ${segs[0]}/`;
+  if (isExcludedScopePath(p)) return "path is outside the request scope (MyCL, environment or non-source directory)";
+  return null;
+}
+
+const isStr = (x: unknown): x is string => typeof x === "string";
+const nonEmptyStr = (x: unknown): x is string => isStr(x) && x.trim() !== "";
+
+/**
+ * SAF: planın kesin kuralları. Hatalar İngilizce (onarım çağrısına aynen gider). `adds` ve `dependencies` verilmemişse boş
+ * sayılır; verilmiş ama biçimi bozuksa hata.
+ */
+export function validateStructurePlan(
+  raw: unknown,
+  ctx: { acIds: readonly string[]; onDisk: (rel: string) => boolean },
+): StructurePlanValidation {
+  const errors: string[] = [];
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  if (!obj) return { ok: false, errors: ["the structure_plan block must be a JSON object"] };
+  const rawFiles = obj.files;
+  if (!Array.isArray(rawFiles)) return { ok: false, errors: ["files must be an array"] };
+  // (a) dosya sayısı
+  if (rawFiles.length === 0) errors.push("files must list at least one file");
+  if (rawFiles.length > STRUCTURE_PLAN_MAX_FILES) errors.push(`files lists ${rawFiles.length} files; at most ${STRUCTURE_PLAN_MAX_FILES} are allowed`);
+  const known = new Set(ctx.acIds);
+  const seen = new Set<string>();
+  const files: StructurePlanFile[] = [];
+  rawFiles.forEach((rf, i) => {
+    const where = `files[${i}]`;
+    if (!rf || typeof rf !== "object") {
+      errors.push(`${where} must be an object`);
+      return;
+    }
+    const f = rf as Record<string, unknown>;
+    const path = f.path;
+    if (!isStr(path)) {
+      errors.push(`${where}.path must be a string`);
+      return;
+    }
+    const at = `${where} (${path})`;
+    // (b) yol kuralları
+    const pe = pathError(path);
+    if (pe) errors.push(`${at}: ${pe}`);
+    // (c) yineleme
+    if (seen.has(path)) errors.push(`${at}: duplicate path`);
+    seen.add(path);
+    // (d) eylem ve disk
+    const action = f.action;
+    if (action !== "modify" && action !== "create") errors.push(`${at}: action must be "modify" or "create"`);
+    else if (!pe) {
+      const exists = ctx.onDisk(path);
+      if (action === "modify" && !exists) errors.push(`${at}: action is "modify" but the file does not exist — use "create"`);
+      if (action === "create" && exists) errors.push(`${at}: action is "create" but the file already exists — use "modify"`);
+    }
+    // (e) ölçüt adları
+    const acs = f.acs;
+    if (!Array.isArray(acs) || acs.length === 0 || !acs.every(isStr)) errors.push(`${at}: acs must be a non-empty array of acceptance criterion ids`);
+    else for (const a of acs) if (!known.has(a)) errors.push(`${at}: unknown acceptance criterion id ${a}`);
+    // (g) amaç ve eklenen adlar
+    const purpose = f.purpose;
+    if (!nonEmptyStr(purpose)) errors.push(`${at}: purpose must be a non-empty string`);
+    const adds = f.adds === undefined ? [] : f.adds;
+    if (!Array.isArray(adds) || !adds.every(nonEmptyStr)) errors.push(`${at}: adds must be an array of non-empty names`);
+    files.push({
+      path,
+      action: action === "create" ? "create" : "modify",
+      acs: Array.isArray(acs) ? acs.filter(isStr) : [],
+      purpose: isStr(purpose) ? purpose.trim() : "",
+      adds: Array.isArray(adds) ? adds.filter(nonEmptyStr).map((s) => s.trim()) : [],
+    });
+  });
+  // (e) her ölçüt en az bir dosyada; (f) her ölçüt en az bir test dosyasında
+  for (const id of ctx.acIds) {
+    const items = files.filter((f) => f.acs.includes(id));
+    if (items.length === 0) errors.push(`acceptance criterion ${id} is not tied to any file`);
+    else if (!items.some((f) => looksLikeTestFile(f.path))) errors.push(`acceptance criterion ${id} is not tied to any test file`);
+  }
+  // (g) bağımlılıklar
+  const rawDeps = obj.dependencies === undefined ? [] : obj.dependencies;
+  const dependencies: StructurePlanDependency[] = [];
+  if (!Array.isArray(rawDeps)) errors.push("dependencies must be an array");
+  else
+    rawDeps.forEach((d, i) => {
+      const dd = d && typeof d === "object" ? (d as Record<string, unknown>) : {};
+      const name = dd.name;
+      const why = dd.purpose;
+      if (!nonEmptyStr(name) || !nonEmptyStr(why)) errors.push(`dependencies[${i}] must have a non-empty name and purpose`);
+      else dependencies.push({ name: name.trim(), purpose: why.trim() });
+    });
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, plan: { files, dependencies } };
+}
+
+// ───────────── Onarım döngüsü (çağrı dışarıdan verilir) ─────────────
+
+export type StructurePlanCall = (userMessage: string) => Promise<{ ok: boolean; text: string; error?: string }>;
+export type StructurePlanOutcome =
+  | { kind: "ok"; plan: StructurePlan; repairs: number }
+  | { kind: "none"; reason: string; repairs: number };
+
+export const STRUCTURE_PLAN_FIRST_MESSAGE = "Read the project and emit the structure_plan JSON block now.";
+
+/** SAF: onarım çağrısının iletisi (önceki blok + hata listesi). */
+export function structurePlanRepairMessage(previous: Record<string, unknown>, errors: readonly string[]): string {
+  return (
+    "Your previous structure_plan block was rejected by MyCL's validation.\n\nPrevious block:\n```json\n" +
+    `${JSON.stringify(previous)}\n\`\`\`\n\nErrors:\n${errors.map((e) => `- ${e}`).join("\n")}\n\n` +
+    "Check the project with your tools where needed, then write only the corrected structure_plan JSON block."
+  );
+}
+
+/**
+ * Plan çağrısı + en çok `max` onarım çağrısı. Çağrı düşerse ya da blok yoksa onarım denenmez (plan yok). İptal geldiyse yeni
+ * çağrı başlatılmaz (ilk çağrı dahil) ve süren çağrının sonucu kullanılmaz.
+ */
+export async function obtainStructurePlan(p: {
+  call: StructurePlanCall;
+  validate: (raw: unknown) => StructurePlanValidation;
+  aborted?: () => boolean;
+  max?: number;
+}): Promise<StructurePlanOutcome> {
+  const max = p.max ?? STRUCTURE_PLAN_MAX_REPAIRS;
+  let message = STRUCTURE_PLAN_FIRST_MESSAGE;
+  for (let repairs = 0; ; repairs++) {
+    if (p.aborted?.()) return { kind: "none", reason: "durduruldu", repairs };
+    const res = await p.call(message);
+    // Süren çağrı sırasında durdurulduysa sonucu kullanılmaz (geçerli blok da olsa): plan çıkmaz.
+    if (p.aborted?.()) return { kind: "none", reason: "durduruldu", repairs };
+    if (!res.ok) return { kind: "none", reason: `plan çağrısı düştü: ${(res.error ?? "bilinmeyen hata").slice(0, 200)}`, repairs };
+    const block = extractKindBlock(res.text, ["structure_plan"]);
+    if (!block) return { kind: "none", reason: "plan bloğu yok (structure_plan JSON bloğu bulunamadı)", repairs };
+    const v = p.validate(block);
+    if (v.ok) return { kind: "ok", plan: v.plan, repairs };
+    if (repairs >= max) return { kind: "none", reason: `plan geçersiz: ${v.errors[0]}`, repairs };
+    message = structurePlanRepairMessage(block, v.errors);
+  }
+}
+
+// ───────────── Mühür ─────────────
+
+/** SAF: anahtarları sıralı JSON (diziler sırasıyla). */
+function stableJson(x: unknown): string {
+  if (Array.isArray(x)) return `[${x.map(stableJson).join(",")}]`;
+  if (x && typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(x);
+}
+
+/** SAF: planın mührü — `files` ve `dependencies`'in sıralı JSON'unun sha256'sı. */
+export function structurePlanHash(plan: StructurePlan): string {
+  return createHash("sha256").update(stableJson({ files: plan.files, dependencies: plan.dependencies }), "utf-8").digest("hex");
+}
+
+/** I/O: planı mühürleyip yazar; durumun `structure_plan` alanı için özeti döner. */
+export async function sealStructurePlan(
+  root: string,
+  iterationStartedAt: number,
+  specHash: string,
+  plan: StructurePlan,
+): Promise<NonNullable<State["structure_plan"]>> {
+  const hash = structurePlanHash(plan);
+  const sealed: SealedStructurePlan = { version: 1, iteration_started_at: iterationStartedAt, spec_hash: specHash, ...plan, hash };
+  await fs.mkdir(join(root, ".mycl"), { recursive: true });
+  await fs.writeFile(join(root, STRUCTURE_PLAN_REL), `${JSON.stringify(sealed, null, 2)}\n`, "utf-8");
+  return { iteration_started_at: iterationStartedAt, spec_hash: specHash, hash };
+}
+
+const sealNotes = new Set<string>();
+const SEAL_MISMATCH_DETAIL = 'reason="mühür tutmuyor"';
+
+/**
+ * Tek okuyucu: bu yinelemenin ve onaylı spec'in mühürlü planı ya da null. Dosya yoksa, yineleme ya da `spec_hash` tutmuyorsa
+ * null (sessiz: plan bu isteğin değil). Mühür tutmuyorsa (dosya elle değişmiş) null + yineleme başına bir kez görünür not.
+ */
+export async function sealedStructurePlan(
+  state: Pick<State, "project_root" | "iteration_started_at" | "spec_hash" | "structure_plan">,
+): Promise<SealedStructurePlan | null> {
+  const s = state.structure_plan;
+  if (!s || state.iteration_started_at === undefined || s.iteration_started_at !== state.iteration_started_at) return null;
+  if (!state.spec_hash || s.spec_hash !== state.spec_hash) return null;
+  const text = await fs.readFile(join(state.project_root, STRUCTURE_PLAN_REL), "utf-8").catch(() => null);
+  if (text === null) return null;
+  let parsed: SealedStructurePlan | null = null;
+  try {
+    parsed = JSON.parse(text) as SealedStructurePlan;
+  } catch {
+    parsed = null;
+  }
+  const intact =
+    parsed !== null &&
+    parsed.version === 1 &&
+    parsed.iteration_started_at === s.iteration_started_at &&
+    parsed.spec_hash === s.spec_hash &&
+    Array.isArray(parsed.files) &&
+    Array.isArray(parsed.dependencies) &&
+    parsed.hash === s.hash &&
+    structurePlanHash(parsed) === s.hash;
+  if (intact) return parsed;
+  const key = `${state.project_root}|${s.iteration_started_at}`;
+  if (sealNotes.has(key)) return null;
+  sealNotes.add(key);
+  // Yineleme başına bir kez — süreç yeniden başlasa da (denetim kaydında bu yinelemenin notu varsa yeniden yazılmaz).
+  const noted = await readAuditLog(state.project_root)
+    .then((evs) => evs.some((e) => e.event === STRUCTURE_PLAN_NONE_EVENT && e.detail === SEAL_MISMATCH_DETAIL && (e.ts ?? 0) >= s.iteration_started_at))
+    .catch(() => false);
+  if (!noted) {
+    emitChatMessage("system", "⚠️ Yapı planı dosyası mühürden sonra değişmiş — plan kullanılmıyor, ajan iş paketiyle sürüyor.");
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: 4,
+      event: STRUCTURE_PLAN_NONE_EVENT,
+      caller: "mycl-orchestrator",
+      detail: SEAL_MISMATCH_DETAIL,
+    }).catch((e) => log.warn("structure-plan", "mühür notu yazılamadı", e));
+  }
+  return null;
+}
+
+// ───────────── Ajan bölümü ─────────────
+
+const agentList = (xs: string[] | null) => (xs === null ? "could not be computed (dependency graph unavailable)" : xs.join(", ") || "none");
+
+/**
+ * SAF: Faz 5 / Faz 8 ilk iletisine giden plan bölümü (İngilizce). Etki analizinin eski test ve dolaylı birim satırları bu
+ * yinelemenin etki analizi varsa korunur.
+ */
+export function structurePlanForAgent(plan: StructurePlan, state: Pick<State, "phase3_impact" | "iteration_started_at">): string {
+  const modify = plan.files.filter((f) => f.action === "modify");
+  const create = plan.files.filter((f) => f.action === "create");
+  const acs = (f: StructurePlanFile) => f.acs.join(", ");
+  const imp = state.phase3_impact;
+  const impactLines =
+    imp && imp.iteration_started_at === state.iteration_started_at && imp.map === "ok"
+      ? `Old tests that import them: ${agentList(imp.old_tests)}\nIndirectly affected units (names only): ${agentList(imp.indirect_units)}\n`
+      : "";
+  return (
+    "\n\n## Structure plan (sealed by MyCL after spec approval)\n" +
+    "Files to modify:\n" +
+    (modify.map((f) => `- ${f.path} [${acs(f)}] — ${f.purpose}`).join("\n") || "- none") +
+    "\nFiles to create:\n" +
+    (create.map((f) => `- ${f.path} [${acs(f)}] — ${f.purpose}${f.adds.length ? ` (adds: ${f.adds.join(", ")})` : ""}`).join("\n") || "- none") +
+    "\nNew dependencies: " +
+    (plan.dependencies.map((d) => `${d.name} (${d.purpose})`).join(", ") || "none") +
+    "\n" +
+    impactLines +
+    "Read the files to modify first. Open other project files only to understand what these files import. Follow the plan. " +
+    "If the plan is wrong, do what the spec requires and report each deviation in your final report as " +
+    "`STRUCTURE DEVIATION: <path> — <why>`.\n"
+  );
+}
+
+/**
+ * Faz 5 ve Faz 8'in tek dosya listesi bölümü: mühürlü plan varsa plan bölümü, yoksa bugünkü iş paketi bölümü (birebir).
+ * Çağıran düzeltme / rötuş kipinde çağırmaz.
+ */
+export async function agentFileListSection(
+  state: Pick<State, "project_root" | "iteration_started_at" | "spec_hash" | "structure_plan" | "phase3_impact">,
+): Promise<string> {
+  const plan = await sealedStructurePlan(state).catch(() => null);
+  return plan ? structurePlanForAgent(plan, state) : workPacketForAgent(state);
+}
+
+// ───────────── Olaylar ve iletiler (saf) ─────────────
+
+function pathsWithMore(paths: readonly string[], max: number): string {
+  const shown = paths.slice(0, max);
+  const more = paths.length - shown.length;
+  return shown.join(", ") + (more > 0 ? ` (+${more} dosya daha)` : "");
+}
+
+/** SAF: `structure-plan` olayının ayrıntısı. */
+export function structurePlanEventDetail(plan: StructurePlan, repairs: number, ms: number): string {
+  const n = (a: StructurePlanFile["action"]) => plan.files.filter((f) => f.action === a).length;
+  const tests = plan.files.filter((f) => looksLikeTestFile(f.path)).length;
+  const acs = new Set(plan.files.flatMap((f) => f.acs)).size;
+  return (
+    `modify=${n("modify")} create=${n("create")} tests=${tests} deps=${plan.dependencies.length} acs=${acs} repairs=${repairs} ms=${ms} | ` +
+    plan.files.map((f) => f.path).join(", ")
+  ).slice(0, DETAIL_MAX);
+}
+
+/** SAF: plan bitince sohbete giden tek ileti. */
+export function structurePlanChatLine(plan: StructurePlan): string {
+  const modify = plan.files.filter((f) => f.action === "modify").length;
+  const create = plan.files.length - modify;
+  return (
+    `🧱 Yapı planı: ${modify} dosya değişecek, ${create} yeni dosya, ${plan.dependencies.length} yeni paket.` +
+    `\n${pathsWithMore(plan.files.map((f) => f.path), SHOWN_PATHS_MAX)}`
+  );
+}
+
+// ───────────── Ölçüm (saf) ─────────────
+
+export interface StructurePlanCoverage {
+  modify_changed: number;
+  modify_planned: number;
+  create_created: number;
+  create_planned: number;
+  outside: string[];
+  unplanned: string[];
+  untouched: string[];
+  missing: string[];
+  deps_planned: number;
+  manifest_changed: boolean;
+}
+
+/**
+ * SAF: istek sonunda plana uyum. `changes` istek tabanına göre değişen dosyalar; `finalContent` planda `adds` taşıyan
+ * dosyaların son içeriği (yoksa null → adların hepsi eksik sayılır). MyCL/ortam ve kaynak olmayan dizinler dışarıda
+ * ve plansız sayımına girmez.
+ */
+export function structurePlanCoverage(
+  plan: StructurePlan,
+  changes: ReadonlyArray<{ path: string; status: "A" | "M" | "D" }>,
+  finalContent: (path: string) => string | null,
+): StructurePlanCoverage {
+  const byPath = new Map(changes.map((c) => [c.path, c.status] as const));
+  const modify = plan.files.filter((f) => f.action === "modify");
+  const create = plan.files.filter((f) => f.action === "create");
+  const plannedModify = new Set(modify.map((f) => f.path));
+  const planned = new Set(plan.files.map((f) => f.path));
+  const counted = changes.filter((c) => !isExcludedScopePath(c.path));
+  const modifyDone = (f: StructurePlanFile) => byPath.has(f.path);
+  const createDone = (f: StructurePlanFile) => byPath.get(f.path) === "A";
+  const missing: string[] = [];
+  for (const f of plan.files) {
+    if (f.adds.length === 0) continue;
+    const text = finalContent(f.path);
+    for (const name of f.adds) if (text === null || !text.includes(name)) missing.push(`${f.path}:${name}`);
+  }
+  return {
+    modify_changed: modify.filter(modifyDone).length,
+    modify_planned: modify.length,
+    create_created: create.filter(createDone).length,
+    create_planned: create.length,
+    outside: counted.filter((c) => c.status !== "A" && !plannedModify.has(c.path)).map((c) => c.path).sort(),
+    unplanned: counted.filter((c) => c.status === "A" && !planned.has(c.path)).map((c) => c.path).sort(),
+    untouched: [...modify.filter((f) => !modifyDone(f)), ...create.filter((f) => !createDone(f))].map((f) => f.path).sort(),
+    missing,
+    deps_planned: plan.dependencies.length,
+    manifest_changed: counted.some((c) => DEPENDENCY_MANIFEST_FILES.includes(basename(c.path))),
+  };
+}
+
+/** SAF: `structure-plan-coverage` olayının ayrıntısı. */
+export function structurePlanCoverageDetail(c: StructurePlanCoverage): string {
+  return (
+    `modify=${c.modify_changed}/${c.modify_planned} create=${c.create_created}/${c.create_planned} outside_existing=${c.outside.length} ` +
+    `unplanned_new=${c.unplanned.length} untouched=${c.untouched.length} missing_names=${c.missing.length} deps_planned=${c.deps_planned} ` +
+    `manifest_changed=${c.manifest_changed ? "evet" : "hayır"} | outside: ${c.outside.join(", ")} | unplanned: ${c.unplanned.join(", ")} | ` +
+    `untouched: ${c.untouched.join(", ")} | missing: ${c.missing.join(" ")}`
+  ).slice(0, DETAIL_MAX);
+}
+
+/**
+ * I/O: istek sonundaki uyum olayının ayrıntısı ya da null (mühürlü plan yok → çağıran bugünkü iş paketi ölçümüne düşer).
+ * Fark ölçülemediyse (`changes` yok) ayrıntı nedeni söyler.
+ */
+export async function structurePlanCoverageEventDetail(
+  state: Pick<State, "project_root" | "iteration_started_at" | "spec_hash" | "structure_plan">,
+  measured: { changes?: ReadonlyArray<{ path: string; status: "A" | "M" | "D" }>; reason?: string } | null,
+): Promise<string | null> {
+  const plan = await sealedStructurePlan(state).catch(() => null);
+  if (!plan) return null;
+  if (!measured?.changes) return `unmeasured | ${measured?.reason ?? "fark ölçülemedi"}`.slice(0, 300);
+  const contents = new Map<string, string | null>();
+  await Promise.all(
+    plan.files
+      .filter((f) => f.adds.length > 0)
+      .map(async (f) => contents.set(f.path, await fs.readFile(join(state.project_root, f.path), "utf-8").catch(() => null))),
+  );
+  return structurePlanCoverageDetail(structurePlanCoverage(plan, measured.changes, (p) => contents.get(p) ?? null));
+}
+
+// ───────────── Denetim noktası (Faz 4 → Faz 5) ─────────────
+
+/**
+ * SAF: planın çıkarılamama nedeni ya da null (koşulları sağlıyor). `stack` `detectStack` sonucu.
+ */
+export function structurePlanPrecondition(
+  state: Pick<State, "spec_approved" | "spec_hash">,
+  config: MyclConfig,
+  stack: string,
+): string | null {
+  if (backendForRole(config, "main") !== "cli") return "API kipi";
+  if (stack === "unknown") return "stack bilinmiyor (ilk kurulum ya da tanınmayan proje)";
+  if (!state.spec_approved || !state.spec_hash) return "kabul ölçütü adı okunamadı";
+  return null;
+}
+
+async function noteNone(root: string, reason: string): Promise<void> {
+  emitChatMessage("system", `ℹ️ Yapı planı çıkarılmadı (${reason}) — ajan bugünkü gibi iş paketiyle sürüyor.`);
+  await appendAudit(root, {
+    ts: Date.now(),
+    phase: 4,
+    event: STRUCTURE_PLAN_NONE_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `reason=${reason}`.slice(0, 300),
+  }).catch((e) => log.warn("structure-plan", "plan yok kaydı yazılamadı", e));
+}
+
+/** SAF: planı çıkaran çağrıya giden iş paketi bölümü; bu yinelemenin paketi yoksa boş (satır yok). */
+export function workPacketForPlanner(state: Pick<State, "phase3_impact" | "iteration_started_at">): string {
+  const imp = state.phase3_impact;
+  const files = imp && imp.iteration_started_at === state.iteration_started_at ? (imp.work_packet?.files ?? []) : [];
+  return files.length === 0
+    ? ""
+    : `## Existing files the Phase 3 impact analysis says this request touches\n${files.map((f) => `- ${f}`).join("\n")}\n`;
+}
+
+type StructurePlanPatch = Pick<State, "structure_plan" | "structure_plan_checked">;
+
+/**
+ * I/O: Faz 4 → Faz 5 geçişinde yapı planı. Sessizce geçer (null): rötuş kipi (`pending_ui_tweak`), adım bu yineleme ve onaylı
+ * spec için zaten koştu (rötuş, yeniden deneme ve sürdürme girişleri Faz 4'ten Faz 5'e yeniden geçer), ya da mühürlü plan var.
+ * Koşullar tutmazsa ya da plan geçerli çıkmazsa `structure-plan-none` + tek sohbet satırı; akış bugünkü gibi sürer. Dönen
+ * durum yaması adımın koştuğunu ve varsa mührü taşır (çağıran kaydeder). Soru sorulmaz.
+ */
+export async function runStructurePlanStep(
+  state: State,
+  config: MyclConfig,
+  deps: { aborted?: () => boolean; call?: (systemPrompt: string) => StructurePlanCall } = {},
+): Promise<StructurePlanPatch | null> {
+  const root = state.project_root;
+  if (state.pending_ui_tweak) return null;
+  const checked = { iteration_started_at: state.iteration_started_at ?? 0, spec_hash: state.spec_hash ?? "" };
+  const c = state.structure_plan_checked;
+  if (c && c.iteration_started_at === checked.iteration_started_at && c.spec_hash === checked.spec_hash) return null;
+  if (await sealedStructurePlan(state).catch(() => null)) return null;
+  const none = async (reason: string): Promise<StructurePlanPatch> => {
+    await noteNone(root, reason);
+    return { structure_plan_checked: checked };
+  };
+  const pre = structurePlanPrecondition(state, config, detectStack(root));
+  if (pre) return none(pre);
+  const spec = await readApprovedSpec(state).catch(() => null);
+  const acIds = spec === null ? [] : [...new Set(parseAcIds(spec))];
+  if (spec === null || acIds.length === 0 || state.iteration_started_at === undefined) return none("kabul ölçütü adı okunamadı");
+  const tmpl = await fs.readFile(templatePath("structure-plan.md"), "utf-8");
+  const systemPrompt = substitute(tmpl, {
+    SPEC: spec.trim(),
+    AC_IDS: acIds.join(", "),
+    WORK_PACKET: workPacketForPlanner(state),
+    IMPACT_CONTEXT: impactContextForAgent(state).trimStart(),
+  });
+  const me = escalatedModelEffort(state, config, "spec");
+  const call: StructurePlanCall =
+    deps.call?.(systemPrompt) ??
+    (async (userMessage: string) => {
+      emitClaudeStream({ sub: "init", text: "cli-structure-plan", model: me.modelId, cwd: root });
+      const res = await runClaudeCli({
+        systemPrompt,
+        userMessage,
+        modelId: me.modelId,
+        cwd: root,
+        allowedTools: ["Read", "Grep", "Glob"], // salt okunur: proje incelenir, MyCL yazar
+        disallowedTools: READ_ONLY_DISALLOWED_TOOLS,
+        effort: me.effort,
+        onText: (t) => emitClaudeStream({ sub: "text", text: t }),
+        observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
+        timeoutMs: 300_000,
+      });
+      if (res.usage) emitClaudeStream({ sub: "token_usage", usage: res.usage });
+      return res;
+    });
+  const onDisk = new Set<string>();
+  const started = Date.now();
+  emitChatMessage("system", "🧱 Yapı planı çıkarılıyor (kod yazılmadan önce değişecek dosyalar)…");
+  emitPhaseRunning("🧱 Yapı planı çıkarılıyor…");
+  let outcome: StructurePlanOutcome;
+  try {
+    outcome = await obtainStructurePlan({
+      call: async (msg) => {
+        const res = await call(msg);
+        // Disk durumu her blok için yeniden okunur (doğrulama saf kalsın diye önceden toplanır).
+        onDisk.clear();
+        const block = res.ok ? extractKindBlock(res.text, ["structure_plan"]) : null;
+        const rawFiles = block?.files;
+        const paths = Array.isArray(rawFiles)
+          ? (rawFiles as unknown[]).map((f) => (f && typeof f === "object" ? (f as { path?: unknown }).path : undefined)).filter(isStr)
+          : [];
+        await Promise.all(
+          paths.map(async (p) => {
+            if (pathError(p)) return;
+            if (await fs.stat(join(root, p)).then(() => true, () => false)) onDisk.add(p);
+          }),
+        );
+        return res;
+      },
+      validate: (raw) => validateStructurePlan(raw, { acIds, onDisk: (p) => onDisk.has(p) }),
+      aborted: deps.aborted,
+    });
+  } catch (e) {
+    outcome = { kind: "none", reason: `plan çağrısı düştü: ${String(e).slice(0, 200)}`, repairs: 0 };
+  } finally {
+    emitPhaseIdle();
+  }
+  if (outcome.kind === "none") return none(outcome.reason);
+  const seal = await sealStructurePlan(root, state.iteration_started_at, state.spec_hash!, outcome.plan);
+  emitChatMessage("system", structurePlanChatLine(outcome.plan));
+  await appendAudit(root, {
+    ts: Date.now(),
+    phase: 4,
+    event: STRUCTURE_PLAN_EVENT,
+    caller: "mycl-orchestrator",
+    detail: structurePlanEventDetail(outcome.plan, outcome.repairs, Date.now() - started),
+  }).catch((e) => log.warn("structure-plan", "plan kaydı yazılamadı", e));
+  return { structure_plan: seal, structure_plan_checked: checked };
+}

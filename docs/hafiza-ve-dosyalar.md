@@ -48,6 +48,7 @@ Kullanıcı klasörü: macOS'ta `~/.mycl`; Linux'ta `$XDG_CONFIG_HOME/mycl`, tan
 | `.mycl/traces/realapp-fail-<istek>-<zaman>-<senaryo>.md` | Düşen gerçek uygulama doğrulamasının kanıtı: bütün koşuların ham çıktısı (ilk koşu ve en çok üç onarım turundan sonraki koşular; koşu başına son 20 bin karakter), hata bağlamının ilk 3000 karakteri, bekleyen adım ([ayrıntı](kapilar-ve-hukum.md#hüküm-ve-denetim-kaydı)) |
 | `devs/_pending/<zaman>/iter-spec.md` | Süren iterasyonun spec'i. Onaylandıktan sonra yalnız Faz 4'ün yeniden onayıyla değişir; kod yazan ajanlar bu klasöre yazamaz ([ayrıntı](kapilar-ve-hukum.md#onaylı-specin-bütünlüğü)) |
 | `.mycl/approved-spec.md` | Son Faz 4 onayındaki spec içeriğinin kopyası; `.mycl/state.json` içindeki `spec_hash` bu içeriğin özetidir. Spec dosyası onaydan sonra değişirse buradan geri yazılır |
+| `.mycl/structure-plan.json` | Spec onayından sonra, kod yazılmadan önce çıkarılan yapı planı: değişecek ve yeni açılacak dosyalar, bağlı kabul ölçütleri, yeni paketler; yineleme damgası, spec özeti ve mühürle. Mühür tutmazsa kullanılmaz ([Yapı planı](kapilar-ve-hukum.md#yapı-planı)) |
 | `devs/pages`, `devs/endpoints` ya da `devs/tables` altında `<ad>/<zaman>/` | Biten iterasyonun `iter-spec.md` ve `meta.json` dosyaları |
 | `devs/<tür>/<ad>/page-spec.md` | Bir sayfanın, uç noktanın ya da tablonun bütün iterasyonlardan biriken spec'i |
 | `devs/_shared/<zaman>/pages.json`, `devs/<zaman>/` | Bir birime bağlanamayan değişiklikler; hiç birim yoksa iterasyon çıktısı |

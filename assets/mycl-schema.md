@@ -32,6 +32,12 @@ Bu dosya MyCL Studio'nun proje başına ürettiği NDJSON kayıtlarının şemas
 - **Atomic write**: temp + fsync + rename pattern (yarım yazma yok).
 - **Kullanım**: anlık durum sorgusu, boot restore.
 
+### `<project>/.mycl/structure-plan.json`
+- **Format**: JSON (tek snapshot; her yinelemede Faz 4 → Faz 5 geçişinde yeniden yazılır).
+- **Alanlar**: `{ version: 1, iteration_started_at, spec_hash, files: [{ path, action: "modify" | "create", acs: ["AC1"], purpose, adds: ["name"] }], dependencies: [{ name, purpose }], hash }`.
+- **Mühür**: `hash` = `files` ve `dependencies`'in anahtarları sıralı JSON'unun sha256'sı; aynı özet `state.json` içinde `structure_plan: { iteration_started_at, spec_hash, hash }`; adımın bu yineleme ve spec için koştuğu (plan çıksa da çıkmasa da) `structure_plan_checked: { iteration_started_at, spec_hash }`. Yineleme, spec özeti ya da mühür tutmazsa plan okunmaz.
+- **Kullanım**: Faz 5 / Faz 8 ajanının dosya listesi ve istek sonundaki `structure-plan-coverage` ölçümü.
+
 ### `<project>/.mycl/audit.log` (NDJSON)
 - **Tip**: append-only.
 - **Domain alanları**: `{ ts, phase, event, caller, detail? }`

@@ -9,7 +9,7 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-9" yazıyordu).
 // Phase8Controller → Phase 8 = TDD.
 
-import { workPacketForAgent } from "./phase-3.js";
+import { agentFileListSection } from "./structure-plan.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
@@ -2364,8 +2364,9 @@ export class Phase8Controller {
       // Davranış-onay kapısı (behavior-consent-gate, Faz 8 KURULMADAN önce koştu): ONAYLANAN değişiklikler
       // "feature+test+kod birlikte güncelle", REDDEDİLEN davranışlar "dokunma" olarak gömülü. Boşsa "" (no-op).
       (this.state.pending_behavior_consent_note ?? "");
-    // Prompt 162: Faz 3'ün iş paketi (önce okunacak var olan dosyalar) — düzeltme kipi dışında; paket yoksa "" → ileti birebir.
-    if (!this.isFixMode) initialMessage += workPacketForAgent(this.state);
+    // Prompt 162 / 180: mühürlü yapı planı varsa plan bölümü, yoksa Faz 3'ün iş paketi (önce okunacak var olan dosyalar) —
+    // düzeltme kipi dışında; ikisi de yoksa "" → ileti birebir.
+    if (!this.isFixMode) initialMessage += await agentFileListSection(this.state);
     // Kod haritası (2026-11-27): ajan iş sonunda kod haritası bildirimini yapar (her kipte; kayıt kapı değerlendirmesinden sonra, geçse de geçmese de). Düzeltme
     // kipi DIŞINDA kod yazmadan ÖNCE haritaya bakılır: isabet yoksa ek "" → bugünkü akış birebir.
     systemPrompt += CODE_MAP_REPORT_INSTRUCTION;

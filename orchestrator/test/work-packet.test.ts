@@ -227,18 +227,22 @@ describe("iş paketi metni ve ileti kablolaması", () => {
     expect(big).toContain("(+3 more files of the same units, not listed)");
     expect(big).not.toContain(`src/f${WORK_PACKET_MAX_FILES}.js`);
   });
+  // Prompt 180: Faz 5 ve Faz 8 iş paketini tek işlevden alır (`agentFileListSection`: mühürlü yapı planı yoksa iş paketi birebir).
   it("Faz 8: düzeltme kipi dışında, davranış onayı notundan sonra, kod haritasından önce; Faz 5: rötuş kipinde yok", () => {
     const p8 = src("phase-8.ts");
-    const add = p8.indexOf("if (!this.isFixMode) initialMessage += workPacketForAgent(this.state);");
+    const add = p8.indexOf("if (!this.isFixMode) initialMessage += await agentFileListSection(this.state);");
     expect(add).toBeGreaterThan(p8.indexOf('(this.state.pending_behavior_consent_note ?? "");'));
     expect(add).toBeLessThan(p8.indexOf("systemPrompt += CODE_MAP_REPORT_INSTRUCTION;"));
-    expect(p8.split("workPacketForAgent(").length - 1).toBe(1);
+    expect(p8.split("agentFileListSection(").length - 1).toBe(1);
+    expect(p8).not.toContain("workPacketForAgent(");
     const p5 = oneLine(src("phase-5.ts"));
     const tweak = p5.indexOf("? `UI tweak requested:");
     const fresh = p5.indexOf(": `Begin Phase 5: build the UI.");
     expect(tweak).toBeGreaterThan(0);
-    expect(p5.indexOf("${workPacketForAgent(this.state)}`;")).toBeGreaterThan(fresh);
-    expect(p5.split("workPacketForAgent(").length - 1).toBe(1);
+    expect(p5).toContain('const fileListSection = isTweakMode ? "" : await agentFileListSection(this.state);');
+    expect(p5.indexOf("${fileListSection}`;")).toBeGreaterThan(fresh);
+    expect(p5.split("agentFileListSection(").length - 1).toBe(1);
+    expect(p5).not.toContain("workPacketForAgent(");
     expect(fresh).toBeGreaterThan(tweak);
   });
 });
