@@ -18,6 +18,8 @@ import { log } from "./logger.js";
 import { dedupeFindings } from "./phase-9-debate-dedup.js";
 import { emitAgentEvent, emitChatMessage } from "./ipc.js";
 import { withAgentRun } from "./agent-cost-context.js";
+import { extractFilePaths } from "./fix/evidence.js";
+import { inNonSourceDir } from "./file-classify.js";
 
 /** Bir bulucunun ürettiği (doğrulama öncesi) ya da doğrulanmış risk bulgusu. */
 export interface DebateFinding {
@@ -192,6 +194,40 @@ export function applyValidatorVerdict(
     };
   }
   return f;
+}
+
+// ───────── Çerçeve ya da bağımlılık klasörü bulgusu öneri olur (prompt 174 A) ─────────
+// Ümit (2026-12-03): "performans için kendiliğinden düzeltilsin. node modules gibi framework klasörü hakkındaki bakım için öneri
+// olarak yazılsın." Proje kaynağına dokunan bulgu (performans dahil) bugünkü gibi düzeltilir; bulgunun gösterdiği dosyaların
+// HEPSİ kaynak olmayan dizinlerdeyse (`inNonSourceDir`: node_modules, vendor, site-packages, derleme çıktısı …) kod
+// değişikliği yerine kullanıcıya öneri olur.
+
+/** Öneriye çevrilen bulgunun ayrıntısının başındaki sabit önek. */
+export const FRAMEWORK_SUGGESTION_PREFIX = "Suggestion (framework or dependency folder — not auto-fixed): ";
+
+/**
+ * Bu kuralla ASLA öneriye çevrilmeyen eksenler. Gerileme, doğruluk ve güvenlik (brif): bu bulgular çerçeve klasöründe görünse
+ * de projenin davranışını ya da güvenliğini anlatır, düzeltme bulguyu kanıtla birlikte proje kaynağında arar. STRIDE güvenliğin
+ * tehdit modeli; düşman testi testle kanıtlanmış şartname ihlalidir (doğruluk) — ikisi de aynı nedenle dışarıda.
+ */
+export const FRAMEWORK_RULE_EXEMPT_AXES: ReadonlySet<string> = new Set([
+  REGRESSION_AXIS,
+  "correctness",
+  "security",
+  "stride",
+  "adversarial-test",
+]);
+
+/**
+ * SAF (prompt 174 A): `fix` bulgusunun ayrıntısından (yoksa riskten) çıkarılan dosya yollarının HEPSİ kaynak olmayan dizinlerdeyse
+ * karar `rule`, `fix_phase` `none`, ayrıntı sabit önekle başlar. Yol çıkarılamıyorsa, en az bir yol proje kaynağıysa ya da eksen
+ * muafsa bulgu aynen (aynı nesne).
+ */
+export function frameworkFolderToSuggestion(f: DebateFinding): DebateFinding {
+  if (f.decision !== "fix" || FRAMEWORK_RULE_EXEMPT_AXES.has(f.axis)) return f;
+  const paths = extractFilePaths(`${f.risk}\n${f.detail ?? ""}`);
+  if (paths.length === 0 || !paths.every((p) => inNonSourceDir(p))) return f;
+  return { ...f, decision: "rule", fix_phase: "none", detail: `${FRAMEWORK_SUGGESTION_PREFIX}${f.detail ?? f.risk}` };
 }
 
 /** SAF (prompt 53): bulucu ve çürütücüye giden kapsam bölümü. */
@@ -567,10 +603,15 @@ export async function runDebateReview(
       return;
     }
     const verdict = extractKindBlock(r.value.text, ["verdict"]);
-    const applied = applyValidatorVerdict(f, verdict);
-    if (applied) {
-      if (applied !== f) {
+    const verdictApplied = applyValidatorVerdict(f, verdict);
+    if (verdictApplied) {
+      if (verdictApplied !== f) {
         log.info("phase-9-debate", "kapsam çelişkisi: fix → rule", { axis: f.axis, risk: f.risk.slice(0, 60) });
+      }
+      // Prompt 174 A: yalnız çerçeve ya da bağımlılık klasörüne dokunan bulgu öneri olur.
+      const applied = frameworkFolderToSuggestion(verdictApplied);
+      if (applied !== verdictApplied) {
+        log.info("phase-9-debate", "çerçeve klasörü: fix → öneri", { axis: f.axis, risk: f.risk.slice(0, 60) });
       }
       confirmed.push(applied);
     } else {

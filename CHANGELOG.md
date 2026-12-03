@@ -1,5 +1,16 @@
 ## 2026-11-28
 
+- **feat(Faz 9): çerçeve ya da bağımlılık klasörüne dokunan bulgu öneri olur (prompt 174 A).**
+  Ümit'in kararı: "performans için kendiliğinden düzeltilsin. node modules gibi framework klasörü hakkındaki bakım için öneri
+  olarak yazılsın." Çürütücü hükmünden sonra saf adım (`frameworkFolderToSuggestion`): `fix` bulgusunun risk ve ayrıntısından
+  çıkarılan dosya yollarının (`extractFilePaths`) hepsi kaynak olmayan dizindeyse (`inNonSourceDir`) karar `rule`, `fix_phase`
+  `none`, ayrıntı `FRAMEWORK_SUGGESTION_PREFIX` ile başlar; denetimde bugünkü `rule[none]=` satırıyla görünür. Gerileme,
+  doğruluk, güvenlik, STRIDE ve düşman testi eksenleri muaf (`FRAMEWORK_RULE_EXEMPT_AXES`; STRIDE güvenliğin tehdit modeli,
+  düşman testi testle kanıtlanmış şartname ihlali olduğu için brifin üç eksenine eklendi). Yeni modül yok.
+  Davranış (önce → sonra): proje kaynağına dokunan bulgu (performans dahil), yolu çıkarılamayan bulgu, karışık yollu bulgu, rule
+  bulgusu ve muaf eksenler aynen; çürütücünün kapsam çelişkisi dönüşümü aynen ve önce uygulanır; yalnız bütün yolları kaynak
+  dışı dizinde olan `fix` bulgusu artık düzeltme geçişi açmaz.
+
 - **feat(Faz 9): eski davranışın bozulup bozulmadığı da incelenir (prompt 173).**
   Ümit'in isteği: "faz 9 un başka görevi de var. projenin eski halinde ne bozuldu onu da bulması gerekiyor." Faz 9'un çok
   ajanlı incelemesine birinci dalgada sekizinci bulucu eklendi (`regression`, "Regression of existing behavior"); yeni
