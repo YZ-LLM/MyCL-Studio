@@ -55,7 +55,8 @@ describe("sözleşme üç isteme gider (özellik kapalıyken istemler bugünkü 
     const p9 = read("phase-9.ts");
     expect(p9).toContain("systemPrompt += eddGrounding + impactContextForAgent(this.state) + e2eContractSection(e2eContractFor(this.config.features));");
     expect(p9).toContain("e2eContract: e2eContractFor(this.config.features),");
-    expect(read("index.ts")).toContain("RISK_FIX_HARDENING_BOUNDARY, e2eContractSection(e2eContractFor(cfg.features)), );");
+    // Prompt 186: çağrının sonuna kod geçişi bayrağı eklendi (`target === 8`; çok bulgulu kod geçişine aynı yer notu).
+    expect(read("index.ts")).toContain("RISK_FIX_HARDENING_BOUNDARY, e2eContractSection(e2eContractFor(cfg.features)), target === 8, );");
     expect(read("gate-autofix.ts")).toContain('...(e2eContractFor(config.features) ? [e2eContractFor(config.features), ""] : []),');
   });
 });
