@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import { isTestPath } from "./file-classify.js";
-import { runClaudeCli } from "./cli-run.js";
+import { bashCommandTrace, runClaudeCli } from "./cli-run.js";
 import { readSpecForGate } from "./phase-artifacts.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
 import { backendForRole } from "./config.js";
@@ -285,6 +285,9 @@ export async function runAdversarialTester(
   } catch (e) {
     log.warn("adversarial-test", "çağrı başarısız", e);
     return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands, writtenFiles };
+  } finally {
+    // Prompt 190: yazarın koşturduğu (ya da denediği) Bash komutları iz kaydına; çağrı hata verse de (yalnız gözlem; dönüş aynı).
+    log.info("adversarial-test", "bash komutları", { role: "düşman testi yazarı", ...bashCommandTrace(bashCommands) });
   }
   if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands, writtenFiles };
   const v = parseAdversarialVerdict(r.text);

@@ -1,5 +1,31 @@
 ## 2026-11-28
 
+- **chore(iz kaydı): Faz 9 bulucularının, çürütücülerin ve bağımsız düşman testi yazarının Bash komutları; gerçek uygulama doğrulamasında onarım turunu başlatan koşunun çıktısı iz kaydına yazılır (prompt 190; gözlem satırları, yeni modül yok).**
+  Kanıt (deneme 163): istek koşusu 19 dk 6 sn sürdü; düşman testi yazarını Faz 9 bulucularıyla aynı anda koşturma tasarımı
+  durdu, çünkü bulucuların Bash'i var (`phase-9-debate-review.ts` araç listesi Read/Grep/Glob/Bash; kum havuzu projeyi yalnız
+  yazmaya kapatıyor) ve takımı koşturup koşturmadıkları hiçbir kayıtta yok: `.mycl/trace.log` ve `.mycl/traces/agents.jsonl`
+  bulucu için yalnız başladı ve bitti satırını tutuyor, çağrılar `--no-session-persistence` ile koşuyor. Doğrulamada iki
+  `cli-verify-feature` çağrısı arasında senaryo düşmüş, kayıtta yalnız `verify-repair-rounds rounds=1 result=pass` var.
+  Yazılan: `cli-run.ts` içinde iki saf yardımcı: `bashCommandsOf` (araç kullanımlarından Bash komutları; Bash dışı araçlar ve
+  komut metni olmayan girdiler süzülür) ve `bashCommandTrace` (ilk `BASH_TRACE_MAX_COMMANDS` = 30 komut, her biri en çok
+  `BASH_TRACE_MAX_CHARS` = 200 karakter, kesilen `…` ile biter; fazlası `more` sayısı). Kısaltma yalnız burada. İz satırları:
+  `phase-9-debate` "bash komutları" (`role: "bulucu"`, `axis`; `role: "çürütücü"`, `label`), her çağrı dönünce, başarısız
+  dönse de; `adversarial-test` "bash komutları" (`role: "düşman testi yazarı"`), çağrı hata verse de (`finally`);
+  `verify-feature` "onarım turunu başlatan koşu" (`round`, `output_tail`: o turu başlatan başarısız koşunun çıktısının son 300
+  karakteri), paylaşılan `runRepairRounds` döngüsünde, iki çağrı yerini de kapsar.
+  Satırlar yalnız iz kaydına (`log.info`) gider; denetim kaydına (`appendAudit`) yazılmaz: hüküm makinesi ve kapılar denetim
+  olaylarını okur, onlara dokunulmadı.
+  Yeni modül yok (kural 15): yardımcılar `CliRunResult.toolUses`'un sahibi `cli-run.ts`'te durur (yazarın komutları zaten
+  `bashCommands` olarak toplanıyordu, o liste kullanılır). Yeni kapı, olay, model rolü, depo yok.
+  Davranış korunumu (kural 14): hiçbir karar, kapı, istem, araç listesi, sıra ve görünür ileti değişmedi. Bulucu ve çürütücüde
+  `return await runClaudeCli(…)` yerine aynı sonuç değişkene alınıp iz satırından sonra döndürülür (aynı değer, aynı ret yolu);
+  yazarın `try`/`catch`'ine yalnız iz satırı taşıyan `finally` eklendi (dönüş değerleri aynı); onarım döngüsünde sıra aynı
+  (`onRound` → iz satırı → `repair` → `rerun`). Yardımcılar atmaz (tanımsız liste, girdisi olmayan araç boş döner), iz satırı
+  akışı değiştiremez.
+  Test: `test/bash-command-trace.test.ts` (süzme, kısaltma, komut sayısı sınırı). `test/phase-9-adversarial-findings.test.ts`
+  CLI sahtesi gerçek modülü koruyan desene çevrildi (inceleme modülü iz yardımcılarını da çağırıyor); beklentileri aynı.
+  README ve `docs/` değişmedi (kullanıcıya görünen davranış yok). Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **fix(risk düzeltme dağıtımı): düşman testi bulgusunun geçişi, önceki geçişte giderildiği MyCL'in kendi ölçümüyle kanıtlanınca ajan koşmadan kapanır (prompt 189 A2).**
   Kanıt (deneme 162): düşman testi bulgusunun kod geçişi (dördüncü geçiş) 88 sn koştu; oysa önceki `[1,3]` geçişi düşman testini
   zaten yeşile çevirmişti (izde `baseline_fixed_count: 2`).

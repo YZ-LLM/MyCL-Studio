@@ -230,6 +230,9 @@ export async function runRepairRounds(p: {
   while (!run.ok && rounds < max && !(p.aborted?.() ?? false)) {
     rounds++;
     p.onRound?.(rounds);
+    // Prompt 190 (deneme 163): turu başlatan başarısız koşunun neden düştüğü kayıtta yoktu (yalnız `verify-repair-rounds`
+    // olayı). Çıktısının son 300 karakteri iz kaydına (yalnız gözlem; onarım iletisi ve döngü aynı; denetim kaydına yazılmaz).
+    log.info("verify-feature", "onarım turunu başlatan koşu", { round: rounds, output_tail: run.output.slice(-300) });
     await p.repair(run.output, rounds);
     run = await p.rerun();
     runs.push({ label: `run after repair ${rounds}`, output: run.output });

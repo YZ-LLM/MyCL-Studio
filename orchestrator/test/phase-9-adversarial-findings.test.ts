@@ -6,7 +6,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { runCliMock } = vi.hoisted(() => ({ runCliMock: vi.fn() }));
-vi.mock("../src/cli-run.js", () => ({ runClaudeCli: runCliMock }));
+// Prompt 190: inceleme modülü artık iz satırı için `bashCommandsOf` ve `bashCommandTrace`'i de çağırıyor; onlar gerçek kalır,
+// yalnız CLI çağrısı sahtelenir (beklentiler aynı).
+vi.mock("../src/cli-run.js", async (orig) => ({
+  ...(await orig<typeof import("../src/cli-run.js")>()),
+  runClaudeCli: runCliMock,
+}));
 vi.mock("../src/ipc.js", async (orig) => ({
   ...(await orig<typeof import("../src/ipc.js")>()),
   emitChatMessage: vi.fn(),

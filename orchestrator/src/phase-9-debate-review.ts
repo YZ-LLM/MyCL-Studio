@@ -12,7 +12,7 @@
 // fail (boş bulgu listesini "risk yok" sayma = sahte-yeşil yasağı).
 
 import { extractKindBlock } from "./cli-json.js";
-import { runClaudeCli } from "./cli-run.js";
+import { bashCommandsOf, bashCommandTrace, runClaudeCli } from "./cli-run.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { log } from "./logger.js";
 import { dedupeFindings } from "./phase-9-debate-dedup.js";
@@ -463,7 +463,7 @@ async function runFinderWave(
       withAgentRun({ label: a.label, group: "Faz 9 İnceleme — Bulucular", phase: 9 }, async () => {
         emitAgentEvent({ sub: "started", agent_label: a.label, agent_group: "Faz 9 İnceleme — Bulucular", phase: 9 });
         try {
-          return await runClaudeCli({
+          const res = await runClaudeCli({
             systemPrompt: withReadOnlyProject(finderSystemPrompt(a)),
             userMessage,
             modelId,
@@ -474,6 +474,13 @@ async function runFinderWave(
             effort,
             timeoutMs: FINDER_TIMEOUT_MS,
           });
+          // Prompt 190: bulucunun koşturduğu Bash komutları iz kaydına (yalnız gözlem; sonuç ve akış aynı).
+          log.info("phase-9-debate", "bash komutları", {
+            role: "bulucu",
+            axis: a.key,
+            ...bashCommandTrace(bashCommandsOf(res.toolUses)),
+          });
+          return res;
         } finally {
           emitAgentEvent({ sub: "completed", agent_label: a.label });
         }
@@ -590,7 +597,7 @@ export async function runDebateReview(
       return withAgentRun({ label: vLabel, group: "Faz 9 İnceleme — Çürütücüler", phase: 9 }, async () => {
         emitAgentEvent({ sub: "started", agent_label: vLabel, agent_group: "Faz 9 İnceleme — Çürütücüler", phase: 9 });
         try {
-          return await runClaudeCli({
+          const res = await runClaudeCli({
             systemPrompt: withReadOnlyProject(validatorSystemPrompt(f, scopeContextBlock(ctx))),
             userMessage:
               "Re-check the claimed risk against the actual code, then emit the verdict JSON block.",
@@ -602,6 +609,13 @@ export async function runDebateReview(
             effort,
             timeoutMs: VALIDATOR_TIMEOUT_MS,
           });
+          // Prompt 190: çürütücünün koşturduğu Bash komutları iz kaydına (yalnız gözlem; hüküm ve akış aynı).
+          log.info("phase-9-debate", "bash komutları", {
+            role: "çürütücü",
+            label: vLabel,
+            ...bashCommandTrace(bashCommandsOf(res.toolUses)),
+          });
+          return res;
         } finally {
           emitAgentEvent({ sub: "completed", agent_label: vLabel });
         }

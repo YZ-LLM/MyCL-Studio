@@ -113,6 +113,36 @@ export interface CliRunResult {
   usage?: TokenUsage;
 }
 
+/** Prompt 190: iz satırındaki Bash komutu sınırları (yalnız gözlem; hiçbir karar ya da kapı okumaz). */
+export const BASH_TRACE_MAX_COMMANDS = 30;
+export const BASH_TRACE_MAX_CHARS = 200;
+
+/** SAF (prompt 190): araç kullanımlarından Bash komut metinleri, sırayla. Bash dışı araçlar ve komut metni olmayan girdiler süzülür. */
+export function bashCommandsOf(uses: ReadonlyArray<{ name: string; input?: unknown }> | undefined): string[] {
+  const out: string[] = [];
+  for (const u of uses ?? []) {
+    if (u?.name !== "Bash") continue;
+    const c = (u.input as { command?: unknown } | undefined)?.command;
+    if (typeof c === "string") out.push(c);
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 190, deneme 163): bir ajan çağrısının Bash komutlarının iz özeti. Faz 9 bulucularının, çürütücülerin ve bağımsız
+ * düşman testi yazarının ne koşturduğu hiçbir kayıtta yoktu (çağrılar `--no-session-persistence` ile koşar; iz yalnız başladı ve
+ * bitti satırını tutuyordu). İlk 30 komut, her biri en çok 200 karakter (kesilen `…` ile biter); fazlası yalnız sayı (`more`).
+ * Kısaltma yalnız burada; üç çağrı yeri bunu kullanır. Sonuç yalnız iz kaydına (`log.info`) gider, denetim kaydına değil.
+ */
+export function bashCommandTrace(commands: readonly string[]): { commands: string[]; more: number } {
+  return {
+    commands: commands
+      .slice(0, BASH_TRACE_MAX_COMMANDS)
+      .map((c) => (c.length > BASH_TRACE_MAX_CHARS ? `${c.slice(0, BASH_TRACE_MAX_CHARS - 1)}…` : c)),
+    more: Math.max(0, commands.length - BASH_TRACE_MAX_COMMANDS),
+  };
+}
+
 // IDLE timeout: YZLLM 2026-06-12 — 0 (sınırsız) idi ama çıktı-üretmeyen hung claude SONSUZ takılıyordu (Faz 9
 // 18+ dk). İdle = ÇIKTI YOKLUĞU; 10 dk TAM SESSİZ = gerçek hang/deadlock → öldür. Aktif iş (thinking/tool çıktısı)
 // idle'ı sıfırlar → yavaş-ama-aktif iş ÖLMEZ. Uzun Bash tool'u (npm test/install) 10 dk'yı genelde aşmaz; aşan = stuck.
