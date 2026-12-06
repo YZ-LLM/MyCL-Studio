@@ -1,5 +1,48 @@
 ## 2026-11-28
 
+- **fix(risk düzeltme dağıtımı): düşman testi bulgusunun geçişi, önceki geçişte giderildiği MyCL'in kendi ölçümüyle kanıtlanınca ajan koşmadan kapanır (prompt 189 A2).**
+  Kanıt (deneme 162): düşman testi bulgusunun kod geçişi (dördüncü geçiş) 88 sn koştu; oysa önceki `[1,3]` geçişi düşman testini
+  zaten yeşile çevirmişti (izde `baseline_fixed_count: 2`).
+  Karar: yalnız bütün bulguları düşman testinden gelen kod geçişi aday olur (Faz 9 kararı bulgunun eksenini artık taşır:
+  `RiskDecision.axis`, `ADVERSARIAL_TEST_AXIS`). Dağıtıcı adayı `setEvidenceClosureCandidate` ile verir; Faz 8 bugün zaten aldığı
+  düzeltme öncesi test temelinden sonra, ajandan önce saf `evidenceClosureDecision`'ı (phase-8.ts) çağırır. Dört koşul da
+  MyCL'in kendi ölçümü: (1) düşman testinden hemen sonraki takım koşusunda kırık kalan testler biliniyor ve boş değil:
+  `checkSuiteAfterAdversarial` bunu artık yinelemenin kaydına `adversarial-red-tests` olayıyla yazar (komut, kırıklar; takım
+  yeşilse boş, koşamadı ya da kırıklar ayrıştırılamadıysa bilinmiyor; uzun liste kesilmez, bilinmiyor yazılır); (2) geçiş
+  öncesi temelde, aynı komutla alınmışsa, bu testlerin hiçbiri kırık değil; (3) bu dağıtımda kapılarını geçen önceki bir kod
+  geçişinin çapası temelde kırık en az bir testi yeşile çevirmiş (`baselineFixedCount`, izdeki `baseline_fixed_count`);
+  (4) düşman testi ajanının `Write`/`Edit` çağrılarından toplanan, karalama temizliğinden sonra proje içinde duran dosyaların
+  hepsi hâlâ diskte (ad deseniyle süzülmez, kural 1). Bir koşul tutmazsa ya da bilgi yoksa geçiş bugünkü gibi koşar; neden
+  `kanitla kapanis` iz satırına düşer. `planRiskFixPasses` değişmedi.
+  Kapanınca: "✅ Risk n/N önceki düzeltme geçişinde giderildi (bağımsız düşman testi artık geçiyor)." iletisi ve
+  `risk-fix-closed-by-evidence` olayı (Faz 9); dağıtım özetine "n risk önceki geçişte giderildiği kanıtlandığı için yeniden
+  düzeltilmedi" eki (kapanan yoksa ileti bugünküyle aynı). Başarı yolunun yedek (`disarmRollback`) ve regresyon imzası temizliği
+  aynen yapılır; kapı koşmadığı için `phase-8-complete` yazılmaz. Akış özeti risk başına sayım tutmuyor; kapanış düşüş işareti
+  yazmadığı için düzeltilmiş bir geçişle aynı görünür. Kapanan geçiş son planlanan kod geçişiyse ertelenen test güçlendirme turu
+  var olan tek başına güçlendirme geçişiyle bir kez koşar (deneme 162'de 88 sn'lik geçiş yerine 27 sn'lik güçlendirme turu).
+  Ölçüyü değiştirerek geçme merceği: önceki bir geçiş düşman testini zayıflatarak (bir test durumunu silerek ya da atlatarak)
+  yeşile çevirebiliyor ve bugün o geçiş zaten "düzeltildi" sayılıyor: düşman testi bu istekte yazıldığı için eski test koruması
+  onu kapsamıyor, geçişin "önce kırmızı" kanıtı kendi bulgusunun testinden gelebiliyor. A2 bu türde yeni bir yol açmıyor; ama
+  bugün düşman testi bulgusunun kendi geçişi ikinci bir bakış veriyordu, kapanışla bu bakış kalkıyor (var olan açığın etki
+  alanı genişliyor). Dosyanın hiç değişmemiş olmasını şart koşmak deneme 162'nin kazancını silerdi (`[1,3]` geçişi düşman test
+  dosyasına yeni bir test durumu ekledi). Sıkılaştırma önerisi (yazılmadı): düşman testi ajanının yazdığı satırların sonraki
+  geçişlerde silinmemiş olması.
+  Davranış korunumu (kural 14): düşman testi kırık bırakmadıysa küme boş, geçiş koşar; düşman bulgusu ilk ya da tek kod
+  bulgusuysa önceki geçiş yok, geçiş koşar; çürütücü bulguyu elediyse aday yok; bulgu bir bulucu bulgusuyla aynı yerde tek
+  geçişte birleştiyse aday değil; arayüz ve veritabanı geçişleri, geçiş metinleri ve sondaki güçlendirme koşulu (borç yokken)
+  aynı. Değişen: kapanan geçiş Faz 8 tamamlanma olayı yazmadığı için, ondan hemen önce düşen bir kod geçişinin Faz 8 düşüşünü
+  artık örtmez (o bulgu gerçekten açık kaldığı için hükmün söylediği doğru). Kapanan geçişte de temelden önce "kodu yazan
+  model" olayı (`phase-8-writer-model`) yazılıyor; ajan koşmadığı hâlde son yazar görünür, yalnız aynı yinelemede Faz 9 yeniden
+  koşarsa denetçi seçimine dokunabilir (hipotez, düşük etkili). Ana Faz 8 geçişine eklenen `adversarial-red-tests` olayı Faz 8
+  kapısını (yalnız test sonucu olaylarına bakar), hükmü (`-fail`/`-skipped` sonekine bakar) ve Faz 9 bulucularını (ilgililik
+  süzgeci yalnız Faz 9 olaylarını alır) etkilemez.
+  Kural 15: yeni modül, kapı türü ya da model rolü yok; var olan Faz 8 temeli, çapanın `baselineFixedTests` ölçümü, düşman testi
+  sonrası takım koşusu ve tek başına güçlendirme geçişi kullanılır.
+  Testler: `test/evidence-closure.test.ts` (saf karar: dört koşulun her biri tek tek, küme boş ve bilinmiyor, dördü tutunca
+  kapanış; kayıt biçimi, birleştirme ve yineleme süzgeci; dosya yolları; eksen; bağlantı iddiaları), `test/risk-fix-passes.test.ts`
+  (sondaki güçlendirme koşulu). Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer. Belge: `docs/fazlar.md` Faz 9 satırına
+  bir cümle. README bu ayrıntıyı anlatmıyor, değişmedi.
+
 - **fix(girişteki karar merceği): kör nokta merceği kararın yürütülmesini bekletmez (prompt 189 B). 189 A (düşman testi bulgusu ilk kod geçişine katılır) yazılmadı.**
   Kanıt (deneme 162, `veteriner-uzun-158`): koşu 18 dk 13 sn sürdü (hedef 15). Girişteki mercek kararı 44 saniye bekletti; sonucu
   yalnız bir sohbet iletisiydi, kararı hiçbir şey değiştirmedi.

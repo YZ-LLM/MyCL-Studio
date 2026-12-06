@@ -124,6 +124,8 @@ interface RiskDecision {
   detail?: string;
   /** "fix" kararının hangi fazda uygulanacağı (YZLLM 2026-06-13 risk-fix dispatch): ui|db|code|none. */
   fix_phase?: "ui" | "db" | "code" | "none";
+  /** Prompt 189 A2: bulgunun kaynağı (inceleme merceği ya da `ADVERSARIAL_TEST_AXIS`); dağıtım kanıtla kapanışı buna göre arar. */
+  axis?: string;
 }
 
 /**
@@ -157,6 +159,9 @@ export function riskFixScopeBoundary(outOfScope: string): string {
  */
 type AuditLike = { phase?: number; event?: string; ts?: number; detail?: unknown };
 
+/** Prompt 189 A2: düşman testi bulgusunun ekseni (çürütücüden kararla dağıtıma taşınır; kanıtla kapanış yalnız bunlara bakar). */
+export const ADVERSARIAL_TEST_AXIS = "adversarial-test";
+
 /** SAF (prompt 119): bu yinelemenin Faz 8 düşman testi olayları — bağlam bölümü ve çürütücü listesi aynı süzgeç ve sınırı kullanır. */
 function adversarialFailEvents(events: ReadonlyArray<AuditLike>, sinceTs: number): AuditLike[] {
   return events
@@ -180,7 +185,7 @@ export function adversarialDebateFindings(events: ReadonlyArray<AuditLike>, sinc
       detail: detail || undefined,
       fix_phase: "code" as const,
       severity: "high" as const,
-      axis: "adversarial-test",
+      axis: ADVERSARIAL_TEST_AXIS,
     };
   });
 }
@@ -483,6 +488,7 @@ export class Phase9Controller {
         decision: f.decision,
         detail: f.detail,
         fix_phase: f.fix_phase,
+        axis: f.axis, // prompt 189 A2: dağıtım düşman testi bulgusunu bununla tanır
       }));
       const fixN = decisions.filter((d) => d.decision === "fix").length;
       const ruleN = decisions.filter((d) => d.decision === "rule").length;

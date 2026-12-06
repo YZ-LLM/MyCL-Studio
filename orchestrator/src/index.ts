@@ -329,9 +329,9 @@ import {
   type PlanProposal,
 } from "./plan-mode.js";
 import { Phase7Controller } from "./phase-7.js";
-import { Phase8Controller, backendOutputTail, probeStrengthenFor } from "./phase-8.js";
+import { Phase8Controller, adversarialRedTestsSince, backendOutputTail, probeStrengthenFor } from "./phase-8.js";
 import { stripAnsi } from "./strip-ansi.js";
-import { Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
+import { ADVERSARIAL_TEST_AXIS, Phase9Controller, riskFixScopeBoundary } from "./phase-9.js";
 import {
   budgetReentryDecision,
   carriedFixReturn,
@@ -8278,7 +8278,7 @@ export async function advanceToNextPhase(from: PhaseId): Promise<void> {
 async function dispatchRiskFixes(
   stateIn: State,
   cfg: MyclConfig,
-  decisions: { risk: string; decision: string; detail?: string; fix_phase?: string }[],
+  decisions: { risk: string; decision: string; detail?: string; fix_phase?: string; axis?: string }[],
 ): Promise<State> {
   let state = stateIn;
   const fixesAll = (decisions ?? []).filter(
@@ -8377,11 +8377,19 @@ async function dispatchRiskFixes(
   // İnceleme bulgusu: son kod geçişi yoklamaya hiç varmazsa (düştü, takım kırmızı, hata) kaçanlar bekliyor olabilir → kod
   // geçişlerinden sonra durum yeniden okunur; güçlendirme hâlâ açılmadıysa ve kaçan varsa tek güçlendirme geçişi eklenir.
   let strengthenRan = false;
+  // Prompt 189 A2: kaynağı düşman testi olan bulgular (Faz 9 kararında `axis`) kanıtla kapanış adayıdır. Önceki kod geçişlerinde
+  // temelde kırık olup yeşile dönen test sayısı, kapanan bulgu sayısı ve kapanan son geçişin bıraktığı güçlendirme borcu izlenir.
+  const adversarialIdx = new Set(fixes.flatMap((f, i) => (f.axis === ADVERSARIAL_TEST_AXIS ? [i] : [])));
+  let earlierPassFixedCount = 0;
+  let closedCount = 0;
+  let finalStrengthenOwed = false;
   for (let k = 0; k <= passes.length; k++) {
     let pass: RiskFixPass | undefined = passes[k];
     if (pass === undefined) {
       const now = probeStrengthenFor(state);
-      if (strengthenRan || !now.pending || now.done) break;
+      // Prompt 189 A2: son planlanan kod geçişi kanıtla kapandıysa ertelenen son güçlendirme turu (yoklama "final" kipinde) var
+      // olan tek başına geçişle bir kez koşar; borç yoksa koşul bugünküyle aynı.
+      if (strengthenRan || now.done || (!now.pending && !finalStrengthenOwed)) break;
       pass = { kind: "strengthen", target: 8 };
     }
     const target = pass.target;
@@ -8475,13 +8483,42 @@ async function dispatchRiskFixes(
           : target === 7
             ? new Phase7Controller({ state, config: cfg, spec: fixSpec })
             : (p8 = new Phase8Controller({ state, config: cfg, spec: fixSpec }));
+      // Prompt 189 A2: bütün bulguları düşman testi kaynaklı kod geçişine kanıtla kapanış adayı verilir (karar Faz 8'de, geçiş öncesi
+      // test temeli alındıktan sonra ve ajandan önce). Kayıt okunamazsa küme bilinmiyor sayılır, geçiş bugünkü gibi koşar.
+      const p8c = p8 as Phase8Controller | null;
+      if (p8c && items.every((it) => adversarialIdx.has(it.index))) {
+        const events = await readAuditLog(state.project_root).catch((e: unknown) => {
+          log.warn("orchestrator", "risk-fix: kanıtla kapanış için denetim kaydı okunamadı", e);
+          return [];
+        });
+        p8c.setEvidenceClosureCandidate({
+          red: adversarialRedTestsSince(events, state.iteration_started_at ?? 0),
+          earlierPassFixedCount,
+        });
+      }
       const r = await runController(ctrl, () => ctrl.run(), `Risk düzeltiliyor — ${phaseName}`);
       if (r === "complete") {
         state = { ...state, ...ctrl.statePatch };
-        emitChatMessage(
-          "system",
-          many ? `✅ Risk ${counter} düzeltildi (${phaseName}, ${items.length} bulgu tek geçişte).` : `✅ Risk ${counter} düzeltildi (${phaseName}).`,
-        );
+        if (p8c?.closedByEvidence) {
+          // Prompt 189 A2: ajan koşmadı, düzeltilmiş sayılır. Kapanan geçiş son kod geçişiyse güçlendirme turu sona borçlu kalır.
+          closedCount += items.length;
+          if ("strengthen" in pass && pass.strengthen === "final") finalStrengthenOwed = true;
+          emitChatMessage("system", `✅ Risk ${counter} önceki düzeltme geçişinde giderildi (bağımsız düşman testi artık geçiyor).`);
+          await appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: 9,
+            event: "risk-fix-closed-by-evidence",
+            caller: "mycl-orchestrator",
+            detail: `risk ${counter}: ${items.map((it) => it.detail.slice(0, 60)).join(" | ")}`.slice(0, 300),
+          }).catch(() => {});
+        } else {
+          // Prompt 189 A2: kapılarını geçen kod geçişinin "temelde kırık olup yeşile dönen" test sayısı (kanıtla kapanışın 3. koşulu).
+          if (p8c) earlierPassFixedCount += p8c.baselineFixedCount;
+          emitChatMessage(
+            "system",
+            many ? `✅ Risk ${counter} düzeltildi (${phaseName}, ${items.length} bulgu tek geçişte).` : `✅ Risk ${counter} düzeltildi (${phaseName}).`,
+          );
+        }
       } else {
         emitChatMessage(
           "system",
@@ -8514,7 +8551,10 @@ async function dispatchRiskFixes(
   if (fixes.length > 0) {
     emitChatMessage(
       "system",
-      `🔧 Faz 9 risk düzeltmeleri tamamlandı (${fixes.length} risk işlendi). Kalite kapıları (Faz 10+) değişiklikleri doğrulayacak.`,
+      `🔧 Faz 9 risk düzeltmeleri tamamlandı (${fixes.length} risk işlendi` +
+        // Prompt 189 A2: kanıtla kapanan yoksa ileti bugünküyle aynı.
+        (closedCount > 0 ? `; ${closedCount} risk önceki geçişte giderildiği kanıtlandığı için yeniden düzeltilmedi` : "") +
+        `). Kalite kapıları (Faz 10+) değişiklikleri doğrulayacak.`,
     );
   }
   return state;

@@ -1249,6 +1249,115 @@ export function postAdversarialFailures(code: number, output: string): Set<strin
   return f.size > 0 ? f : null;
 }
 
+/** Prompt 189 A2: düşman testinden hemen sonraki takım koşusunun kaydı (yinelemenin denetim kaydında; Faz 9 dağıtımı okur). */
+export const ADVERSARIAL_RED_TESTS_EVENT = "adversarial-red-tests";
+
+/** Prompt 189 A2: `ADVERSARIAL_RED_TESTS_EVENT` ayrıntısı (JSON). */
+export interface AdversarialRedTests {
+  /** Takımı koşan komut; temel başka bir komutla alındıysa karşılaştırma yapılmaz. */
+  cmd: string;
+  /** Kırık kalan testler. Boş: takım yeşildi. null: bilinmiyor (takım koşamadı ya da kırıklar ayrıştırılamadı). */
+  failures: string[] | null;
+  /** Düşman testi ajanının `Write`/`Edit` çağrılarındaki, o an proje içinde diskte duran dosyalar (köke göreli). */
+  files: string[];
+}
+
+/** Kaydın en uzun ayrıntısı: aşılırsa kırık kümesi bilinmiyor yazılır (kesilmiş liste kanıt sayılmaz; satır tek parça kalır). */
+const ADVERSARIAL_RED_TESTS_MAX_CHARS = 3_500;
+
+/** SAF (prompt 189 A2): kaydın ayrıntısı. Sınır aşılırsa liste kesilmez, küme bilinmiyor yazılır (kapanış olmaz). */
+export function adversarialRedTestsDetail(r: AdversarialRedTests): string {
+  const full = JSON.stringify(r);
+  return full.length <= ADVERSARIAL_RED_TESTS_MAX_CHARS ? full : JSON.stringify({ cmd: r.cmd, failures: null, files: [] });
+}
+
+/** SAF (prompt 189 A2): kayıt ayrıntısını oku; biçim tutmazsa null. */
+export function parseAdversarialRedTests(detail: unknown): AdversarialRedTests | null {
+  try {
+    const o = JSON.parse(String(detail ?? "")) as Record<string, unknown>;
+    const { cmd, failures, files } = o;
+    const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+    if (typeof cmd !== "string" || !strings(files) || !(failures === null || strings(failures))) return null;
+    return { cmd, failures, files };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * SAF (prompt 189 A2): yinelemenin (`sinceTs`'ten beri) düşman testi koşularının birleşik kaydı; hiç kayıt yoksa null. Birden çok
+ * koşu varsa kırıklar ve dosyalar birleşir. Bir kayıt okunamıyorsa, bir koşunun kümesi bilinmiyorsa ya da komutlar farklıysa küme
+ * bilinmiyor sayılır (kapanış olmaz).
+ */
+export function adversarialRedTestsSince(
+  events: ReadonlyArray<{ phase: number; event: string; ts?: number; detail?: unknown }>,
+  sinceTs: number,
+): AdversarialRedTests | null {
+  const recs: AdversarialRedTests[] = [];
+  let unreadable = false;
+  for (const e of events) {
+    if (e.phase !== 8 || e.event !== ADVERSARIAL_RED_TESTS_EVENT || (e.ts ?? 0) < sinceTs) continue;
+    const r = parseAdversarialRedTests(e.detail);
+    if (r) recs.push(r);
+    else unreadable = true;
+  }
+  if (recs.length === 0) return unreadable ? { cmd: "", failures: null, files: [] } : null;
+  const cmd = recs[0].cmd;
+  const known = !unreadable && recs.every((r) => r.failures !== null && r.cmd === cmd);
+  return {
+    cmd,
+    failures: known ? [...new Set(recs.flatMap((r) => r.failures ?? []))] : null,
+    files: [...new Set(recs.flatMap((r) => r.files))],
+  };
+}
+
+/**
+ * SAF (prompt 189 A2): düşman testi ajanının `Write`/`Edit` yollarından proje içindekiler (köke göreli, `/` ayraçlı, tekil,
+ * sıralı). Ad deseniyle süzülmez (kural 1: test klasörü düzeni stack'e göre değişir; ajan projeye yalnız test dosyası yazar).
+ */
+export function adversarialProjectFiles(written: readonly string[], projectRoot: string): string[] {
+  const out = new Set<string>();
+  for (const w of written) {
+    if (!w.trim()) continue;
+    const rel = relative(projectRoot, isAbsolute(w) ? w : join(projectRoot, w)).split("\\").join("/");
+    if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) continue;
+    out.add(rel);
+  }
+  return [...out].sort();
+}
+
+/** Prompt 189 A2: kanıtla kapanışın kararı; kapanmıyorsa iz satırına giden neden. */
+export type EvidenceClosure = { close: true } | { close: false; reason: string };
+
+/**
+ * SAF (prompt 189 A2, deneme 162): kaynağı düşman testi olan bulgunun geçişi ajan koşmadan kapanır mı. Dört koşulun dördü de
+ * MyCL'in kendi ölçümü (ajan beyanı sayılmaz):
+ * 1. Düşman testinden hemen sonraki takım koşusunda kırık kalan testlerin kümesi biliniyor ve boş değil.
+ * 2. Geçiş öncesi alınan test temelinde (aynı komutla) bu testlerin hiçbiri kırık değil.
+ * 3. Bu dağıtımın daha önceki bir geçişi kapılarını geçerek tamamlandı ve temelde kırık olup yeşile dönen test sayısı sıfırdan büyük.
+ * 4. Düşman testi ajanının yazdığı dosyalar biliniyor ve hepsi diskte duruyor.
+ * Biri tutmuyorsa ya da bilgi yoksa geçiş bugünkü gibi koşar.
+ */
+export function evidenceClosureDecision(i: {
+  red: AdversarialRedTests | null;
+  baseline: { failures: ReadonlySet<string> } | null;
+  baselineCmd: string | null;
+  earlierPassFixedCount: number;
+  present: ReadonlySet<string>;
+}): EvidenceClosure {
+  const r = i.red;
+  if (!r || r.failures === null) return { close: false, reason: "red_set_unknown" };
+  if (r.failures.length === 0) return { close: false, reason: "red_set_empty" };
+  if (!i.baseline || i.baselineCmd === null) return { close: false, reason: "no_baseline" };
+  if (i.baselineCmd !== r.cmd) return { close: false, reason: "baseline_cmd_differs" };
+  const base = i.baseline.failures;
+  if (r.failures.some((t) => base.has(t))) return { close: false, reason: "still_red_in_baseline" };
+  if (!(i.earlierPassFixedCount > 0)) return { close: false, reason: "no_earlier_fix" };
+  if (r.files.length === 0) return { close: false, reason: "files_unknown" };
+  if (!r.files.every((f) => i.present.has(f))) return { close: false, reason: "files_missing" };
+  return { close: true };
+}
+
 /**
  * SAF (prompt 56): "önce kırmızı" kararına giden olaylar. Düzeltme kipinde yalnız bu düzeltme geçişinin (ajanın başladığı
  * andan sonraki) olayları; ana geçişte olduğu gibi bütün yineleme olayları.
@@ -1742,6 +1851,16 @@ export class Phase8Controller {
     this.probeStandalone = true;
   }
 
+  /** Prompt 189 A2: Faz 9 dağıtımı `run()`'dan önce kanıtla kapanış adayını verir (karar temelden sonra, ajandan önce). */
+  setEvidenceClosureCandidate(c: { red: AdversarialRedTests | null; earlierPassFixedCount: number }): void {
+    this.evidenceClosure = c;
+  }
+
+  /** Prompt 189 A2: bu geçişte temelde kırık olup MyCL'in son koşusunda yeşile dönen test sayısı (izdeki `baseline_fixed_count`). */
+  get baselineFixedCount(): number {
+    return this.baselineFixedTests.length;
+  }
+
   /** Prompt 170: bu geçişin yoklama kipi (sona eklenen geçişte "final", dağıtımın kod geçişinde durumdan). */
   private probeMode(): "defer" | "final" | undefined {
     return this.probeModeOverride ?? this.state.probe_strengthen_mode;
@@ -1780,6 +1899,12 @@ export class Phase8Controller {
    * ölçümü bu koşudan hemen sonra gelir, arada kod değişmez; uygulama düzeltmesinden sonra bu testler düzeltmeye yüklenmez.
    */
   private postAdversarialFailures: Set<string> | null = null;
+  /** Prompt 189 A2: dağıtıcının verdiği kanıtla kapanış adayı (yalnız bütün bulguları düşman testi kaynaklı kod geçişi). */
+  private evidenceClosure: { red: AdversarialRedTests | null; earlierPassFixedCount: number } | null = null;
+  /** Prompt 189 A2: düzeltme öncesi temelin alındığı komut (kanıtla kapanış aynı komutun kümesiyle karşılaştırır). */
+  private baselineCmd: string | null = null;
+  /** Prompt 189 A2: geçiş ajan koşmadan kanıtla kapandı (dağıtıcı iletisini buna göre yazar). */
+  closedByEvidence = false;
 
   private readonly state: State;
   private readonly config: MyclConfig;
@@ -2530,6 +2655,7 @@ export class Phase8Controller {
           const base = baselineFromRun(baseRes.code, `${baseRes.stdout}\n${baseRes.stderr}`);
           if (base) {
             this.baseline = base;
+            this.baselineCmd = baseCmd; // prompt 189 A2: kanıtla kapanış aynı komutun kümesiyle karşılaştırır
             emitChatMessage(
               "system",
               base.green
@@ -2541,6 +2667,9 @@ export class Phase8Controller {
       }
     }
 
+    // Prompt 189 A2: dağıtıcı aday verdiyse (bütün bulguları düşman testi kaynaklı kod geçişi) kanıt, temel alındıktan sonra ve
+    // ajandan önce tartılır; dört koşul tutarsa ajan koşmaz. Tutmazsa geçiş bugünkü gibi sürer.
+    if (this.isFixMode && this.evidenceClosure && !this.userAborted && (await this.closeByEvidenceIfProven())) return "complete";
     // Prompt 56: düzeltme kipinde "önce kırmızı" kanıtı yalnız BU geçişten (ana Faz 8 geçişinin olağan TDD kırmızıları
     // aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin). Temel ve yedek alındıktan sonra, ajan başlamadan önce.
     this.fixPassStartTs = Date.now();
@@ -3442,6 +3571,38 @@ export class Phase8Controller {
   }
 
   /**
+   * Prompt 189 A2 (deneme 162: dördüncü geçiş 88 saniye koştu, oysa önceki geçiş düşman testini zaten yeşile çevirmişti): kaynağı
+   * düşman testi olan bulgunun geçişi, giderildiği MyCL'in kendi ölçümüyle kanıtlanıyorsa ajan koşmadan kapanır (karar saf
+   * `evidenceClosureDecision`'da). Kapanınca başarı yolunun yedek ve imza temizliği aynen yapılır; kapı koşmadığı için Faz 8
+   * tamamlanma olayı yazılmaz (kaydı Faz 9 dağıtımı yazar). Kapanmazsa neden iz satırına düşer ve geçiş bugünkü gibi koşar.
+   */
+  private async closeByEvidenceIfProven(): Promise<boolean> {
+    const c = this.evidenceClosure;
+    if (!c) return false;
+    const root = this.state.project_root;
+    const present = new Set((c.red?.files ?? []).filter((f) => existsSync(join(root, f))));
+    const d = evidenceClosureDecision({
+      red: c.red,
+      baseline: this.baseline,
+      baselineCmd: this.baselineCmd,
+      earlierPassFixedCount: c.earlierPassFixedCount,
+      present,
+    });
+    log.info("phase-8", "kanitla kapanis", {
+      close: d.close,
+      reason: d.close ? null : d.reason,
+      red_count: c.red?.failures?.length ?? null,
+      files: c.red?.files.length ?? 0,
+      earlier_fixed: c.earlierPassFixedCount,
+    });
+    if (!d.close) return false;
+    this.closedByEvidence = true;
+    disarmRollback(); // başarı yoluyla aynı: geçiş hiçbir şey değiştirmedi, alınan yedek geri alma noktası olarak kalmasın
+    clearRegressionSig(root, this.state.iteration_count ?? 1);
+    return true;
+  }
+
+  /**
    * Prompt 170: Faz 9 dağıtımının sona eklediği tek güçlendirme geçişi (hiç kod düzeltmesi yokken son yoklamada kaçan vardı).
    * Ajan turu yok: MyCL test takımını koşar; yeşilse yoklamayı yeniden ölçer (aradaki arayüz geçişleri kodu değiştirmiş
    * olabilir) ve kaçan için var olan tek güçlendirme turunu açar (üretim koduna dokunmama talimatı aynen). Takım kırmızıysa ya
@@ -3778,10 +3939,17 @@ export class Phase8Controller {
     if (testRunnerMissing(suiteCmd, res) || isSpawnEnvFailure(res)) {
       log.warn("phase-8", "düşman testi sonrası takım koşulamadı", { cmd: suiteCmd.slice(0, 60), code: res.code });
       emitChatMessage("system", `ℹ️ Düşman testinden sonra test takımı koşulamadı (\`${suiteCmd.slice(0, 60)}\`) — ajanın beyanı ölçülemedi.`);
+      await this.recordAdversarialRedTests(suiteCmd, null, adv); // prompt 189 A2: küme bilinmiyor → kanıtla kapanış olmaz
       return;
     }
     // Prompt 115: düşman testinin bıraktığı kırıklar (hüküm türünden bağımsız) uygulama düzeltmesinin temelidir.
     this.postAdversarialFailures = postAdversarialFailures(res.code, `${res.stdout}\n${res.stderr}`);
+    // Prompt 189 A2: kırıklar Faz 9 dağıtımının okuyacağı yere (yeşil → boş küme; ayrıştırılamayan kırmızı → bilinmiyor).
+    await this.recordAdversarialRedTests(
+      suiteCmd,
+      res.code === 0 ? [] : this.postAdversarialFailures ? [...this.postAdversarialFailures] : null,
+      adv,
+    );
     const v = adversarialSuiteVerdict({
       claimedBroke: adv.broke === true,
       suiteCode: res.code,
@@ -3797,6 +3965,22 @@ export class Phase8Controller {
       detail: v.detail.slice(0, 300),
     }).catch((e: unknown) => log.warn("phase-8", "adversarial-test-fail yazılamadı", e));
     emitChatMessage("system", v.message);
+  }
+
+  /**
+   * Prompt 189 A2: düşman testinden hemen sonraki takım koşusunun kırıkları ve ajanın (karalama temizliğinden sonra) diskte duran
+   * dosyaları yinelemenin denetim kaydına. Bugün bu küme yalnız bu nesnede duruyordu; Faz 9 dağıtımı kanıtla kapanışta okur.
+   */
+  private async recordAdversarialRedTests(cmd: string, failures: string[] | null, adv: AdversarialResult): Promise<void> {
+    const root = this.state.project_root;
+    const files = adversarialProjectFiles(adv.writtenFiles ?? [], root).filter((f) => existsSync(join(root, f)));
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: 8,
+      event: ADVERSARIAL_RED_TESTS_EVENT,
+      caller: "mycl-orchestrator",
+      detail: adversarialRedTestsDetail({ cmd, failures, files }),
+    }).catch((e: unknown) => log.warn("phase-8", "adversarial-red-tests yazılamadı", e));
   }
 
   /**

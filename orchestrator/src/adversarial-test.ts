@@ -26,6 +26,11 @@ export interface AdversarialResult {
   note: string;
   /** Prompt 74: ajanın koşturduğu (ya da denediği) Bash komutları, sırayla — karalama temizliği `rm` denemelerini buradan okur. */
   bashCommands?: string[];
+  /**
+   * Prompt 189 A2: ajanın `Write`/`Edit` araç çağrılarındaki dosya yolları, sırayla (araç girdisi; ajanın çıktısı ayrıştırılmaz).
+   * Faz 8 bunlardan proje içinde diskte duranları yinelemenin kaydına yazar (kanıtla kapanışın dördüncü koşulu).
+   */
+  writtenFiles?: string[];
 }
 
 /**
@@ -246,6 +251,7 @@ export async function runAdversarialTester(
   // düzeltme noktasıyla kesindir; yoksa (HEAD yolu, git yok, hata) bölüm hiç eklenmez → ileti bugünküyle aynı.
   const changed = await adversarialChangedFiles(state);
   const bashCommands: string[] = []; // prompt 74: karalama temizliği için (her dönüşte taşınır)
+  const writtenFiles: string[] = []; // prompt 189 A2: kanıtla kapanış için (her dönüşte taşınır)
   let r: Awaited<ReturnType<typeof runClaudeCli>>;
   try {
     r = await runClaudeCli({
@@ -269,19 +275,23 @@ export async function runAdversarialTester(
           const c = (tu.input as { command?: unknown } | undefined)?.command;
           if (typeof c === "string") bashCommands.push(c);
         }
+        if (tu.name === "Write" || tu.name === "Edit") {
+          const f = (tu.input as { file_path?: unknown } | undefined)?.file_path;
+          if (typeof f === "string") writtenFiles.push(f);
+        }
         emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input });
       },
     });
   } catch (e) {
     log.warn("adversarial-test", "çağrı başarısız", e);
-    return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands };
+    return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands, writtenFiles };
   }
-  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands };
+  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands, writtenFiles };
   const v = parseAdversarialVerdict(r.text);
-  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi", bashCommands };
+  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi", bashCommands, writtenFiles };
   if (!v.broke) {
     emitChatMessage("system", "✅ Bağımsız düşman testi: kod saldırı testlerine dayandı — AC ihlali bulunamadı.");
-    return { ran: true, broke: false, note: "dayandı", bashCommands };
+    return { ran: true, broke: false, note: "dayandı", bashCommands, writtenFiles };
   }
   await appendAudit(state.project_root, {
     ts: Date.now(),
@@ -296,7 +306,7 @@ export async function runAdversarialTester(
       v.failures.map((f) => `• ${f}`).join("\n") +
       "\nFaz 9 risk incelemesi + sen bunu ele alın — testler 'geçti' dese de bu durum kapsanmıyor.",
   );
-  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands };
+  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands, writtenFiles };
 }
 
 /**

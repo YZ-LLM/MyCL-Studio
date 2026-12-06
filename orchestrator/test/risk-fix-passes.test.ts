@@ -269,7 +269,8 @@ describe("kablolama (prompt 170)", () => {
     expect(fn).toContain("detail: `${phaseName} <= test güçlendirme`,");
   });
   it("son kod geçişi yoklamaya varmazsa kaçanlar için tek güçlendirme geçişi eklenir (bir kez)", () => {
-    expect(fn).toContain("const now = probeStrengthenFor(state); if (strengthenRan || !now.pending || now.done) break; pass = { kind: \"strengthen\", target: 8 };");
+    // Prompt 189 A2: son kod geçişi kanıtla kapandıysa borçlu kalan güçlendirme de sona eklenir; borç yokken koşul öncekiyle aynı.
+    expect(fn).toContain("const now = probeStrengthenFor(state); if (strengthenRan || now.done || (!now.pending && !finalStrengthenOwed)) break; pass = { kind: \"strengthen\", target: 8 };");
     expect(fn).toContain('if (pass.kind === "strengthen") { strengthenRan = true; if (isUserInitiatedAbort()) {');
   });
   it("tek faz koşusu güçlendirmeyi ertelemez; 'final' yoklama bütün isteğe bakar; durdurulan tur işaretlenmez", () => {
