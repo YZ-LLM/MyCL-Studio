@@ -19,7 +19,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.
 - Varsayılan olarak modellerle doğrudan Türkçe konuşur; arada çevirmen yoktur (Ayarlar → Özellikler → "Türkçe" kapatılırsa modeller İngilizce çalışır ve çevirmen devreye girer).
 
-Baştan bilinmesi gerekenler: macOS ve Linux'ta çalışır, Windows desteklenmez. 19 stack profili vardır ama destek en derin Node ailesindedir. MyCL'in kendi koşturduğu test, lint ve derleme komutları kum havuzu dışında, senin kullanıcı yetkilerinle çalışır ([güvenlik sınırları](docs/guvenlik.md)).
+Baştan bilinmesi gerekenler: macOS ve Linux'ta çalışır, Windows desteklenmez. 19 stack profili vardır ama destek en derin Node ailesindedir. MyCL'in kendi koşturduğu test, lint ve derleme komutları kum havuzu dışında, senin kullanıcı yetkilerinle çalışır ([güvenlik sınırları](docs/guvenlik.md)). MyCL'in ajanları kişisel `~/.claude/CLAUDE.md` kurallarını okumaz; proje içindeki `CLAUDE.md` okunur.
 
 ## Kurulum ve ilk çalıştırma
 

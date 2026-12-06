@@ -14,6 +14,7 @@ import {
   MAX_HOME_READ_DENY_BYTES,
   normalizeAbs,
   isShellQuoteSafe,
+  userInstructionExcludes,
 } from "../src/agent-sandbox.js";
 
 // Saf fonksiyonlar — platform/home/policy/projectRoot enjekte edilir; host'tan bağımsız (çapraz-platform).
@@ -802,4 +803,34 @@ describe("salt okunur rol · API yolu (çekirdek koruma yok) — dürüst yöner
     warnReadOnlyUnenforcedOnce((t) => emitted.push(t));
     expect(emitted).toEqual([READ_ONLY_API_PATH_WARNING]);
   });
+});
+
+// Prompt 187 (deneme 159): kullanıcının kişisel `~/.claude/CLAUDE.md` dosyasındaki "uzun işten önce sor ve bekle" kuralı Faz 5
+// ajanını onay isteyip yazmadan bitirtti. İki desen her `--settings` değerine birleşir (kum havuzu açık ve kapalı dal).
+describe("sandboxSettingsArgs: kullanıcı düzeyi talimat dosyaları dışlanır (prompt 187)", () => {
+  it("saf desenler: <ev>/.claude/CLAUDE.md ve <ev>/.claude/rules/**", () => {
+    expect(userInstructionExcludes("/Users/u")).toEqual(["/Users/u/.claude/CLAUDE.md", "/Users/u/.claude/rules/**"]);
+    expect(userInstructionExcludes("/home/u/")).toEqual(["/home/u/.claude/CLAUDE.md", "/home/u/.claude/rules/**"]);
+  });
+  for (const policy of ["off", "enforce"] as const) {
+    it(`policy=${policy}: tek --settings değeri; kum havuzu ve izin ayarıyla birleşik; iki desen`, () => {
+      const prev = getSandboxPolicy();
+      setSandboxPolicy(policy);
+      try {
+        const args = sandboxSettingsArgs("/tmp/p187", false, undefined, undefined, {
+          home: "/Users/u", platform: "darwin", listDir: () => null, guardPath: "/opt/mycl/home-guard.mjs",
+          exists: () => true, execPath: "/opt/node/bin/node", emit: () => {},
+        });
+        expect(args).toHaveLength(2);
+        expect(args[0]).toBe("--settings");
+        const st = JSON.parse(args[1] ?? "{}") as { claudeMdExcludes?: string[]; permissions?: { deny?: string[] }; sandbox?: unknown };
+        expect(st.claudeMdExcludes).toEqual(["/Users/u/.claude/CLAUDE.md", "/Users/u/.claude/rules/**"]);
+        expect(st.permissions?.deny).toContain("Edit(//tmp/p187/.mycl/**)");
+        if (policy === "enforce") expect(st.sandbox).toBeDefined();
+        else expect(st.sandbox).toBeUndefined();
+      } finally {
+        setSandboxPolicy(prev);
+      }
+    });
+  }
 });

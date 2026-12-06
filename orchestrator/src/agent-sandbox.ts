@@ -742,6 +742,19 @@ export const READ_ONLY_SANDBOX_OFF_WARNING =
   "risk incelemesi…) kabuk komutlarıyla projeye yazabilir; \"proje salt okunur\" güvencesi verilemiyor.";
 
 /**
+ * SAF (prompt 187, deneme 159): MyCL'in başlattığı CLI ajanına kullanıcı düzeyi talimat dosyaları yüklenmesin diye
+ * `claudeMdExcludes` desenleri. Kullanıcının kişisel `~/.claude/CLAUDE.md` dosyasındaki "uzun işten önce sor ve bekle"
+ * kuralı Faz 5 ajanını onay isteyip hiçbir dosya yazmadan bitirtti. Belgeye göre desenler mutlak yola glob olarak
+ * eşlenir (belge örneği `…/.claude/rules/**`); dışlanan dosyalar yalnız bu iki yol: hedef projenin kendi CLAUDE.md'si
+ * ve kullanıcı ayarları (izinler, ortam) aynen yüklenir. `--setting-sources` BİLEREK kullanılmaz: kullanıcı ayarlarını da
+ * düşürür. Yapılandırma klasörü `<ev>/.claude`: MyCL alt sürece `CLAUDE_CONFIG_DIR` geçirmez (safe-env izin listesi).
+ */
+export function userInstructionExcludes(home: string): string[] {
+  const dir = pathPosix.join(home, ".claude");
+  return [pathPosix.join(dir, "CLAUDE.md"), `${dir}/rules/**`];
+}
+
+/**
  * İmpure: home'u oku → settings üret → `["--settings", json]`. policy + platform
  * modülden/process'ten. policy="off" → eski davranış (yalnız ultracode).
  * home okunamazsa enforce/warn'da GÖRÜNÜR uyarı (sessiz read-koruma kaybı yasak).
@@ -778,6 +791,12 @@ export function sandboxSettingsArgs(
     emit: (text) => emitChatMessage("system", text),
     ...depsOverride,
   };
+  // Prompt 187: her CLI ajanı (kod yazan arka uç, tek atış, oturum; sıfır araç politikası dahil) tek `--settings` değeri
+  // alır; kullanıcı düzeyi talimat dosyalarının dışlanması aynı değere birleşir (ikinci `--settings` yok).
+  const settingsArg = (settings: Record<string, unknown>): string[] => [
+    "--settings",
+    JSON.stringify({ ...settings, claudeMdExcludes: userInstructionExcludes(deps.home) }),
+  ];
   if (_policy === "off") {
     if (caps?.readOnlyProject && !_readOnlyOffWarned) {
       _readOnlyOffWarned = true;
@@ -796,7 +815,7 @@ export function sandboxSettingsArgs(
       caps,
       overlay,
     });
-    return ["--settings", JSON.stringify(settings)];
+    return settingsArg(settings);
   }
   const platform = deps.platform;
   const home = deps.home;
@@ -833,5 +852,5 @@ export function sandboxSettingsArgs(
           : `Projeyi daha az girdili bir klasöre ya da ev dizini dışına taşımak bunu çözer.`),
     );
   }
-  return ["--settings", JSON.stringify(settings)];
+  return settingsArg(settings);
 }

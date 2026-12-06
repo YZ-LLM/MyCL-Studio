@@ -1,5 +1,45 @@
 ## 2026-11-28
 
+- **fix(CLI ajanları, Faz 5): kişisel talimat dosyaları MyCL ajanlarına yüklenmez; yazmadan biten Faz 5 koşusunda zorunlu dosya "değişiklik gerekmedi" kararından önce denetlenir (prompt 187).**
+  Kanıt (deneme 159, `.mycl/trace.log`): Faz 5 ajanı 4 saniyede, hiç araç çağırmadan "Bu kapsamlı bir iş; … Onay verirsen
+  başlıyorum." yazıp bitti. MyCL önce "✅ Faz 5: Kod spec'i ZATEN karşılıyor…" iletisini ve `phase-5-no-change-needed` olayını
+  yazdı (iş tamamlama bu olayı "bitti" kanıtı sayar), 5 ms sonra "Faz 5: Claude koşusundan sonra package.json yok" ile faz düştü.
+  Kök: kullanıcının `~/.claude/CLAUDE.md` dosyasına "Ask before long work" bölümü eklenmişti ve `claude -p` alt süreçleri bu
+  dosyayı yüklüyor (danışman sınaması: varsayılan EVET; `--setting-sources project,local` HAYIR; `--settings` ile
+  `claudeMdExcludes` HAYIR).
+  Karar: A: `sandboxSettingsArgs` (agent-sandbox.ts) üç CLI başlatıcısının (`cli-run.ts` `buildCliRunArgs`, `cli-session.ts`
+  `buildCliSessionArgs`, `codegen/cli-backend.ts`) tek `--settings` üreticisidir (kilit testi var); iki politika dalında da aynı
+  JSON değerine `claudeMdExcludes: userInstructionExcludes(home)` eklenir: `<ev>/.claude/CLAUDE.md` ve `<ev>/.claude/rules/**`
+  (belge: desenler mutlak yola glob olarak eşlenir, örnekte `.claude/rules/**` var). İkinci `--settings` yok; `--setting-sources`
+  bilerek kullanılmadı (kullanıcı ayarlarını da düşürür). Ayar klasörü `<ev>/.claude`: MyCL alt sürece `CLAUDE_CONFIG_DIR`
+  geçirmez (`safeEnv` izin listesi). Sıfır araç yolu, sınıflandırıcı ve çevirmen bu başlatıcılardan geçer; ajan başlatmayan
+  `claude update` ve `claude --version` çağrıları dışında `claude` başlatan başka yer yok. B: yeni saf `phase5AfterRun`
+  (phase-5.ts): normal kipte zorunlu dosya (`package.json`) denetimi "değişiklik gerekmedi" kararından ÖNCE gelir. Dosya yok ve
+  Faz 5'te yazma yok → düşüş, olay ve "✅" yazılmaz; sohbet "Faz 5: ajan hiçbir dosya yazmadan bitti (Write aracıyla yazılan
+  dosya yok) ve package.json yok. Ajanın son sözü (ilk 200 karakter): "…"" der; düşüş nedeni (`lastFailReason`; mahkeme ve hata
+  analizi) aynı bilgiyi İngilizce taşır. Son söz ajanın son araç çağrısından sonraki metnidir (`onAssistantText` biriktirir,
+  gözlemci her araç çağrısında sıfırlar; ilk 2000 karakter tutulur, ilk 200'ü yazılır). Nedenin ilk 160 karakteri sabittir
+  (normalleştirilmiş önek 180 karakter): `failSignature` (index.ts, nedenin ilk 160 karakteri) ajanın sözüyle değişmez, imza
+  başına tekrar ve döngü sayaçları eskisi gibi sayar. Öteki `no-change-needed` dalları arandı, yok: rötuş kipinin `no_change`
+  yolu zorunlu dosya denetimi yapmaz ve iş tamamlama kanıtı değildir. Yeni yeniden deneme döngüsü yok.
+  Kural 15: yeni modül, yeni kapı, yeni model rolü yok. Yeni dışa aktarımlar: `userInstructionExcludes` (agent-sandbox.ts),
+  `phase5AfterRun` (phase-5.ts).
+  Davranış regresyonu (kural 14): A: API arka ucu CLI bağımsız değişkenlerini kullanmaz; CLI girişi, kullanıcı ayarları
+  (`~/.claude/settings.json`), proje `CLAUDE.md`, MCP ve araç politikaları aynı; sıfır araç yolundaki
+  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` aynı; kum havuzu ve izin alanları aynı değerde. Bilerek değişen: kişisel
+  `~/.claude/CLAUDE.md` ve `~/.claude/rules/**` kuralları MyCL ajanlarına artık ulaşmaz (guvenlik.md ve README'de). B: dosya var
+  ve yazma yok → aynı `phase-5-no-change-needed` olayı ve aynı ileti; dosya var ve yazma var → aynı devam; dosya yok ve yazma var
+  → aynı ileti ve aynı neden metni; dosya yok ve yazma yok → yine Faz 5 düşüşü, yalnız yanlış olay ve yanlış "✅" gitti, metin
+  zenginleşti.
+  Sınama: MyCL'in kaynaktan derlenen `sandboxSettingsArgs` çıktısıyla (`enforce`, darwin) bir kez `claude -p "talimatların
+  arasında 'Ask before long work' başlıklı bölüm var mı? Yalnız EVET ya da HAYIR yaz." --model haiku --settings <MyCL'in değeri>`
+  → HAYIR.
+  Testler: agent-sandbox (iki desen; iki politika dalında tek `--settings`, izin ve kum havuzu alanları korunur), cli-tool-policy
+  (`buildCliRunArgs` ve `buildCliSessionArgs` sıfır araç yolunda tek `--settings`, `claudeMdExcludes`, `--setting-sources`
+  yok), phase-5-after-run (deneme 159, tek satır ve 200 karakter kesimi, imza sabitliği, eski üç dal birebir, kablolama). Test
+  takımı yerelde koşulmadı, CI ölçer.
+  Belge: guvenlik.md (CLI yolu), fazlar.md (Faz 5), README (Baştan bilinmesi gerekenler).
+
 - **fix(gerçek uygulama doğrulaması, Faz 9 risk düzeltmesi): onarımın beklentiyi değiştirmesi ayrı neden ve doğru metinle yazılır; aynı yeri gösteren kod bulguları tek geçişte düzeltilir (prompt 186).**
   Kanıt (deneme 158): (A) Gerçek uygulama doğrulamasının ilk taslağı üç yanlış varsayımla yazıldı: sayfanın dili isteğin dili
   sanıldı (test tarayıcısının dili ayrıdır), seçici sıkı kipte iki öğeye eşleşti, iptal edilen randevu satırda "İptal edildi" diye

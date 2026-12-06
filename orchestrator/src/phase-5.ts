@@ -252,6 +252,41 @@ export function classifyEmptyTweak(input: {
     : "fail";
 }
 
+/**
+ * SAF (prompt 187, deneme 159): normal kipte ajan koşusu bittikten sonraki karar. Zorunlu dosya (package.json) denetimi
+ * "değişiklik gerekmedi" kararından ÖNCE gelir. Deneme 159'da ajan onay isteyip hiçbir araç çağırmadan bitti; eski sırada önce
+ * "✅ ZATEN karşılıyor" iletisi ve `phase-5-no-change-needed` olayı (iş tamamlama bunu "bitti" kanıtı sayar) yazılıyor, 5 ms
+ * sonra "package.json yok" ile faz düşüyordu.
+ *   • dosya yok, yazma yok → düşüş; ileti ve neden ajanın hiçbir dosya yazmadan bittiğini ve son sözünün ilk 200 karakterini
+ *     taşır (mahkeme ve hata analizi nedeni görsün). Nedenin ilk 160 karakteri sabittir: tekrarlayan hata imzası (index.ts
+ *     `failSignature`, nedenin ilk 160 karakteri) ajanın sözüyle değişmesin.
+ *   • dosya yok, yazma var → bugünkü düşüş ve bugünkü metin.
+ *   • dosya var, yazma yok → bugünkü "değişiklik gerekmedi".
+ *   • dosya var, yazma var → devam.
+ */
+export function phase5AfterRun(input: {
+  /** Faz 5'in `ui-file-write` olay sayısı. */
+  uiWrites: number;
+  manifestExists: boolean;
+  /** Ajanın son araç çağrısından sonraki metni. */
+  lastWords: string;
+}): { kind: "fail"; chat: string; reason: string } | { kind: "no_change_needed" } | { kind: "continue" } {
+  if (input.manifestExists) return input.uiWrites === 0 ? { kind: "no_change_needed" } : { kind: "continue" };
+  if (input.uiWrites > 0) {
+    return { kind: "fail", chat: "Faz 5: Claude koşusundan sonra package.json yok", reason: "package.json missing after codegen" };
+  }
+  const words = input.lastWords.replace(/\s+/g, " ").trim().slice(0, 200);
+  return {
+    kind: "fail",
+    chat:
+      "Faz 5: ajan hiçbir dosya yazmadan bitti (Write aracıyla yazılan dosya yok) ve package.json yok. " +
+      `Ajanın son sözü (ilk 200 karakter): ${words ? `"${words}"` : "(metin yok)"}`,
+    reason:
+      "package.json missing after codegen; the agent finished without writing any file (no Write tool call recorded in " +
+      `Phase 5). The agent's final message, verbatim (first 200 characters): ${words ? `"${words}"` : "(none)"}`,
+  };
+}
+
 /** Faz 5'in kesin kapıları (2026-11-28, prompt 39): politika (CSP) taraması ve bağımlılık kurulumu; prompt 175: kural susturma. */
 export type Phase5Gate = "csp" | "install" | "suppression";
 export type Phase5GateStep = "pass" | "fix-and-rerun" | "fail";
@@ -291,6 +326,8 @@ export class Phase5Controller {
   /** Kod haritası (2026-11-27): bu koşu harita kapsamında mı (rötuş dışı) ve ajanın metni. */
   private codeMapEligible = false;
   private agentText = "";
+  /** Prompt 187: ajanın son araç çağrısından sonraki metni (ilk 2000 karakter) — yazmadan biten koşunun düşüş nedeni için. */
+  private lastAgentText = "";
   private mapScenarioId: string | undefined;
   /** Prompt 63: bu geçişte haritadan yerleşen dosyalar (ajanın kullanmadıklarını MyCL kapıdan önce kaldırır). */
   private mapPlaced: PlacedFile[] = [];
@@ -765,8 +802,11 @@ export class Phase5Controller {
       // Kod haritası iş sonu bildirimi için ajanın metni biriktirilir (son 400 KB).
       onAssistantText: (t) => {
         this.agentText = (this.agentText + t).slice(-400_000);
+        this.lastAgentText = (this.lastAgentText + t).slice(0, 2000);
       },
       observer: async (ctx) => {
+        // Prompt 187: araç çağrısından önceki metin "son söz" değildir (her iki arka uç da araç çağrısında gözlemciyi çağırır).
+        this.lastAgentText = "";
         // Audit event ismi mode'a göre değişir:
         //   - normal mode + Write → "ui-file-write"
         //   - tweak mode + Write/Edit → "ui-tweak-applied"
@@ -949,14 +989,26 @@ export class Phase5Controller {
       const uiWrites = audit.filter(
         (e) => e.phase === 5 && e.event === "ui-file-write",
       );
-      if (uiWrites.length === 0) {
+      // Prompt 187 (deneme 159): zorunlu dosya denetimi "değişiklik gerekmedi" kararından ÖNCE (phase5AfterRun). Dosya yokken
+      // `phase-5-no-change-needed` ve "✅ ZATEN karşılıyor" yazılmaz; faz bugünkü gibi düşer, yazmasız koşuda neden zenginleşir.
+      const manifestExists = await stat(join(this.state.project_root, "package.json")).then(
+        () => true,
+        () => false,
+      );
+      const after = phase5AfterRun({ uiWrites: uiWrites.length, manifestExists, lastWords: this.lastAgentText });
+      if (after.kind === "fail") {
+        emitError(after.chat, null);
+        this.lastFailReason = after.reason;
+        return "fail";
+      }
+      if (after.kind === "no_change_needed") {
         // YZLLM 2026-06-15 (re-test8 bulgusu): Ajan DOĞAL bitti (outcome="done" — fail/abort yukarıda
         // yakalandı) ama hiç dosya yazmadı → kod spec'i ZATEN karşılıyor, DEĞİŞİKLİK GEREKMEDİ (örn.
         // önceki iterasyon çözmüş; YouTube binding gibi). Önceden bu "hata" sayılıp SONSUZ retry/loop
         // yaratıyordu ("no ui-file-write" → fail → yeniden Faz 5 → aynı sonuç). Doğru davranış:
         // zaten-karşılanıyor → fazı TEMİZ tamamla (no-op). Ajan gerçekten üretemediyse de downstream
         // (Faz 6 görsel-inceleme + Faz 8 testler + 10-17 gate'ler) yakalar → fail-safe. return YOK:
-        // package.json doğrulaması + dev-server-start + phase-5-complete'e DÜŞ.
+        // dev-server-start + phase-5-complete'e DÜŞ (zorunlu dosya yukarıda denetlendi).
         emitChatMessage(
           "system",
           "✅ Faz 5: Kod spec'i ZATEN karşılıyor görünüyor — değişiklik gerekmedi (ajan inceledi, yazacak yeni bir şey bulmadı). Faz temiz geçiliyor; Faz 6'da UI'yi yine de inceleyeceksin.",
@@ -968,13 +1020,6 @@ export class Phase5Controller {
           caller: "mycl-orchestrator",
           detail: "codegen doğal bitti + hiç write yok → kod zaten spec'i karşılıyor",
         });
-      }
-      try {
-        await stat(join(this.state.project_root, "package.json"));
-      } catch {
-        emitError("Faz 5: Claude koşusundan sonra package.json yok", null);
-        this.lastFailReason = "package.json missing after codegen";
-        return "fail";
       }
 
       // NOT: `phase-5-complete` audit'i dev server READY olduktan sonra yazılır

@@ -9,7 +9,8 @@
 // "off" yapılır ki ayar üretimi ev dizinini listelemesin (argv'nin `--settings` kısmı bu testin konusu değil).
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { setSandboxPolicy } from "../src/agent-sandbox.js";
+import { homedir } from "node:os";
+import { setSandboxPolicy, userInstructionExcludes } from "../src/agent-sandbox.js";
 import { buildCliRunArgs, type CliRunOpts } from "../src/cli-run.js";
 import { buildCliSessionArgs, type CliSessionTurnOpts } from "../src/cli-session.js";
 import {
@@ -209,5 +210,35 @@ describe("sıfır araç politikası — kendi sistem istemi, talimat dosyası ve
     for (const policy of [READ_ONLY_DISALLOWED_TOOLS, PURE_REASONING_DISALLOWED_TOOLS, ["Bash", "Agent", "Task"], []]) {
       expect(zeroToolLaunchEnv(policy)).toEqual({});
     }
+  });
+});
+
+// Prompt 187 (deneme 159): MyCL'in başlattığı her CLI ajanı kullanıcı düzeyi talimat dosyalarını yüklemez. Tek atış ve oturum
+// üreticileri, sıfır araç politikası dahil, aynı ortak yerden (sandboxSettingsArgs) tek `--settings` değeri alır.
+describe("kullanıcı düzeyi talimat dosyaları MyCL ajanlarına yüklenmez (prompt 187)", () => {
+  const settingsOf = (args: string[]) => {
+    expect(args.filter((a) => a === "--settings")).toHaveLength(1);
+    return JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}") as {
+      claudeMdExcludes?: string[];
+      permissions?: { deny?: string[] };
+    };
+  };
+  const all = () => [
+    buildCliRunArgs({ ...runBase, disallowedTools: ZERO_TOOLS_DISALLOWED }, null),
+    buildCliRunArgs({ ...runBase, disallowedTools: READ_ONLY_DISALLOWED_TOOLS }, null),
+    buildCliRunArgs({ ...runBase, disallowedTools: [] }, null),
+    buildCliSessionArgs({ ...sessionBase, disallowedTools: ZERO_TOOLS_DISALLOWED }, null),
+    buildCliSessionArgs({ ...sessionBase, disallowedTools: [] }, null),
+  ];
+  it("her politikada tek `--settings` iki deseni taşır ve izin ayarıyla birleşiktir", () => {
+    expect(userInstructionExcludes(homedir())).toEqual([`${homedir()}/.claude/CLAUDE.md`, `${homedir()}/.claude/rules/**`]);
+    for (const args of all()) {
+      const st = settingsOf(args);
+      expect(st.claudeMdExcludes).toEqual(userInstructionExcludes(homedir()));
+      expect(st.permissions?.deny).toContain("Edit(//tmp/mycl-arac-politikasi/.mycl/**)");
+    }
+  });
+  it("`--setting-sources` kullanılmaz: kullanıcı ayarları (izinler, ortam) ve projenin CLAUDE.md'si aynen yüklenir", () => {
+    for (const args of all()) expect(args).not.toContain("--setting-sources");
   });
 });
