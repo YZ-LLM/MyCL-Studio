@@ -146,6 +146,24 @@ export function formatLensFindings(lens: LensResult): string | null {
 }
 
 /**
+ * SAF (prompt 189): girişteki karar merceğinin sonucu nereye yazılır. Mercek kararı bekletmez, arka planda koşar (deneme 162:
+ * karar 44 saniye merceği bekledi, sonuç hiçbir şeyi değiştirmedi). Bittiğinde ileti bugünkü metniyle ve bugünkü koşulla
+ * (temiz değilse) sohbete düşer; yalnız sırası değişir. Bu arada proje değiştiyse ya da iş iptal edildiyse ileti sohbete değil,
+ * merceğin başladığı projenin denetim kaydına yazılır.
+ */
+export function decisionLensOutput(
+  lens: LensResult,
+  ctx: { sameProject: boolean; cancelledSince: boolean },
+): { chat: string } | { audit: string } | null {
+  if (lens.clean) return null;
+  const m = formatLensFindings(lens);
+  if (!m) return null;
+  if (!ctx.sameProject) return { audit: `sohbete yazılmadı (proje değişti): ${m}` };
+  if (ctx.cancelledSince) return { audit: `sohbete yazılmadı (iş iptal edildi): ${m}` };
+  return { chat: m };
+}
+
+/**
  * SAF: merceğin çıktısından türeyen EYLEMLER — sohbet metni, denetim detayı ve kuyruğa girecek işler.
  *
  * NEDEN (2026-09-18): merceğin çıktısı bugüne kadar YALNIZ sohbete basılıyordu. `severity: "high"`

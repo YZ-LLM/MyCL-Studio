@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **fix(girişteki karar merceği): kör nokta merceği kararın yürütülmesini bekletmez (prompt 189 B). 189 A (düşman testi bulgusu ilk kod geçişine katılır) yazılmadı.**
+  Kanıt (deneme 162, `veteriner-uzun-158`): koşu 18 dk 13 sn sürdü (hedef 15). Girişteki mercek kararı 44 saniye bekletti; sonucu
+  yalnız bir sohbet iletisiydi, kararı hiçbir şey değiştirmedi.
+  Karar (B): `executeAgentDecision` (index.ts) merceği `startDecisionLens(decision)` ile başlatır ve beklemeden kararı yürütür;
+  `_handlingUserMessage` kilidi mercek yüzünden tutulmaz. Mercek bitince saf `decisionLensOutput` (pre-commit-lens.ts) karar
+  verir: temiz sonuç hiçbir yere yazılmaz (bugünkü gibi); aynı projede ve iptal yokken bugünkü ileti aynı metinle sohbete düşer;
+  bu arada proje değiştiyse ya da iş iptal edildiyse (`cancelCurrentWork` `_workCancelCount` sayacını artırır) ileti sohbete
+  değil, merceğin başladığı projenin denetim kaydına `blindspot-lens-decision` olayıyla yazılır. 60 saniye sert sınırı ve
+  zaman aşımı notu aynı. Merceği tetikleyen kararlar (`blindspotLensDecision`, `decisionIsConsequential`), model rolü
+  (`verifier`) ve mercek metni aynı.
+  A yazılmadı, danışmana bildirildi: Faz 8 "önce kırmızı" kapısı kanıtı geçiş başına arar, bulgu başına değil
+  (`reproOk = !reproRequired || observedOk || baselineFixedOk`); düzeltme kipinde ölçüt kapsaması da aranmaz, "hangi bulguyu
+  hangi test kapsıyor" yalnız notta istenir. Bugün ilgisiz ve başka yerdeki bir kod bulgusu tek başına geçiştedir: MyCL'in
+  gözlediği kırmızı temelde zaten kırık testleri saymaz (`observedTestRed`), düşman testinin yeşile dönmesi de o geçişin
+  kapsamı dışındadır. A ile düşman bulgusu ilgisiz ilk gruba katılınca düşman testinin yeşile dönmesi (`baselineFixedProof`;
+  deneme 162'nin [1,3] geçişinde izde `baseline_fixed_count: 2`) ya da düşman kırılması için yazılan kırmızı test tüm geçişi
+  geçirir; ilgisiz bulgu kendi kıran testi olmadan geçer. Prompt bu durumda yazılmamasını istiyordu.
+  Kural 15: yeni modül, kapı ya da model rolü yok. Yeni dışa aktarım `decisionLensOutput` var olan modülde (pre-commit-lens.ts);
+  index.ts'te bir sayaç ve bir işlev.
+  Davranış regresyonu (kural 14): `chat` ve öteki önemsiz kararlarda mercek bugünkü gibi koşmaz (tetik koşulu aynı); tek akış
+  kuralının reddettiği karar merceğe varmadan döner (aynı); iş başlamamış projede işe çevrilen `chat` kararı merceği bugünkü
+  gibi tetikler; temiz sonuçta ileti yok (aynı); bulgu ve zaman aşımı iletisi aynı metinle düşer. Bilerek değişen: ileti artık
+  kararın kendi iletilerinden sonra, akış sürerken düşebilir (kaybolmaz, yalnız sırası değişir); proje değiştiyse ya da iş
+  iptal edildiyse ileti sohbet yerine denetim kaydına gider.
+  Testler: decision-lens-background (saf hedef seçimi dört durumla; kablolama: karar beklemeden başlar, eski bekleyen
+  `await Promise.race<LensResult>` yok, 60 saniye sınırı ve not aynı, iptal sayacı). `pre-commit-lens.js` için `vi.mock`
+  fabrikası yok. Test takımı yerelde koşulmadı, derleme yapılmadı; CI ölçer.
+  Belge: fazlar.md (Kör nokta merceği satırı). README değişmedi (mercekten söz etmiyor).
+
 - **fix(iş kuyruğu): var olan projeye gelen yeni istek tavandaki işe "aynı" sayılıp yutulmaz; iletideki işler kuyrukta zaten varsa kuyruk hemen sürer (prompt 188).**
   Kanıt (deneme 161, `veteriner-uzun-158`): kuyrukta tek iş vardı, deneme tavanındaki ilk kurulum işi (`attempts: 3`). Kullanıcı
   "Randevu listesine hayvan adına göre arama kutusu ekle." yazdı; iş bölücü `already_queued:true` döndürdü, "ℹ️ 1 iş zaten

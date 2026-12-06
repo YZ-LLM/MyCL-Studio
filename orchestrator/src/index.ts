@@ -477,7 +477,7 @@ import {
   blindspotLensDecision,
   decisionIsConsequential,
 } from "./pre-commit-lens-gate.js";
-import { runBlindspotLens, formatLensFindings, type LensResult } from "./pre-commit-lens.js";
+import { runBlindspotLens, decisionLensOutput, type LensResult } from "./pre-commit-lens.js";
 import { setPaused } from "./pause.js";
 import { loadProfile } from "./profile-loader.js";
 import { isProcessAlive, isProcessAliveSync, managedAppRecentOutput } from "./process-utils.js";
@@ -5405,6 +5405,65 @@ let _escalateAcceptChain = 0;
 const INSPECTOR_UNAVAILABLE_MAX = 3;
 let _inspectorUnavailableChain = 0;
 
+/** Prompt 189: kullanıcı iptali sayacı (`cancelCurrentWork` artırır); arka planda biten karar merceği iptali bununla görür. */
+let _workCancelCount = 0;
+
+/**
+ * Prompt 189 (deneme 162: karar 44 saniye merceği bekledi, sonuç yalnız sohbet iletisiydi): girişteki kör nokta merceği kararın
+ * yürütülmesini BEKLETMEZ ve `_handlingUserMessage` kilidini tutmaz. Mercek burada başlar, çağıran kararı hemen yürütür; mercek
+ * bitince ileti bugünkü metniyle sohbete düşer (yalnız sırası değişir). 60 saniye sert sınırı ve hata notu aynen
+ * (runBlindspotLens'in try/catch'i yalnız reject'i yakalar, hiç bitmeyen turu değil). Bu arada proje değiştiyse ya da iş iptal
+ * edildiyse ileti sohbete değil, merceğin başladığı projenin denetim kaydına yazılır (`decisionLensOutput`).
+ */
+function startDecisionLens(decision: AgentDecision): void {
+  if (!runtime.state || !runtime.config) return;
+  const root = runtime.state.project_root;
+  const phase = runtime.state.current_phase;
+  const cancelsAtStart = _workCancelCount;
+  const LENS_HARD_TIMEOUT_MS = 60_000;
+  void Promise.race<LensResult>([
+    runBlindspotLens(
+      runtime.config,
+      root,
+      "decision",
+      `Action: ${decision.action}${
+        decision.target_phase !== undefined ? ` (phase ${decision.target_phase})` : ""
+      }\nReason: ${decision.reason}`,
+    ),
+    new Promise<LensResult>((resolve) =>
+      setTimeout(
+        () =>
+          resolve({
+            ran: true,
+            clean: false,
+            blindspots: [],
+            error: "mercek zaman aşımı (60s) — karar bloklanmadan sürdü",
+          }),
+        LENS_HARD_TIMEOUT_MS,
+      ),
+    ),
+  ])
+    .then(async (lens) => {
+      const out = decisionLensOutput(lens, {
+        sameProject: runtime.state?.project_root === root,
+        cancelledSince: _workCancelCount !== cancelsAtStart,
+      });
+      if (!out) return;
+      if ("chat" in out) {
+        emitChatMessage("system", out.chat);
+        return;
+      }
+      await appendAuditModule(root, {
+        ts: Date.now(),
+        phase,
+        event: "blindspot-lens-decision",
+        caller: "mycl-orchestrator",
+        detail: out.audit.slice(0, 600),
+      });
+    })
+    .catch((e: unknown) => log.warn("orchestrator", "karar merceğinin sonucu yazılamadı", e));
+}
+
 /**
  * v15.5 — Orkestrator agent AgentDecision'ı executeDispatchedIntent'in
  * beklediği DispatchOutcome formatına map eder + uygun handler'ı çağırır.
@@ -5466,10 +5525,9 @@ async function executeAgentDecision(
     );
     return;
   }
-  // v15.15: Pre-hoc bağımsız kör-nokta merceği — consequential karar EXECUTE edilmeden ÖNCE, bu
-  // kararı VERMEYEN ayrı bir ajan "neyi paranteze aldın?"ı yakalar; bulgular GÖRÜNÜR (sessiz değil)
-  // ama kararı BLOKLAMAZ (fail-safe). Gate trivial/reversible'ı eler → friction yok. NOT: bu yol
-  // _handlingUserMessage busy-guard altında; tek-ucuz-tur latency'si kabul (gate çoğu kararı atar).
+  // v15.15: Pre-hoc bağımsız kör-nokta merceği — consequential karar için, bu kararı VERMEYEN ayrı bir ajan
+  // "neyi paranteze aldın?"ı yakalar; bulgular GÖRÜNÜR (sessiz değil). Gate trivial/reversible'ı eler → friction yok.
+  // Prompt 189: mercek kararı BEKLETMEZ — arka planda başlar, karar hemen yürür (`startDecisionLens`).
   if (
     blindspotLensDecision({
       lensFlag: runtime.config.claude_code_flags.blindspot_lens ?? "consequential",
@@ -5477,37 +5535,7 @@ async function executeAgentDecision(
       isReversible: false,
     }) === "run"
   ) {
-    // Mercek fail-safe (kararı bloklamaz) → ama altta runReasoningTurn'ün hiç
-    // settle ETMEME ihtimaline karşı SERT timeout: 60s'de bitmezse görünür not +
-    // karar bloklanmadan sürer. (runBlindspotLens'in try/catch'i yalnız reject'i
-    // yakalar; never-settling promise'i değil → _handlingUserMessage deadlock'u.)
-    const LENS_HARD_TIMEOUT_MS = 60_000;
-    const lens = await Promise.race<LensResult>([
-      runBlindspotLens(
-        runtime.config,
-        runtime.state.project_root,
-        "decision",
-        `Action: ${decision.action}${
-          decision.target_phase !== undefined ? ` (phase ${decision.target_phase})` : ""
-        }\nReason: ${decision.reason}`,
-      ),
-      new Promise<LensResult>((resolve) =>
-        setTimeout(
-          () =>
-            resolve({
-              ran: true,
-              clean: false,
-              blindspots: [],
-              error: "mercek zaman aşımı (60s) — karar bloklanmadan sürdü",
-            }),
-          LENS_HARD_TIMEOUT_MS,
-        ),
-      ),
-    ]);
-    if (!lens.clean) {
-      const m = formatLensFindings(lens);
-      if (m) emitChatMessage("system", m);
-    }
+    startDecisionLens(decision);
   }
   // v15.7 (2026-05-27): policy-detector regex shadow check kaldırıldı.
   // Prompt-level HARD RULE'lar (orchestrator-system.md / phase-01-intent.md)
@@ -8678,6 +8706,7 @@ async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
  * yeniden seçilmez; kuyruğun kalanı yerinde kalır). İleti çağıranındır.
  */
 async function cancelCurrentWork(): Promise<void> {
+  _workCancelCount++; // prompt 189: arka planda biten karar merceği iptali görsün (iletisi sohbete değil kayda)
   cancelLlmOutageWait(); // kullanıcı işi iptal etti → bekle-ve-devam zamanlayıcısı da iptal
   _lastDevelopText = null; // iptal edilen işin metni sonraki bir STOP'ta kuyruğa geri sızamaz
   _pendingStopReason = null;
