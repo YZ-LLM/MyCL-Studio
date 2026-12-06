@@ -355,12 +355,12 @@ describe("doğrulama testi onarımı beklenti kaybettiremez", () => {
   it("expect.soft / expect.poll sayılır; dizedeki 'expect(' sayılmaz", () => {
     expect(expectationProfile('await expect.soft(a).toHaveURL(/x/); await expect.poll(f).toBe(1); const s = "expect(x)";').expects).toBe(2);
   });
-  it("kablolama: onarımdan sonra kayıp varsa sonuç pass değil (kapı: cannot_run guard_tripped; elle doğrulama: 'doğrulayamadım')", () => {
+  it("kablolama: onarımdan sonra kayıp varsa sonuç pass değil (kapı: cannot_run repair_changed_expectation, prompt 186; elle doğrulama: 'doğrulayamadım')", () => {
     const vf = oneLine(codeText(readFileSync(new URL("../src/verify-feature.ts", import.meta.url), "utf-8")));
     // Prompt 179: karşılaştırma İLK onarım turundan önceki içerikle (döngüden önce alınır).
     expect(vf).toContain("if (!firstRun.ok && !aborted()) beforeRepair = await safeRead(specAbs); const loop = await runRepairRounds({");
     expect(vf).toContain("const lost = beforeRepair !== null ? repairExpectationLoss(beforeRepair, finalSpec, specRel) : [];");
-    expect(vf).toContain('event: VERIFY_REPAIR_WEAKENED_EVENT, caller: "mycl-orchestrator", detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300), }); await rounds("weakened"); return { result: { outcome: "cannot_run", reason: "guard_tripped" } };');
+    expect(vf).toContain('event: VERIFY_REPAIR_WEAKENED_EVENT, caller: "mycl-orchestrator", detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300), }); await rounds("weakened"); return { result: { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };');
     expect(vf).toContain("if (run.ok) repairLoss = repairExpectationLoss(beforeRepair, specContent, specRel);");
     expect(VERIFY_REPAIR_WEAKENED_EVENT).toBe("verify-repair-weakened");
   });

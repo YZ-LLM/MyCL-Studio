@@ -288,6 +288,10 @@ export const SELECTOR_RULES = [
   // Prompt 87 (koşu 70): ajan `?lang=en` ile dili sabitledi, sayfa `t("reservations.startLabel")` kullanıyordu; çeviri
   // dosyasını okumadan "Start time" tahmin etti (gerçeği "Start"), test 30 sn bekleyip düştü.
   "- UI text that comes from translation keys (e.g. `t(\"reservations.startLabel\")`, `$t(…)`, `{% trans %}`) is NOT the key name: open the app's translation catalog and use the exact string of the language your test runs in. If you force a language (query parameter, cookie, header), take EVERY label, button and heading from that language's catalog. Never guess visible text from a key name.",
+  // Prompt 186 (deneme 158): ilk taslak iptal edilen randevuyu satırda "İptal edildi" diye aradı (uygulama onu etkin listeden
+  // çıkarıyordu) ve sayfanın dilini isteğin dili sandı (test tarayıcısının dili ayrıdır).
+  "- The CLAIM you verify comes from the request; HOW the app presents that outcome comes from the code. Before you assert what the page shows after an action (a status label, a message, a changed or removed row, a count), read the component that renders that state and assert the presentation the code really uses: a cancelled or completed item may get a label, move to another view, or leave an active-only list. Never invent a label or a place. If the code contradicts what the request asks for, keep the request's claim: the test must fail and report it.",
+  "- The test browser's language is not the request's language: unless the project's Playwright config sets \"locale\", the browser runs with Playwright's default (normally en-US). If the app picks its language from the browser or a stored preference, find out in the source which language your test will get, then force a language the way the app itself supports, or use the labels of the language the browser will get.",
 ].join("\n");
 
 /**
@@ -299,6 +303,9 @@ export function buildRepairContext(output: string): string {
     "FIRST FAILURE — fix the selector or expectation named here FIRST; on a strict mode violation, scope THAT selector:\n" +
     `<<<\n${extractFailSnippet(output)}\n>>>\n` +
     `OUTPUT TAIL:\n<<<\n${output.slice(-1500)}\n>>>` +
+    // Prompt 186 (deneme 158): uygulama iptal edileni etkin listeden çıkarıyordu, üçüncü onarım `toContainText`'i
+    // `toHaveCount(0)` yaptı. Önce durumun gösterildiği yer aranır; beklentinin türü yalnız başka gösterim yoksa değişir.
+    "\nIf the page does not show what an assertion expects, do not swap the assertion for a different kind of check right away: first find in the source WHERE the app presents that state (another filter, tab, list or detail view) and move the assertion there, keeping the same kind of check. Change the kind of check only when the app presents that outcome in no other way." +
     // Prompt 128: onarma da sabit tarih/yuva bırakmasın (deneme 102'de düzeltme aynı sabit yuvayı kopyaladı).
     `\nWhen you fix the test, keep these data rules:\n${E2E_UNIQUE_DATA_RULES}`
   );
@@ -720,6 +727,14 @@ export type RealAppGateOutcome =
       //   not_found      = ajan senaryo DOSYASI hiç üretemedi ("bu niyetten çalışan arayüz senaryosu çıkaramadım"
       //                    deklarasyonu) → sentezlenmiş kapıda uygulanamaz adayı.
       reason: "no_dev_server" | "no_playwright" | "codegen_failed" | "guard_tripped" | "aborted" | "not_found" | "error";
+    }
+  | {
+      outcome: "cannot_run";
+      // Prompt 186 (deneme 158): test onarımdan sonra GEÇTİ ama onarım bir beklentiyi değiştirdi (`repairExpectationLoss`;
+      // ör. `toContainText 3→2`). Hile değil, ölçü değişti: değiştirilmiş testin yeşili kanıt sayılmaz → SERT (guard_tripped gibi).
+      reason: "repair_changed_expectation";
+      /** `repairExpectationLoss` çıktısı (boş değil). */
+      repairLoss: string[];
     };
 
 /** SAF: bug-repro doğrulama sistem prompt'u — buildSystemPrompt'un MOCK-YASAK + kalıcı-durum ilkelerini
@@ -778,7 +793,8 @@ Work: explore with Read/Grep, then Write ${specRel} (or explain why you can't). 
 /**
  * IMPURE: fix iterasyonu sonunda ORİJİNAL buga karşı gerçek-app doğrulaması. verifyFeatureHandler
  * altyapısını reuse eder. pass → bug gerçekten gitti; fail → bug sürüyor (caller re-attempt); cannot_run →
- * dürüst "kanıtlayamadım" (Playwright/dev-server yok / codegen üretmedi) → caller done DAMGALAMAZ (KATI #4).
+ * dürüst "kanıtlayamadım" (dev server ya da Playwright yok, test üretilemedi, hile koruması, onarım beklentiyi değiştirdi;
+ * prompt 186) → caller done DAMGALAMAZ (KATI #4).
  */
 export async function runRealAppBugGate(
   marker: RealAppVerifyMarker,
@@ -1000,7 +1016,8 @@ export async function verifyIntentAgainstApp(
         detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300),
       });
       await rounds("weakened");
-      return { result: { outcome: "cannot_run", reason: "guard_tripped" } };
+      // Prompt 186: neden ayrı (hile koruması değil) — kullanıcıya "test koştu, geçti ama onarım beklentiyi değiştirdi" yazılır.
+      return { result: { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
     }
     await rounds("pass");
     return { result: { outcome: "pass" } };

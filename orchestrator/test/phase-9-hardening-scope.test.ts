@@ -62,8 +62,9 @@ describe("kural metni bulucu, çürütücü, API şablonu ve düzeltme sınırı
     expect(RISK_FIX_HARDENING_BOUNDARY).toContain("unless the spec explicitly asks for it");
     const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
     // Prompt 170: metin `riskFixPassText` ile kurulur (tek bulgu → `detail + sınır + sertleştirme sınırı` aynen).
-    // Prompt 183: son parametre uçtan uca sözleşme bölümü (Playwright özelliği kapalıyken "").
-    expect(codeText(idx)).toContain("const fixText = riskFixPassText( items.map((it) => it.detail), scopeBoundary, RISK_FIX_HARDENING_BOUNDARY, e2eContractSection(e2eContractFor(cfg.features)), );");
+    // Prompt 183: dördüncü parametre uçtan uca sözleşme bölümü (Playwright özelliği kapalıyken "").
+    // Prompt 186: beşinci parametre kod geçişi işareti (çok bulgulu kod geçişine aynı yer paragrafı; tek bulgu metni aynen).
+    expect(codeText(idx)).toContain("const fixText = riskFixPassText( items.map((it) => it.detail), scopeBoundary, RISK_FIX_HARDENING_BOUNDARY, e2eContractSection(e2eContractFor(cfg.features)), target === 8, );");
     expect(riskFixScopeBoundary("")).toBe("");
     expect(riskFixScopeBoundary("- Login")).toContain("SCOPE BOUNDARY — the spec's Out of Scope section:\n- Login");
   });

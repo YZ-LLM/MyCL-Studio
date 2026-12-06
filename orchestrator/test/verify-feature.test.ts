@@ -279,6 +279,37 @@ describe("verify-feature — hata özeti düşen seçiciyi ve kaynak satırını
   });
 });
 
+// Prompt 186 (deneme 158): ilk taslak üç yanlış varsayımla yazıldı (tarayıcı dili, sıkı kip, iptal edilen satır); üçüncü onarım
+// beklentinin türünü değiştirdi. İki doğrulama istemi iki yeni maddeyi taşır; onarım girdisi önce durumun gösterildiği yeri arattırır.
+describe("verify-feature — iddia istekten, gösterim koddan; tarayıcı dili; onarım beklentinin türünü korur (prompt 186)", () => {
+  const claim = "- The CLAIM you verify comes from the request; HOW the app presents that outcome comes from the code.";
+  const locale = "- The test browser's language is not the request's language: unless the project's Playwright config sets \"locale\"";
+  it("SELECTOR_RULES iki yeni maddeyi taşır; iki doğrulama istemi de taşır", () => {
+    expect(SELECTOR_RULES).toContain(claim);
+    expect(SELECTOR_RULES).toContain(
+      "Never invent a label or a place. If the code contradicts what the request asks for, keep the request's claim: the test must fail and report it.",
+    );
+    expect(SELECTOR_RULES).toContain(locale);
+    expect(SELECTOR_RULES).toContain("force a language the way the app itself supports, or use the labels of the language the browser will get.");
+    for (const p of [
+      buildSystemPrompt("cancel a booking", "cancel-booking", "(snapshot)", false),
+      buildBugGateSystemPrompt("bug", "bug", "(snapshot)", false, {}),
+    ]) {
+      expect(p).toContain(claim);
+      expect(p).toContain(locale);
+    }
+  });
+  it("onarım girdisi yeni cümleyi kuyruktan sonra, veri kurallarından önce taşır; FIRST FAILURE ile başlamaya devam eder", () => {
+    const ctx = buildRepairContext("Running 1 test\nError: boom\n1 failed");
+    const sentence =
+      "If the page does not show what an assertion expects, do not swap the assertion for a different kind of check right away: first find in the source WHERE the app presents that state (another filter, tab, list or detail view) and move the assertion there, keeping the same kind of check. Change the kind of check only when the app presents that outcome in no other way.";
+    expect(ctx.startsWith("FIRST FAILURE")).toBe(true);
+    expect(ctx).toContain(sentence);
+    expect(ctx.indexOf("OUTPUT TAIL:")).toBeLessThan(ctx.indexOf(sentence));
+    expect(ctx.indexOf(sentence)).toBeLessThan(ctx.indexOf("When you fix the test, keep these data rules:"));
+  });
+});
+
 // Prompt 128 (deneme 102): iki e2e testi aynı SABİT tarih ve saat yuvasını kullandı; uygulama aynı yuvaya ikinci randevuyu
 // reddettiği için yeniden ve paralel koşularda kayıt düştü (Faz 16 üç kez). Eski yönerge yalnız metni tekil yaptırıyordu.
 import { readFileSync as readSrc128 } from "node:fs";

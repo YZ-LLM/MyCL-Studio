@@ -9,7 +9,7 @@
 // Saf (IO yok) → orchestrator vitest'te test edilebilir; index.ts yalnız audit/
 // cost okuyup bu fonksiyonu çağırır + sonucu emit eder.
 
-import type { HarnessVerdict } from "./harness-verdict.js";
+import { realAppSkipPhrase, type HarnessVerdict } from "./harness-verdict.js";
 import type { Phase16Verification } from "./playwright-setup.js";
 
 /** readCosts CostRecord'unun bu özetin ihtiyaç duyduğu yapısal alt-kümesi. */
@@ -107,8 +107,9 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       );
     }
     if (verdict.realAppSkipped.some((x) => x !== "app-open-unavailable")) {
+      // Prompt 186: neden hükmün taşıdığı ayrıntıdan ("koşamadı (…)" ya da "sayılmadı (…)"); sabit metin yok.
       uyarilar.push(
-        'Gerçek uygulama doğrulaması koşamadı (Playwright/dev-server yok) — fix yalnız birim-doğrulandı, çalışan app\'te kanıtlanmadı.',
+        `Gerçek uygulama doğrulaması ${realAppSkipPhrase(verdict.realAppSkipDetails)} — fix yalnız birim-doğrulandı, çalışan app'te kanıtlanmadı.`,
       );
     }
   }

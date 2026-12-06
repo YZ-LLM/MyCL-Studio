@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { classifyCompletionDetail, collectRunEvidence, computeVerdict, eventsSince } from "../src/harness-verdict.js";
+import { readFileSync } from "node:fs";
+import {
+  classifyCompletionDetail,
+  collectRunEvidence,
+  computeVerdict,
+  eventsSince,
+  REALAPP_REPAIR_CHANGED_EXPECTATION,
+  realAppSkipPhrase,
+} from "../src/harness-verdict.js";
+import { buildPipelineEndLines } from "../src/pipeline-end-summary.js";
+import { codeText } from "./helpers/source-text.js";
 import type { AuditEvent } from "../src/types.js";
 
 function ev(phase: number, event: string, detail?: string): AuditEvent {
@@ -157,7 +167,7 @@ describe("harness-verdict · computeVerdict", () => {
   });
 
   it("gerçek-app doğrulama KOŞAMADI (realapp-verify-skipped) → false-green değil, PARTIAL (KATI #4)", () => {
-    // Gate patlamadı ama Playwright/dev-server yok → fix yalnız birim-doğrulandı, çalışan app kanıtlanmadı.
+    // Gate patlamadı ama Playwright kurulamadı → fix yalnız birim-doğrulandı, çalışan app kanıtlanmadı.
     const events = [...cleanRun(), ev(16, "realapp-verify-skipped", "no_playwright")];
     const r = computeVerdict(events);
     expect(r.verdict).toBe("PARTIAL");
@@ -166,6 +176,9 @@ describe("harness-verdict · computeVerdict", () => {
     expect(r.securitySkipped).toEqual([]);
     expect(r.realAppSkipped).toContain("realapp-verify-skipped");
     expect(r.summary).toMatch(/gerçek uygulama doğrulaması koşamadı/);
+    // Prompt 186: neden ayrıntıdan; sabit "araç yok" metni yok
+    expect(r.summary).toContain("gerçek uygulama doğrulaması koşamadı (Playwright kurulamadı)");
+    expect(r.realAppSkipDetails).toEqual(["no_playwright"]);
   });
 
   it("YZLLM onayı 2026-07-24: not_applicable_* detaylı realapp-skip NÖTR → PASS (PARTIAL değil)", () => {
@@ -554,7 +567,7 @@ describe("son sonuç kuralı (2026-11-28, prompt 28)", () => {
 });
 
 describe("çalışan uygulama gereken adım açılamadı (2026-11-28, prompt 30)", () => {
-  const tamam = (extra: AuditEvent[]) => [...extra, ev(17, "phase-17-complete")];
+  const tamam = (extra: AuditEvent[]) => [...cleanRun(), ...extra];
   it("app-open-unavailable hükmü düşürür (nötr değil)", () => {
     const v = computeVerdict(tamam([ev(12, "app-open-unavailable", "npm install: ERESOLVE")]));
     expect(v.verdict).toBe("PARTIAL");
@@ -603,5 +616,76 @@ describe("arayüz sunmayan türde eksik entegrasyon testi (prompt 110)", () => {
     const k = computeVerdict(run('killed_at_start tool="pytest" cmd="pytest"'), { projectType: "api" });
     expect(k.integrationMissing).toBe(false);
     expect(k.blockedTools).toEqual(["pytest"]);
+  });
+});
+
+
+// Prompt 186 (deneme 158): test koştu ve onarımdan sonra geçti, onarım bir beklentinin türünü değiştirdi; sohbet "üretilen test
+// hileliydi", akış ve hüküm özeti her nedende aynı sabit "araç yok" metnini yazdı. Neden denetim ayrıntısından okunur.
+describe("gerçek uygulama doğrulamasının atlama nedeni (prompt 186)", () => {
+  const tamam = (extra: AuditEvent[]) => [...cleanRun(), ...extra];
+  const changed = `${REALAPP_REPAIR_CHANGED_EXPECTATION}: toContainText 3→2`;
+  it("neden tablosu: test hiç koşmadıysa 'koşamadı', koştu ama kanıt sayılmadıysa 'sayılmadı', tanınmayan ayrıntı ham", () => {
+    const table: Array<[string, string]> = [
+      ["no_dev_server", "koşamadı (dev server ayağa kalkmadı)"],
+      ["no_playwright", "koşamadı (Playwright kurulamadı)"],
+      ["codegen_failed", "koşamadı (doğrulama testi üretilemedi)"],
+      ["aborted", "koşamadı (doğrulama kesinti/iptalle yarıda kaldı)"],
+      ["not_found", "koşamadı (senaryo/sayfa bulunamadı)"],
+      ["error", "koşamadı (doğrulama beklenmedik hata verdi)"],
+      ["gate-error", "koşamadı (doğrulama beklenmedik hata verdi)"],
+      ["guard_tripped", "sayılmadı (üretilen test hileliydi: mock/boş)"],
+      [
+        changed,
+        "sayılmadı (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi: toContainText 3→2; değiştirilmiş testin geçmesi kanıt değil)",
+      ],
+      ["bilinmeyen_neden", "koşamadı (neden: bilinmeyen_neden)"],
+      ["constructor", "koşamadı (neden: constructor)"],
+      ["", "koşamadı (neden: kayıtta yok)"],
+    ];
+    for (const [detail, phrase] of table) expect(realAppSkipPhrase([detail])).toBe(phrase);
+    expect(realAppSkipPhrase([])).toBe("koşamadı (neden: kayıtta yok)");
+    expect(realAppSkipPhrase(["no_playwright", "no_playwright", "guard_tripped"])).toBe(
+      "koşamadı (Playwright kurulamadı); sayılmadı (üretilen test hileliydi: mock/boş)",
+    );
+    expect(REALAPP_REPAIR_CHANGED_EXPECTATION).toBe("repair_changed_expectation");
+  });
+  it("yeni neden: hüküm PARTIAL, özet kaybı yazar; ayrıntı `not_applicable` ile başlamaz (nötr sayılmaz)", () => {
+    const v = computeVerdict(tamam([ev(16, "realapp-verify-skipped", changed)]));
+    expect(v.verdict).toBe("PARTIAL");
+    expect(v.exitCode).toBe(2);
+    expect(v.realAppSkipped).toEqual(["realapp-verify-skipped"]);
+    expect(v.realAppSkipDetails).toEqual([changed]);
+    expect(v.summary).toContain("gerçek uygulama doğrulaması sayılmadı (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi: toContainText 3→2;");
+    expect(v.summary).not.toContain("hileliydi");
+    expect(changed.startsWith("not_applicable")).toBe(false);
+  });
+  it("akış özeti hükümle aynı nedeni yazar; `no_playwright` Playwright metni; yalnız açılamama aynen; nötr ayrıntı hükme girmez", () => {
+    const lines = (events: AuditEvent[]) =>
+      buildPipelineEndLines({ intent: "x", v16: { smokeKind: "real", authStatus: "configured" }, verdict: computeVerdict(events), costs: [] }).join("\n");
+    const out = lines(tamam([ev(16, "realapp-verify-skipped", changed)]));
+    expect(out).toContain("Gerçek uygulama doğrulaması sayılmadı (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi: toContainText 3→2; değiştirilmiş testin geçmesi kanıt değil) — fix yalnız birim-doğrulandı");
+    expect(lines(tamam([ev(16, "realapp-verify-skipped", "no_playwright")]))).toContain("Gerçek uygulama doğrulaması koşamadı (Playwright kurulamadı) —");
+    const open = lines(tamam([ev(12, "app-open-unavailable", "ERESOLVE")]));
+    expect(open).toContain("uygulama açılamadı");
+    expect(open).not.toContain("Gerçek uygulama doğrulaması");
+    const v = computeVerdict(tamam([ev(16, "realapp-verify-skipped", "not_applicable_not_found")]));
+    expect(v.verdict).toBe("PASS");
+    expect(v.realAppSkipDetails).toEqual([]);
+  });
+  it("kablolama: sohbet, `last_fail`, denetim ayrıntısı ve doğrulama özeti aynı işlevden; sabit 'araç yok' metni kalmadı", () => {
+    const idx = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
+    expect(idx).toContain(
+      'const skipDetail = result.reason === "repair_changed_expectation" ? `${result.reason}: ${result.repairLoss.join(", ")}`.slice(0, 300) : result.reason; const why = realAppSkipPhrase([skipDetail]);',
+    );
+    expect(idx).toContain('event: "realapp-verify-skipped", caller: "mycl-orchestrator", detail: skipDetail, });');
+    expect(idx).toContain("`⚠️ Gerçek uygulama doğrulaması ${why} — fix yalnız birim testleriyle doğrulandı, çalışan uygulamada KANITLANMADI.");
+    expect(idx).toContain('status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: `gerçek-app doğrulaması ${why}`,');
+    expect(idx).toContain("else skipped.push(`Gerçek uygulama doğrulaması ${realAppSkipPhrase([d])}`);");
+    expect(idx).not.toContain("const reasonTR");
+    expect(idx).not.toContain("Gerçek uygulama doğrulaması KOŞULAMADI (");
+    for (const f of ["../src/index.ts", "../src/harness-verdict.ts", "../src/pipeline-end-summary.ts"]) {
+      expect(codeText(readFileSync(new URL(f, import.meta.url), "utf-8"))).not.toContain("Playwright/dev-server yok");
+    }
   });
 });

@@ -17,6 +17,15 @@ describe("fix/evidence · extractSourceLocations", () => {
     ]);
   });
 
+  it("satır aralığı `yol:42-45` → ilk satır (prompt 186; eskiden konum yok sayılıyordu)", () => {
+    expect(extractSourceLocations("src/hooks/useAppointments.js:42-45 {animalId, date, timeSlot}")).toEqual([
+      { file: "src/hooks/useAppointments.js", line: 42 },
+    ]);
+    expect(extractSourceLocations("server/app.ts:236-243: try")).toEqual([{ file: "server/app.ts", line: 236 }]);
+    // aralık olmayan tireli kuyruk dosya:satır değildir
+    expect(extractSourceLocations("src/a.ts:42-x")).toEqual([]);
+  });
+
   it("absolute path stack frame", () => {
     const txt = "    at handler (/Users/x/proj/src/api.ts:128:14)";
     expect(extractSourceLocations(txt)).toEqual([

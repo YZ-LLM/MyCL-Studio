@@ -6,6 +6,7 @@
 // PARTIAL'dır. Saf → test edilebilir; harness.mjs bunu audit event'leriyle çağırır.
 
 import type { AuditEvent } from "./types.js";
+import type { RealAppGateOutcome } from "./verify-feature.js";
 import { isNonUiProjectType, PROJECT_AGE_SKIP_PREFIX } from "./mechanical-skip-signal.js";
 
 export type Verdict = "PASS" | "PARTIAL" | "FAIL";
@@ -36,11 +37,16 @@ export interface HarnessVerdict {
   /** Faz 16 (E2E) atlandı ve bu MyCL'in kapatabileceği bir boşluk (ortam/ayar kaynaklı DEĞİL). */
   e2eSkipped: string[];
   /**
-   * Gerçek-app doğrulama kapısı KOŞMASI gerekiyordu ama koşamadı (Playwright/dev-server yok /
-   * codegen üretemedi — `realapp-verify-skipped`). Boş değilse: fix yalnız birim-doğrulandı,
-   * çalışan uygulamada kanıtlanmadı → çıplak PASS değil PARTIAL (false-green koruması, KATI #4).
+   * Gerçek-app doğrulama kapısı KOŞMASI gerekiyordu ama koşamadı ya da sonucu kanıt sayılmadı (`realapp-verify-skipped`;
+   * prompt 30'dan beri `app-open-unavailable` de). Boş değilse: fix yalnız birim-doğrulandı, çalışan uygulamada
+   * kanıtlanmadı → çıplak PASS değil PARTIAL (false-green koruması, KATI #4). Olay adları; biçimi `pipeline_end` ile aynı.
    */
   realAppSkipped: string[];
+  /**
+   * Prompt 186: `realAppSkipped`'a giren `realapp-verify-skipped` olaylarının benzersiz ayrıntıları (neden). Özet metni
+   * `realAppSkipPhrase` ile bunlardan kurulur ("koşamadı (…)" ya da "sayılmadı (…)").
+   */
+  realAppSkipDetails: string[];
   /**
    * İşletim sisteminin başlar başlamaz durdurduğu kapı araçları (prompt 108, `killed_at_start` atlamaları; hangi fazda
    * olursa olsun). Boş değilse: o boyut ölçülmedi → PASS yerine PARTIAL.
@@ -146,6 +152,53 @@ function isRealAppSkip(e: AuditEvent): boolean {
   // Faz 17) için uygulama AÇILAMADI → MyCL'in kapatabileceği boşluk, nötr değil.
   if (e.event === "app-open-unavailable") return true;
   return e.event === "realapp-verify-skipped" && !String(e.detail ?? "").startsWith("not_applicable");
+}
+
+// ───────── Prompt 186: gerçek uygulama doğrulamasının atlama nedeni (tek ifade kaynağı) ─────────
+// Deneme 158: test koştu ve onarımdan sonra geçti, onarım bir beklentinin türünü değiştirdi; sohbet "üretilen test hileliydi",
+// akış ve hüküm özeti her nedende aynı sabit "araç yok" metnini yazdı. Neden artık denetim ayrıntısından okunur; beş yer bu
+// işlevi kullanır (sohbet iletisi, `last_fail`, doğrulama özeti, akış özeti, hüküm özeti).
+
+type RealAppCannotRunReason = Extract<RealAppGateOutcome, { outcome: "cannot_run" }>["reason"];
+
+/** Test hiç koşmadan duran nedenlerin metni (index.ts `reasonTR`'den taşındı; yeni bir neden eklenirse derleyici metin ister). */
+const REALAPP_NEVER_RAN: Record<Exclude<RealAppCannotRunReason, "guard_tripped" | "repair_changed_expectation">, string> = {
+  no_dev_server: "dev server ayağa kalkmadı",
+  no_playwright: "Playwright kurulamadı",
+  codegen_failed: "doğrulama testi üretilemedi",
+  aborted: "doğrulama kesinti/iptalle yarıda kaldı",
+  not_found: "senaryo/sayfa bulunamadı",
+  error: "doğrulama beklenmedik hata verdi",
+};
+const REALAPP_NEVER_RAN_BY_DETAIL = new Map<string, string>([
+  ...Object.entries(REALAPP_NEVER_RAN),
+  // index.ts kapı gövdesinin istisna yolu (`realapp-verify-skipped` ayrıntısı `gate-error`).
+  ["gate-error", REALAPP_NEVER_RAN.error],
+]);
+
+/** Denetim ayrıntısının öneki: onarım beklentiyi değiştirdi (`repair_changed_expectation: <kayıp>`). */
+export const REALAPP_REPAIR_CHANGED_EXPECTATION: RealAppCannotRunReason = "repair_changed_expectation";
+
+/**
+ * SAF (prompt 186): `realapp-verify-skipped` ayrıntılarından Türkçe ifade. Test hiç koşmadıysa "koşamadı (<neden>)"; koştu ama
+ * sonucu kanıt sayılmadıysa "sayılmadı (<neden>)"; tanınmayan ayrıntı ham hâliyle "koşamadı (neden: <ayrıntı>)". Birden çok
+ * ayrıntı → benzersiz ifadeler "; " ile; boş liste ya da boş ayrıntı → "koşamadı (neden: kayıtta yok)".
+ */
+export function realAppSkipPhrase(details: readonly string[]): string {
+  const one = (raw: string): string => {
+    const d = raw.trim();
+    if (d === "guard_tripped") return "sayılmadı (üretilen test hileliydi: mock/boş)";
+    if (d === REALAPP_REPAIR_CHANGED_EXPECTATION || d.startsWith(`${REALAPP_REPAIR_CHANGED_EXPECTATION}:`)) {
+      const loss = d.slice(REALAPP_REPAIR_CHANGED_EXPECTATION.length + 1).trim();
+      return (
+        "sayılmadı (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi" +
+        `${loss ? `: ${loss}` : ""}; değiştirilmiş testin geçmesi kanıt değil)`
+      );
+    }
+    const known = REALAPP_NEVER_RAN_BY_DETAIL.get(d);
+    return known ? `koşamadı (${known})` : `koşamadı (neden: ${d || "kayıtta yok"})`;
+  };
+  return [...new Set((details.length > 0 ? details : [""]).map(one))].join("; ");
 }
 
 /**
@@ -403,6 +456,7 @@ export function computeVerdict(
       securitySkipped: [],
       e2eSkipped: [],
       realAppSkipped: [],
+      realAppSkipDetails: [],
       blockedTools: [],
       integrationMissing: false,
       exitCode: 1,
@@ -424,6 +478,7 @@ export function computeVerdict(
       securitySkipped: [],
       e2eSkipped: [],
       realAppSkipped: [],
+      realAppSkipDetails: [],
       blockedTools: [],
       integrationMissing: false,
       exitCode: 1,
@@ -445,6 +500,12 @@ export function computeVerdict(
   // false-green koruması: gerçek-app doğrulama kapısı koşamadı (ortamsal) — birim yeşil ama app kanıtlanmadı.
   const realAppSkipped = [
     ...new Set(events.filter((e) => isRealAppSkip(e)).map((e) => e.event)),
+  ];
+  // Prompt 186: aynı olayların nedeni — özet "koşamadı" ile "sayılmadı"yı ayırsın (`realAppSkipped` biçimi değişmez).
+  const realAppSkipDetails = [
+    ...new Set(
+      events.filter((e) => e.event === "realapp-verify-skipped" && isRealAppSkip(e)).map((e) => String(e.detail ?? "")),
+    ),
   ];
 
   // false-green koruması (prompt 108): işletim sisteminin engellediği kapı araçları (dedup).
@@ -491,13 +552,13 @@ export function computeVerdict(
       ", ",
     )}) — "E2E doğrulandı" sayılmaz.`;
   } else if (realAppSkipped.length > 0) {
-    // Gate'ler patlamadı AMA gerçek-app doğrulama kapısı koşamadı (Playwright/dev-server yok) →
+    // Gate'ler patlamadı AMA gerçek-app doğrulama kapısı koşamadı ya da sonucu kanıt sayılmadı (neden ayrıntıdan, prompt 186) →
     // fix yalnız birim-doğrulandı, çalışan uygulamada kanıtlanmadı → çıplak PASS değil PARTIAL (KATI #4).
     verdict = "PARTIAL";
     exitCode = 2;
     summary = realAppSkipped.every((x) => x === "app-open-unavailable")
       ? "Pipeline tamamlandı ve gate'ler patlamadı AMA çalışan uygulama gereken adım için uygulama açılamadı — o ölçüm doğrulanmadı."
-      : "Pipeline tamamlandı ve gate'ler patlamadı AMA gerçek uygulama doğrulaması koşamadı (Playwright/dev-server yok) — fix yalnız birim-doğrulandı, çalışan app'te kanıtlanmadı.";
+      : `Pipeline tamamlandı ve gate'ler patlamadı AMA gerçek uygulama doğrulaması ${realAppSkipPhrase(realAppSkipDetails)} — fix yalnız birim-doğrulandı, çalışan app'te kanıtlanmadı.`;
   } else if (integrationMissing) {
     verdict = "PARTIAL";
     exitCode = 2;
@@ -522,6 +583,7 @@ export function computeVerdict(
     securitySkipped,
     e2eSkipped,
     realAppSkipped,
+    realAppSkipDetails,
     blockedTools,
     integrationMissing,
     exitCode,

@@ -146,3 +146,22 @@ describe("tur notu, olay ve kablolama", () => {
     expect(vf).toContain('await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel);');
   });
 });
+
+// Prompt 186 (deneme 158): onarımdan sonra geçen ama bir beklentisi değişen test hile koruması nedeniyle (`guard_tripped`) düşüyordu;
+// sohbet "üretilen test hileliydi" dedi. Artık ayrı neden ve kayıp listesi taşınır; olay ve tur sonucu aynen.
+describe("onarım beklentiyi değiştirdi: ayrı neden (prompt 186)", () => {
+  it("zayıflatılmış onarım yolu yeni nedeni ve kaybı döndürür; olay ve tur sonucu aynen", () => {
+    expect(vf).toContain(
+      'detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300), }); await rounds("weakened"); return { result: { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };',
+    );
+    expect(vf).toContain('reason: "repair_changed_expectation"; repairLoss: string[];');
+  });
+  it("guard_tripped yalnız üç hile korumasında kalır (mock ısrarı, boş test ısrarı, yeşilden sonra hile)", () => {
+    expect(vf.split('return { result: { outcome: "cannot_run", reason: "guard_tripped" } };').length - 1).toBe(3);
+  });
+  it("deneme 158'in kaybı: `toContainText` → `toHaveCount(0)`", () => {
+    const before = 'await expect(row).toContainText("İptal edildi"); await expect(a).toContainText("x"); await expect(b).toContainText("y");';
+    const after = 'await expect(rows).toHaveCount(0); await expect(a).toContainText("x"); await expect(b).toContainText("y");';
+    expect(repairExpectationLoss(before, after)).toEqual(["toContainText 3→2"]);
+  });
+});

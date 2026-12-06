@@ -46,7 +46,7 @@ import {
   seedFilesFromText,
   describeTouchedForFiles,
 } from "./foreign-write-consent.js";
-import { extractFilePaths } from "./fix/evidence.js";
+import { extractFilePaths, extractSourceLocations } from "./fix/evidence.js";
 import { finalizeDevsArtifacts } from "./devs-finalize.js";
 import { refreshDevsSpecs } from "./devs-spec-refresh.js";
 import { clearHistory } from "./history.js";
@@ -69,6 +69,7 @@ import {
   computeVerdict,
   eventsSince,
   featureVerificationGaps,
+  realAppSkipPhrase,
   type HarnessVerdict,
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
@@ -1215,9 +1216,10 @@ async function emitVerificationSummary(state: State): Promise<void> {
   else if (realappSkip) {
     // not_applicable_* (YZLLM onayı 2026-07-24): sentezlenmiş kapı bu işe uygulanamadı (UI senaryosuna
     // çevrilemeyen iş — güvenlik/test-altyapı) → NÖTR ➖ (sarı "DOĞRULANMADI" korkutması yanlış olur).
-    const d = realappSkip.detail ? String(realappSkip.detail) : "koşulamadı";
+    const d = String(realappSkip.detail ?? "");
     if (d.startsWith("not_applicable")) notApplicable.push("Gerçek uygulama (arayüz senaryosuna çevrilemedi)");
-    else skipped.push(`Gerçek uygulama (${d})`);
+    // Prompt 186: ham ayrıntı yerine neden ("koşamadı (…)" ya da "sayılmadı (…)"; hüküm ve akış özetiyle aynı ifade).
+    else skipped.push(`Gerçek uygulama doğrulaması ${realAppSkipPhrase([d])}`);
   }
   const lines = [`🔎 **Doğrulama özeti**`];
   if (passed.length) lines.push(`✅ Doğrulandı: ${passed.join(", ")}`);
@@ -7841,33 +7843,30 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
     return;
   }
 
-  // cannot_run → dürüst "kanıtlayamadım" (ortamsal engel) → done ENGELLE + oto-retry YOK (3× boşa koşturma).
-  const reasonTR: Record<typeof result.reason, string> = {
-    no_dev_server: "dev server ayağa kalkmadı",
-    no_playwright: "Playwright kurulamadı",
-    codegen_failed: "doğrulama testi üretilemedi",
-    guard_tripped: "üretilen test hileliydi (mock/boş) — doğrulama sayılmadı",
-    aborted: "doğrulama kesinti/iptalle yarıda kaldı",
-    not_found: "senaryo/sayfa bulunamadı",
-    error: "doğrulama beklenmedik hata verdi",
-  };
-  const why = reasonTR[result.reason];
+  // cannot_run → dürüst "kanıtlayamadım" (ortamsal engel ya da kanıt sayılmayan sonuç) → done ENGELLE + oto-retry YOK (3× boşa
+  // koşturma). Prompt 186: neden ifadesi `realAppSkipPhrase`'ten (test hiç koşmadıysa "koşamadı", koştu ama kanıt sayılmadıysa
+  // "sayılmadı"); onarım beklentiyi değiştirdiyse ayrıntı kaybı taşır (`not_applicable` ile başlamaz → nötr sayılmaz).
+  const skipDetail =
+    result.reason === "repair_changed_expectation"
+      ? `${result.reason}: ${result.repairLoss.join(", ")}`.slice(0, 300)
+      : result.reason;
+  const why = realAppSkipPhrase([skipDetail]);
   await appendAuditModule(state.project_root, {
     ts: nowTs,
     phase: 16 as PhaseId,
     event: "realapp-verify-skipped",
     caller: "mycl-orchestrator",
-    detail: result.reason,
+    detail: skipDetail,
   });
   emitChatMessage(
     "system",
-    `⚠️ Gerçek uygulama doğrulaması KOŞULAMADI (${why}) — fix yalnız birim testleriyle doğrulandı, çalışan uygulamada KANITLANMADI. İş 'Tamamlandı' damgalanmadı; kuyrukta görünür bekliyor (otomatik denenmez; "Tekrar Dene" ile yeniden başlatabilirsin).`,
+    `⚠️ Gerçek uygulama doğrulaması ${why} — fix yalnız birim testleriyle doğrulandı, çalışan uygulamada KANITLANMADI. İş 'Tamamlandı' damgalanmadı; kuyrukta görünür bekliyor (otomatik denenmez; "Tekrar Dene" ile yeniden başlatabilirsin).`,
   );
   if (taskId) {
     await patchTask(state.project_root, taskId, {
       status: "pending",
       attempts: MAX_TASK_AUTO_RETRIES,
-      last_fail: `gerçek-app doğrulaması koşulamadı: ${why}`,
+      last_fail: `gerçek-app doğrulaması ${why}`,
     });
     await emitQueueChangedFor(state.project_root);
   }
@@ -8283,7 +8282,7 @@ async function dispatchRiskFixes(
   if (fixes.length > 0) {
     emitChatMessage(
       "system",
-      `🔧 Faz 9 — ${fixes.length} risk "düzelt" işaretlendi; ilgili fazda otomatik düzeltiyorum (UI→Faz 5, DB→Faz 7, kod→Faz 8; arayüz ve veritabanı bulguları tek geçişte birleşir, kod bulguları tek tek).`,
+      `🔧 Faz 9 — ${fixes.length} risk "düzelt" işaretlendi; ilgili fazda otomatik düzeltiyorum (UI→Faz 5, DB→Faz 7, kod→Faz 8; arayüz ve veritabanı bulguları tek geçişte birleşir, kod bulguları tek tek, aynı yeri gösterenler tek geçişte).`,
     );
   }
 
@@ -8331,9 +8330,12 @@ async function dispatchRiskFixes(
       );
       return;
     }
-    routed.push({ index: i, detail, target: route.target });
+    // Prompt 186: aynı yeri gösteren kod bulguları tek geçişte (`planRiskFixPasses`); konum bulgu metnindeki ilk konumdur.
+    const spot = extractSourceLocations(detail)[0];
+    routed.push({ index: i, detail, target: route.target, ...(spot ? { spot } : {}) });
   });
-  // Prompt 170 (koşu 149-150): arayüz düzeltmeleri tek geçişte (en çok 4 bulgu), sonra veritabanı, sonra kod tek tek; test
+  // Prompt 170 (koşu 149-150): arayüz düzeltmeleri tek geçişte (en çok 4 bulgu), sonra veritabanı, sonra kod tek tek (prompt 186:
+  // aynı yeri gösteren kod bulguları tek geçişte); test
   // güçlendirme bu istekte bir kez, son kod geçişinde (kod yoksa ve kaçan bozukluk varsa sona eklenen tek geçişte).
   const ps = probeStrengthenFor(state);
   const passes = planRiskFixPasses(routed, { pendingSurvivors: ps.pending, alreadyStrengthened: ps.done });
@@ -8404,6 +8406,7 @@ async function dispatchRiskFixes(
       scopeBoundary,
       RISK_FIX_HARDENING_BOUNDARY, // Prompt 145 B: hız sınırı / sessiz liste kesmesi sınırı (şartnamede bölüm olmasa da)
       e2eContractSection(e2eContractFor(cfg.features)), // Prompt 183: uçtan uca sözleşmesi (özellik kapalıyken "")
+      target === 8, // Prompt 186: çok bulgulu kod geçişi → aynı yer notu (arayüz ve veritabanı metni değişmez)
     );
     const many = items.length > 1;
     emitChatMessage(

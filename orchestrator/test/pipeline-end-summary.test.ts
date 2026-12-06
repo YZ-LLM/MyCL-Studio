@@ -24,6 +24,7 @@ function verdict(partial: Partial<HarnessVerdict>): HarnessVerdict {
     securitySkipped: [],
     e2eSkipped: [],
     realAppSkipped: [],
+    realAppSkipDetails: [],
     blockedTools: [],
     integrationMissing: false,
     exitCode: 0,
@@ -339,6 +340,31 @@ describe("uygulama açılamadı uyarısı (2026-11-28, prompt 30)", () => {
     const out = lines({ verdict: verdict({ verdict: "PARTIAL", exitCode: 2, realAppSkipped: ["app-open-unavailable"] }) });
     expect(out).toContain("uygulama açılamadı");
     expect(out).not.toContain("fix yalnız birim-doğrulandı");
+  });
+});
+
+// Prompt 186 (deneme 158): akış özeti nedeni hükmün taşıdığı ayrıntıdan yazar ("koşamadı" ya da "sayılmadı"); sabit
+// "araç yok" metni kalmadı.
+describe("gerçek uygulama doğrulamasının atlama nedeni (prompt 186)", () => {
+  const skipped = (realAppSkipped: string[], realAppSkipDetails: string[]) =>
+    lines({ verdict: verdict({ verdict: "PARTIAL", exitCode: 2, realAppSkipped, realAppSkipDetails }) });
+  it("onarım beklentiyi değiştirdi → 'sayılmadı' ve kayıp; sonuç KISMÎ", () => {
+    const out = skipped(["realapp-verify-skipped"], ["repair_changed_expectation: toContainText 3→2"]);
+    expect(out).toContain(
+      "Gerçek uygulama doğrulaması sayılmadı (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi: toContainText 3→2; değiştirilmiş testin geçmesi kanıt değil) — fix yalnız birim-doğrulandı",
+    );
+    expect(out).toContain("KISMÎ (tam doğrulanmadı)");
+    expect(out).not.toContain("✅ Tamamlandı");
+  });
+  it("Playwright kurulamadı → 'koşamadı (Playwright kurulamadı)'", () => {
+    const out = skipped(["realapp-verify-skipped"], ["no_playwright"]);
+    expect(out).toContain("Gerçek uygulama doğrulaması koşamadı (Playwright kurulamadı) — fix yalnız birim-doğrulandı");
+    expect(out).not.toContain("Playwright/dev-server yok");
+  });
+  it("açılamama ile birlikte → iki ayrı uyarı, her biri kendi adıyla", () => {
+    const out = skipped(["app-open-unavailable", "realapp-verify-skipped"], ["guard_tripped"]);
+    expect(out).toContain("uygulama açılamadı");
+    expect(out).toContain("Gerçek uygulama doğrulaması sayılmadı (üretilen test hileliydi: mock/boş) —");
   });
 });
 

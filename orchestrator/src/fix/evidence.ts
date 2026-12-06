@@ -58,13 +58,23 @@ function tokenize(text: string): string[] {
   return toks;
 }
 
-/** Tek token'dan `file:line` çıkar. `src/a.ts:42`, `/abs/a.ts:42:10` → eşleşir;
- *  route/endpoint (`/api/x`, `/hata-kodlari`) → null (sayısal kuyruk yok). */
+/** `42-45` biçimindeki satır aralığının ilk satırı ("42"); aralık değilse null. Regex yok. */
+function rangeStart(part: string): string | null {
+  const dash = part.indexOf("-");
+  if (dash < 1) return null;
+  const from = part.slice(0, dash);
+  return isAllDigits(from) && isAllDigits(part.slice(dash + 1)) ? from : null;
+}
+
+/** Tek token'dan `file:line` çıkar. `src/a.ts:42`, `/abs/a.ts:42:10` → eşleşir; satır aralığı `src/a.ts:42-45` → 42. satır
+ *  (prompt 186: bulgular aralık yazar, eskiden null dönüyordu); route/endpoint (`/api/x`, `/hata-kodlari`) → null (sayısal kuyruk yok). */
 function parseToken(tok: string): { file: string; line: number } | null {
   let t = tok;
   while (t.length && (t.endsWith(":") || t.endsWith("."))) t = t.slice(0, -1);
   const parts = t.split(":");
   if (parts.length < 2) return null;
+  const last = rangeStart(parts[parts.length - 1]);
+  if (last !== null) parts[parts.length - 1] = last;
   // Sondan başlayarak ardışık sayısal parçaları topla (line[:col]).
   let i = parts.length - 1;
   const nums: number[] = [];

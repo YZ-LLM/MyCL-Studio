@@ -1,5 +1,55 @@
 ## 2026-11-28
 
+- **fix(gerçek uygulama doğrulaması, Faz 9 risk düzeltmesi): onarımın beklentiyi değiştirmesi ayrı neden ve doğru metinle yazılır; aynı yeri gösteren kod bulguları tek geçişte düzeltilir (prompt 186).**
+  Kanıt (deneme 158): (A) Gerçek uygulama doğrulamasının ilk taslağı üç yanlış varsayımla yazıldı: sayfanın dili isteğin dili
+  sanıldı (test tarayıcısının dili ayrıdır), seçici sıkı kipte iki öğeye eşleşti, iptal edilen randevu satırda "İptal edildi" diye
+  arandı (uygulama onu etkin listeden çıkarıyordu). Üçüncü onarımdan sonra test geçti ama `repairExpectationLoss` `toContainText
+  3→2` buldu; sonuç `guard_tripped`, hüküm PARTIAL. Sohbet "üretilen test hileliydi" yazdı; akış özeti ve hüküm özeti her
+  nedende aynı sabit "araç yok" metnini yazdı: üç yerde yanlış neden. (B) Faz 9'da 20 kod bulgusu vardı, 13'ü başka merceklerden
+  gelen aynı yerdi (`useAppointments.js:46`, `:42-45` …); `planRiskFixPasses` kod bulgularını tek tek koşturdu ve `parseToken`
+  `yol:42-45` aralığını konum saymıyordu.
+  Karar: A1: iki doğrulama istemine (`SELECTOR_RULES`) iki madde: doğrulanan iddia istekten, uygulamanın onu nasıl gösterdiği
+  koddan gelir (etiket ya da yer uydurma; kod istekle çelişirse test düşer ve bildirir); test tarayıcısının dili isteğin dili
+  değildir (proje ayarı `locale` vermiyorsa Playwright varsayılanı; dili kaynaktan bul, uygulamanın desteklediği yolla zorla ya da
+  tarayıcının alacağı dilin etiketlerini kullan). A2: onarım girdisine (`buildRepairContext`) bir cümle: beklentinin türünü
+  değiştirmeden önce kaynakta durumun gösterildiği yeri bul ve beklentiyi aynı türle oraya taşı. `repairExpectationLoss`
+  değişmedi. A3: yeni `cannot_run` nedeni `repair_changed_expectation` (`repairLoss` alanıyla) yalnız onarımdan sonra geçen
+  ama beklentisi değişen yolda döner; `guard_tripped` üç hile korumasında kaldı. Neden ifadesi tek işlevden:
+  `harness-verdict.ts` `realAppSkipPhrase` (index.ts'teki `reasonTR` buraya taşındı ve silindi). Test hiç koşmadıysa
+  "koşamadı (<bugünkü metin>)", `guard_tripped` "sayılmadı (üretilen test hileliydi: mock/boş)", yeni neden "sayılmadı
+  (doğrulama testi onarımdan sonra geçti ama onarım testin bir beklentisini değiştirdi: <kayıp>; değiştirilmiş testin geçmesi
+  kanıt değil)", tanınmayan ayrıntı "koşamadı (neden: <ayrıntı>)". Beş kullanıcı: sohbet iletisi, `last_fail`, doğrulama
+  özeti, akış özeti, hüküm özeti. Denetim ayrıntısı `repair_changed_expectation: <kayıp>` (en çok 300 karakter). Yan alan
+  `HarnessVerdict.realAppSkipDetails` tekil ayrıntıları taşır; `realAppSkipped` ve `pipeline_end` biçimi aynı. Benim eklediğim
+  tek eşleme: beklenmedik hata yolunun yazdığı `gate-error` ayrıntısı "koşamadı (doğrulama beklenmedik hata verdi)" olur
+  (eşlenmeseydi ham ayrıntı yazılırdı). B1: `parseToken` `yol:42-45`'i 42. satır okur (düzenli ifade yok). Konumu kullanan
+  öteki yer `formatBlameBlock` (`fix/evidence.ts`): aralık yazan hata ve bulgu metinlerinde artık o dosya için de git blame
+  satırı çıkar; dosya başına ilk konum ve en çok 6 dosya sınırı aynı (aralık aynı dosyanın tek satırlık konumundan önce
+  geçiyorsa aralığın ilk satırı seçilir). B2: `RoutedRiskFix.spot` `extractSourceLocations(detail)[0]` ile doldurulur (ikinci
+  ayrıştırıcı yok; `risk-fix-routing.ts` saf kaldı). B3: kod bulguları karar sırasıyla gezilir; açılmış bir kod geçişinin İLK
+  üyesiyle aynı dosyada ve en çok `RISK_FIX_SAME_SPOT_LINES` (5) satır uzaktaki bulgu o geçişe katılır; zincirleme yok, üst
+  sınır yok, konumsuz bulgu tek kalır; "final" son kod geçişinde. B4: kod geçişinin `items` alanı diziye döndü; dağıtım, sohbet
+  ve denetim metinleri zaten diziyi geziyordu (`items[0]` yalnız tek bulgu dalında). B5: çok bulgulu kod geçişinin metnine
+  `RISK_FIX_SAME_SPOT_NOTE` eklenir (her ayrı kusura ayrı kırmızı test, aynı kusuru anlatanlar tek test, özette bulgu başına
+  test); tek bulgu, arayüz ve veritabanı metni bayt bayt aynı. B6: Faz 9 sohbet satırı "kod bulguları tek tek, aynı yeri
+  gösterenler tek geçişte". Deneme 158'in 20 kod bulgusu 10 geçiş olur (aralık okunmasaydı 12).
+  Kural 15: yeni modül, yeni kapı, yeni model rolü yok. Yeni dışa aktarımlar: `realAppSkipPhrase`,
+  `REALAPP_REPAIR_CHANGED_EXPECTATION` (harness-verdict.ts), `RISK_FIX_SAME_SPOT_LINES`, `RISK_FIX_SAME_SPOT_NOTE`
+  (risk-fix-routing.ts); yeni alanlar `HarnessVerdict.realAppSkipDetails`, `RoutedRiskFix.spot`; `reasonTR` silindi.
+  Davranış regresyonu (kural 14): hüküm her atlama nedeninde PARTIAL (yeni neden `not_applicable` ile başlamaz, nötr
+  sayılmaz); iş `pending`, `attempts: MAX_TASK_AUTO_RETRIES`, otomatik yeniden deneme yok: aynı. `not_found` nötr yolu ve
+  `not_applicable` okuyan üç yer (hüküm, sürdürme tespiti, iş tamamlama) aynı. `full-test.ts` her `cannot_run`'ı
+  "kanıtlanamadı" sayar, yeni neden de; elle istenen özellik doğrulaması ("doğrulayamadım") aynı. A1 ve A2 yalnız metin.
+  Konum paylaşmayan bulgularda plan eskisiyle birebir; arayüz ve veritabanı gruplaması, sıra, güçlendirme ve "kod geçişi yok"
+  dalı aynı; çok bulgulu kod geçişi düşerse geçişteki bulguların hepsi açık bırakıldı diye yazılır (dağıtım geneldi). Bilerek
+  kabul edilen kanıt gerilemesi: aynı yeri gösteren bulgular tek kırmızı testi paylaşabilir; yerine B5 metni, tüm test takımı ve
+  test geçerliliği yoklaması geçer; kapı bulgu sayısıyla sıkılaştırılmadı.
+  Testler: risk-fix-passes (158 verisi, eski planla birebir, 5 ve 6 satır, ilk üye, konumsuz bulgu, final, metinler,
+  kablolama), fix/evidence (aralık), harness-verdict (neden tablosu, yeni nedenle PARTIAL, akış özeti, kablolama),
+  pipeline-end-summary, verify-feature (iki madde, onarım cümlesi), verify-repair-rounds ve phase-8-ac-evidence (yeni dönüş),
+  phase-9-hardening-scope (yeni bağımsız değişken). Belgeler: kapilar-ve-hukum.md (hüküm tablosu, onarım paragrafı), fazlar.md
+  (Faz 9). README bu ayrıntıyı anmıyor, değişmedi. Sınama koşulmadı, CI ölçer.
+
 - **fix(faz süre bütçesi): bütçesi aşılmış kesin kapıya yeniden giriş her zaman ölçümdür; süresini aşıp geçmiş bir kapıya aynı yinelemede dönülünce iş artık durmaz (prompt 185).**
   Kanıt: (A) Akış döngüsünün yeniden giriş karar noktası (`budgetVerifyRunAtReentry` → `budgetReentryDecision`) fazın son
   sonucuna bakmıyordu: bütçesi aşılmış ama GEÇMİŞ bir kapıya aynı yinelemede yeniden girilince, giriş düzeltme dönüşünün hedefi

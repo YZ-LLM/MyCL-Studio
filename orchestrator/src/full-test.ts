@@ -441,7 +441,7 @@ export async function verifyDocumentedFeatures(state: State, deps: FullTestDeps)
     } else if (outcome.outcome === "pass") {
       passed.push(intent.label_tr);
     } else {
-      // cannot_run (no_dev_server/no_playwright/codegen_failed/not_found/error) → kanıtlanamadı (DÜŞÜRMEZ).
+      // cannot_run (her neden; prompt 186'nın repair_changed_expectation'ı dahil) → kanıtlanamadı (DÜŞÜRMEZ).
       couldNotRun.push(intent.label_tr);
     }
   }
