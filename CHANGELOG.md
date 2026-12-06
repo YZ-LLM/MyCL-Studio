@@ -1,5 +1,54 @@
 ## 2026-11-28
 
+- **fix(mahkeme süre sınırı): mahkemenin tek turu en çok 300 sn sürer (abonelik ve API yolu aynı sabit); sınırda kesilen tur hüküm uydurmaz, "değerlendirme üretilemedi" yoluna düşer ve nedeni taşır; Faz 10, 11 ve 12'de müfettişe ulaşılamayan tur artık kabul edilip geçilmez (prompt 192)**
+  Kanıt (deneme 166): Faz 8 düşüşünden sonra mahkeme 11 dk sürdü. Turun toplam süre sınırı yoktu: CLI yolunda `cli-run`
+  varsayılanı 30 dk, SDK yolunda (`runReadOnlySdkLoop`) hiç. Deneme 164 ve 165'te ölçülen gerçek turlar 57 sn, 3:03 ve 4:13.
+  Yazılan. (1) `inspector.ts`: tek sabit `INSPECTOR_WALL_CLOCK_MS = 300_000`; CLI çağrısına `wallClockMs`, SDK döngüsüne
+  `wallClockMs` olarak aynı sabit verilir. `runInspectorTurn` kesilen turu (`wallClockExceeded`) tanır, sohbete "⏱️ Bağımsız
+  denetim: mahkeme süre sınırında kesildi, N sn. Hüküm yok; değerlendirme üretilemedi sayılıyor." yazar ve `ok:false` döner;
+  kısmi metindeki hüküm bloğu okunmaz. `runInspectorPass` bugünkü escalate + `providerUnavailable` sonucunu verir, var olan
+  sonuç nesnesine tek neden alanı ekler (`timedOutMs`) ve gerekçeye nedeni yazar ("Müfettiş değerlendirmesi üretilemedi
+  (mahkeme süre sınırında kesildi, N sn) → güvenli taraf: insana."); netleştirme mahkemesi aynı biçimde `ask:true` döner.
+  `mahkemeRuling` alanı tek geçişte ve tartışmada taşır. (2) `cli-run.ts`: süre tavanında dönen sonuca `wallClockExceeded: true`
+  eklendi (neden hata metninden ayıklanmaz). (3) `sdk-read-loop.ts`: isteğe bağlı `wallClockMs`; her turdan ve her araçtan önce
+  bakılır, API turu sınırla yarışır (yarıda kalan istek iptal edilmez, kendi zaman aşımına dek sürer, sonucu atılır); araç
+  bağlamına bitiş anı (`deadline_at`) konur. (4) `tool-handlers.ts`: saf `bashTimeoutMs`; bitiş anı varsa Bash zaman aşımı
+  kalan süreyi aşmaz (en az 1 sn), yoksa hesap birebir aynı. (5) `index.ts`: kapı döngüsü escalate hükmünü failPhase'e
+  `providerUnavailable` ve `timedOutMs` ile taşır, failPhase yeniden kullanımda ikisini geri koyar. Sağlayıcı dalında
+  `timedOutMs` varken "müfettişe ulaşılamadı" sayacı artmaz ve "sağlayıcı sınırı/kredi" beklemesi kurulmaz; yol aynı (kabul
+  edip geçme yok, gerçek çözüm), ileti nedeni söyler ("bağımsız denetim yapılamadı (mahkeme süre sınırında kesildi, N sn)").
+  Denetim olayı adı aynı, ayrıntısı nedene göre yazılır. İkinci sayaç ya da yeni yol yok.
+  Yeni modül yok (kural 15): var olan CLI süre tavanı, var olan SDK döngüsü ve var olan sonuç nesneleri genişletildi; yeni kapı,
+  sayaç, olay türü, model rolü, depo yok. Mahkemenin kararları, istemi, modeli ve araçları aynı.
+  Davranış korunumu (kural 14), kod yolu gezildi; mahkeme çağıranları ve kesilen turda olan: (a) kapı döngüsü mahkemesi
+  (mekanik fazlar, otomatik kip): escalate + `providerUnavailable` → `courtGateStep` "fail-path", yönlendirmeli deneme yok
+  (müfettişe ulaşılamadığındaki bugünkü yol). (b) failPhase mahkemesi: sağlayıcı dalı, kabul edip geçme yok, gerçek çözüm.
+  (c) tükenme sonrası döngü mahkemesi: escalate → gerekçe "🕵️ Müfettişin bağımsız döngü okuması" ile gösterilir, analiz ve
+  soru yolu sürer, geçiş yok. (d) netleştirme mahkemesi (`ask_clarify`): soru olduğu gibi kalır; "hiçbir şey sorma" kipinde
+  bugünkü görünür "en makul seçenek" bloğu. (e) "hiçbir şey sorma" kipinde otonom cevap: mahkeme cevap vermez; yüksek riskli
+  soruda görünür bekleme, öteki soruda bugünkü görünür muhafazakâr seçenek. (f) tartışma: her müfettiş turu kendi sınırını
+  alır, kesilen tur tartışmayı escalate ile bitirir; orkestratör savunması (`runReasoning`) müfettiş turu değildir, sınır
+  dışında. Hiçbiri kesilen turda akışı sessizce geçirmiyor. Sınır içinde biten tur aynı (testle sabit). Yaşayan
+  dökümantasyon `runReadOnlySdkLoop`'u sınır vermeden çağırır: davranışı aynı.
+  Bilerek değişen davranış (sıkılaştırma, gevşeme yok): kapı döngüsünün yeniden kullanılan hükmü `providerUnavailable`'ı
+  düşürüyordu; Faz 10, 11 ve 12'de (kanıt taşımayan mekanik kapılar; 13 ve 17 kendi dallarında) müfettişe ulaşılamayan tur
+  "kuşkulu, akış bloklanmadı" iletisiyle kırmızı kapıyı kabul edip geçiyordu. Taşımadan sonra Faz 10, 11, 12'de sağlayıcıya
+  gerçekten ulaşılamazken: failPhase'de önce bütçe denetimi (aşıldıysa görünür bütçe durması); değilse sağlayıcı dalı, sayaç
+  3'ü aşarsa "⛔ Müfettişe art arda N kez ulaşılamadı" ve erişim beklemesi (5 dk'da bir, dönüşte faz yeniden koşar), aşmazsa
+  "⚠️ … geçti saymıyorum" ve hata analizi. Analize ağdan ulaşılamazsa sayaçlar geri konur ve görünür erişim beklemesi kurulur;
+  analiz başka nedenle üretilemezse "hata analizi üretilemedi" iletisi, iş listesine kayıt ve görünür durma; analiz gelirse
+  düzeltme ve kapı yeniden. Sınırlar: üst üste 3 düşüşte döngü kırıcı (bu fazlarda "testler yeşil" işareti yok → görünür
+  park), aynı imzada 6 deneme, faz bütçesi (5, 5, 6 dk; erişim beklemesi sayılmaz). Sonsuz döngü ya da sessiz bekleme yok.
+  Yan etki: Faz 10 ve 11'in bütçesi 5 dk; kesilen tek tur bütçeyi doldurur, sonraki karar noktasında görünür bütçe durması
+  olur. Tur süresi fazın bütçesine sayılır, bütçe yalnız karar noktalarında denetlenir.
+  Test: `test/court-wall-clock.test.ts` (yeni): sabitin iki yola verilmesi, sabitin tek yerde olması, kesilen turun bugünkü hata
+  yoluna düşmesi (CLI ve SDK, kısmi hüküm okunmaz, sohbet satırı), sınıra varmayan hatada metnin aynı kalması, sınır içinde
+  biten turun aynı hükmü vermesi, netleştirme mahkemesi, hüküm eşlemesi ve "fail-path", `index.ts` kablolaması (taşıma, geri
+  koyma, sayaç ve bekleme dışı bırakma, ileti). `test/sdk-read-loop.test.ts`: sınır yokken bağlam aynı, bitiş anı bağlamda,
+  yarım API turu beklenmez, araç sırasında dolan sınır. `test/tool-handlers.test.ts`: `bashTimeoutMs` ve `handleBash`'in bitiş
+  anına uyması. Var olan testler değişmedi. `docs/kapilar-ve-hukum.md` ve `docs/modeller-ve-sure.md` güncellendi; README
+  mahkemeyi anlatmıyor, değişmedi. Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **fix(eski test koruması): birim test kapısında (Faz 14) eski testi değiştirdiği için reddedilen düzeltmeden sonraki deneme mahkeme gerekçesi olmadan, reddedilen dosya ve yer adıyla kesin bir kısıtla koşar; aynı ret ikinci kez gelince üçüncü deneme yok (prompt 191).**
   Kanıt (deneme 164 ve 165, `veteriner-uzun-158`, 2026-12-06 UTC): Faz 5 ince ayarı listeye erişilebilir ad ekledi; 20:08:47
   Faz 14 kırmızı, var olan testin `[aria-label], .slot-grid` seçicisi yeni `ul[aria-label]` öğesini buluyor. İki mahkeme turu

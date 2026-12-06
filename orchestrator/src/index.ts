@@ -257,7 +257,7 @@ import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, runRequestIntegrityGuard, type GateAutofixResult } from "./gate-autofix.js";
-import { courtGateStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
+import { courtGateStep, courtTimeoutText, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
@@ -977,7 +977,9 @@ interface FailReasonHolder {
   // agentik pass + Bash repro). #1'in hükmü buraya taşınır; failPhase reuse eder. YALNIZ escalate taşınır
   // (fail-closed: autofix'e değil insana/rapora doğru; proceed→autofix→reOutcome durumunda outcome DEĞİŞİR →
   // taşınmaz, failPhase yeni post-autofix hatayı doğru şekilde YENİDEN inceler).
-  priorGateRuling?: { action: MahkemeAction; summary: string };
+  // Prompt 192: "denetim yapılamadı" bayrağı (providerUnavailable) ve süre sınırı nedeni (timedOutMs) de taşınır. Reuse bunları
+  // düşürünce Faz 10, 11 ve 12 hükümsüz turu (müfettişe ulaşılamadı) kabul edip geçiyordu.
+  priorGateRuling?: Pick<MahkemeRuling, "action" | "summary" | "providerUnavailable" | "timedOutMs">;
 }
 function phaseFailMessage(phaseNum: number, controller?: FailReasonHolder): string {
   const reason = controller?.lastFailReason;
@@ -2819,7 +2821,7 @@ async function failPhase(
       // zaten kaydetti → çift-kayıt yok). Reuse yalnız escalate → fail-closed (autofix'e değil insana/rapora doğru).
       let ruling: MahkemeRuling;
       if (ctrl?.priorGateRuling) {
-        ruling = { convened: true, action: ctrl.priorGateRuling.action, summary: ctrl.priorGateRuling.summary };
+        ruling = { convened: true, ...ctrl.priorGateRuling }; // prompt 192: providerUnavailable ve timedOutMs de geri gelir
         log.info("orchestrator", "4c: gate-loop mahkeme hükmü reuse edildi (çift-inceleme atlandı)", { phase: n, action: ruling.action });
       } else {
         const insp = await inspectGateFinding(runtime.config, {
@@ -2850,15 +2852,21 @@ async function failPhase(
       // çözüm denenir. Art arda 3 kez ulaşılamazsa dürüstçe durur (aşağıdaki devre kesici).
       const providerEscalate = ruling.action === "escalate" && ruling.providerUnavailable === true;
       if (providerEscalate) {
-        _inspectorUnavailableChain++;
+        // Prompt 192: süre sınırında kesilen tur sağlayıcı kesintisi DEĞİL → "ulaşılamadı" zincirine sayılmaz, sağlayıcı
+        // beklemesi kurulmaz. Yol aynı (kabul-devam yok, gerçek çözüm); yalnız sayaç ve iletinin nedeni ayrılır.
+        const cutMs = ruling.timedOutMs;
+        if (cutMs === undefined) _inspectorUnavailableChain++;
         await appendAuditModule(runtime.state.project_root, {
           ts: Date.now(),
           phase: n,
           event: "mahkeme-escalate-refused-provider",
           caller: "mycl-orchestrator",
-          detail: `müfettişe ulaşılamadı (${_inspectorUnavailableChain}. kez) — kabul-devam reddedildi, gerçek çözüme yönlendirildi`,
+          detail:
+            cutMs === undefined
+              ? `müfettişe ulaşılamadı (${_inspectorUnavailableChain}. kez) — kabul-devam reddedildi, gerçek çözüme yönlendirildi`
+              : `${courtTimeoutText(cutMs)} — kabul-devam reddedildi, gerçek çözüme yönlendirildi`,
         }).catch(() => {});
-        if (_inspectorUnavailableChain > INSPECTOR_UNAVAILABLE_MAX) {
+        if (cutMs === undefined && _inspectorUnavailableChain > INSPECTOR_UNAVAILABLE_MAX) {
           emitChatMessage(
             "system",
             `⛔ Müfettişe art arda ${_inspectorUnavailableChain} kez ulaşılamadı (sağlayıcı sınırı/kredi). Denetim ` +
@@ -2870,8 +2878,8 @@ async function failPhase(
         }
         emitChatMessage(
           "system",
-          `⚠️ Faz ${n}: bağımsız denetim yapılamadı (müfettişe ulaşılamadı) — bunu "geçti" saymıyorum. Hatanın ` +
-            `gerçek çözümünü deniyorum.`,
+          `⚠️ Faz ${n}: bağımsız denetim yapılamadı (${cutMs === undefined ? "müfettişe ulaşılamadı" : courtTimeoutText(cutMs)}) — ` +
+            `bunu "geçti" saymıyorum. Hatanın gerçek çözümünü deniyorum.`,
         );
         // proofGateEscalate ile aynı yola düş: aşağıdaki kabul-devam dalı ATLANIR, gerçek çözüm akışı sürer.
       } else if (ruling.action !== "escalate") {
@@ -10162,7 +10170,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // lint değil) önce FAZIN İÇİNDE odaklı-minimal düzeltme + gate'i YENİDEN koş. Bir deneme (gateAutofixTried);
       // olmazsa investigate+solve. (Faz 13 güvenlik yukarıda kendi dalında döner — buraya düşmez.)
       // 4c: gate-loop mahkemesinin escalate hükmünü yakala → failPhase'e taşı (aynı bulguyu iki kez inceleme).
-      let gateLoopEscalateRuling: { action: MahkemeAction; summary: string } | undefined;
+      let gateLoopEscalateRuling: FailReasonHolder["priorGateRuling"];
       if (
         outcome.kind === "fail" &&
         spec.type === "mechanical" &&
@@ -10202,7 +10210,16 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               if (ruling.action === "proceed") mahkemeGuidance = ruling.summary; // B5: gerekçe fix'e taşınır
               // 4c: escalate → mahkeme yönlendirmeli deneme tutmazsa geri alınır ve outcome özgün hâline döner → aynı bulgu failPhase'de yeniden
               // incelenmesin; hükmü mechHolder'a taşı (aşağıda). proceed'de outcome autofix'le değişir → taşınmaz.
-              if (ruling.action === "escalate") gateLoopEscalateRuling = { action: "escalate", summary: ruling.summary };
+              // Prompt 192: denetim yapılamadıysa (sağlayıcı ya da süre sınırı) bayrak ve neden de taşınır; düşerse failPhase hükümsüz
+              // turu Faz 10, 11 ve 12'de kabul edip geçiyordu.
+              if (ruling.action === "escalate") {
+                gateLoopEscalateRuling = {
+                  action: "escalate",
+                  summary: ruling.summary,
+                  ...(ruling.providerUnavailable ? { providerUnavailable: true } : {}),
+                  ...(ruling.timedOutMs !== undefined ? { timedOutMs: ruling.timedOutMs } : {}),
+                };
+              }
               mahkemeProviderUnavailable = ruling.providerUnavailable === true;
               emitChatMessage("system", `⚖️ Mahkeme (${ruling.action}): ${ruling.summary}`);
             }

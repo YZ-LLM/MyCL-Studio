@@ -150,3 +150,53 @@ describe("runReadOnlySdkLoop", () => {
     expect(arg.tools.some((t) => t.name === "Write")).toBe(false);
   });
 });
+
+// Prompt 192 (deneme 166: mahkeme 11 dk sürdü): toplam süre sınırı. Verilmezse davranış aynı; verilirse sınırda döngü kesilir,
+// yarım API turu beklenmez, sıradaki araç koşmaz ve araç bağlamı bitiş anını taşır (Bash kalan süreye kısılır).
+describe("runReadOnlySdkLoop · toplam süre sınırı (prompt 192)", () => {
+  const toolTurn = (names: string[]) => ({
+    assistantContent: [],
+    toolUses: names.map((name, i) => ({ id: `t${i}`, name, input: {} })),
+    stop_reason: "tool_use",
+  });
+  const endTurn = { assistantContent: [{ type: "text", text: "ok" }], toolUses: [], stop_reason: "end_turn" };
+
+  it("davranış regresyonu: sınır verilmezse araç bağlamına bitiş anı konmaz, sonuç aynı", async () => {
+    runTurnMock.mockResolvedValueOnce(toolTurn(["Read"])).mockResolvedValueOnce(endTurn);
+    executeToolMock.mockResolvedValue({ content: "c", is_error: false });
+    const r = await runReadOnlySdkLoop(cfg, "key", { ...base, toolNames: ["Read"] });
+    expect(r).toEqual({ ok: true, text: "ok" });
+    expect(executeToolMock.mock.calls[0]?.[2]).toEqual({ project_root: "/proj" });
+  });
+
+  it("sınır verilirse araç bağlamı bitiş anını taşır; sınır içinde biten döngü aynı sonucu verir", async () => {
+    runTurnMock.mockResolvedValueOnce(toolTurn(["Read"])).mockResolvedValueOnce(endTurn);
+    executeToolMock.mockResolvedValue({ content: "c", is_error: false });
+    const before = Date.now();
+    const r = await runReadOnlySdkLoop(cfg, "key", { ...base, toolNames: ["Read"], wallClockMs: 60_000 });
+    expect(r).toEqual({ ok: true, text: "ok" });
+    const ctx = executeToolMock.mock.calls[0]?.[2] as { project_root: string; deadline_at?: number };
+    expect(ctx.project_root).toBe("/proj");
+    expect(ctx.deadline_at).toBeGreaterThanOrEqual(before + 60_000);
+    expect(ctx.deadline_at).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
+  it("API turu sınırı aşarsa döngü kesilir: ok:false + wallClockExceeded (yarım tur beklenmez)", async () => {
+    runTurnMock.mockReturnValue(new Promise(() => {})); // hiç dönmeyen tur
+    const r = await runReadOnlySdkLoop(cfg, "key", { ...base, toolNames: ["Read"], wallClockMs: 50 });
+    expect(r.ok).toBe(false);
+    expect(r.wallClockExceeded).toBe(true);
+    expect(r.error).toContain("wall-clock");
+  });
+
+  it("araç sırasında sınır dolarsa sıradaki araç koşmaz, döngü kesilir", async () => {
+    runTurnMock.mockResolvedValueOnce(toolTurn(["Read", "Grep"]));
+    executeToolMock.mockImplementation(
+      () => new Promise((res) => setTimeout(() => res({ content: "c", is_error: false }), 80)),
+    );
+    const r = await runReadOnlySdkLoop(cfg, "key", { ...base, toolNames: ["Read", "Grep"], wallClockMs: 40 });
+    expect(r.wallClockExceeded).toBe(true);
+    expect(executeToolMock).toHaveBeenCalledTimes(1);
+    expect(runTurnMock).toHaveBeenCalledTimes(1);
+  });
+});

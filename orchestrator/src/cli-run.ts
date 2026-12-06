@@ -111,6 +111,8 @@ export interface CliRunResult {
   error?: string;
   /** result olayından alınan token kullanımı (faz-başına maliyet raporu için). */
   usage?: TokenUsage;
+  /** Prompt 192: çağrı toplam süre tavanında (`wallClockMs`) kesildi. Yalnız bu durumda konur; çağıran nedeni hata metninden ayıklamaz. */
+  wallClockExceeded?: true;
 }
 
 /** Prompt 190: iz satırındaki Bash komutu sınırları (yalnız gözlem; hiçbir karar ya da kapı okumaz). */
@@ -326,7 +328,7 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
           model: opts.modelId,
           toolUsesSoFar: toolUses.length,
         });
-        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli wall-clock cap ${wallClockMs}ms aşıldı (olası sonsuz-döngü)` }, "wall");
+        done({ ok: false, text: texts.join(""), toolUses, turns, usage, error: `cli wall-clock cap ${wallClockMs}ms aşıldı (olası sonsuz-döngü)`, wallClockExceeded: true }, "wall");
       }, wallClockMs);
     }
 

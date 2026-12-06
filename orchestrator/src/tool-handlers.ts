@@ -51,6 +51,19 @@ export interface ToolContext {
    * Örn: ["**\/auth/**", "**\/login/**", "**\/session*"]
    */
   extra_allowed_patterns?: string[];
+  /**
+   * Prompt 192: çağıranın toplam süre sınırı (epoch ms). Verilirse Bash komutunun zaman aşımı kalan süreye kısılır;
+   * süre sınırlı döngüde (mahkeme turu) tek bir komut sınırı aşıp turu uzatamaz. Verilmezse davranış aynı.
+   */
+  deadline_at?: number;
+}
+
+/** SAF (prompt 192): Bash zaman aşımı. İstenen ya da tahmin edilen süre 1 sn ile 10 dk arasına çekilir; `deadlineAt`
+ *  verilirse kalan süreyi aşmaz (en az 1 sn). `deadlineAt` yoksa sonuç bugünkü hesapla birebir aynı. */
+export function bashTimeoutMs(raw: number, deadlineAt?: number, now: number = Date.now()): number {
+  const base = Math.min(Math.max(raw, 1000), 600_000);
+  if (deadlineAt === undefined) return base;
+  return Math.min(base, Math.max(1000, deadlineAt - now));
 }
 
 /**
@@ -327,7 +340,7 @@ export async function handleBash(
     input.timeout !== undefined && input.timeout !== null
       ? Number(input.timeout)
       : inferDefaultTimeout(command);
-  const timeoutMs = Math.min(Math.max(rawTimeout, 1000), 600_000);
+  const timeoutMs = bashTimeoutMs(rawTimeout, ctx.deadline_at);
   log.info("tool-handlers", "bash exec", {
     command: command.slice(0, 200),
     cwd: ctx.project_root,

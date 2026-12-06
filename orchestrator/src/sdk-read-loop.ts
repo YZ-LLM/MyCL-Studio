@@ -57,6 +57,34 @@ export interface SdkReadLoopOpts {
   observer?: (toolUse: { name: string; input: Record<string, unknown> }) => void;
   /** Log etiketi (hangi rol koşuyor). */
   tag: string;
+  /** Prompt 192: toplam süre sınırı (ms). Verilirse süre dolunca döngü kesilir (`ok:false`, `wallClockExceeded:true`) ve Bash
+   *  komutlarının zaman aşımı kalan süreye kısılır. Verilmezse davranış aynı (sınır yok). */
+  wallClockMs?: number;
+}
+
+/** Döngü sonucu. `wallClockExceeded` yalnız toplam süre sınırında kesilince konur. */
+export interface SdkReadLoopResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  wallClockExceeded?: true;
+}
+
+const DEADLINE = Symbol("deadline");
+
+/** Söz sınırdan önce biterse sonucunu, bitmezse DEADLINE döner; sınır yoksa sözü olduğu gibi bekler. Sınırda yarıda kalan API
+ *  isteği iptal edilmez (runTurn iptal sinyali almaz): kendi zaman aşımına dek sürer, yalnız sonucu atılır. */
+async function beforeDeadline<T>(p: Promise<T>, deadlineAt: number | undefined): Promise<T | typeof DEADLINE> {
+  if (deadlineAt === undefined) return p;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<typeof DEADLINE>((res) => {
+    timer = setTimeout(() => res(DEADLINE), Math.max(0, deadlineAt - Date.now()));
+  });
+  try {
+    return await Promise.race([p, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -67,19 +95,30 @@ export async function runReadOnlySdkLoop(
   config: MyclConfig,
   apiKey: string,
   opts: SdkReadLoopOpts,
-): Promise<{ ok: boolean; text: string; error?: string }> {
+): Promise<SdkReadLoopResult> {
   const { tools, unknown } = selectTools(opts.toolNames);
   if (unknown.length > 0) {
     // Sessiz düşme yok: istenen araç katalogda yoksa görünür log (yanlış araç adı = sessizce yeteneksiz ajan).
     log.warn(opts.tag, "SDK döngüsünde bilinmeyen araç adı yok sayıldı", { unknown });
   }
-  const ctx: ToolContext = { project_root: opts.projectRoot };
+  // Prompt 192: süre sınırı verildiyse her tur ve her araçtan önce bakılır, API turu sınırla yarışır, Bash kalan süreye kısılır.
+  const deadlineAt = opts.wallClockMs !== undefined && opts.wallClockMs > 0 ? Date.now() + opts.wallClockMs : undefined;
+  const ctx: ToolContext = {
+    project_root: opts.projectRoot,
+    ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
+  };
   const messages: ApiMessage[] = [{ role: "user", content: opts.userMessage }];
   let lastText = "";
+  const expired = (): boolean => deadlineAt !== undefined && Date.now() >= deadlineAt;
+  const cut = (): SdkReadLoopResult => {
+    log.warn(opts.tag, "SDK araç döngüsü toplam süre sınırında kesildi", { wallClockMs: opts.wallClockMs });
+    return { ok: false, text: lastText, error: `SDK wall-clock cap ${opts.wallClockMs}ms aşıldı`, wallClockExceeded: true };
+  };
   for (let turn = 0; turn < opts.maxTurns; turn++) {
-    let r;
+    if (expired()) return cut();
+    let r: Awaited<ReturnType<typeof runTurn>> | typeof DEADLINE;
     try {
-      r = await runTurn(
+      r = await beforeDeadline(runTurn(
         config,
         apiKey,
         {
@@ -93,10 +132,11 @@ export async function runReadOnlySdkLoop(
           effortOverride: opts.effort,
         },
         () => {},
-      );
+      ), deadlineAt);
     } catch (e) {
       return { ok: false, text: lastText, error: String(e) };
     }
+    if (r === DEADLINE) return cut();
     messages.push({ role: "assistant", content: r.assistantContent });
     const turnText = extractSdkText(r.assistantContent);
     if (turnText) {
@@ -111,6 +151,7 @@ export async function runReadOnlySdkLoop(
     }
     const toolResults: Anthropic.MessageParam["content"] = [];
     for (const tu of r.toolUses) {
+      if (expired()) return cut();
       opts.observer?.({ name: tu.name, input: tu.input as Record<string, unknown> });
       const result = await executeTool(tu.name, tu.input as Record<string, unknown>, ctx).catch((e) => ({
         content: `tool error: ${String(e)}`,

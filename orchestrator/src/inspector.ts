@@ -20,7 +20,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runClaudeCli } from "./cli-run.js";
 import { runReasoning } from "./llm-reasoning.js";
-import { runReadOnlySdkLoop } from "./sdk-read-loop.js";
+import { runReadOnlySdkLoop, type SdkReadLoopResult } from "./sdk-read-loop.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { warnReadOnlyUnenforcedOnce } from "./agent-sandbox.js";
 import { modelForTier } from "./model-catalog.js";
@@ -53,6 +53,32 @@ const INSPECTOR_TOOL_NAMES = ["Read", "Grep", "Glob", "Bash"] as const;
 const MAX_INSPECTOR_SDK_TURNS = 25; // araç-döngüsü tavanı (runaway-backstop; verdict birkaç turda gelir)
 const TOOL_RESULT_CAP = 12_000; // tool_result token-patlamasını önle (codegen deseni)
 
+/**
+ * Prompt 192 (deneme 166: Faz 8 düşüşünden sonra mahkeme 11 dk sürdü): bir mahkeme turunun (tek müfettiş çağrısı) toplam
+ * süre sınırı. CLI yolunda `wallClockMs`, SDK yolunda döngü sınırı olarak verilir; tek kaynak burası. 300 sn: deneme 164 ve
+ * 165'te ölçülen gerçek turlar 57 sn, 3:03 ve 4:13 (en uzunu kesilmesin). Sınırda kesilen tur hüküm UYDURMAZ: bugünkü
+ * "değerlendirme üretilemedi" yoluna düşer.
+ */
+export const INSPECTOR_WALL_CLOCK_MS = 300_000;
+
+/** SAF (prompt 192): kesilen turun nedeni; sohbet, hüküm ve faz iletilerinde tek biçim. */
+export function courtTimeoutText(ms: number): string {
+  return `mahkeme süre sınırında kesildi, ${Math.round(ms / 1000)} sn`;
+}
+
+/** SAF: "üretilemedi" metnine eklenen neden. Tur kesilmediyse boş; metin bugünküyle birebir aynı kalır. */
+function courtCutNote(timedOutMs: number | undefined): string {
+  return timedOutMs === undefined ? "" : ` (${courtTimeoutText(timedOutMs)})`;
+}
+
+/** Müfettiş turu sonucu. `timedOutMs` yalnız tur süre sınırında kesildiyse konur (geçen süre, ms). */
+interface InspectorTurnResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  timedOutMs?: number;
+}
+
 /** assistant content'ten düz metni çıkar (verdict JSON metni text-block'larda gelir). SAF (test-edilebilir). */
 export function extractText(content: Anthropic.MessageParam["content"]): string {
   if (typeof content === "string") return content;
@@ -72,15 +98,31 @@ export function extractText(content: Anthropic.MessageParam["content"]): string 
 async function runInspectorTurn(
   config: MyclConfig,
   opts: { systemPrompt: string; userMessage: string; projectRoot: string; modelId: string; effort?: string },
-): Promise<{ ok: boolean; text: string; error?: string }> {
+): Promise<InspectorTurnResult> {
   const env = inspectorClaudeEnv(config);
   const apiKey = env?.ANTHROPIC_API_KEY;
-  if (apiKey) {
-    // API-modu + Claude anahtarı → SDK araç-döngüsü (claude binary gerekmez).
-    return runInspectorSdkLoop(config, apiKey, opts);
-  }
-  // CLI/abonelik → claude binary. env undefined (abonelik) → ambient Claude auth; varsa extraEnv ile Claude key.
-  const res = await runClaudeCli({
+  const startedAt = Date.now();
+  const res = apiKey
+    ? // API-modu + Claude anahtarı → SDK araç-döngüsü (claude binary gerekmez).
+      await runInspectorSdkLoop(config, apiKey, opts)
+    : await runInspectorCli(env, opts);
+  if (!res.wallClockExceeded) return { ok: res.ok, text: res.text, error: res.error };
+  // Prompt 192: tur süre sınırında kesildi → hüküm yok; çağıran bugünkü "üretilemedi" yoluna düşer, neden `timedOutMs` ile taşınır.
+  const timedOutMs = Date.now() - startedAt;
+  log.warn("inspector", "mahkeme turu süre sınırında kesildi → değerlendirme üretilemedi yolu", {
+    limitMs: INSPECTOR_WALL_CLOCK_MS,
+    elapsedMs: timedOutMs,
+  });
+  emitChatMessage("system", `⏱️ Bağımsız denetim: ${courtTimeoutText(timedOutMs)}. Hüküm yok; değerlendirme üretilemedi sayılıyor.`);
+  return { ok: false, text: res.text, error: res.error, timedOutMs };
+}
+
+/** CLI/abonelik → claude binary. env undefined (abonelik) → ambient Claude auth; varsa extraEnv ile Claude key. */
+function runInspectorCli(
+  env: Record<string, string> | undefined,
+  opts: { systemPrompt: string; userMessage: string; projectRoot: string; modelId: string; effort?: string },
+): ReturnType<typeof runClaudeCli> {
+  return runClaudeCli({
     systemPrompt: withReadOnlyProject(opts.systemPrompt, { ownServerAllowed: true }), // localBinding ile aynı rol
     userMessage: opts.userMessage,
     modelId: opts.modelId,
@@ -96,8 +138,9 @@ async function runInspectorTurn(
     sandboxCaps: { localBinding: true },
     // Görünürlük (prompt 40): araç çağrıları öteki ajanlar gibi akışa + iz kaydına düşer; durum satırı gerçek etkinliği gösterir.
     observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
+    // Prompt 192: tur toplam süre sınırı (sessizlik süresi `timeoutMs` ayrı; bu sıfırlanmaz).
+    wallClockMs: INSPECTOR_WALL_CLOCK_MS,
   });
-  return { ok: res.ok, text: res.text, error: res.error };
 }
 
 /** Müfettiş SDK araç-döngüsü: runTurn ↔ executeTool (salt-okunur) loop → final metin (verdict). Fail-closed:
@@ -106,7 +149,7 @@ async function runInspectorSdkLoop(
   config: MyclConfig,
   apiKey: string,
   opts: { systemPrompt: string; userMessage: string; projectRoot: string; modelId: string; effort?: string },
-): Promise<{ ok: boolean; text: string; error?: string }> {
+): Promise<SdkReadLoopResult> {
   // 2026-08-03: gövde ortak `sdk-read-loop` modülüne taşındı (yaşayan dökümantasyon da aynı döngüye
   // ihtiyaç duyuyor — kopya yerine tek çekirdek). Davranış BİREBİR aynı: aynı salt-okunur araç seti,
   // aynı tur tavanı, aynı tool_result kırpması, aynı dönüş şekli. Regresyon kilidi: sdk-read-loop testi.
@@ -121,6 +164,8 @@ async function runInspectorSdkLoop(
     maxTokens: 8192,
     tag: "inspector",
     observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
+    // Prompt 192: CLI yoluyla aynı tur süre sınırı.
+    wallClockMs: INSPECTOR_WALL_CLOCK_MS,
   });
 }
 
@@ -177,6 +222,12 @@ export interface InspectorVerdict {
    * false kalır (o gerçek bir kalite sorunudur).
    */
   providerUnavailable?: true;
+  /**
+   * Prompt 192: tur toplam süre sınırında kesildi (geçen süre, ms). Yalnız `providerUnavailable` ile birlikte konur: denetim
+   * yine YAPILAMADI (kabul edip geçme yok), ama neden sağlayıcı değil → "ulaşılamadı" zincirine sayılmaz, sağlayıcı beklemesi
+   * kurulmaz, iletiler doğru nedeni söyler.
+   */
+  timedOutMs?: number;
 }
 
 export type DebateResolution =
@@ -306,11 +357,13 @@ export async function runInspectorPass(
   if (!res.ok || !res.text.trim()) {
     // Müfettiş üretemedi → KÖRü körüne "agree" DEME (sessiz-gömme). Kuşkuda insana.
     // providerUnavailable: model HİÇ koşmadı (taşıma/sağlayıcı) → bu "kuşkulu bulgu" değil, "denetim YOK".
+    // Prompt 192: süre sınırında kesilen tur da buraya düşer (hüküm uydurulmaz); neden `timedOutMs` ile taşınır.
     log.warn("inspector", "müfettiş-geçişi başarısız → escalate (fail-closed)", { error: res.error });
     return {
       stance: "escalate",
-      reason: "Müfettiş değerlendirmesi üretilemedi → güvenli taraf: insana.",
+      reason: `Müfettiş değerlendirmesi üretilemedi${courtCutNote(res.timedOutMs)} → güvenli taraf: insana.`,
       providerUnavailable: true,
+      ...(res.timedOutMs !== undefined ? { timedOutMs: res.timedOutMs } : {}),
     };
   }
   const v = parseVerdict(res.text);
@@ -682,7 +735,7 @@ async function inspectClarifyInner(
   });
   if (!res.ok || !res.text.trim()) {
     log.warn("inspector", "clarify-incelemesi üretilemedi → ask (fail-closed)", { error: res.error });
-    return { ask: true, summary: "Müfettiş değerlendirmesi üretilemedi → güvenli taraf: sana soruyorum." };
+    return { ask: true, summary: `Müfettiş değerlendirmesi üretilemedi${courtCutNote(res.timedOutMs)} → güvenli taraf: sana soruyorum.` };
   }
   const r = parseClarifyVerdict(res.text, opts.options);
   if (!r) {
@@ -708,6 +761,9 @@ export interface MahkemeRuling {
   /** 2026-07-30: escalate'in nedeni MÜFETTİŞE ULAŞILAMAMASI mı (denetim hiç yapılmadı) — gerçek kuşkudan
    *  ayırt edilir; caller sağlayıcı kaynaklı escalate'te akışı "geçti" gibi ilerletMEZ. */
   providerUnavailable?: boolean;
+  /** Prompt 192: escalate'in nedeni turun süre sınırında kesilmesi (geçen süre, ms); `providerUnavailable` ile birlikte gelir.
+   *  Caller akışı aynı yola sokar (kabul edip geçme yok), yalnız sağlayıcı zincirine saymaz ve iletide nedeni doğru söyler. */
+  timedOutMs?: number;
 }
 
 /**
@@ -759,6 +815,7 @@ export function mahkemeRuling(r: CheckpointResult): MahkemeRuling {
           convened: true,
           summary: o.summary,
           ...(o.finalVerdict.providerUnavailable ? { providerUnavailable: true } : {}),
+          ...(o.finalVerdict.timedOutMs !== undefined ? { timedOutMs: o.finalVerdict.timedOutMs } : {}),
         };
       case "agree": // müfettiş baştan katıldı (yüksek riskte de — prompt 38) → karar doğru
       case "inspector-conceded": // müfettiş teslim → orkestratörün yolu doğru
@@ -773,6 +830,7 @@ export function mahkemeRuling(r: CheckpointResult): MahkemeRuling {
     convened: true,
     summary: v.reason,
     ...(v.providerUnavailable ? { providerUnavailable: true } : {}),
+    ...(v.timedOutMs !== undefined ? { timedOutMs: v.timedOutMs } : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  bashTimeoutMs,
   executeTool,
   handleBash,
   handleEdit,
@@ -365,6 +366,28 @@ describe("inferDefaultTimeout (Düzeltme 15)", () => {
       { command: "sleep 2", timeout: 500 },
       ctx,
     );
+    expect(r.is_error).toBe(true);
+    expect(r.content).toMatch(/killed: timeout/);
+  }, 5000);
+});
+
+// Prompt 192: süre sınırlı döngüde (mahkeme turu) tek bir Bash komutu sınırı aşıp turu uzatamasın. Bitiş anı yoksa hesap aynı.
+describe("bashTimeoutMs (prompt 192)", () => {
+  it("davranış regresyonu: bitiş anı yoksa bugünkü hesap (1 sn ile 10 dk arası)", () => {
+    expect(bashTimeoutMs(60_000)).toBe(60_000);
+    expect(bashTimeoutMs(10)).toBe(1000);
+    expect(bashTimeoutMs(9_999_999)).toBe(600_000);
+  });
+
+  it("bitiş anı varsa kalan süreyi aşmaz, en az 1 sn", () => {
+    const now = 1_000_000;
+    expect(bashTimeoutMs(600_000, now + 30_000, now)).toBe(30_000);
+    expect(bashTimeoutMs(5_000, now + 30_000, now)).toBe(5_000);
+    expect(bashTimeoutMs(600_000, now - 5, now)).toBe(1000);
+  });
+
+  it("handleBash bağlamdaki bitiş anına uyar: komutun kendi süresi uzun olsa da kalan sürede kesilir", async () => {
+    const r = await handleBash({ command: "sleep 10", timeout: 600_000 }, { ...ctx, deadline_at: Date.now() + 1000 });
     expect(r.is_error).toBe(true);
     expect(r.content).toMatch(/killed: timeout/);
   }, 5000);
