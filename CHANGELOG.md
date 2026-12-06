@@ -1,5 +1,42 @@
 ## 2026-11-28
 
+- **fix(eski test koruması): birim test kapısında (Faz 14) eski testi değiştirdiği için reddedilen düzeltmeden sonraki deneme mahkeme gerekçesi olmadan, reddedilen dosya ve yer adıyla kesin bir kısıtla koşar; aynı ret ikinci kez gelince üçüncü deneme yok (prompt 191).**
+  Kanıt (deneme 164 ve 165, `veteriner-uzun-158`, 2026-12-06 UTC): Faz 5 ince ayarı listeye erişilebilir ad ekledi; 20:08:47
+  Faz 14 kırmızı, var olan testin `[aria-label], .slot-grid` seçicisi yeni `ul[aria-label]` öğesini buluyor. İki mahkeme turu
+  (escalate) "sorun test kodunda" dedi; denetim kaydında dört ret var (hepsi `tests/HomePage.test.jsx`): 20:12:03 `retry`,
+  20:12:12 `final`, 20:19:13 `retry`, 20:19:45 `final`; ardından `phase-budget-exceeded elapsed=315s budget=300s` ve
+  `terminal_fail`. Üretim tarafında çıkış yolunu deneyen olmadı.
+  Kusur (kod yolunda doğrulandı): `runGateAutofix` ret sonrası tek ek denemeye eski test kuralını (`oldTestRetryRules`) ekliyordu
+  ama mahkemenin gerekçesi aynı istemde kalıyordu; kuralın bildirim kaçışı (`MYCL_OLD_TEST_OBSOLETE:`) ajana "eski beklenti
+  geçersiz" deme yolu veriyordu ve ajan mahkemeyi izledi. Aynı kırmızıdaki sonraki mahkeme turunun ilk denemesi önceki retten
+  habersiz başlıyordu.
+  Yazılan (`gate-autofix.ts`, yalnız Faz 14 = `OLD_TEST_CONSTRAINED_PHASE`); karar kapının kendi sonucundan verilir, metin
+  eşleştirme yok. (1) Bu çağrıda eski test reddi olursa ek deneme kısıtlı: istem mahkeme ya da müfettiş gerekçesini taşımaz,
+  bildirim kaçışı yok; saf `oldTestConstraintLines` reddedilen dosya ve yeri (ret gerekçesi, tekrarsız) listeler ve "eski test
+  hiçbir biçimde değiştirilemez; kırığı bu istekteki değişiklik doğurdu; üretim kodunu eski test değişmeden geçecek biçimde
+  düzelt; testi hatalı bulan bir inceleme onu değiştirmeye izin vermez" der. Kısıtlı deneme de eski testi değiştirirse ret son
+  olur (`OLD_TEST_SECOND_REFUSAL_NOTE`), kullanıcıya sorulmaz. (2) Çağrı başında denetim kaydındaki
+  `gate-autofix-old-test-refused` olayları sayılır (saf `oldTestRefusalsSince`: yineleme başından ya da son `phase-14-complete`
+  olayından beri; MyCL'in `retry`/`final` öneki ve `GERI ALINAMADI` eki ayıklanır); saf `oldTestFixStage`: bir ret → ilk deneme
+  kısıtlı başlar, iki ret → deneme başlamaz (`ran: false`, sohbete nedeni yazılır). (3) Kısıtlı denemeden sonra güvenlik işareti
+  sorusuna "hayır" denirse son deneme de kısıtlı ve gerekçesiz. Kayıt okunamazsa sohbete uyarı yazılır ve sayım sıfır kabul
+  edilir (bugünkü yol). Eski test kapısı gevşemedi; eski test hiçbir yolda değiştirilmez.
+  Yeni modül yok (kural 15): var olan `runGateAutofix`, var olan ret olayı ve var olan tek ek deneme kullanıldı; yeni kapı, olay,
+  model rolü, depo yok.
+  Davranış korunumu (kural 14), kod yolu gezildi: öteki fazlarda kayıt okunmaz, kip hep "normal"; istemler, ek deneme, soru yolu
+  ve sonuçlar aynen (testle sabit: Faz 16'da kayıttaki retler okunmaz, ek deneme gerekçeli ve eski kuralla). Faz 14'te ret
+  olmayan düzeltme aynen (tek deneme, gerekçe istemde); ilk denemede yalnız susturma ya da ölçü ayarı ihlali varsa ek deneme
+  bugünkü kuralla. Mahkemenin "proceed" (müfettiş gerekçesi) ve "escalate" yolları ret yokken aynen; hata akışındaki eski test
+  koruması (`runOldTestGuard`) ve Faz 8 reddi dokunulmadı. Bütçe denetimi yine ilk adım; `terminal_fail` ve bütçe aynı. Deneme
+  sayısı bugünkünü aşmaz (ret sonrası en çok 2, kayıtta bir ret varsa 1, iki ret varsa 0; güvenlik "hayır" yolu bugünkü gibi en
+  çok 3). Bilerek değişen tek davranış: Faz 14'te eski test reddinden sonra eski test için kullanıcıya soru yolu (prompt 174 B
+  bildirimi) yok; bu istekle değişmesi gereken eski davranışın yolu Faz 9 gerileme onayıdır (`regression-old-test-approved`).
+  Test: `test/old-test-guard.test.ts`: saf işlevler (kip, kayıttan sayım, kısıt metni) ve geçici git deposunda Faz 14 akışları:
+  ret yok; ret sonrası kısıtlı deneme ve ikinci rette soru yok; aynı kırmızıda yeni çağrıda deneme sayısı artmaz; kayıtta önceki
+  tek ret (geçen ve düşen); güvenlik "hayır" yolu; `phase-14-complete` sonrası sıfırlanma; Faz 16 bugünkü gibi. Var olan testler
+  değişmedi; sahteye `askRuleSuppressionConsent` eklendi. `docs/kapilar-ve-hukum.md` güncellendi; README eski test korumasını
+  anlatmıyor, değişmedi. Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **chore(iz kaydı): Faz 9 bulucularının, çürütücülerin ve bağımsız düşman testi yazarının Bash komutları; gerçek uygulama doğrulamasında onarım turunu başlatan koşunun çıktısı iz kaydına yazılır (prompt 190; gözlem satırları, yeni modül yok).**
   Kanıt (deneme 163): istek koşusu 19 dk 6 sn sürdü; düşman testi yazarını Faz 9 bulucularıyla aynı anda koşturma tasarımı
   durdu, çünkü bulucuların Bash'i var (`phase-9-debate-review.ts` araç listesi Read/Grep/Glob/Bash; kum havuzu projeyi yalnız

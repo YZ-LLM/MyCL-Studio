@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   prompts: [] as string[],
   neverAsk: false,
   consent: vi.fn(async () => "yes" as "yes" | "no"),
+  suppConsent: vi.fn(async () => "no" as "yes" | "no"),
 }));
 vi.mock("../src/codegen/backend.js", async (orig) => ({
   ...(await orig<typeof import("../src/codegen/backend.js")>()),
@@ -41,21 +42,29 @@ vi.mock("../src/auto-answer.js", async (orig) => ({
 vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
   ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
   askOldTestChangeConsent: h.consent,
+  askRuleSuppressionConsent: h.suppConsent,
 }));
 
 import {
+  FALSE_POSITIVE_MARKER,
+  OLD_TEST_CONSTRAINED_PHASE,
   OLD_TEST_DELETED_MARK,
   OLD_TEST_GUARD_FAIL_EVENT,
   OLD_TEST_OBSOLETE_MARKER,
+  OLD_TEST_REFUSED_EVENT,
+  OLD_TEST_SECOND_REFUSAL_NOTE,
   detectIntegrityViolations,
   lostExpectations,
+  oldTestConstraintLines,
+  oldTestFixStage,
+  oldTestRefusalsSince,
   parseOldTestObsoleteMarkers,
   recordRegressionOldTestApprovals,
   runGateAutofix,
   runOldTestGuard,
   testTokenLines,
 } from "../src/gate-autofix.js";
-import { readAuditLog } from "../src/audit.js";
+import { appendAudit, readAuditLog } from "../src/audit.js";
 import { appendBehaviorConsent } from "../src/behavior-consent.js";
 import { approvedOldTestLosses } from "../src/behavior-consent-gate.js";
 import { registerPhaseBudgetGuard } from "../src/phase-budget.js";
@@ -63,7 +72,7 @@ import { recordIterationBase } from "../src/git.js";
 import { computeVerdict } from "../src/harness-verdict.js";
 import { decideRevertOrKeep } from "../src/revert-decision.js";
 import type { MyclConfig } from "../src/config.js";
-import type { State } from "../src/types.js";
+import type { PhaseId, State } from "../src/types.js";
 import { codeText } from "./helpers/source-text.js";
 
 const git = (dir: string, ...args: string[]) =>
@@ -191,6 +200,49 @@ describe("saf ölçü: eski test içeriğinin kaybı (prompt 174 B)", () => {
   it("yapılandırılmış bildirim ayrıştırıcısı", () => {
     const t = `ok\n${OLD_TEST_OBSOLETE_MARKER} t/a.test.ts :: expects raw 1500 :: shows formatted 1.500 TL\n${OLD_TEST_OBSOLETE_MARKER} eksik :: alan\n`;
     expect(parseOldTestObsoleteMarkers(t)).toEqual([{ file: "t/a.test.ts", oldExpectation: "expects raw 1500", newBehavior: "shows formatted 1.500 TL" }]);
+  });
+});
+
+describe("birim test kapısında kısıtlı eski test denemesi: saf işlevler (prompt 191)", () => {
+  it("kip: ret yok → bugünkü yol, bir ret → kısıtlı, iki ve fazlası → deneme yok", () => {
+    expect(OLD_TEST_CONSTRAINED_PHASE).toBe(14);
+    expect(oldTestFixStage(0)).toBe("normal");
+    expect(oldTestFixStage(1)).toBe("constrained");
+    expect(oldTestFixStage(2)).toBe("stop");
+    expect(oldTestFixStage(5)).toBe("stop");
+  });
+  it("kayıttan retler: yalnız bu faz ve başlangıçtan sonrası; faz temiz tamamlanınca sıfırlanır; MyCL'in öneki ve eki ayıklanır", () => {
+    const ev = (ts: number, phase: number, event: string, detail?: string) => ({
+      ts,
+      phase: phase as PhaseId,
+      event,
+      ...(detail !== undefined ? { detail } : {}),
+    });
+    const events = [
+      ev(50, 14, OLD_TEST_REFUSED_EVENT, "final | önceki yineleme"),
+      ev(110, 14, OLD_TEST_REFUSED_EVENT, "retry | a.test.ts: 1 yer"),
+      ev(120, 14, "phase-14-complete"),
+      ev(130, 16, OLD_TEST_REFUSED_EVENT, "retry | öteki faz"),
+      ev(140, 14, OLD_TEST_REFUSED_EVENT, "retry | b.test.ts: 1 yer"),
+      ev(150, 14, OLD_TEST_REFUSED_EVENT, "final | b.test.ts: 2 yer | GERI ALINAMADI"),
+      ev(160, 14, "unit-fail", "x"),
+    ];
+    expect(oldTestRefusalsSince(events, 14, 100)).toEqual(["b.test.ts: 1 yer", "b.test.ts: 2 yer"]);
+    expect(oldTestRefusalsSince(events.slice(0, 2), 14, 100)).toEqual(["a.test.ts: 1 yer"]);
+    expect(oldTestRefusalsSince(events.slice(0, 2), 14, 0)).toEqual(["önceki yineleme", "a.test.ts: 1 yer"]);
+    expect(oldTestRefusalsSince(events, 16, 100)).toEqual(["öteki faz"]);
+    expect(oldTestRefusalsSince([], 14, 0)).toEqual([]);
+  });
+  it("kısıt metni: reddedilen dosya ve yer bir kez; üretim kodu talimatı; bildirim kaçışı yok", () => {
+    const lines = oldTestConstraintLines(["tests/x.test.ts: 1 yer (ilk: `sel`)", "tests/x.test.ts: 1 yer (ilk: `sel`)", " "]);
+    const text = lines.join("\n");
+    expect(lines.filter((l) => l.startsWith("- "))).toEqual(["- tests/x.test.ts: 1 yer (ilk: `sel`)"]);
+    expect(text).toContain("OLD TEST CONSTRAINT");
+    expect(text).toContain("That test must NOT be changed in any way");
+    expect(text).toContain("fix the PRODUCTION code so the old test passes UNCHANGED");
+    expect(text).toContain("An analysis that calls the old test wrong does NOT permit changing it.");
+    expect(text).not.toContain(OLD_TEST_OBSOLETE_MARKER);
+    expect(OLD_TEST_SECOND_REFUSAL_NOTE).toBe(" Eski test bu hata için ikinci kez değiştirildi; üçüncü deneme yok.");
   });
 });
 
@@ -347,6 +399,109 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     h.attempts = [async (root) => writeFile(join(root, "tests", "new.test.ts"), "expect(1).toBe(1);\n")];
     const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
     expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+  });
+
+  // Prompt 191 (deneme 164 ve 165): birim test kapısında mahkemenin "sorun test kodunda" gerekçesi düzelticiyi her denemede eski
+  // testi değiştirmeye yöneltti; dört deneme de reddedildi ve faz süre bütçesi bu döngüde bitti.
+  const COURT = "COURT-SAYS: the old test selector is wrong, change the test";
+  const refusal = (phase: number, detail: string) =>
+    appendAudit(dir, { ts: Date.now(), phase: phase as PhaseId, event: OLD_TEST_REFUSED_EVENT, caller: "mycl-orchestrator", detail });
+  it("Faz 14, ret yok: bugünkü gibi tek deneme, mahkemenin gerekçesi istemde", async () => {
+    h.attempts = [fixProd];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain(COURT);
+    expect(h.prompts[0]).not.toContain("OLD TEST CONSTRAINT");
+    expect(r.ran).toBe(true);
+  });
+  it("Faz 14: ret sonrası ek deneme kısıtlı (gerekçe yok, bildirim kaçışı yok); ikinci rette soru yok, yeni çağrıda deneme sayısı artmaz", async () => {
+    h.attempts = [editOld, reportObsolete, fixProd];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[0]).toContain(COURT);
+    expect(h.prompts[1]).not.toContain(COURT);
+    expect(h.prompts[1]).toContain("OLD TEST CONSTRAINT");
+    expect(h.prompts[1]).toContain("- tests/x.test.ts: bu istekten önce var olan testin");
+    expect(h.prompts[1]).not.toContain("OLD TEST PROTECTION");
+    expect(h.prompts[1]).not.toContain(OLD_TEST_OBSOLETE_MARKER);
+    expect(h.consent).not.toHaveBeenCalled(); // bildirim satırı verildi ama bu kapıda eski test için soru yolu yok
+    expect(r.ran).toBe(false);
+    expect(r.oldTestRefused?.[0]).toContain("tests/x.test.ts");
+    expect(await testText()).toBe(OLD);
+    const kinds = (await readAuditLog(dir)).filter((e) => e.event === OLD_TEST_REFUSED_EVENT).map((e) => String(e.detail).split(" | ")[0]);
+    expect(kinds).toEqual(["retry", "final"]);
+    // Aynı kırmızıda ikinci mahkeme turu: aynı ret iki kez geldi → deneme başlamaz.
+    const again = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(again).toEqual({ ran: false, editedFiles: [] });
+    expect(h.prompts).toHaveLength(2);
+    expect(await testText()).toBe(OLD);
+  });
+  it("Faz 14: kayıtta önceki tek ret → ilk deneme kısıtlı ve gerekçesiz; o da reddedilirse ek deneme yok", async () => {
+    await refusal(14, "final | tests/x.test.ts: önceki ret (ilk: `sel`)");
+    h.attempts = [editOld, fixProd];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).not.toContain(COURT);
+    expect(h.prompts[0]).toContain("- tests/x.test.ts: önceki ret (ilk: `sel`)");
+    expect(r.ran).toBe(false);
+    expect(await testText()).toBe(OLD);
+  });
+  it("Faz 14: kayıtta önceki tek ret, kısıtlı ilk deneme üretim kodunu düzeltirse geçer", async () => {
+    await refusal(14, "retry | tests/x.test.ts: önceki ret");
+    h.attempts = [fixProd];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain("OLD TEST CONSTRAINT");
+    expect(r.ran).toBe(true);
+  });
+  it("Faz 14: kısıtlı ek denemeden sonra güvenlik işareti sorusuna 'hayır' → son deneme de kısıtlı ve gerekçesiz", async () => {
+    const PY = "def q(db, name):\n    return db.execute(text('select 1'))\n";
+    const SEC = "def q(db, name):\n    return db.execute(text('select 1'))  # nosemgrep: python.raw-query\n";
+    await mkdir(join(dir, "app"), { recursive: true });
+    await writeFile(join(dir, "app", "db.py"), PY);
+    commitNow(); // bu istekte eklenen dosya; düzeltme yedeği (HEAD) bunu içerir
+    h.suppConsent.mockReset();
+    h.suppConsent.mockImplementation(async () => "no");
+    const addSecReport = async (root: string, onText: (t: string) => void) => {
+      await writeFile(join(root, "app", "db.py"), SEC);
+      onText(`${FALSE_POSITIVE_MARKER} app/db.py :: python.raw-query :: the query text is a constant\n`);
+    };
+    const fixSec = async (root: string) => writeFile(join(root, "app", "db.py"), `${PY}# parameterized\n`);
+    h.attempts = [editOld, addSecReport, fixSec];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.suppConsent).toHaveBeenCalledTimes(1);
+    expect(h.consent).not.toHaveBeenCalled();
+    expect(h.prompts).toHaveLength(3);
+    expect(h.prompts[0]).toContain(COURT);
+    for (const p of h.prompts.slice(1)) {
+      expect(p).not.toContain(COURT);
+      expect(p).toContain("- tests/x.test.ts: bu istekten önce var olan testin");
+    }
+    expect(h.prompts[2]).toContain("REFUSED treating the security finding as a false alarm in: app/db.py");
+    expect(r.ran).toBe(true);
+    expect(await testText()).toBe(OLD);
+  });
+  it("Faz 14 temiz tamamlanınca sayım sıfırlanır: yeni kırmızı bugünkü gibi başlar", async () => {
+    await refusal(14, "retry | a");
+    await refusal(14, "final | a");
+    await appendAudit(dir, { ts: Date.now(), phase: 14, event: "phase-14-complete", caller: "mycl-orchestrator" });
+    h.attempts = [fixProd];
+    const r = await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain(COURT);
+    expect(r.ran).toBe(true);
+  });
+  it("öteki fazlar bugünkü gibi: Faz 16'da kayıttaki retler okunmaz, ek deneme gerekçeli ve eski kuralla", async () => {
+    await refusal(16, "retry | a");
+    await refusal(16, "final | a");
+    h.attempts = [editOld, fixProd];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[0]).toContain(COURT);
+    expect(h.prompts[1]).toContain(COURT);
+    expect(h.prompts[1]).toContain("OLD TEST PROTECTION");
+    expect(h.prompts[1]).not.toContain("OLD TEST CONSTRAINT");
     expect(r.ran).toBe(true);
   });
 

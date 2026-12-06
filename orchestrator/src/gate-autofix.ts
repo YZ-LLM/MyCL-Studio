@@ -25,9 +25,9 @@ import {
 import { appendBehaviorConsent } from "./behavior-consent.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { inNonSourceDir, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
-import { appendAudit } from "./audit.js";
+import { appendAudit, readAuditLog } from "./audit.js";
 import type { MyclConfig } from "./config.js";
-import type { PhaseId, State } from "./types.js";
+import type { AuditEvent, PhaseId, State } from "./types.js";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -1555,10 +1555,41 @@ export async function runGateAutofix(
     );
     return { ran: false, editedFiles: [], budgetExceeded: true };
   }
+  // Prompt 191 (deneme 164 ve 165): birim test kapısında bu kırmızıda eski test reddi olduysa düzeltme kısıtlı koşar; iki ret
+  // olduysa aynı ret ikinci kez gelmiştir, deneme başlamaz. Sayım kapının kendi olayından (`gate-autofix-old-test-refused`).
+  // Öteki fazlarda kayıt okunmaz, kip hep "normal" (bugünkü yol).
+  const constrainedPhase = phaseId === OLD_TEST_CONSTRAINED_PHASE;
+  const priorRefusals = constrainedPhase
+    ? await readAuditLog(state.project_root)
+        .then((events) => oldTestRefusalsSince(events, phaseId, state.iteration_started_at ?? 0))
+        .catch((e) => {
+          log.warn("gate-autofix", "eski test reddi kaydı okunamadı — kısıt önceki retlere bakmadan", e);
+          emitChatMessage("system", `⚠️ Faz ${phaseId}: denetim kaydı okunamadı; önceki eski test retleri sayılmadan düzeltiliyor.`);
+          return [] as string[];
+        })
+    : [];
+  const stage = oldTestFixStage(priorRefusals.length);
+  if (stage === "stop") {
+    log.info("gate-autofix", "eski test reddi: üçüncü deneme yok", { phaseId, prior: priorRefusals.length });
+    emitChatMessage(
+      "system",
+      `⛔ Faz ${phaseId}: bu istekten önce var olan testi değiştiren düzeltme bu hata için iki kez reddedildi; üçüncü deneme ` +
+        "başlatmıyorum, kapı düşmüş kalıyor. Eski test değiştirilmez; kırığı bu istekte yapılan değişiklik doğurdu.",
+    );
+    return { ran: false, editedFiles: [] };
+  }
+  if (stage === "constrained") {
+    emitChatMessage(
+      "system",
+      `🔒 Faz ${phaseId}: bu hata için eski testi değiştiren bir düzeltme daha önce reddedildi; bu deneme eski teste dokunmadan ` +
+        "üretim kodunu düzeltecek (önceki inceleme gerekçesi bu denemeye verilmiyor).",
+    );
+  }
   const editedFiles = new Set<string>();
   let snapshot: FixSnapshot | undefined;
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
-  const systemPrompt = [
+  // Prompt 191: kısıtlı denemenin istemi mahkeme ya da müfettiş gerekçesini taşımaz (`withGuidance` false); öteki her satır aynı.
+  const systemPromptFor = (withGuidance: boolean): string => [
     `You are fixing ONLY the errors reported by the "${gateLabel}" static-check gate. This is the dedicated`,
     "gate phase doing its job: resolve the reported errors IN PLACE — do not defer, do not escalate.",
     "",
@@ -1566,8 +1597,8 @@ export async function runGateAutofix(
     "Reported errors:",
     errors.slice(0, 3000),
     "",
-    ...(inspectorGuidance && opts.courtEscalated ? courtEscalatedGuidanceLines(inspectorGuidance) : []),
-    ...(inspectorGuidance && !opts.courtEscalated
+    ...(withGuidance && inspectorGuidance && opts.courtEscalated ? courtEscalatedGuidanceLines(inspectorGuidance) : []),
+    ...(withGuidance && inspectorGuidance && !opts.courtEscalated
       ? [
           "INSPECTOR ANALYSIS — an INDEPENDENT court (a skeptic separate from the orchestrator, judging from",
           "its own evidence) reviewed this and ruled the finding REAL. Use its reasoning to SHAPE your fix:",
@@ -1613,19 +1644,22 @@ export async function runGateAutofix(
     // 2026-11-29 (prompt 52): koşu 51'de odaklı düzeltme sunucuyu kendisi başlattı ve `pkill` koşturdu.
     managedAppInstruction(managedAppUrl()),
   ].join("\n");
+  const systemPrompt = systemPromptFor(true);
   // Prompt 174 B: düzelticinin yapılandırılmış "eski beklenti geçersiz" bildirimleri (ajan metnindeki işaret satırları). Metin
   // deneme boyunca biriktirilir ve deneme bitince bir kez ayrıştırılır (SDK yolunda metin parça parça akar; satır bölünebilir).
   const obsoleteReports = new Map<string, OldTestObsoleteReport>();
   // Prompt 175: düzelticinin "bu güvenlik bulgusu yanlış alarm" bildirimleri (aynı kanal, aynı ayrıştırma anı).
   const falsePositiveReports = new Map<string, FalsePositiveReport>();
-  const runFixer = async (extraRules: readonly string[]) => {
+  // `unguided` (prompt 191): kısıtlı deneme — istem mahkeme ya da müfettiş gerekçesi olmadan kurulur.
+  const runFixer = async (extraRules: readonly string[], unguided = false) => {
     let assistantText = "";
+    const base = unguided ? systemPromptFor(false) : systemPrompt;
     const backend = createCodegenBackend({
       tag: "gate-autofix",
       phaseId,
       state,
       config,
-      systemPrompt: extraRules.length > 0 ? `${systemPrompt}\n\n${extraRules.join("\n")}` : systemPrompt,
+      systemPrompt: extraRules.length > 0 ? `${base}\n\n${extraRules.join("\n")}` : base,
       // Odaklı düzeltme — kullanıcının ana modeli yeter (kaliteli hız; trivial iş için strong-opus gereksiz).
       modelId: config.selected_models.main,
       apiKey: config.api_keys.main,
@@ -1674,7 +1708,7 @@ export async function runGateAutofix(
   try {
     // Otomatik kod düzenlemesinden ÖNCE snapshot (git checkpoint veya .mycl/backups) → yanlışsa geri alınır.
     snapshot = await snapshotBeforeAutofix(state.project_root, Date.now());
-    let outcome = await runFixer([]);
+    let outcome = stage === "constrained" ? await runFixer(oldTestConstraintLines(priorRefusals), true) : await runFixer([]);
     // Prompt 145 + 174 B: ölçü bütünlüğü. Test düzeneğini gevşeten düzeltme REDDEDİLİR — değişiklik geri alınır, `ran: false`
     // (kapı düşmüş kalır, çağıranların bugünkü "düzeltme koşmadı/tutmadı" yolu; görünür neden sohbette ve iz kaydında).
     let check = await integrityOf(state, [...editedFiles], snapshot);
@@ -1784,6 +1818,19 @@ export async function runGateAutofix(
         ...(conf.length > 0 ? configRetryRules(conf) : []),
       ];
     };
+    // Prompt 191: kısıtlı denemenin kuralları — eski test için bildirim kaçışı olmayan kısıt (kayıttaki önceki retler + bu çağrıda
+    // reddedilen eski test yerleri), susturma ve ölçü ayarı kuralları bugünküyle aynı.
+    const isOldTest = (v: IntegrityViolation) => v.kind === "old-test-expectation";
+    const refusedOldTests = [...priorRefusals];
+    const constrainedRules = (vs: readonly IntegrityViolation[]) => {
+      const supp = vs.filter((v) => v.kind === "rule-suppression");
+      const conf = vs.filter((v) => v.kind === "check-config-weakening");
+      return [
+        ...oldTestConstraintLines(refusedOldTests),
+        ...(supp.length > 0 ? suppressionRetryRules(supp) : []),
+        ...(conf.length > 0 ? configRetryRules(conf) : []),
+      ];
+    };
     // Prompt 176 B: kabul edilen düzeltmenin düzenlediği ölçü ayarları görünür yazılır (dosya başına bir satır ve bir olay).
     const accepted = async (ran: boolean): Promise<GateAutofixResult> => {
       await reportCheckConfigEdits(state.project_root, phaseId, check);
@@ -1794,21 +1841,33 @@ export async function runGateAutofix(
     if (viol.length === 0) return await accepted(outcome.kind === "done");
 
     // İhlal: geri al + TEK ek deneme (döngü yok). Kullanıcı durdurduysa ya da faz bütçesi aştıysa ek deneme yok.
+    // Prompt 191: kısıtlı ilk deneme de eski testi değiştirdiyse aynı ret ikinci kez geldi → ek deneme yok.
     const budgetNow = phaseBudgetExceededNow();
-    if (outcome.kind === "aborted" || budgetNow) {
-      const r = await refuseRetryable(viol, true, budgetNow ? " (faz süre bütçesi aşıldı, ek deneme yok)" : "");
+    const secondOldTestRefusal = stage === "constrained" && viol.some(isOldTest);
+    if (outcome.kind === "aborted" || budgetNow || secondOldTestRefusal) {
+      const note = budgetNow ? " (faz süre bütçesi aşıldı, ek deneme yok)" : secondOldTestRefusal ? OLD_TEST_SECOND_REFUSAL_NOTE : "";
+      const r = await refuseRetryable(viol, true, note);
       return refusedResult(viol, r.restoredOk);
     }
     await refuseRetryable(viol, false);
     editedFiles.clear();
     obsoleteReports.clear();
     falsePositiveReports.clear();
-    outcome = await runFixer(retryRules(viol));
+    // Prompt 191: birim test kapısında eski test reddinden sonraki ek deneme kısıtlı — mahkeme ya da müfettiş gerekçesi verilmez
+    // (karar kapının kendi sonucundan: bu denemenin ihlali ya da kayıttaki önceki ret; metin eşleştirme yok).
+    const constrainedRetry = constrainedPhase && (stage === "constrained" || viol.some(isOldTest));
+    if (constrainedRetry) refusedOldTests.push(...viol.filter(isOldTest).map((v) => v.reason));
+    outcome = constrainedRetry ? await runFixer(constrainedRules(viol), true) : await runFixer(retryRules(viol));
     check = await integrityOf(state, [...editedFiles], snapshot);
     await reportIntegrityGaps(state.project_root, phaseId, check);
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
     viol = retryableOf(check);
     if (viol.length === 0) return await accepted(outcome.kind === "done");
+    // Prompt 191: kısıtlı ek deneme de eski testi değiştirdi → aynı ret ikinci kez; kullanıcıya sorulmaz, üçüncü deneme yok.
+    if (constrainedRetry && viol.some(isOldTest)) {
+      const r = await refuseRetryable(viol, true, OLD_TEST_SECOND_REFUSAL_NOTE);
+      return refusedResult(viol, r.restoredOk);
+    }
 
     // İkinci deneme de ihlal etti. Düzeltici her eski test ihlali için "eski beklenti bu isteğin değişikliğiyle geçersiz", her
     // susturma ihlali için "bu güvenlik bulgusu yanlış alarm" diye yapılandırılmış bildirim verdiyse kullanıcıya sorulur; lint ve
@@ -1896,13 +1955,17 @@ export async function runGateAutofix(
     falsePositiveReports.clear();
     const keptOld = oldFiles.filter((f) => decisions.get(f) === "no");
     const keptSupp = suppFiles.filter((f) => suppDecisions.get(f) === "no");
-    outcome = await runFixer([
-      ...retryRules(viol),
-      ...(keptOld.length > 0 ? [`The user REFUSED changing the old behavior of: ${keptOld.join(", ")}. Keep the old expectation and fix the production code.`] : []),
-      ...(keptSupp.length > 0
-        ? [`The user REFUSED treating the security finding as a false alarm in: ${keptSupp.join(", ")}. Remove the suppression marker and fix the cause.`]
-        : []),
-    ]);
+    // Prompt 191: kısıtlı ek denemeden sonra (yalnız güvenlik işareti sorusuna "hayır" ile gelinir) son deneme de kısıtlı ve gerekçesiz.
+    outcome = await runFixer(
+      [
+        ...(constrainedRetry ? constrainedRules(viol) : retryRules(viol)),
+        ...(keptOld.length > 0 ? [`The user REFUSED changing the old behavior of: ${keptOld.join(", ")}. Keep the old expectation and fix the production code.`] : []),
+        ...(keptSupp.length > 0
+          ? [`The user REFUSED treating the security finding as a false alarm in: ${keptSupp.join(", ")}. Remove the suppression marker and fix the cause.`]
+          : []),
+      ],
+      constrainedRetry,
+    );
     check = await integrityOf(state, [...editedFiles], snapshot);
     await reportIntegrityGaps(state.project_root, phaseId, check);
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
@@ -2038,6 +2101,68 @@ export function oldTestRetryRules(violations: readonly IntegrityViolation[]): st
     "MyCL will then ask the user whether the existing behavior may change. Without that line the edit is rejected again.",
   ];
 }
+
+/**
+ * Prompt 191 (deneme 164 ve 165): eski testi değiştirdiği için reddedilen düzeltmeden sonraki deneme KISITLI koşan faz. Birim
+ * test kapısında bu istekten önce var olan test sözleşmedir; kırığı bu istekte yapılan değişiklik doğurur. Öteki fazların eski
+ * test koruması (tek ek deneme, yapılandırılmış bildirimle kullanıcıya sorma) aynen kalır.
+ */
+export const OLD_TEST_CONSTRAINED_PHASE: PhaseId = 14;
+
+/** Prompt 191: aynı kırmızıda kaç eski test reddinden sonra gelindiğine göre düzeltmenin kipi. */
+export type OldTestFixStage = "normal" | "constrained" | "stop";
+
+/**
+ * SAF (prompt 191): ret yoksa bugünkü gibi ("normal": ilk deneme, reddedilirse kısıtlı ek deneme); bir ret varsa ilk deneme
+ * kısıtlıdır ve reddedilirse ek deneme yok ("constrained"); iki ret varsa aynı ret ikinci kez gelmiştir, deneme başlamaz ("stop").
+ */
+export function oldTestFixStage(priorRefusals: number): OldTestFixStage {
+  if (priorRefusals <= 0) return "normal";
+  return priorRefusals === 1 ? "constrained" : "stop";
+}
+
+/**
+ * SAF (prompt 191): fazın şu anki kırmızısında (yineleme başından ya da fazın son `phase-N-complete` olayından beri) eski test
+ * reddi olaylarının gerekçeleri, sırayla. Karar kapının kendi sonucundan verilir (`gate-autofix-old-test-refused`), mahkemenin
+ * metninden değil; ayrıntıdan yalnız MyCL'in kendi yazdığı `retry | ` / `final | ` öneki ve `GERI ALINAMADI` eki ayıklanır.
+ */
+export function oldTestRefusalsSince(
+  events: ReadonlyArray<Pick<AuditEvent, "ts" | "phase" | "event" | "detail">>,
+  phaseId: PhaseId,
+  sinceTs: number,
+): string[] {
+  let out: string[] = [];
+  for (const e of events) {
+    if (e.ts < sinceTs || e.phase !== phaseId) continue;
+    if (e.event === `phase-${phaseId}-complete`) out = [];
+    else if (e.event === OLD_TEST_REFUSED_EVENT) {
+      out.push(String(e.detail ?? "").replace(/^(retry|final) \| /, "").replace(/ \| GERI ALINAMADI$/, ""));
+    }
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 191): eski test reddinden sonraki kısıtlı denemenin kuralı. `oldTestRetryRules`'taki "geçersizse güncelle ve
+ * bildir" kaçışı burada YOK: bu kapıda eski test hiçbir yolda değiştirilmez. Reddedilen dosya ve ilk değişen yer kapının kendi
+ * gerekçesiyle verilir (`IntegrityViolation.reason` ya da reddin olay ayrıntısı); aynı gerekçe bir kez yazılır.
+ */
+export function oldTestConstraintLines(refusals: readonly string[]): string[] {
+  const uniq = [...new Set(refusals.map((r) => r.trim()).filter(Boolean))];
+  return [
+    "OLD TEST CONSTRAINT — MyCL rejected and rolled back an earlier fix of this failure because it changed a test that existed",
+    "BEFORE this request (file and first changed place):",
+    ...uniq.map((r) => `- ${r}`),
+    "That test must NOT be changed in any way: not its selectors, queries, setup, helpers or expectations (adding a NEW test is",
+    "fine). Any edit to it is rejected again and this fix stops.",
+    "The failure comes from a change made in THIS request: fix the PRODUCTION code so the old test passes UNCHANGED (keep the",
+    "markup, names and behavior the old test relies on while keeping this request's new behavior).",
+    "An analysis that calls the old test wrong does NOT permit changing it.",
+  ];
+}
+
+/** Prompt 191: kısıtlı deneme de eski testi değiştirdiğinde ret iletisinin eki (aynı ret ikinci kez; soru ve üçüncü deneme yok). */
+export const OLD_TEST_SECOND_REFUSAL_NOTE = " Eski test bu hata için ikinci kez değiştirildi; üçüncü deneme yok.";
 
 export interface IntegrityCheck {
   violations: IntegrityViolation[];
