@@ -104,7 +104,7 @@ import {
   taskIntentText,
   taskStatus,
 } from "./task-queue/store.js";
-import { intakeAndEnqueue } from "./task-queue/intake.js";
+import { intakeAndEnqueue, intakeTasks } from "./task-queue/intake.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./task-queue/types.js";
 import { textSimilarity } from "./task-queue/intake.js";
 import {
@@ -122,6 +122,7 @@ import {
   fixReturnSkips,
   fixReturnStep,
   queuedBehindParkedMessage,
+  MATCHED_TASK_NOT_STARTED,
   envBlockParkedNotice,
   parkWaitingKind,
   stateHeldPark,
@@ -6968,16 +6969,20 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   }
   const root = runtime.state.project_root;
   // Increment 3: çok-problem anlama + öneme göre sıralama → kuyruğa (auto/pending).
-  const enqueued = await intakeAndEnqueue(runtime.config, root, rawText);
+  const { enqueued, matchedExisting } = await intakeTasks(runtime.config, root, rawText);
   await emitQueueChangedFor(root);
   const noTaskNotice = _noTaskNotice;
   _noTaskNotice = null;
-  if (enqueued.length === 0) {
+  // Prompt 188: iletiden çıkan işlerin HEPSİ kuyrukta zaten olan işlerle eşleştiyse (koşabilir işin aynısı ya da
+  // canlandırılan tavandaki iş) yeni iş eklenmiş gibi aynı korumalardan geçilir. Eskiden burada dönülüyordu: iş hemen
+  // başlamıyor, ancak canlılık bekçisi (3 dakikada bir) sürüyordu. İletiden hiç iş çıkmadıysa (salt onay) bugünkü gibi.
+  const matchedOnly = enqueued.length === 0 && matchedExisting > 0;
+  if (enqueued.length === 0 && !matchedOnly) {
     // chat emniyet ağından gelindiyse "ele alıyorum" denmişti → sessiz kalma (selamlaşma/teşekkür bölücüde boş döner).
     if (noTaskNotice) emitChatMessage("system", noTaskNotice);
     return; // boş/yalnız-boşluk talep → iş yok
   }
-  _drainActive = true; // drain oturumu açık (yeni işler eklendi)
+  _drainActive = true; // drain oturumu açık (yeni işler eklendi ya da iletideki iş kuyrukta bekliyor)
   // Yeniden-inceleme #4/#8: zaten çalışan/parkta bir kuyruk işi varsa (currentTaskId
   // set — örn. Faz 6'da inceleme bekleyen iş) YENİ işi BAŞLATMA, yalnız kuyruğa ekle.
   // currentTaskId'yi ezmek parkta bekleyen işi sessizce orphan ederdi. O iş bitince
@@ -6989,7 +6994,7 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   if (runtime.currentTaskId || flowRunningElsewhere() || runtime.state.pending_env_block) {
     // 2026-11-28 (koşu 35): çalışan iş kullanıcının cevabını bekliyorsa ileti bunu ve hangi cevabın akışı sürdüreceğini söyler.
     const waiting = parkWaitingKind(runtime.state, getActiveAskq() !== null);
-    emitChatMessage("system", queuedBehindParkedMessage(enqueued.length, waiting));
+    emitChatMessage("system", queuedBehindParkedMessage(enqueued.length, waiting, matchedOnly));
     return;
   }
   if (enqueued.length > 1) {
@@ -7000,7 +7005,9 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   }
   // İlk işi ŞİMDİ başlat (handleUserMessage kilidi altında → seri). Kalan zincir
   // pipeline-end → advanceToNextPhase finally → reconcileAndDrainTasks ile sürer.
-  await startNextPendingTask();
+  const started = await startNextPendingTask();
+  // Prompt 188: yalnız eşleşen işler varken hiçbir iş başlamadıysa sessiz kalma (yeni iş eklenen yolda davranış aynı).
+  if (!started && matchedOnly) emitChatMessage("system", MATCHED_TASK_NOT_STARTED);
 }
 
 /**

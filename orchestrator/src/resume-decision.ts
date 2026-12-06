@@ -262,20 +262,24 @@ export function envBlockParkedNotice(block: { program: string; phase: number }, 
  * SAF (2026-11-28, ekransız deneme koşusu 35): yeni istek, parkta bekleyen işin arkasında kuyruğa eklendiğinde ileti.
  * KANIT: kullanıcı "Uygulama açılmıyor … Düzelt." yazdı; ileti yalnız "çalışan iş bitince" dedi. Çalışan iş kullanıcının
  * arayüz onayını bekliyordu; kullanıcı ne yapacağını bilmedi ve hiçbir şey olmadı. İleti neyin beklendiğini ve akışı
- * hangi cevabın sürdüreceğini söyler. Kuyruk sırası değişmez.
+ * hangi cevabın sürdüreceğini söyler. Kuyruk sırası değişmez. Prompt 188: `alreadyQueued` → iletideki işlerin hepsi kuyrukta
+ * zaten olan işlerle eşleşti (yeni kayıt yok); ileti "eklendi" demez, sıranın bekleyen işe geleceğini söyler.
  */
-export function queuedBehindParkedMessage(count: number, waiting: ParkWaiting): string {
-  const head = `📥 ${count} iş kuyruğa eklendi (öncelikle) — çalışan iş bitince sırayla, her biri Faz 1'den işlenecek.`;
+export function queuedBehindParkedMessage(count: number, waiting: ParkWaiting, alreadyQueued = false): string {
+  const head = alreadyQueued
+    ? "📥 İletindeki iş kuyrukta zaten bekliyor (yeniden eklenmedi) — çalışan iş bitince sırası gelecek."
+    : `📥 ${count} iş kuyruğa eklendi (öncelikle) — çalışan iş bitince sırayla, her biri Faz 1'den işlenecek.`;
+  const nextWork = alreadyQueued ? "bekleyen işe" : "yeni işe";
   if (waiting === "ui-review") {
     return (
       `${head} Çalışan iş Faz 6 arayüz incelemesinde **senin onayını bekliyor**: uygulamayı inceleyip \`tamam\` ` +
-      `yazarsan akış sürer ve sıra yeni işe gelir; değişiklik istiyorsan onu yaz, işi durdurmak için \`iptal\` yaz.`
+      `yazarsan akış sürer ve sıra ${nextWork} gelir; değişiklik istiyorsan onu yaz, işi durdurmak için \`iptal\` yaz.`
     );
   }
   if (waiting === "env-block") {
     return (
       `${head} Çalışan iş, işletim sisteminin engellediği bir program yüzünden **senin iznini bekliyor**: programa izin ` +
-      "verip `devam` yazarsan akış kaldığı fazdan sürer ve sıra yeni işe gelir; işi durdurmak için `iptal` yaz."
+      `verip \`devam\` yazarsan akış kaldığı fazdan sürer ve sıra ${nextWork} gelir; işi durdurmak için \`iptal\` yaz.`
     );
   }
   if (waiting === "question") {
@@ -283,6 +287,14 @@ export function queuedBehindParkedMessage(count: number, waiting: ParkWaiting): 
   }
   return head;
 }
+
+/**
+ * Prompt 188: iletideki işlerin hepsi kuyrukta zaten olan işlerle eşleşti, akış boşta ama hiçbir iş başlamadı (ör. paralel
+ * küme sürüyor). Sessiz kalınmaz: kullanıcıya bunu ve ne yapacağını söyleyen tek satır.
+ */
+export const MATCHED_TASK_NOT_STARTED =
+  'ℹ️ İletindeki iş kuyrukta zaten var ama şu an hiçbir iş başlatılamadı; iş listesinde "⏸️ Bekliyor" görünüyorsa ' +
+  '"Tekrar Dene" ile başlatabilir, "⏳ Sırada" görünüyorsa çalışan iş bitince sırasını bekleyebilirsin.';
 
 // ---------------------------------------------------------------------------------------------------------------
 // TEK AKIŞ KURALI (2026-11-28, prompt 26; koşu 31 ve 38). Açılıştaki kendiliğinden sürdürme kullanıcı iletisi

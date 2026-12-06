@@ -1,5 +1,40 @@
 ## 2026-11-28
 
+- **fix(iş kuyruğu): var olan projeye gelen yeni istek tavandaki işe "aynı" sayılıp yutulmaz; iletideki işler kuyrukta zaten varsa kuyruk hemen sürer (prompt 188).**
+  Kanıt (deneme 161, `veteriner-uzun-158`): kuyrukta tek iş vardı, deneme tavanındaki ilk kurulum işi (`attempts: 3`). Kullanıcı
+  "Randevu listesine hayvan adına göre arama kutusu ekle." yazdı; iş bölücü `already_queued:true` döndürdü, "ℹ️ 1 iş zaten
+  kuyrukta vardı" yazıldı ve hiçbir iş başlamadı. Kelime benzerliği 0,07 olduğu için `reviveIfCapped` (0,5) da canlandırmadı.
+  Tavandaki iş kendiliğinden hiç koşmadığından istek hiçbir zaman işlenmeyecekti.
+  Karar: A: `intakeTasks` (task-queue/intake.ts; `intakeAndEnqueue` artık onun ince sarmalayıcısı) bölücüye yalnız koşabilir
+  bekleyen işleri verir (`attempts < MAX_TASK_AUTO_RETRIES`). Tavandaki işle eşleşme yalnız var olan kesin kelime benzerliği
+  denetimiyle olur (0,7: eklenmez, iş canlandırılır). Koşabilir bekleyen iş yokken gelen `already_queued:true` yok sayılır
+  (günlüğe uyarı), iş eklenir. Eşikler ve `reviveIfCapped` aynı; koşabilir işin aynısı sayılan metin bugünkü gibi
+  `reviveIfCapped`'den de geçer. B: hipotez kod yolunda doğrulandı, bir farkla: `driveWorkQueue` `enqueued.length === 0`
+  görünce dönüyordu; `_drainActive` açılmıyor, ileti sonundaki `reconcileAndDrainTasks` de `_drainActive` kapalı olduğu için
+  bir şey başlatmıyordu. İş hemen başlamıyordu ama "hiçbir şey" değil: canlılık bekçisi (3 dakikada bir, boşta ve
+  `nextPendingTask` varken) canlandırılan ya da koşabilir eşleşen işi sonradan başlatırdı. Bekçi kaçırılmış dur noktaları
+  için emniyet ağıdır; isteğin ilk yolu olmamalı. Düzeltme: `intakeTasks` `matchedExisting` sayısını da döndürür; iletiden
+  çıkan işlerin hepsi var olan işlerle eşleştiyse `driveWorkQueue` yeni iş eklenmiş gibi aynı korumalardan geçer
+  (`currentTaskId`, `flowRunningElsewhere()`, `pending_env_block` → "sırada" iletisi; yoksa `startNextPendingTask()`).
+  "Sırada" iletisi bu durumda "eklendi" demez: `queuedBehindParkedMessage` yeni `alreadyQueued` bağımsız değişkeniyle "📥
+  İletindeki iş kuyrukta zaten bekliyor (yeniden eklenmedi)…" ve "sıra bekleyen işe gelir" yazar (varsayılan metin bayt bayt
+  aynı). Akış boştayken yine hiçbir iş başlamazsa (ör. paralel küme sürüyor) `MATCHED_TASK_NOT_STARTED` satırı ne
+  yapılacağını söyler. İletiden hiç iş çıkmadıysa (salt onay, teşekkür) bugünkü dönüş.
+  Kural 15: yeni modül, yeni kapı, yeni model rolü yok. Yeni dışa aktarımlar: `intakeTasks`, `IntakeResult`
+  (task-queue/intake.ts), `MATCHED_TASK_NOT_STARTED` (resume-decision.ts); `queuedBehindParkedMessage`'a isteğe bağlı üçüncü
+  bağımsız değişken.
+  Davranış regresyonu (kural 14): koşabilir bekleyen işe karşı anlamca aynılık elemesi aynı; tavandaki işle 0,7 üstü
+  benzerlik bugünkü gibi eklenmez ve iş canlandırılır; bölme başarısız → tek iş, boş bölme → iş yok, Faz 6 bileşik iletisi
+  (`intakeAndEnqueue`, `keepSourceText: false`, yalnız kuyruğa ekler) ve parkta akış varken yalnız kuyruğa ekleme aynı;
+  yeni iş eklenen yolda ileti ve başlatma aynı; canlılık bekçisi aynı. Bilerek değişen: tavandaki işe yalnız bölücünün
+  "aynı" dediği, benzerliği 0,5 ile 0,7 arası metin bugün canlandırılıyordu, artık yeni iş olarak eklenir; 0,5 altı bugün
+  yutuluyordu, artık yeni iş. Tavandaki iş "Tekrar Dene" için kuyrukta kalır (fazladan iş, kaybolan istekten ucuzdur).
+  Eşleşen işte akış boşken iş bekçiyi beklemeden hemen başlar.
+  Testler: task-intake-runnable (bölücü girdisinde tavandaki iş yok; deneme 161 verisiyle `already_queued:true` yok sayılır;
+  boş kuyruk; 0,5 ile 0,7 arası; 0,7 üstü canlandırma; koşabilir işe karşı eleme; "sırada" iletisi iki biçimiyle;
+  `driveWorkQueue` kablolaması). Test takımı yerelde koşulmadı, CI ölçer.
+  Belge: fazlar.md (İş listesi). README değişmedi (genel tanım aynı).
+
 - **fix(CLI ajanları, Faz 5): kişisel talimat dosyaları MyCL ajanlarına yüklenmez; yazmadan biten Faz 5 koşusunda zorunlu dosya "değişiklik gerekmedi" kararından önce denetlenir (prompt 187).**
   Kanıt (deneme 159, `.mycl/trace.log`): Faz 5 ajanı 4 saniyede, hiç araç çağırmadan "Bu kapsamlı bir iş; … Onay verirsen
   başlıyorum." yazıp bitti. MyCL önce "✅ Faz 5: Kod spec'i ZATEN karşılıyor…" iletisini ve `phase-5-no-change-needed` olayını

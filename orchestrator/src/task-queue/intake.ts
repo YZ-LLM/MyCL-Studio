@@ -151,11 +151,30 @@ export async function intakeAndEnqueue(
   // prompt 97: Faz 6 bileşik mesajda (onay + yeni iş) mesajın kendisi yalnız yeni işi anlatmaz → source_text yazılmaz.
   opts: { keepSourceText?: boolean } = {},
 ): Promise<TaskQueueItem[]> {
+  return (await intakeTasks(config, projectRoot, rawText, opts)).enqueued;
+}
+
+/** Prompt 188: iletinin kuyruğa etkisi. `matchedExisting`: kuyrukta zaten olan bir işle eşleştiği için eklenmeyen iş sayısı. */
+export interface IntakeResult {
+  enqueued: TaskQueueItem[];
+  matchedExisting: number;
+}
+
+/**
+ * `intakeAndEnqueue` ile aynı iş; ek olarak kuyrukta zaten olan işlerle eşleşen iş sayısını döndürür (prompt 188:
+ * `driveWorkQueue` iletideki işlerin hepsi var olan işlerle eşleşince de kuyruğu sürer).
+ */
+export async function intakeTasks(
+  config: MyclConfig,
+  projectRoot: string,
+  rawText: string,
+  opts: { keepSourceText?: boolean } = {},
+): Promise<IntakeResult> {
   const keepSourceText = opts.keepSourceText ?? true;
   const clean = rawText.trim();
-  if (!clean) return []; // boş/yalnız-boşluk talep → iş yok (boş-text task üretme)
-  // Bekleyen işleri ÖNCE oku — hem LLM'e semantik-dedup için ver (parafrazı yakalar) hem aşağıdaki
-  // kelime-örtüşme backstop'una. (YZLLM 2026-06-15: "zaten listede varsa ekleme".)
+  if (!clean) return { enqueued: [], matchedExisting: 0 }; // boş/yalnız-boşluk talep → iş yok (boş-text task üretme)
+  // Bekleyen işleri ÖNCE oku — hem LLM'e semantik-dedup için ver (parafrazı yakalar; prompt 188: yalnız koşabilir
+  // olanlar) hem aşağıdaki kelime-örtüşme backstop'una. (YZLLM 2026-06-15: "zaten listede varsa ekleme".)
   const pendingItems: TaskQueueItem[] = (
     await readTasks(projectRoot).catch((e) => {
       // readTasks ENOENT'i [] yapar → bu catch yalnız GERÇEK hatayı (bozuk kuyruk dosyası) maskeler.
@@ -194,7 +213,13 @@ export async function intakeAndEnqueue(
     }
     return false;
   };
-  const split = await splitTasks(config, projectRoot, clean, acceptedTexts).catch((e: unknown) => {
+  // Prompt 188 (deneme 161): bölücü yalnız KOŞABİLİR bekleyen işleri görür. Tavandaki iş kendiliğinden hiç koşmaz; bölücü
+  // yeni isteği ona "aynı" deyince istek hiç işlenmiyordu. Tavandaki işle eşleşme yalnız aşağıdaki kesin kelime benzerliği
+  // denetimiyle olur (0,7: eklenmez, iş canlandırılır).
+  const runnableTexts = pendingItems
+    .filter((it) => (it.attempts ?? 0) < MAX_TASK_AUTO_RETRIES)
+    .map((it) => it.text);
+  const split = await splitTasks(config, projectRoot, clean, runnableTexts).catch((e: unknown) => {
     log.warn("task-intake", "bölme başarısız (fail-soft → tek iş)", e);
     return null;
   });
@@ -213,8 +238,15 @@ export async function intakeAndEnqueue(
   } else {
     // split=[] → salt onay/gözlem mesajı ya da hepsi zaten kuyrukta (yeni iş yok).
     // LLM'in already_queued işaretlediklerini (semantik dedup) çıkar; düşenleri nota yaz.
-    for (const t of split) if (t.already_queued) droppedTexts.push(t.text);
-    tasks = split.filter((t) => !t.already_queued);
+    // Prompt 188: işaret yalnız bölücüye verilen koşabilir bekleyen işlere karşı anlamlıdır; böyle iş yokken yok sayılır.
+    const honorQueued = runnableTexts.length > 0;
+    if (!honorQueued && split.some((t) => t.already_queued)) {
+      log.warn("task-intake", "koşabilir bekleyen iş yokken already_queued geldi — işaret yok sayıldı, iş eklenecek", {
+        texts: split.filter((t) => t.already_queued).map((t) => t.text.slice(0, 120)),
+      });
+    }
+    for (const t of split) if (honorQueued && t.already_queued) droppedTexts.push(t.text);
+    tasks = split.filter((t) => !(honorQueued && t.already_queued));
   }
   for (const dt of droppedTexts) await reviveIfCapped(dt);
   const now = Date.now();
@@ -250,7 +282,7 @@ export async function intakeAndEnqueue(
       `ℹ️ ${skipped} iş zaten kuyrukta vardı (aynı iş) — yeniden eklenmedi: ${list}`,
     );
   }
-  return items;
+  return { enqueued: items, matchedExisting: skipped };
 }
 
 /** Kelimeye böl (küçük harf, kısa/noktalama at) — benzerlik için. */
