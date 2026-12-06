@@ -88,20 +88,22 @@ describe("onay anının ağacı (geçici git deposu)", () => {
       });
     };
   };
+  // CI 47682923584: aynı boyda yeniden yazılan dosya, git'in durum önbelleğinde (saniye düzeyinde değişiklik zamanı) aynı saniyeye
+  // düşünce değişmemiş sayılabiliyor (hipotez). Yeni içerik her yazımda boyu değiştirir; durum karşılaştırması değişikliği hep görür.
   it("onaydan sonra src/pages/X.jsx düzenlendi → yeniden aç", async () => {
     const after = await decide("resolve");
-    await writeFile(join(dir, "src", "pages", "X.jsx"), "export default function X() { return <p>b</p>; }\n");
+    await writeFile(join(dir, "src", "pages", "X.jsx"), "export default function X() { return <p>bb</p>; }\n");
     expect(await after()).toBe("reopen");
   });
   it("yalnız server/x.ts ve bir test düzenlendi → açma", async () => {
     const after = await decide("resolve");
-    await writeFile(join(dir, "server", "x.ts"), "export const a = 2;\n");
+    await writeFile(join(dir, "server", "x.ts"), "export const a = 22;\n");
     await writeFile(join(dir, "server", "x.test.ts"), "it('a', () => {});\n");
     expect(await after()).toBe("none");
   });
   it("çözücü kullanılamıyor ve arayüz türüne uymayan kaynak değişti → yeniden aç (kuşkuda)", async () => {
     const after = await decide(null);
-    await writeFile(join(dir, "server", "x.ts"), "export const a = 3;\n");
+    await writeFile(join(dir, "server", "x.ts"), "export const a = 33;\n");
     expect(await after()).toBe("reopen");
   });
 });
