@@ -2365,14 +2365,11 @@ registerWorkIndependentAskq((id) => isWorkIndependentAskqId(id));
 /** Prompt 146: fazın son düşüş nedeni (yeniden giriş reddinde "son durum" kanıtı olarak gösterilir). */
 const _lastFailReasonByPhase = new Map<number, string>();
 
-/** Prompt 181: bütçe istisnasının kullanıldığı yineleme ve faz (`phaseBudgetIterKey()|faz`); yineleme ve faz başına bir kez. */
-const _budgetVerifyRunUsed = new Set<string>();
-
 /**
- * Prompt 181: yeniden giriş karar noktasının istisnası. Giriş bu yinelemede o fazın düşüşü için uygulanmış düzeltmenin dönüşüyse
- * (taşınan `fix_return.failed_phase`) işaret burada tüketilir. Bütçe aşılmış, faz kesin kapı fazı ve istisna kullanılmamışsa
- * kapı bir kez koşar: görünür satır + `phase-budget-verify-run`, `verifyRun: true`. Öteki her durumda false (çağıran bugünkü
- * denetimi yapar). Dönen durum işaret tüketildiyse günceldir.
+ * Prompt 181 + 185: yeniden giriş karar noktası. Giriş bu yinelemede o fazın düşüşü için uygulanmış düzeltmenin dönüşüyse
+ * (taşınan `fix_return.failed_phase`) işaret burada tüketilir. Bütçe aşılmış ve faz kesin kapı fazıysa kapı koşar (ölçüm):
+ * görünür satır + `phase-budget-verify-run`, `verifyRun: true`; işaret yalnız metni seçer (düzeltme dönüşünün hedefi mi, öteki
+ * bir yeniden giriş mi). Öteki her durumda false (çağıran bugünkü denetimi yapar). Dönen durum işaret tüketildiyse günceldir.
  */
 async function budgetVerifyRunAtReentry(st: State, next: PhaseId): Promise<{ state: State; verifyRun: boolean }> {
   const fr = st.fix_return;
@@ -2383,22 +2380,21 @@ async function budgetVerifyRunAtReentry(st: State, next: PhaseId): Promise<{ sta
     await saveState(st);
   }
   const b = phaseBudgetExceededNow();
-  const key = `${phaseBudgetIterKey()}|${next}`;
-  const decision = budgetReentryDecision({
-    phase: next,
-    exceeded: !!b && b.phase === next,
-    fixReturnTarget,
-    exceptionUsed: _budgetVerifyRunUsed.has(key),
-  });
-  if (decision !== "verify-once" || !b) return { state: st, verifyRun: false };
-  _budgetVerifyRunUsed.add(key);
-  emitChatMessage("system", `⏱️ Faz ${next} bütçesi aşıldı ama uygulanan düzeltme henüz ölçülmedi; kapıyı bir kez koşuyorum.`);
+  const decision = budgetReentryDecision({ phase: next, exceeded: !!b && b.phase === next });
+  if (decision !== "verify-run" || !b) return { state: st, verifyRun: false };
+  emitChatMessage(
+    "system",
+    fixReturnTarget
+      ? `⏱️ Faz ${next} bütçesi aşıldı ama uygulanan düzeltme henüz ölçülmedi; kapıyı bir kez koşuyorum.`
+      : `⏱️ Faz ${next} bütçesi bu işte aşılmıştı; kapıya yeniden girildi, yeni düzeltme ya da analiz başlatmadan yalnız ölçüyorum.`,
+  );
+  const spent = `elapsed=${Math.round(b.elapsedMs / 1000)}s budget=${Math.round(b.budgetMs / 1000)}s`;
   await appendAuditModule(st.project_root, {
     ts: Date.now(),
     phase: next,
     event: PHASE_BUDGET_VERIFY_RUN_EVENT,
     caller: "mycl-orchestrator",
-    detail: `elapsed=${Math.round(b.elapsedMs / 1000)}s budget=${Math.round(b.budgetMs / 1000)}s | düzeltme dönüşü: kapı bir kez koşuyor`,
+    detail: `${spent} | ${fixReturnTarget ? "düzeltme dönüşü: kapı bir kez koşuyor" : "yeniden giriş: kapı yalnız ölçülüyor"}`,
   }).catch((e) => log.warn("orchestrator", "phase-budget-verify-run iz kaydı yazılamadı", e));
   return { state: st, verifyRun: true };
 }
@@ -9055,8 +9051,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // recordTokenUsage üzerinden buraya akar; bir sonraki loop başında flush).
     beginPhaseCost(next, state.iteration_count ?? 1);
     phaseBudgetBegin(phaseBudgetIterKey(), next, Date.now(), askqWaitTotalMs()); // prompt 146: fazın yeni dilimi
-    // Prompt 146: karar noktası — fazın yeniden denenmesi (aynı yinelemede yeniden giriş) bütçe zaten aşılmışsa BAŞLAMAZ.
-    // Prompt 181: tek istisna — uygulanmış düzeltmenin dönüşündeki kesin kapı bir kez koşar (budgetVerifyRunAtReentry).
+    // Prompt 146: karar noktası — model çalıştıran fazın (1–9) yeniden denenmesi (aynı yinelemede yeniden giriş) bütçe zaten
+    // aşılmışsa BAŞLAMAZ. Prompt 185: kesin kapıya (10–17) yeniden giriş her zaman ölçümdür, bütçe aşılmış olsa da kapı koşar
+    // (budgetVerifyRunAtReentry); kırmızıysa fazın içindeki karar noktaları yeni iş başlatmadan durdurur.
     const reentry = await budgetVerifyRunAtReentry(state, next);
     state = reentry.state;
     const verifyRun = reentry.verifyRun;
@@ -9726,9 +9723,20 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         runtime.findingQueue.awaitingRerun &&
         runtime.findingQueue.project_root === state.project_root // GÜVENLİK: bayat/çapraz-proje kuyruk gate'i bypass etmesin
       ) {
-        const r = await advanceFindingQueue();
-        if (r === "asked") return; // sonraki bulguya park — güvenlik gate'i yeniden koşulmaz
-        // "exhausted" → kuyruk temizlendi → aşağı düş, gate bir kez koşsun (tüm fix'lerden sonra final doğrulama)
+        // Prompt 185: bütçesi aşılmış kapıya yeniden giriş yalnız ölçümdür — sıradaki bulgunun düzeltmesi (yeni model işi)
+        // başlamaz. Kuyruk burada biter, gate bir kez koşar: yeşilse akış sürer, kırmızıysa aşağıdaki Faz 13 karar noktası durdurur.
+        if (verifyRun && advanceDecision(runtime.findingQueue) === "asked") {
+          const left = runtime.findingQueue.findings.length - runtime.findingQueue.index - 1;
+          runtime.findingQueue = null;
+          emitChatMessage(
+            "system",
+            `⏱️ Faz 13 bütçesi aşıldığı için kalan ${left} güvenlik bulgusunun düzeltmesine geçmiyorum; güvenlik kapısını bir kez ölçüyorum.`,
+          );
+        } else {
+          const r = await advanceFindingQueue();
+          if (r === "asked") return; // sonraki bulguya park — güvenlik gate'i yeniden koşulmaz
+          // "exhausted" → kuyruk temizlendi → aşağı düş, gate bir kez koşsun (tüm fix'lerden sonra final doğrulama)
+        }
       }
 
       // 2026-11-28 (prompt 30): Faz 12'nin sayfa ölçümü (perf-web) çalışan uygulamaya vurur. Sürdürmede uygulama

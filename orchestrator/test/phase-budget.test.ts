@@ -151,7 +151,7 @@ describe("(b) karar noktaları — bütçe aşılmışken yeni düzeltme, mahkem
     const begin = src.indexOf("phaseBudgetBegin(phaseBudgetIterKey(), next, Date.now(), askqWaitTotalMs());");
     const reentry = src.indexOf("`yeniden denenmeden önce bütçe zaten aşılmıştı; son düşüş: ${_lastFailReasonByPhase.get(next) ?? \"(kayıt yok)\"}`", begin);
     expect(reentry).toBeGreaterThan(begin);
-    // Prompt 181: aradaki tek ek, düzeltme dönüşü istisnasının karar satırları (phase-budget-verify-run.test.ts).
+    // Prompt 181/185: aradaki tek ek, kesin kapıya yeniden girişteki ölçüm kararının satırları (phase-budget-verify-run.test.ts).
     expect(reentry - begin).toBeLessThan(900);
     // inceleme bulgusu: döngü dışında açılan Faz 1 dilimi Faz 1 ilerlemeden biterse kapanır
     expect(src.split("    if (_pipelineDepth === 0) phaseBudgetPause(Date.now(), askqWaitTotalMs());").length - 1).toBe(2);

@@ -706,7 +706,9 @@ export interface State {
    * ayıklama ve süreç açılışında temizlenir.
    * Prompt 181: düşen faz kesin kapı fazıysa (10–17) işaret atlanacak faz olmasa da kurulur ve son atlanacak fazdan sonra
    * atlama listesi boşaltılmış olarak hedef kapı fazına girene kadar taşınır (`carriedFixReturn`); hedef girişte yeniden giriş
-   * bütçe istisnası okur ve tüketir (`budgetVerifyRunAtReentry`), akış hedefi geçerse de silinir. Boş liste faz atlatmaz.
+   * karar noktası okur ve tüketir (`budgetVerifyRunAtReentry`), akış hedefi geçerse de silinir. Boş liste faz atlatmaz.
+   * Prompt 185: bütçesi aşılmış kesin kapıya her yeniden giriş ölçüm koşusudur; işaret yalnız görünür iletiyi ve olay
+   * ayrıntısını seçer (düzeltme dönüşünün hedefi mi, öteki bir yeniden giriş mi).
    */
   fix_return?: { skip_phases: number[]; iteration: number; failed_phase: number };
   /**

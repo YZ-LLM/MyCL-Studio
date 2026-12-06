@@ -1,5 +1,51 @@
 ## 2026-11-28
 
+- **fix(faz süre bütçesi): bütçesi aşılmış kesin kapıya yeniden giriş her zaman ölçümdür; süresini aşıp geçmiş bir kapıya aynı yinelemede dönülünce iş artık durmaz (prompt 185).**
+  Kanıt: (A) Akış döngüsünün yeniden giriş karar noktası (`budgetVerifyRunAtReentry` → `budgetReentryDecision`) fazın son
+  sonucuna bakmıyordu: bütçesi aşılmış ama GEÇMİŞ bir kapıya aynı yinelemede yeniden girilince, giriş düzeltme dönüşünün hedefi
+  değilse (ya da 181'in istisnası o yineleme ve fazda kullanıldıysa) `stop` çıkıyor, `phase-budget-exceeded` yazılıyor, iş
+  "kendiliğinden yeniden koşmayacak" diye duruyordu. (B) Derlenmiş `phase-budget.js` ve gerçek sayaçla: Faz 14 12 dk (bütçe
+  5 dk), düzeltme dönüşünde `verify-once`, aynı yinelemede bir kez daha girişte `stop`. (C) Yeniden giriş yolları: Faz 16
+  kurulumundan sonraki yeniden koşu (183/184; her Node arayüz ilk kurulumunda), geç düzeltme yeniden denetimi (133), sonraki bir
+  kapının düzeltme dönüşü, Faz 16'nın kurulumdan sonraki ikinci varışı. (D) Geçmiş kayıtlarda Faz 9'u geçen 103 yinelemenin
+  10'unda bir kapı kendi bütçesini aşıp yine de geçmiş; bu durma gerçek koşuda henüz görülmedi.
+  Karar: kesin kapıya (10–17) yeniden giriş her zaman ölçümdür. `budgetReentryDecision` girdisi yalnız `phase` ve `exceeded`:
+  aşılmadıysa `run`, aşıldıysa kapı fazında `verify-run` (eski adı `verify-once`; olay adı `phase-budget-verify-run` aynı),
+  model fazında (1–9) `stop`. Kural 15: yeni modül, durum alanı ya da sayaç yok; bir küme (`_budgetVerifyRunUsed`), iki girdi
+  (`fixReturnTarget`, `exceptionUsed`) ve bir koşul SİLİNDİ. Düzeltme dönüşü işareti bugünkü gibi tüketilir ve yalnız metni
+  seçer: hedef girişte bugünkü ileti ve olay ayrıntısı birebir; öteki yeniden girişte "⏱️ Faz N bütçesi bu işte aşılmıştı;
+  kapıya yeniden girildi, yeni düzeltme ya da analiz başlatmadan yalnız ölçüyorum." ve `… | yeniden giriş: kapı yalnız ölçülüyor`.
+  Kapatılan yol (kod yolu gezintisi): Faz 13 bulgu kuyruğunun kesişimi (`next === 13` ve `awaitingRerun`) kapıyı koşmadan
+  sıradaki bulgunun düzeltmesini başlatıyordu (oto kipte `answerAskqAutomatically` → Faz 0; yeni model işi, bütçe denetimi
+  yok). Bütçesi aşılmış yeniden girişte artık sıradaki bulguya geçilmez: kuyruk biter (görünür satır), kapı bir kez ölçülür;
+  yeşilse akış sürer, kırmızıysa Faz 13 karar noktası durdurur. 181'in tek seferlik istisnası da bu yolda kapıyı ölçmeden bir
+  bulgu daha düzeltiyordu; düzeltme dönüşünün hedefi olan bu girişte artık kapı ölçülür (ileti ve olay aynı).
+  Davranış regresyonu (kural 14): bütçe aşılmamış her giriş birebir. Aşılmış model fazı (1–9): birebir `stop`. Aşılmış kesin
+  kapı, düzeltme dönüşünün hedefi, ilk kez: birebir (ölçüm, aynı ileti, aynı ayrıntı; tek fark yukarıdaki Faz 13 kuyruğu);
+  ikinci kez: eskiden `stop`, artık ölçüm. Aşılmış kesin kapı, öteki yeniden girişler (C): eskiden `stop`, artık ölçüm; yeşilse
+  akış sürer. Eski `stop`'un koruduğu şey (bütçesi bitmiş kapıda yeni düzeltme, mahkeme ya da analiz zinciri başlamaması)
+  kırmızı ölçümde duruyor: Faz 10, 11, 12, 14, 15 ve 16'da kapı içi mahkeme ve düzeltme koşulu (`phaseBudgetExceededNow() ===
+  null`) dalı atlatır, `failPhase` içindeki karar noktası `phase-budget-exceeded` ile durdurur; Faz 13'te `runGateAutofix`
+  girişte düzeltme başlatmaz, Faz 13 karar noktası analizden önce durdurur; Faz 17'nin kırmızı yolu yok (bulgu PARTIAL ile
+  tamamlanır). `failPhase`'in bütçe denetiminden önce dönen hesap, ortam, erişim beklemesi ve işletim sistemi yolları
+  değişmedi; kırmızı ölçüm bunlardan birine düşerse fazın ilk koşusundaki gibi davranır. Sonsuz döngü: kırmızı ölçüm bütçe
+  karar noktasında durur (tek açık nokta aşağıda); yeşil ölçümün yinelenmesi için başka bir fazın düşmesi gerekir, o fazın
+  bütçesi ve yeniden koşu sınırları (133 damgası, 184 yerel bayrağı, faz döngü kırıcı) bunu sınırlar. Açık nokta: kırmızı
+  ölçümün çıktısı bir erişim kesintisi imzasına uyarsa (`isApiAccountError`, `isCliUsageLimitError`, 529 deseni) `failPhase`
+  bütçe denetiminden önce bekle ve devam yoluna girer (API'deyken hesap hatasında önce bir kez aboneliğe geçip yeniden koşar).
+  Kuyruksuz akışta devam 5 dk sonra aynı kapıya yeniden girer; 185'ten önce bu giriş bütçe aşımıyla dururdu, şimdi yeniden
+  ölçümdür (komut koşusu, model yok). Kuyruk işinde devam işi kuyruktan yeniden ele alır; 185'ten önce böyle bir yeniden
+  girişte iş kendiliğinden yeniden koşmazdı. Gerçek kesintide istenen davranış budur, kesinti bitince döngü de biter. Proje
+  çıktısı imzaya yanlışlıkla uyarsa (529 deseni büyük küçük harf ayırmadan çıplak `Overloaded` sözcüğünü de arar) döngüyü artık
+  bütçe kesmez. Bu yanlış eşleşme gerçek bir koşuda görülmedi (hipotez); kökü desenin Claude'a çapalı olmaması, bu işin kapsamı
+  dışında. Ölçüm koşusu model çalıştırmıyor (mekanik koşucu, Faz 16 hazırlığı, Faz 17
+  DAST taraması); Faz 10'un kendi `lint_fix` komutu ve Faz 13 kırmızısında düzeltmeden önceki test temeli komut koşusudur,
+  değişmedi.
+  Sınama (koşulmadı, CI ölçer): `phase-budget-verify-run.test.ts` (yeni karar tablosu; "bugünkü ret" adlı iki test yeni
+  davranışa döndü; gerçek sayaçla Faz 14 12 dk → `verify-run`, Faz 8 31 dk → `stop`; kablolama: küme yok, karar iki girdiyle,
+  iki ileti ve iki olay ayrıntısı, işaret tüketimi aynen, Faz 13 kuyruk kesişimi); `phase-budget.test.ts` yalnız açıklama.
+  Belgeler: `docs/modeller-ve-sure.md`, `docs/kapilar-ve-hukum.md`. README değişmedi (faz bütçesini anlatmıyor).
+
 - **fix(Faz 16 hazırlığı, uçtan uca sözleşmesi): kurulum yeniden koşusu geç düzeltme damgasından ayrıldı ve akış başına bir kez; sözleşme metni eksik yapılandırmada çökmez (prompt 184).**
   Kanıt: 183'ün CI'ı kırmızı (koşu `47123305596`, 4 dosyada 27 test). (A) 21 test (`check-config-weakening`, `old-test-guard`,
   `rule-suppression`): `runGateAutofix` `features` alanı olmayan yapılandırmayla çağrılınca `e2eContractFor` çöktü

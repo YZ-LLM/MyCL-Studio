@@ -144,12 +144,18 @@ export function phaseBudgetExceededNow(): PhaseBudgetStatus | null {
   return s && s.exceeded ? s : null;
 }
 
-// ───────── Prompt 181: uygulanmış düzeltmenin kapı koşusu bütçe aşımında bir kez ─────────
-// Deneme 153: Faz 16 düştü, mahkeme + hata analizi + düzeltme (20 dk) ödendi; akış kapılara dönünce Faz 16'ya yeniden girişte
-// bütçe zaten aşıldığı için kapı HİÇ koşmadı (düzeltme ölçülmedi, iş Faz 1'den yeniden). Kapı koşusu yeni analiz değil
-// ölçümdür: var olan yeniden giriş karar noktası (index.ts) bu tek durumda daraltıldı. Yeni kapı, yeni modül yok.
+// ───────── Kesin kapıya yeniden giriş ölçümdür (prompt 181, prompt 185) ─────────
+// Deneme 153 (prompt 181): Faz 16 düştü, mahkeme + hata analizi + düzeltme (20 dk) ödendi; akış kapılara dönünce Faz 16'ya
+// yeniden girişte bütçe zaten aşıldığı için kapı HİÇ koşmadı (düzeltme ölçülmedi, iş Faz 1'den yeniden). 181 yalnız düzeltme
+// dönüşünün hedefine, yineleme ve faz başına bir kez izin verdi.
+// Prompt 185: karar fazın son sonucuna bakmıyordu — süresini aşıp yine de GEÇMİŞ bir kapıya aynı yinelemede yeniden girilince
+// (Faz 16 kurulumundan sonraki yeniden koşu, geç düzeltme yeniden denetimi, sonraki bir kapının düzeltme dönüşü, Faz 16'nın
+// kurulumdan sonraki ikinci varışı) iş "bütçe aşıldı" diye duruyordu. Kural artık: kesin kapıya yeniden giriş her zaman
+// ölçümdür, kapı koşar; yeşilse akış sürer, kırmızıysa fazın içindeki karar noktaları (kapı içi düzeltme, mahkeme ve düzeltme,
+// Faz 13 yolu, `failPhase`) yeni iş başlatmadan durdurur. Model çalıştıran fazlarda (1–9) bütçe aşılmışken yeniden giriş
+// bugünkü gibi başlamaz. Yeni kapı, yeni modül, durum alanı ya da sayaç yok.
 
-/** Prompt 181: bütçe aşılmışken düzeltme dönüşünün kapısı bir kez koşuyor (hükmü etkilemez; adında hüküm soneki yok). */
+/** Bütçe aşılmışken kesin kapıya yeniden girildi, kapı ölçülüyor (hükmü etkilemez; adında hüküm soneki yok). */
 export const PHASE_BUDGET_VERIFY_RUN_EVENT = "phase-budget-verify-run";
 
 /** SAF: ilk işi komut koşmak olan kesin kapı fazı mı (10–17). Model çalıştıran fazlar (1–9) değil. */
@@ -157,21 +163,16 @@ export function isGatePhase(phase: number): boolean {
   return phase >= 10 && phase <= 17;
 }
 
-export type BudgetReentryDecision = "run" | "stop" | "verify-once";
+export type BudgetReentryDecision = "run" | "stop" | "verify-run";
 
 /**
- * SAF: fazın yeniden giriş karar noktası. Bütçe aşılmadıysa "run" (bugünkü yol). Aşıldıysa "stop" (bugünkü ret); tek istisna:
- * giriş bu yinelemede o fazın düşüşü için uygulanmış bir düzeltmenin dönüşüyse, faz kesin kapı fazıysa ve istisna bu yineleme
- * ve faz için henüz kullanılmadıysa "verify-once" — kapı bir kez koşar; kırmızıysa `failPhase` içindeki karar noktası durdurur.
+ * SAF: fazın yeniden giriş karar noktası. Bütçe aşılmadıysa "run" (bugünkü yol). Aşıldıysa kesin kapı fazında (10–17)
+ * "verify-run" — kapı koşar, bu yeni iş değil ölçümdür (kırmızıysa fazın içindeki karar noktaları durdurur); model çalıştıran
+ * fazda (1–9) "stop" (bugünkü ret).
  */
-export function budgetReentryDecision(i: {
-  phase: number;
-  exceeded: boolean;
-  fixReturnTarget: boolean;
-  exceptionUsed: boolean;
-}): BudgetReentryDecision {
+export function budgetReentryDecision(i: { phase: number; exceeded: boolean }): BudgetReentryDecision {
   if (!i.exceeded) return "run";
-  return i.fixReturnTarget && isGatePhase(i.phase) && !i.exceptionUsed ? "verify-once" : "stop";
+  return isGatePhase(i.phase) ? "verify-run" : "stop";
 }
 
 /**
