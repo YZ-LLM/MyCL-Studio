@@ -88,6 +88,7 @@ import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "../ipc.js";
 import { resolveCodebaseMemoryMcpConfig } from "../codebase-memory-setup.js";
 import { resolveCogneeMcpConfig } from "../cognee-setup.js";
 import { log } from "../logger.js";
+import { modelCallLog, type ModelCallLog } from "../agent-trace.js";
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
 import { PROCESS_KILL_DENY, withDangerousBashDeny } from "../tool-policy.js";
@@ -386,6 +387,8 @@ export class CliCodegenBackend implements CodegenBackend {
    * Overlay kapalıyken kuyruk hiç dolmaz → bu alan null kalır → çözümleme bugünkü gibi SENKRON.
    */
   private evidenceFlushPromise: Promise<void> | null = null;
+  /** Prompt 196: bu koşunun girdi ve düşünce iz yazıcısı (run başında kurulur). */
+  private callLog: ModelCallLog | null = null;
 
   constructor(private readonly opts: CodegenRunOpts) {}
 
@@ -460,6 +463,14 @@ export class CliCodegenBackend implements CodegenBackend {
       effort,
       cwd: opts.state.project_root,
     });
+    // Prompt 196: girdi ve düşünceler iz kaydına (cli-run.ts ile aynı kayıt).
+    this.callLog = modelCallLog({
+      source: "cli-codegen",
+      model: opts.modelId,
+      effort,
+      system: opts.systemPrompt,
+      user: opts.initialUserMessage,
+    });
     emitClaudeStream({
       sub: "init",
       text: `cli-${opts.tag}`,
@@ -518,6 +529,7 @@ export class CliCodegenBackend implements CodegenBackend {
         clearTimeout(idleTimer);
         if (wallTimer) clearTimeout(wallTimer);
         if (graceTimer) clearTimeout(graceTimer);
+        this.callLog?.end(); // prompt 196: düşünce gelmediyse nedeni
         log.info("cli-backend", "call completed", { tag: opts.tag, completion, kind: outcome.kind, turns: numTurns, ...extra });
         // Kuyrukta bekleyen yazma kanıtları: `result` gelmeden bittiysek (tavan/abort/spawn hatası)
         // engel bilgisi de yoktur → hepsi kanıt sayılır (bugünkü davranışın aynısı; kanıt kaybolmaz).
@@ -737,6 +749,8 @@ export class CliCodegenBackend implements CodegenBackend {
                 .catch((err) => log.warn("cli-backend", "observer threw", err));
             }
           }
+        } else {
+          this.callLog?.block(b); // prompt 196: düşünce blokları iz kaydına (öteki türler yok sayılır)
         }
       }
       return;

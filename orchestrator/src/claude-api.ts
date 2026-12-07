@@ -16,6 +16,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { type AgentRole, type MyclConfig } from "./config.js";
 import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
+import { modelCallLog } from "./agent-trace.js";
 import { osBlockedNextStep } from "./resume-decision.js";
 
 // NOT (2026-07-16): z.ai (GLM) sağlayıcısı KALDIRILDI (YZLLM: "sadece claude abonelik ve
@@ -547,6 +548,24 @@ async function runTurnOnce(
         ]
       : systemParam;
 
+  // Prompt 196: girdi ve düşünceler iz kaydına (agent-trace.modelCallLog; CLI ile aynı kayıt). Sistem istemi konuşmanın
+  // ilk turunda yazılır (sonraki turlar aynısını yeniden gönderir); kullanıcı iletisi son iletinin metnidir (araç sonucu
+  // turunda boş kalır). Efor, istekte gerçekten gönderilen değerdir.
+  const lastMsg = opts.messages[opts.messages.length - 1];
+  const lastUserText =
+    lastMsg?.role !== "user"
+      ? ""
+      : typeof lastMsg.content === "string"
+        ? lastMsg.content
+        : lastMsg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+  const callLog = modelCallLog({
+    source: "sdk",
+    model: opts.model,
+    effort: thinkingPlan.output_config?.effort,
+    system: opts.messages.length === 1 ? systemEffective.map((b) => b.text).join("\n\n") : undefined,
+    user: lastUserText || undefined,
+  });
+
   // Retry loop: transient hatalar (overloaded, rate_limit, api_error, network)
   // exponential backoff ile yeniden denenir. Translator pattern'ı (translator.ts
   // attempts:1 log'da görünür) ile tutarlı. Relevance call'ları için kritik:
@@ -571,7 +590,16 @@ async function runTurnOnce(
           | Anthropic.MessageCreateParams["tool_choice"]
           | undefined,
         ...(thinkingPlan.output_config ? { output_config: thinkingPlan.output_config } : {}),
-        ...(thinkingPlan.thinking ? { thinking: thinkingPlan.thinking } : {}),
+        // Prompt 196: uyarlanır düşünmede özet istenir ki düşünce iz kaydına yazılabilsin (yalnız görünürlük: düşünme
+        // ve ücret aynı; yeni modellerde varsayılan "omitted" düşünce metnini boş döndürür). Eski bütçeli yol aynen.
+        ...(thinkingPlan.thinking
+          ? {
+              thinking:
+                thinkingPlan.thinking.type === "adaptive"
+                  ? { type: "adaptive" as const, display: "summarized" as const }
+                  : thinkingPlan.thinking,
+            }
+          : {}),
       });
 
       // Stream event'lerini handler'a feed et.
@@ -591,6 +619,9 @@ async function runTurnOnce(
       });
 
       const finalMessage = await stream.finalMessage();
+      // Prompt 196: düşünce blokları iz kaydına; düşünce gelmediyse nedeni.
+      for (const block of finalMessage.content) callLog.block(block);
+      callLog.end();
       stop_reason = finalMessage.stop_reason ?? null;
       // SDK usage shape: prompt-caching beta aktifken cache_creation_input_tokens
       // ve cache_read_input_tokens da gelir. SDK tipi henüz expose etmiyor olabilir

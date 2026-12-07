@@ -28,6 +28,7 @@ import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js"
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
+import { modelCallLog } from "./agent-trace.js";
 import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
   effectiveDisallowedTools,
@@ -250,6 +251,14 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
   }
   const args = buildCliRunArgs(opts, overlay);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // Prompt 196: girdi ve düşünceler iz kaydına (agent-trace.modelCallLog; dört çağrı yolu aynı kaydı yazar).
+  const callLog = modelCallLog({
+    source: "cli-run",
+    model: opts.modelId,
+    effort: opts.effort,
+    system: opts.systemPrompt,
+    user: opts.userMessage,
+  });
 
   const result = await new Promise<CliRunResult>((resolve) => {
     let settled = false;
@@ -302,6 +311,7 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
       // Grubu kapat (artık yalnız claude değil, ajanın bıraktığı alt süreçler de); sonuç yolu bunu sayarak zaten yaptı.
       if (child.pid) killProcessTree(child.pid);
       endAgentRun(); // prompt 136: grubun dışında kalan artık dinleyiciler (son ajan bitince süpürülür)
+      callLog.end(); // prompt 196: düşünce gelmediyse nedeni
       log.info("cli-run", "call completed", { completion, model: opts.modelId, ok: r.ok, turns: r.turns, ...extra });
       resolve(r);
     };
@@ -364,6 +374,8 @@ export async function runClaudeCli(opts: CliRunOpts): Promise<CliRunResult> {
             };
             toolUses.push(tu);
             opts.observer?.(tu);
+          } else {
+            callLog.block(b); // prompt 196: düşünce blokları iz kaydına (öteki türler yok sayılır)
           }
         }
       } else if (type === "result") {

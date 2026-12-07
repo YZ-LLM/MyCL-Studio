@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **feat(kayıt): her ajan çağrısının girdisi ve modelin düşünceleri `.mycl/trace.log` günlüğüne yazılır; CLI ve API yolu aynı kaydı üretir (prompt 196, birinci kısım)**
+  Ümit'in sözü: "mycl yaptığı herşeyi ve kullandığı LLM lerin düşüncelerini bile loglasın. yapılan işle ilgli merak ettiğim
+  bişey olursa ona soracağım."
+  Yazılan. `agent-trace.ts` içine `modelCallLog` (var olan ajan izi modülü; yeni modül ve yeni kayıt dosyası yok): çağrı başında
+  `girdi` satırı (sistem istemi, kullanıcı iletisi, model, efor), her düşünce bloğu için `düşünce` satırı, düşünce metni hiç
+  gelmediyse çağrı sonunda nedeniyle `düşünce yok` satırı (metin boş, şifreli ya da yanıtta düşünce bloğu yok). Satırlar
+  `"module":"model-call"`; aynı çağrınınkiler aynı `call` numarasını, paralel ajanda `agent` etiketini taşır. Dört çağrı yolu
+  bunu çağırır: `cli-run.ts`, `cli-session.ts`, `codegen/cli-backend.ts`, `claude-api.ts` (API turunda sistem istemi
+  konuşmanın ilk turunda yazılır, efor istekte gönderilen değerdir). Düşünce metni gelsin diye özet istenir: CLI ajanlarının
+  tek `--settings` değerine `showThinkingSummaries: true` (Claude Code 2.1.332 `-p` stream-json kipinde açık ayar yoksa
+  görünürlüğü API varsayılanına bırakıyor; yeni modellerde metin boş geliyor), API turunda uyarlanır düşünmeye
+  `display: "summarized"`. İkisi de yalnız görünürlüktür: düşünme ve ücret aynı. Gizli bilgi kayıt modülünün var olan
+  maskelemesinden geçer. Soru kipi talimatına kayıt dosyalarını adlandıran, dayanılan satırı göstermeyi ve kayıtta yoksa
+  "kayıtta yok" demeyi isteyen tek madde eklendi (yeni mekanizma yok; orkestratör `.mycl/` altını zaten okuyabiliyor).
+  Kapsam dışı: API yolunda modele doğrudan giden küçük yardımcılar (çevirmen, sınıflandırıcılar; `client.messages.create`)
+  bu kayda girmez. Risk: düşünce özeti istemek ilk metnin gelişini biraz geciktirebilir, ölçülmedi; günlük her çağrıda sistem
+  istemi kadar büyür (döndürme yok). Test: `test/model-call-log.test.ts` (üç test). `docs/hafiza-ve-dosyalar.md` güncellendi.
+  Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **feat(iş parçaları, ek karar): bölme yalnız "⚡ İş parçaları ve paralel iş kümeleme" ayarı açıkken yapılır; bölünmeyen iş tek iş parçası sayılır, başlangıç ve bitiş satırı her işte yazılır (prompt 194, ek karar)**
   Ümit'in sözü: "worktree ayarı açıksa işi parçalarına bölsün. o zaman süre uzaması ihtimali olmaz. paralel çalışırlar çünkü."
   Yazılan. `runWorkSplitCheckpoint` ilk satırda `parallel_task_batching` kapalıysa döner: kuyruk okuma, model çağrısı, kayıt ve

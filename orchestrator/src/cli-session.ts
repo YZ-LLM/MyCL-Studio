@@ -32,6 +32,7 @@ import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js"
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
+import { modelCallLog } from "./agent-trace.js";
 import { effectiveDisallowedTools, policyAllowsBash, systemPromptFlag, zeroToolLaunchArgs, zeroToolLaunchEnv } from "./tool-policy.js";
 import { beginAgentProcessRun } from "./dev-server-launcher.js";
 
@@ -199,6 +200,14 @@ export async function runClaudeCliSession(
   const spawnCmd = shouldFolderGuard({ allowedTools: opts.allowedTools })
     ? wrapReadOnlyClaude(claudeBin, args)
     : { cmd: claudeBin, args };
+  // Prompt 196: girdi ve düşünceler iz kaydına (cli-run.ts ile aynı kayıt). Sistem istemi yalnız ilk turda gönderilir.
+  const callLog = modelCallLog({
+    source: "cli-session",
+    model: opts.modelId,
+    effort: opts.effort,
+    system: opts.resume ? undefined : opts.systemPrompt,
+    user: opts.userMessage,
+  });
 
   const result = await new Promise<CliSessionResult>((resolve) => {
     let settled = false;
@@ -236,6 +245,7 @@ export async function runClaudeCliSession(
       if (wallTimer) clearTimeout(wallTimer);
       try { child.kill("SIGTERM"); } catch { /* zaten bitti */ }
       endAgentRun();
+      callLog.end(); // prompt 196: düşünce gelmediyse nedeni
       resolve(r);
     };
 
@@ -318,6 +328,8 @@ export async function runClaudeCliSession(
             };
             toolUses.push(tu);
             opts.observer?.(tu);
+          } else {
+            callLog.block(b); // prompt 196: düşünce blokları iz kaydına (öteki türler yok sayılır)
           }
         }
       } else if (type === "result") {
