@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **fix(kayıt): Opus 5 ve Sonnet 5 çağrılarında düşünce metni artık kayda gelir; CLI ajanları düşünce özetini `--thinking-display summarized` bayrağıyla ister (prompt 197)**
+  Kanıt (deneme 180, `veteriner-uzun-167/.mycl/trace.log`): düşünce yalnız `claude-haiku-4-5` çağrılarında vardı; Opus 5 ve
+  Sonnet 5 çağrılarında "sağlayıcı düşünce metnini boş verdi" yazıyordu.
+  Neden. Prompt 196'nın `--settings` değerine koyduğu `showThinkingSummaries` yalnız etkileşimli oturumda geçer (Claude Code
+  ayar belgesi: "interactive sessions"; değişiklik günlüğü 2.1.89). MyCL'in ajanları `-p` kipinde koşar; orada düşüncenin
+  görünürlüğünü yalnız gizli `--thinking-display <display>` bayrağı belirler (Claude Code 2.1.332 ikili dosyası; Agent SDK'nın
+  `thinking.display` seçeneği de bu bayrağa çevrilir). Bayrak yoksa API varsayılanı geçer: Opus 4.7 ve sonrasında "omitted",
+  düşünce bloğu boş metinle gelir (Agent SDK TypeScript belgesi). Haiku 4.5'te varsayılan özet olduğu için onun düşüncesi
+  geliyordu. Prompt 196'daki kod açıklaması ("baskı kipinde açık ayar önce gelir") yanlıştı, düzeltildi.
+  Yazılan. Bayrak çifti `agent-trace.ts`'te tek sabittir (`CLI_THINKING_DISPLAY_ARGS`); üç çalıştırıcı (`cli-run.ts`,
+  `cli-session.ts`, `codegen/cli-backend.ts`) onu argv'ye ekler. Etkisiz ayar `agent-sandbox.ts`'teki `--settings`
+  değerinden çıkarıldı; `--settings` yine tek değer, bayrak ayrı argüman (prompt 187 testi iki elemanlı çıktıyı kilitler,
+  bu yüzden bayrak oraya konmadı). API yolu zaten `display: "summarized"` istiyor, değişmedi. Yalnız görünürlük: düşünme
+  ve ücret aynı. `docs/hafiza-ve-dosyalar.md`'deki trace.log satırına mekanizma ve "blok yok" açıklaması eklendi.
+  Test. `model-call-log.test.ts`'in ikinci testi prompt 196'da etkisiz ayarı (`showThinkingSummaries: true`) kilitliyordu;
+  yerine geçen mekanizmayı kilitleyecek biçimde yeniden yazıldı: sabitin değeri, `cli-run` ve `cli-session` argv'sinde
+  bayrağın değeri, üç dosyada ekleme satırı ve ayarın `--settings` değerinde artık olmaması.
+  "Yanıtta düşünce bloğu yok" (10 çağrı; hepsi Sonnet 5 ve efor `low`: 4 `cli-run`, 6 `cli-session`). Bu bir hata değil: uyarlanır
+  düşünmede model düşük eforda basit işte düşünmeyi atlar (Claude belgesi, "Steering thinking" efor tablosu). Kod eklenmedi.
+  Yeni modül yok (kural 15): var olan iz modülüne bir sabit eklendi.
+  Risk. Bayrak `claude --help`te görünmez ve hangi sürümde geldiği belgelenmemiş; onu tanımayan eski bir Claude Code her CLI
+  ajan çağrısında "unknown option" hatasıyla çıkar (görünür hata; kurulu 2.1.332'de bayrak var, `claude update` çözer).
+
 - **feat(kayıtlar): 📜 Kayıtlar görünümü — bütün `.mycl/` kayıtları zaman sırasıyla tek listede, bütün dosyalarda arama; seçili metne sağ tıklayıp yazılan fikir Enter ile sohbete gider ve koşan işi durdurmaz (prompt 196, ikinci kısım)**
   Ümit'in sözü: "ayrıca tüm logları bi yerde göstersin. ben adım adım okuyabiliyim. arama yapabiliyim." ve "yanlış olduğunu
   düşündüğüm yer olursa metni seçip sağ tıklayıp fikir yazabiliyim. enter a basınca mycl e gönderiyim o fikri".

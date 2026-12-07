@@ -28,7 +28,7 @@ import { shouldFolderGuard, wrapReadOnlyClaude } from "./claude-folder-guard.js"
 import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
-import { modelCallLog } from "./agent-trace.js";
+import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "./agent-trace.js";
 import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
   effectiveDisallowedTools,
@@ -212,6 +212,8 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
       sandboxOverlayArg(overlay),
     ),
   );
+  // Prompt 197: düşünce özeti iz kaydı için istenir (yalnız görünürlük; üç çalıştırıcı aynı kaynaktan).
+  args.push(...CLI_THINKING_DISPLAY_ARGS);
   if (opts.effort && opts.effort !== "ultracode") {
     args.push("--effort", opts.effort);
   }

@@ -77,6 +77,17 @@ export interface ModelCallLog {
 let modelCallSeq = 0;
 
 /**
+ * Prompt 197: CLI ajanları düşünce özetini bu bayrakla ister; üç çalıştırıcı (cli-run, cli-session, kod yazan arka uç)
+ * bayrağı buradan alır. `-p` kipinde Claude Code düşüncenin görünürlüğünü yalnız bu bayraktan alır: ayar dosyasındaki
+ * `showThinkingSummaries` yalnız etkileşimli oturumda geçer (Claude Code ayar belgesi). Bayrak yoksa API varsayılanı
+ * geçer; Opus 4.7 ve sonrasında bu "omitted"dır, düşünce bloğu boş metinle gelir (Agent SDK belgesi; SDK'nın
+ * `thinking.display` seçeneği de bu bayrağa çevrilir, Claude Code 2.1.332). Yalnız görünürlük: düşünme ve ücret aynı.
+ * API yolu aynı özeti `display: "summarized"` ile ister (claude-api.ts). Bayrak `claude --help` çıktısında görünmez;
+ * onu tanımayan eski bir Claude Code "unknown option" hatasıyla çıkar.
+ */
+export const CLI_THINKING_DISPLAY_ARGS: readonly string[] = ["--thinking-display", "summarized"];
+
+/**
  * Prompt 196 (Ümit: "mycl yaptığı herşeyi ve kullandığı LLM lerin düşüncelerini bile loglasın"): model çağrısının
  * girdisi (sistem istemi, kullanıcı iletisi, model, efor) ve modelin düşünceleri genel iz kaydına (`.mycl/trace.log`,
  * modül `model-call`) yazılır; yeni kayıt dosyası yok. CLI'ın üç çalıştırıcısı ve SDK turu bu TEK işlevi çağırır →

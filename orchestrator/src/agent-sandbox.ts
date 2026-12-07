@@ -793,13 +793,12 @@ export function sandboxSettingsArgs(
   };
   // Prompt 187: her CLI ajanı (kod yazan arka uç, tek atış, oturum; sıfır araç politikası dahil) tek `--settings` değeri
   // alır; kullanıcı düzeyi talimat dosyalarının dışlanması aynı değere birleşir (ikinci `--settings` yok).
-  // Prompt 196: `showThinkingSummaries` → Claude Code düşünce özetini ister ve akışa koyar; yoksa `-p` stream-json kipinde
-  // görünürlük API varsayılanına kalır, yeni modellerde düşünce metni boş gelir (Claude Code 2.1.332 ikili dosyasından
-  // okundu: baskı kipinde açık ayar önce gelir). Yalnız görünürlük (düşünme ve ücret aynı); özet iz kaydına yazılır
-  // (agent-trace.modelCallLog).
+  // Prompt 197: prompt 196'nın buraya koyduğu `showThinkingSummaries` kaldırıldı: yalnız etkileşimli oturumda geçer,
+  // `-p` kipindeki ajanlarda etkisizdi (deneme 180'de düşünce metni yine boştu). Düşünce özeti artık çalıştırıcıların
+  // argv'sindeki bayrakla istenir (agent-trace.CLI_THINKING_DISPLAY_ARGS).
   const settingsArg = (settings: Record<string, unknown>): string[] => [
     "--settings",
-    JSON.stringify({ ...settings, claudeMdExcludes: userInstructionExcludes(deps.home), showThinkingSummaries: true }),
+    JSON.stringify({ ...settings, claudeMdExcludes: userInstructionExcludes(deps.home) }),
   ];
   if (_policy === "off") {
     if (caps?.readOnlyProject && !_readOnlyOffWarned) {

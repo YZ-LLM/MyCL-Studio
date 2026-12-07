@@ -3,9 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { log } from "../src/logger.js";
-import { modelCallLog } from "../src/agent-trace.js";
+import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "../src/agent-trace.js";
 import { withAgentRun } from "../src/agent-cost-context.js";
 import { getSandboxPolicy, sandboxSettingsArgs, setSandboxPolicy } from "../src/agent-sandbox.js";
+import { buildCliRunArgs, type CliRunOpts } from "../src/cli-run.js";
+import { buildCliSessionArgs, type CliSessionTurnOpts } from "../src/cli-session.js";
 import { codeText } from "./helpers/source-text.js";
 
 const src = (rel: string): string => codeText(readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf-8"));
@@ -50,19 +52,45 @@ describe("prompt 196 — model çağrısı iz kaydı", () => {
     }
   });
 
-  it("CLI ajanları düşünce özeti ister (tek --settings değeri, iki ilkede de)", () => {
+  // Prompt 197: prompt 196'nın `showThinkingSummaries` ayarı yalnız etkileşimli oturumda geçer; `-p` kipindeki ajanlarda
+  // düşünce metni yine boş geldi (deneme 180). Bu test etkisiz ayarı değil, yerine geçen bayrağı kilitler.
+  it("CLI ajanları düşünce özetini --thinking-display bayrağıyla ister; üç çalıştırıcı aynı kaynaktan alır", () => {
+    expect(CLI_THINKING_DISPLAY_ARGS).toEqual(["--thinking-display", "summarized"]);
+    const display = (args: string[]): string | undefined => {
+      const i = args.indexOf("--thinking-display");
+      return i < 0 ? undefined : args[i + 1];
+    };
+    const prev = getSandboxPolicy();
+    setSandboxPolicy("off"); // ayar üretimi ev dizinini listelemesin
+    try {
+      const cwd = "/tmp/p197";
+      const run = buildCliRunArgs({ systemPrompt: "s", userMessage: "u", modelId: "m", cwd } as unknown as CliRunOpts, null);
+      const session = buildCliSessionArgs(
+        { sessionId: "00000000-0000-4000-8000-000000000000", resume: false, userMessage: "u", systemPrompt: "s", modelId: "m", cwd } as unknown as CliSessionTurnOpts,
+        null,
+      );
+      expect(display(run)).toBe("summarized");
+      expect(display(session)).toBe("summarized");
+    } finally {
+      setSandboxPolicy(prev);
+    }
+    for (const file of ["cli-run.ts", "cli-session.ts", "codegen/cli-backend.ts"]) {
+      expect(src(file), file).toContain("args.push(...CLI_THINKING_DISPLAY_ARGS);");
+    }
+    // Etkisiz ayar `--settings` değerinden çıktı (iki ilkede de).
     for (const policy of ["off", "enforce"] as const) {
-      const prev = getSandboxPolicy();
+      const before = getSandboxPolicy();
       setSandboxPolicy(policy);
       try {
-        const args = sandboxSettingsArgs("/tmp/p196", false, undefined, undefined, {
+        const args = sandboxSettingsArgs("/tmp/p197", false, undefined, undefined, {
           home: "/Users/u", platform: "darwin", listDir: () => null, guardPath: "/opt/mycl/home-guard.mjs",
           exists: () => true, execPath: "/opt/node/bin/node", emit: () => {},
         });
+        expect(args[0]).toBe("--settings");
         const st = JSON.parse(args[1] ?? "{}") as { showThinkingSummaries?: unknown };
-        expect(st.showThinkingSummaries).toBe(true);
+        expect(st.showThinkingSummaries).toBeUndefined();
       } finally {
-        setSandboxPolicy(prev);
+        setSandboxPolicy(before);
       }
     }
   });

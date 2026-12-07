@@ -88,7 +88,7 @@ import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "../ipc.js";
 import { resolveCodebaseMemoryMcpConfig } from "../codebase-memory-setup.js";
 import { resolveCogneeMcpConfig } from "../cognee-setup.js";
 import { log } from "../logger.js";
-import { modelCallLog, type ModelCallLog } from "../agent-trace.js";
+import { CLI_THINKING_DISPLAY_ARGS, modelCallLog, type ModelCallLog } from "../agent-trace.js";
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
 import { PROCESS_KILL_DENY, withDangerousBashDeny } from "../tool-policy.js";
@@ -905,6 +905,8 @@ export class CliCodegenBackend implements CodegenBackend {
         sandboxOverlayArg(overlay),
       ),
     );
+    // Prompt 197: düşünce özeti iz kaydı için istenir (yalnız görünürlük; üç çalıştırıcı aynı kaynaktan).
+    args.push(...CLI_THINKING_DISPLAY_ARGS);
     if (effort && effort !== "ultracode") {
       args.push("--effort", effort);
     }
