@@ -1,5 +1,30 @@
 ## 2026-11-28
 
+- **feat(kayıtlar): 📜 Kayıtlar görünümü — bütün `.mycl/` kayıtları zaman sırasıyla tek listede, bütün dosyalarda arama; seçili metne sağ tıklayıp yazılan fikir Enter ile sohbete gider ve koşan işi durdurmaz (prompt 196, ikinci kısım)**
+  Ümit'in sözü: "ayrıca tüm logları bi yerde göstersin. ben adım adım okuyabiliyim. arama yapabiliyim." ve "yanlış olduğunu
+  düşündüğüm yer olursa metni seçip sağ tıklayıp fikir yazabiliyim. enter a basınca mycl e gönderiyim o fikri".
+  Yazılan. Okuyucu `log-view.ts` (`readLogView`): `trace.log`, `audit.log`, `decisions.jsonl`, `agent-decisions.jsonl`,
+  `traces/agents.jsonl`, `cost.jsonl`, `task-queue.jsonl` ve `history.log`'un kullanıcı iletilerini satır satır akışla okur
+  (history.log'un geri kalanı trace.log'daki `ipc-out` satırlarının aynısı). Aramaya uyan satırları zamana göre sıralar, en
+  yeni 2000 satırı döndürür ve toplam eşleşmeyi yazar; 4000 karakteri aşan satırı tamamının yerini yazarak kısaltır; okunamayan
+  dosya yanıtta hata olur. Satır kimliği `<dosya>:<satır>`. Orkestratörde `load_logs` isteği `logs_loaded` olayıyla cevaplanır;
+  olay yayınlayıcısı bu yanıtın içeriğini iz kaydına yeniden yazmaz (yazsaydı günlük her açılışta büyür, görünüm kendi
+  kopyasını gösterirdi). Arayüz: sağ çubukta **📜 Kayıtlar** düğmesi ve sağ çekmece `LogsPanel.tsx` (arama, Yenile, seçili
+  metne sağ tık, **💡 Fikir yaz**, Enter). Fikir iletisi seçilen metni, kaydın yerini ve fikri taşır; sohbet kutusuyla aynı
+  `user_message` yolundan gider, yalnız `keep_running` bayrağı eklenir. İş koşarken gelen ileti bugün işi durdurup yönlendirme
+  olarak işleniyordu; bayraklı ileti işi durdurmaz, aynı bekleme yuvasında iş bitince işlenir. Bayraksız yol (sohbet kutusu)
+  aynen.
+  Yeni modül (kural 15): history-loader yalnız sohbet geçmişini, audit.ts yalnız denetim kaydını okur; birden çok kaydı tek zaman
+  sırasında birleştiren okuyucu yoktu. Yeni kayıt dosyası ya da depo değildir, yalnız okur.
+  Yapılmayan (danışman kararı): açılır kapanır ağaç, tür süzgeçleri, döndürme, parça parça yükleme. İş parçası CSV tabloları
+  görünüme girmez; satırları task-queue.jsonl ve audit.log'dan üretilir.
+  Risk: iş koşarken bekleme yuvası tektir, fikirden sonra yazılan ileti fikrin yerine geçer (sohbette söylenir). Sohbet
+  kutusundan iş koşarken sorulan soru bugünkü gibi işi durdurur; birinci kısımdaki kayıt maddesi yalnız soru kipinde var, ana
+  sohbet isteminde yok (ajan `.mycl/` altını okuyabiliyor, fikir iletisi satırın yerini kendisi söylüyor). Görünüm her açılışta
+  ve aramada dosyaların tamamını okur; çok büyük günlükte yanıt gecikebilir, ölçülmedi.
+  Test: `test/log-view.test.ts` (üç test; arayüzün ayrı test altyapısı olmadığından arayüz kaynağı metin olarak denetlenir).
+  `docs/arayuz.md` ve README güncellendi. Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **feat(kayıt): her ajan çağrısının girdisi ve modelin düşünceleri `.mycl/trace.log` günlüğüne yazılır; CLI ve API yolu aynı kaydı üretir (prompt 196, birinci kısım)**
   Ümit'in sözü: "mycl yaptığı herşeyi ve kullandığı LLM lerin düşüncelerini bile loglasın. yapılan işle ilgli merak ettiğim
   bişey olursa ona soracağım."

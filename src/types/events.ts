@@ -79,6 +79,7 @@ export type OrchestratorEvent =
   | AutoAnswerModeEvent
   | DirectiveReplyEvent
   | ChatSummaryEvent
+  | LogsLoadedEvent
   | ErrorEvent;
 
 /** Orkestratör → frontend: bu projeyi aç (ör. okunamayan proje erişilebilir konuma kopyalandı → kopyayı aç). */
@@ -478,6 +479,21 @@ export interface ChatSummaryEvent {
 /** Frontend mainState.chatSummary alanı — son özet durumu (null = hiç istenmedi). */
 export type ChatSummaryState = ChatSummaryEvent["data"];
 
+/** 📜 Kayıtlar görünümü (prompt 196): `load_logs` yanıtı — `.mycl/` kayıtlarından zamana göre sıralı satırlar
+ *  (orchestrator/src/log-view.ts). Kimlik `<dosya>:<satır>`; yanıt en yeni satırlarla sınırlıdır, `matched` sınırdan öncedir. */
+export interface LogsLoadedEvent {
+  kind: "logs_loaded";
+  data: {
+    query: string;
+    rows: Array<{ id: string; file: string; line: number; ts: number; text: string }>;
+    matched: number;
+    errors: string[];
+  };
+}
+
+/** Frontend mainState.logView alanı — son kayıt yanıtı (null = hiç istenmedi). */
+export type LogViewState = LogsLoadedEvent["data"];
+
 export interface ClaudeUsage {
   input_tokens: number;
   output_tokens: number;
@@ -549,7 +565,8 @@ export interface ErrorEvent {
 export type OrchestratorCommand =
   | { kind: "ping"; data?: unknown }
   | { kind: "open_project"; data: { path: string; integrate?: boolean } }
-  | { kind: "user_message"; data: { text: string } }
+  /** keep_running (prompt 196): Kayıtlar görünümünden gelen fikir — iş koşuyorsa durdurmaz, iş bitince işlenir. */
+  | { kind: "user_message"; data: { text: string; keep_running?: boolean } }
   /** YZLLM 2026-06-16: SORU modu — composer toggle açıkken mesaj buradan gider (user_message yerine).
    * Salt-okunur danışma: orkestratör-ajan devs/ + .mycl + kodu okuyup Türkçe cevaplar; pipeline TETİKLENMEZ. */
   | { kind: "ask_question"; data: { text: string } }
@@ -628,6 +645,8 @@ export type OrchestratorCommand =
       data: { since_ts: number; until_ts?: number; limit: number };
     }
   | { kind: "load_costs" }
+  /** 📜 Kayıtlar görünümü (prompt 196): boş arama = en yeni kayıtlar; yanıt `logs_loaded`. */
+  | { kind: "load_logs"; data: { query: string } }
   | { kind: "shutdown" }
   | { kind: "task_queue_add"; data: { text: string } }
   | { kind: "task_queue_remove"; data: { id: string } }

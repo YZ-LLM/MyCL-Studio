@@ -52,7 +52,9 @@ export function setHistoryRoot(root: string | null): void {
 }
 
 export function emit(kind: string, data?: unknown): void {
-  log.debug("ipc-out", kind, data);
+  // Prompt 196: Kayıtlar görünümünün yanıtı kayıt satırlarının kendisidir; iz kaydına yeniden yazılsaydı günlük her açılışta
+  // o kadar büyür ve bir sonraki görünümde kendi kopyasını gösterirdi. Satırın kendisi yazılır, içerik yazılmaz.
+  log.debug("ipc-out", kind, kind === "logs_loaded" ? "(kayıt satırları iz kaydına yeniden yazılmaz)" : data);
   process.stdout.write(JSON.stringify({ kind, data }) + "\n");
 }
 

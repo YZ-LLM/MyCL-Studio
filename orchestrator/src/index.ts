@@ -180,6 +180,7 @@ import {
   appendHistory,
   loadMessages as loadHistoryMessages,
 } from "./history-loader.js";
+import { readLogView } from "./log-view.js";
 import {
   analyzeAndAskError,
   isAnalysisProviderUnreachable,
@@ -5177,7 +5178,7 @@ async function handleOrchestratorDirective(text: string): Promise<void> {
   }
 }
 
-async function handleUserMessage(text: string): Promise<void> {
+async function handleUserMessage(text: string, opts?: { keepRunning?: boolean }): Promise<void> {
   if (_handlingUserMessage) {
     // REDDETME (eski "beni dinlemedi" hatası): kullanıcı çalışan iş varken yeni bir şey yazdıysa,
     // bu açık bir yönlendirmedir → çalışanı DURDUR + bu mesajı sıraya al; lock boşalınca işlenir.
@@ -5194,7 +5195,11 @@ async function handleUserMessage(text: string): Promise<void> {
       );
     }
     _pendingRedirect = text;
-    if (
+    if (opts?.keepRunning === true && runtime.controller !== null) {
+      // Prompt 196, kural 14 (e): Kayıtlar görünümünden gönderilen fikir koşan işi kendiliğinden durdurmaz; aynı bekleme
+      // yuvasında iş bitince sıradan kullanıcı iletisi olarak işlenir.
+      emitChatMessage("system", "⏳ Çalışan işi durdurmadım; fikrini o iş bitince işleyeceğim.");
+    } else if (
       runtime.controller &&
       "abort" in runtime.controller &&
       typeof runtime.controller.abort === "function"
@@ -13762,8 +13767,9 @@ ipcRouter.register("open_project", async (data: unknown) => {
   await handleOpenProject(String(d?.path ?? ""), d?.integrate === true);
 });
 ipcRouter.register("user_message", async (data: unknown) => {
-  const d = data as { text?: string } | undefined;
-  await handleUserMessage(String(d?.text ?? ""));
+  const d = data as { text?: string; keep_running?: boolean } | undefined;
+  // Prompt 196: Kayıtlar görünümünden gelen fikir `keep_running` taşır; sohbet kutusundan gelen ileti taşımaz (yolu aynen).
+  await handleUserMessage(String(d?.text ?? ""), { keepRunning: d?.keep_running === true });
 });
 // YZLLM 2026-06-16: SORU modu — composer toggle açıkken mesaj BU yoldan gelir (user_message DEĞİL) →
 // salt-okunur danışma, pipeline'a hiç girmez (ayrı handler; user_message akışı değişmez, regresyon yok).
@@ -13996,6 +14002,20 @@ ipcRouter.register("load_costs", async () => {
   } catch (err) {
     log.warn("orchestrator", "load_costs failed", err);
     emit("cost_history", { costs: [] });
+  }
+});
+// Prompt 196 (ikinci kısım): 📜 Kayıtlar görünümü — `.mycl/` kayıtlarını zaman sırasıyla verir; arama dosyaların tamamında
+// yapılır, yanıt en yeni satırlarla sınırlıdır ve sınır yanıtta yazılır. Okuma hatası görünür (yanıtın hata listesi).
+ipcRouter.register("load_logs", async (data: unknown) => {
+  const query = String((data as { query?: unknown } | undefined)?.query ?? "");
+  if (!runtime.state?.project_root) {
+    emit("logs_loaded", { query, rows: [], matched: 0, errors: ["Kayıtları görmek için önce bir proje aç."] });
+    return;
+  }
+  try {
+    emit("logs_loaded", await readLogView(runtime.state.project_root, query));
+  } catch (err) {
+    emit("logs_loaded", { query, rows: [], matched: 0, errors: [`Kayıtlar okunamadı: ${(err as Error).message}`] });
   }
 });
 ipcRouter.register("shutdown", () => {

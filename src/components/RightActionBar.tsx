@@ -34,6 +34,9 @@ interface Props {
   /** 🧾 Özet (2026-07-19): sağ Özet panelini aç/kapat. */
   onSummarizeChat?: () => void;
   summaryOpen?: boolean;
+  /** 📜 Kayıtlar (prompt 196): kayıt görünümünü aç/kapat. */
+  onLogsClick?: () => void;
+  logsOpen?: boolean;
   taskQueueOpen?: boolean;
   taskQueueCount?: number;
   /** YZLLM 2026-06-27: "Ajan Takımı" popup'ını aç/kapat (çoklu-ajan takımları + faz/süre/token). */
@@ -66,6 +69,8 @@ export function RightActionBar({
   onToggleTaskQueueClick,
   onSummarizeChat,
   summaryOpen,
+  onLogsClick,
+  logsOpen,
   taskQueueOpen,
   taskQueueCount,
   onAgentTeamClick,
@@ -132,6 +137,18 @@ export function RightActionBar({
           aria-label="Sohbet özeti paneli"
         >
           🧾 Özet
+        </button>
+      )}
+      {onLogsClick && (
+        <button
+          type="button"
+          onClick={onLogsClick}
+          data-testid="logs-btn"
+          className={`rab-btn${logsOpen ? " rab-active" : ""}`}
+          title="Kayıtlar — MyCL'in bütün kayıtları zaman sırasıyla; arama; seçili metne sağ tıklayıp fikir yazma"
+          aria-label="Kayıtlar paneli"
+        >
+          📜 Kayıtlar
         </button>
       )}
       {onRightPanelToggle && (

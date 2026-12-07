@@ -33,12 +33,14 @@ import type {
   PipelinePrediction,
   TaskQueueItem,
   ChatSummaryState,
+  LogViewState,
 } from "./types/events";
 import { MAX_TASK_AUTO_RETRIES } from "./types/events";
 import { TaskQueuePanel } from "./components/TaskQueuePanel";
 import { TokenTimelinePanel } from "./components/TokenTimelinePanel";
 import { ActivityBar } from "./components/ActivityBar";
 import { SummaryPanel } from "./components/SummaryPanel";
+import { LogsPanel } from "./components/LogsPanel";
 import { AgentTeamPanel } from "./components/AgentTeamPanel";
 import { ErrorDrawer } from "./components/ErrorDrawer";
 import {
@@ -257,6 +259,8 @@ interface MainState {
   pipelineVerdict: PipelineEndEvent["data"] | null;
   /** 🧾 Sohbet özeti (ayrı süreç) — sağ Özet panelinde gösterilir; null = hiç istenmedi. */
   chatSummary: ChatSummaryState | null;
+  /** 📜 Kayıtlar görünümünün son yanıtı (prompt 196); null = hiç istenmedi. */
+  logView: LogViewState | null;
 }
 
 const INITIAL_STATE: MainState = {
@@ -297,6 +301,7 @@ const INITIAL_STATE: MainState = {
   costForecast: null,
   pipelineVerdict: null,
   chatSummary: null,
+  logView: null,
 };
 
 function reduce(state: MainState, ev: OrchestratorEvent): MainState {
@@ -430,6 +435,10 @@ function reduce(state: MainState, ev: OrchestratorEvent): MainState {
   if (ev.kind === "chat_summary") {
     // 🧾 Ayrı süreç özeti — sağ panele düşer (chat'e/history'ye yazılmaz).
     return { ...state, chatSummary: ev.data };
+  }
+  if (ev.kind === "logs_loaded") {
+    // 📜 Kayıtlar görünümü (prompt 196): load_logs yanıtı — son yanıt öncekinin yerine geçer.
+    return { ...state, logView: ev.data };
   }
   if (ev.kind === "cost_history") {
     // load_costs yanıtı — geçmiş tüm faz-cost'u (proje açılışı). Tümünü değiştir.
@@ -935,6 +944,7 @@ function App() {
   // Ajan Takımı popup'ı (YZLLM 2026-06-27): çoklu-ajan takımları + faz/süre/token drawer'ı aç/kapat.
   const [agentTeamOpen, setAgentTeamOpen] = useState(false);
   const [summaryPanelOpen, setSummaryPanelOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
   // v15.7 (2026-05-25): Feature flags (Playwright vb.). Backend read_features → features_value event ile dolur.
   const [features, setFeatures] = useState<{
     playwright_enabled: boolean;
@@ -1225,6 +1235,7 @@ function App() {
     // autoGenDone ref'i bayat kalıp yeni projede "hazırlanıyor…" ekranında asılı kalıyordu (chatSummary
     // INITIAL_STATE ile null'a döner ama ref sıfırlanmaz). Kapatma → ref sıfırlanır → yeniden aç = temiz.
     setSummaryPanelOpen(false);
+    setLogsOpen(false);
   };
 
   // Orkestratör "şu projeyi aç" istedi (okunamayan proje erişilebilir konuma kopyalandı → kopyayı aç).
@@ -1398,7 +1409,7 @@ function App() {
     void orch.send({ kind: "phase_run_request", data: { id } });
   };
 
-  const sendUserMessage = (text: string) => {
+  const sendUserMessage = (text: string, keepRunning = false) => {
     // v15.7 (2026-05-26): KAPI BEKÇİSİ — composer mesajı HER ZAMAN orkestratöre
     // gider. Eski bypass (askq açıkken otomatik askq_answer) kaldırıldı: orkestratör
     // ajan kapı bekçisi rolünde mesajı yorumlar (askq cevabı mı, bağlam değişimi mi,
@@ -1413,7 +1424,8 @@ function App() {
     }));
     // Ana composer her zaman normal `user_message` (orkestratör kapı bekçisi → iş/sohbet kararını verir).
     // (Soru modu toggle kaldırıldı; orkestratöre kalıcı yönerge artık Orkestra panelindeki direktif composer'ından.)
-    void orch.send({ kind: "user_message", data: { text } });
+    // Prompt 196: Kayıtlar görünümünden gelen fikir `keep_running` taşır (koşan işi durdurmaz); sohbet kutusunun iletisi aynen.
+    void orch.send({ kind: "user_message", data: keepRunning ? { text, keep_running: true } : { text } });
   };
 
   // v15.7: handleIntentClick kaldırıldı — intent button'ları yok artık.
@@ -1760,6 +1772,8 @@ function App() {
           taskQueueOpen={taskQueueOpen}
           onSummarizeChat={() => setSummaryPanelOpen((o) => !o)}
           summaryOpen={summaryPanelOpen}
+          onLogsClick={() => setLogsOpen((o) => !o)}
+          logsOpen={logsOpen}
         taskQueueCount={
           // 2026-07-18: rozet = AKTİF iş (running+pending) — "bekleyen iş var mı" sinyali;
           // done+dropped saymak panel sayaçlarıyla çelişiyordu (bilinçli davranış değişikliği).
@@ -1817,6 +1831,13 @@ function App() {
         summary={mainState.chatSummary}
         onClose={() => setSummaryPanelOpen(false)}
         onGenerate={() => void orch.send({ kind: "summarize_chat" })}
+      />
+      <LogsPanel
+        open={logsOpen}
+        view={mainState.logView}
+        onClose={() => setLogsOpen(false)}
+        onLoad={(query) => void orch.send({ kind: "load_logs", data: { query } })}
+        onIdea={(text) => sendUserMessage(text, true)}
       />
       <ErrorDrawer
         open={errorDrawerOpen}
