@@ -133,7 +133,8 @@ export interface AgentEvent {
 }
 
 /** v15.7 (2026-05-24): İş kuyruğu — proje aç sırasında initial yükleme. */
-export type TaskStatus = "pending" | "running" | "done" | "dropped";
+/** split (prompt 194): iş Faz 2'den sonra iş parçalarına bölündü — kendisi koşmaz, parçaları bitince tamamlanır. */
+export type TaskStatus = "pending" | "running" | "done" | "dropped" | "split";
 export interface TaskQueueItem {
   id: string;
   ts: number;
@@ -154,6 +155,14 @@ export interface TaskQueueItem {
   attempts?: number;
   /** Son tamamlanamama nedeni (kısa) — panelde ipucu olarak gösterilir. */
   last_fail?: string;
+  /** Prompt 194: iş parçasının üst işi (yalnız parçalarda). */
+  parent_id?: string;
+  /** Prompt 194: parçanın sırası (1'den). */
+  piece_index?: number;
+  /** Prompt 194: üst işin parça sayısı (bölünmeyen işte 1). */
+  piece_count?: number;
+  /** Prompt 194: Faz 3'te verilen toplam süre tahmini (ms). */
+  estimate_ms?: number;
 }
 
 /** Backend orchestrator/src/task-queue/types.ts MAX_TASK_AUTO_RETRIES aynası (tek anlam: otomatik deneme tavanı). */

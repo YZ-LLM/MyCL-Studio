@@ -89,18 +89,36 @@ async function splitTasks(
   rawText: string,
   pendingTexts: string[],
 ): Promise<SplitTask[] | null> {
+  const text = await runSplitModel(config, projectRoot, {
+    systemPrompt: SPLIT_PROMPT,
+    userMessage: SPLIT_USER(rawText, pendingTexts),
+    bannerText: "cli-task-split",
+    cliFailLog: "iş-bölme (CLI) başarısız — tek-iş'e düşülebilir",
+  });
+  return text === null ? null : parseSplitBlock(text);
+}
+
+/**
+ * Araçsız tek atış bölme çağrısı (CLI ya da API; orchestrator rolünün arka ucu). İleti girişi iş bölmesi ve prompt 194'ün
+ * Faz 2 sonucu iş parçası bölmesi aynı yolu kullanır (ikinci kopya yok). CLI başarısızsa `cliFailLog` ile log.error + null;
+ * API hatası fırlatılır (çağıranın fail-soft'u yakalar).
+ */
+export async function runSplitModel(
+  config: MyclConfig,
+  projectRoot: string,
+  call: { systemPrompt: string; userMessage: string; bannerText: string; cliFailLog: string },
+): Promise<string | null> {
   // Salt sınıflandırma (kodun kendi yorumu: "pure classification") → orchestratorModelId (Opus) gereksiz. İş-tipine
   // göre balanced tier. Backend seçimi (cli/api) ayrı — orchestrator rolü.
   const model = selectModelForTask("classification", config.selected_models.model_tiers).modelId;
   const useCli = backendForRole(config, "orchestrator") === "cli";
-  let text: string;
   if (useCli) {
     // Banner sızıntısı fix (2026-07-13): init→stop tek primitifte → iş-bölme bittiğinde/patladığında banner temizlenir.
     const res = await withClaudeStreamBanner(
-      { text: "cli-task-split", model, cwd: projectRoot },
+      { text: call.bannerText, model, cwd: projectRoot },
       () => runClaudeCli({
-      systemPrompt: SPLIT_PROMPT,
-      userMessage: SPLIT_USER(rawText, pendingTexts),
+      systemPrompt: call.systemPrompt,
+      userMessage: call.userMessage,
       modelId: model,
       cwd: projectRoot,
       // Salt sınıflandırma — yazma/alt-ajan yasak (kod okumaya da gerek yok).
@@ -113,30 +131,28 @@ async function splitTasks(
     if (!res.ok) {
       // CLI iş-bölme başarısız (sessiz-fallback denetimi): sessiz null → caller tek-iş'e düşer ama NEDEN
       // (rate-limit/transient?) kaybolur. log.error ile izlenebilir kıl.
-      log.error("task-intake", "iş-bölme (CLI) başarısız — tek-iş'e düşülebilir", { error: res.error });
+      log.error("task-intake", call.cliFailLog, { error: res.error });
       return null;
     }
-    text = res.text;
-  } else {
-    const { client, model: apiModel } = resolveLlmClient(
-      config,
-      "orchestrator",
-      config.api_keys.orchestrator ?? config.api_keys.main,
-      model,
-      { timeoutMs: 60_000 },
-    );
-    const response = await client.messages.create({
-      model: apiModel,
-      max_tokens: 2048,
-      system: SPLIT_PROMPT,
-      messages: [{ role: "user", content: SPLIT_USER(rawText, pendingTexts) }],
-    });
-    text = response.content
-      .filter((c): c is Anthropic.TextBlock => c.type === "text")
-      .map((c) => c.text)
-      .join("\n");
+    return res.text;
   }
-  return parseSplitBlock(text);
+  const { client, model: apiModel } = resolveLlmClient(
+    config,
+    "orchestrator",
+    config.api_keys.orchestrator ?? config.api_keys.main,
+    model,
+    { timeoutMs: 60_000 },
+  );
+  const response = await client.messages.create({
+    model: apiModel,
+    max_tokens: 2048,
+    system: call.systemPrompt,
+    messages: [{ role: "user", content: call.userMessage }],
+  });
+  return response.content
+    .filter((c): c is Anthropic.TextBlock => c.type === "text")
+    .map((c) => c.text)
+    .join("\n");
 }
 
 /**

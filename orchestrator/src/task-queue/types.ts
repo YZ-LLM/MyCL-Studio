@@ -7,6 +7,9 @@
 // only; silme tombstone ile (`_deleted: id`). v15.6 record-context metadata
 // (`_schema_v`, `_session`, `_iter`, `_phase`, `_record_ts`) otomatik eklenir.
 
+import type { PhaseEstimate } from "../cost-forecast.js";
+import type { RequestedLanguage } from "../types.js";
+
 /**
  * İş yaşam döngüsü (YZLLM 2026-06-14 "her iş Faz 1'den başlar + sıralı kuyruk"):
  *  - pending : kuyrukta, henüz işlenmedi.
@@ -17,8 +20,10 @@
  *              işi ASLA düşürmez: iş `pending`'e döner (attempts+1, last_fail dolar) ve FARKLI yaklaşımla
  *              yeniden denenir; MAX_TASK_AUTO_RETRIES aşılırsa otomatik seçilmez ama kuyrukta GÖRÜNÜR bekler
  *              (kaybolmaz; kullanıcı yeni talimatla sürdürür). Eski kayıtlardaki dropped değerleri geçerli kalır.
+ *  - split   : Prompt 194 — iş Faz 2'den sonra iş parçalarına bölündü. Kendisi koşmaz (otomatik seçilmez); parçaları koşar.
+ *              Bütün parçaları bitince "done", parçası kalmadan biri iptal edildiyse "dropped" olur (settleSplitParents).
  */
-export type TaskStatus = "pending" | "running" | "done" | "dropped";
+export type TaskStatus = "pending" | "running" | "done" | "dropped" | "split";
 
 /** İş kaynağı — kim/ne ekledi. Yeni kaynak eklerken TASK_SOURCES setine de ekle
  *  (store.ts okuma doğrulaması oradan yürür; unutulursa kaynak sessizce düşerdi).
@@ -79,7 +84,31 @@ export interface TaskQueueItem {
   resume_phase?: number;
   /** resume_phase'in ait olduğu iterasyon damgası — state ile eşleşmezse resume YAPILMAZ (bayat koruma). */
   resume_iter_ts?: number;
+  /**
+   * Prompt 194 (iş parçası): parçanın üst işi — Faz 2 sonucu birden çok ayrı iş çıkan iş. Yalnız parçalarda. Parça
+   * `from_phase` 3'ten başlar (niyet ve hassasiyet üst işte yapıldı) ve yeniden bölünmez.
+   */
+  parent_id?: string;
+  /** Prompt 194: parçanın üst işteki sırası (1'den). Yalnız parçalarda. */
+  piece_index?: number;
+  /**
+   * Prompt 194: bölme kararının kaydı. Üst işte ve parçalarında parça sayısı (N ≥ 2); bölünmeyen işte 1. Alan yoksa bu iş
+   * için bölme kararı henüz verilmedi (eski kayıtlar, Faz 2'yi atlayan sistem işleri).
+   */
+  piece_count?: number;
+  /**
+   * Prompt 194: parçanın istenen dili (üst işin Faz 2 sonucu). Parça Faz 2'yi atladığı için yeni yineleme sıfırlamasından
+   * sonra duruma geri yazılır (yoksa Faz 8'in dil kısıtı parçada düşerdi).
+   */
+  requested_language?: RequestedLanguage;
+  /** Prompt 194: Faz 3'te verilen toplam süre tahmini (ms; atlanacak fazlar 0). */
+  estimate_ms?: number;
+  /** Prompt 194: Faz 3'te verilen faz başına süre tahmini (kayıt kaynağıyla). */
+  estimate_phases?: PhaseEstimate[];
 }
+
+/** Prompt 194: Faz 2 sonucunda bir işten çıkabilecek en çok iş parçası — üstü bölünmez (görünür not, tek iş). */
+export const MAX_WORK_PIECES = 6;
 
 /** Bir işin ard arda otomatik yeniden denenme tavanı — sonrası görünür bekleme (sonsuz döngü/token yakımı yok). */
 export const MAX_TASK_AUTO_RETRIES = 3;
@@ -107,6 +136,9 @@ export interface TaskQueuePatch {
   seen_count?: number;
   resume_phase?: number;
   resume_iter_ts?: number;
+  piece_count?: number;
+  estimate_ms?: number;
+  estimate_phases?: PhaseEstimate[];
 }
 
 /** Geçerli durum değerleri — patch/parse doğrulaması için. */
@@ -115,6 +147,7 @@ export const TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
   "running",
   "done",
   "dropped",
+  "split",
 ]);
 
 /** Geçerli kaynak değerleri — store.ts okuma doğrulaması buradan (tek kaynak). */

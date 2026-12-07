@@ -78,7 +78,7 @@ export type IterationStart =
  * fazdan başlamaktansa baştan başlanır — ve bu GÖRÜNÜR not olarak söylenir (sessiz fallback yok).
  */
 export function decideIterationStart(p: {
-  task: { source?: string; from_phase?: number; resume_phase?: number; resume_iter_ts?: number };
+  task: { source?: string; from_phase?: number; resume_phase?: number; resume_iter_ts?: number; parent_id?: string };
   stateIterationStartedAt?: number;
   stateHasIntent: boolean;
 }): IterationStart {
@@ -86,13 +86,19 @@ export function decideIterationStart(p: {
   if (t.resume_phase !== undefined && t.resume_phase > 1) {
     const tsMatch = t.resume_iter_ts !== undefined && t.resume_iter_ts === p.stateIterationStartedAt;
     if (tsMatch && p.stateHasIntent) return { kind: "resume", startPhase: t.resume_phase };
+    // Prompt 194: bayat resume'da iş parçası baştan (Faz 1) DEĞİL kendi başlangıç fazından koşar — Faz 1–2 üst işte yapıldı.
+    if (t.parent_id !== undefined && t.from_phase !== undefined && t.from_phase > 1) {
+      return { kind: "seeded", startPhase: t.from_phase };
+    }
     return {
       kind: "fresh",
       // Not: çağıran bunu kullanıcıya söyler — "kaldığı yerden sürdürülemedi" sessiz kalmasın.
     };
   }
   // MEVCUT DAVRANIŞ (değişmedi): güvenlik sistem işi bulgudan türetilen niyetle Faz 3'ten başlar.
-  if (t.source === "security" && t.from_phase !== undefined && t.from_phase > 1) {
+  // Prompt 194: iş parçası da öyle — niyet ve hassasiyet (Faz 1–2) üst işte yapıldı, parça kendi metniyle Faz 3'ten başlar.
+  // Öteki kaynakların `from_phase`'i onları kaydırmaz (aşağıdaki regresyon kilidi aynen).
+  if ((t.source === "security" || t.parent_id !== undefined) && t.from_phase !== undefined && t.from_phase > 1) {
     return { kind: "seeded", startPhase: t.from_phase };
   }
   return { kind: "fresh" };

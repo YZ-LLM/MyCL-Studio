@@ -7,7 +7,9 @@
 import { promises as fs } from "node:fs";
 import { open as openSync } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { PhaseEstimate } from "../cost-forecast.js";
 import { enrichRecord } from "../record-context.js";
+import { parseRequestedLanguage } from "../types.js";
 import {
   MAX_TASK_AUTO_RETRIES,
   TASK_SOURCES,
@@ -51,6 +53,28 @@ export async function appendTask(
   await appendLine(queuePath(projectRoot), task);
 }
 
+/**
+ * Prompt 194: Faz 2 sonucunun iş parçalarını ve üst işin "split" yamasını TEK yazımda (tek write + fsync) ekler — parçalar
+ * eklenip üst iş koşmaya devam eden yarım durum (aynı işin hem bütün hem parça olarak koşması) oluşmasın.
+ */
+export async function appendWorkPieces(
+  projectRoot: string,
+  parentId: string,
+  pieces: TaskQueueItem[],
+): Promise<void> {
+  const path = queuePath(projectRoot);
+  await fs.mkdir(dirname(path), { recursive: true });
+  const parentPatch: TaskQueuePatch = { _patch: parentId, ts: Date.now(), status: "split", piece_count: pieces.length };
+  const lines = [...pieces, parentPatch].map((e) => JSON.stringify(enrichRecord(e, 1)) + "\n").join("");
+  const fh = await openSync(path, "a");
+  try {
+    await fh.write(lines);
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
 export async function removeTask(
   projectRoot: string,
   taskId: string,
@@ -81,10 +105,28 @@ export async function patchTask(
     | "seen_count"
     | "resume_phase"
     | "resume_iter_ts"
+    | "piece_count"
+    | "estimate_ms"
+    | "estimate_phases"
   >,
 ): Promise<void> {
   const record: TaskQueuePatch = { _patch: taskId, ts: Date.now(), ...patch };
   await appendLine(queuePath(projectRoot), record);
+}
+
+const ESTIMATE_SOURCES: ReadonlySet<string> = new Set(["project", "shared", "baseline", "skipped"]);
+
+/** Prompt 194: kayıttaki faz başına tahmini doğrular (bozuk satır atlanır; dizi değilse yok sayılır). */
+function parseEstimatePhases(raw: unknown): PhaseEstimate[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PhaseEstimate[] = [];
+  for (const r of raw) {
+    const e = r as { phase?: unknown; ms?: unknown; source?: unknown };
+    if (typeof e.phase === "number" && typeof e.ms === "number" && typeof e.source === "string" && ESTIMATE_SOURCES.has(e.source)) {
+      out.push({ phase: e.phase, ms: e.ms, source: e.source as PhaseEstimate["source"] });
+    }
+  }
+  return out;
 }
 
 /**
@@ -133,6 +175,10 @@ export async function readTasks(
       if (typeof obj.seen_count === "number") merged.seen_count = obj.seen_count;
       if (typeof obj.resume_phase === "number") merged.resume_phase = obj.resume_phase;
       if (typeof obj.resume_iter_ts === "number") merged.resume_iter_ts = obj.resume_iter_ts;
+      if (typeof obj.piece_count === "number") merged.piece_count = obj.piece_count;
+      if (typeof obj.estimate_ms === "number") merged.estimate_ms = obj.estimate_ms;
+      const patchEst = parseEstimatePhases(obj.estimate_phases);
+      if (patchEst) merged.estimate_phases = patchEst;
       patches.set(obj._patch, merged);
       continue;
     }
@@ -158,6 +204,14 @@ export async function readTasks(
       if (typeof obj.resume_phase === "number") item.resume_phase = obj.resume_phase;
       if (typeof obj.resume_iter_ts === "number") item.resume_iter_ts = obj.resume_iter_ts;
       if (typeof obj.source_text === "string") item.source_text = obj.source_text; // prompt 97: kullanıcının kendi metni
+      // Prompt 194: iş parçası alanları.
+      if (typeof obj.parent_id === "string") item.parent_id = obj.parent_id;
+      if (typeof obj.piece_index === "number") item.piece_index = obj.piece_index;
+      if (typeof obj.piece_count === "number") item.piece_count = obj.piece_count;
+      if (typeof obj.requested_language === "string") item.requested_language = parseRequestedLanguage(obj.requested_language);
+      if (typeof obj.estimate_ms === "number") item.estimate_ms = obj.estimate_ms;
+      const baseEst = parseEstimatePhases(obj.estimate_phases);
+      if (baseEst) item.estimate_phases = baseEst;
       items.push(item);
     }
   }
@@ -186,12 +240,25 @@ export function nextPendingTask(items: TaskQueueItem[]): TaskQueueItem | null {
   );
   if (pending.length === 0) return null;
   pending.sort((a, b) => {
+    // Prompt 194: iş parçaları öteki bekleyen işlerin ÖNÜNDE ve kendi sıralarıyla (önce bölünen işin parçaları, parça
+    // sırasıyla). Parçası olmayan işlerin sırası değişmedi (öncelik, sonra eklenme zamanı).
+    const aPiece = a.parent_id !== undefined;
+    const bPiece = b.parent_id !== undefined;
+    if (aPiece !== bPiece) return aPiece ? -1 : 1;
+    if (aPiece && bPiece) return a.ts - b.ts || (a.piece_index ?? 0) - (b.piece_index ?? 0);
     const pa = a.priority ?? Number.POSITIVE_INFINITY;
     const pb = b.priority ?? Number.POSITIVE_INFINITY;
     if (pa !== pb) return pa - pb;
     return a.ts - b.ts;
   });
   return pending[0] ?? null;
+}
+
+/** Prompt 194: kuyrukta otomatik seçilebilecek (bekleyen, deneme tavanı dolmamış) bir iş parçası var mı. */
+export function hasRunnablePiece(items: TaskQueueItem[]): boolean {
+  return items.some(
+    (it) => it.parent_id !== undefined && taskStatus(it) === "pending" && (it.attempts ?? 0) < MAX_TASK_AUTO_RETRIES,
+  );
 }
 
 /**

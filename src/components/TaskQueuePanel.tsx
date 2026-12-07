@@ -54,6 +54,7 @@ const STATUS_BADGE: Record<TaskStatus, string> = {
   done: "✅ Tamamlandı",
   pending: "⏳ Bekliyor",
   dropped: "⏹️ Düştü",
+  split: "🧩 Parçalara bölündü",
 };
 
 // Sistem kaynaklı işler görünür etiket taşır (KATI #4 görünürlük); manual/auto etiketlenmez (gürültü olmasın).
@@ -68,8 +69,9 @@ const SOURCE_BADGE: Partial<Record<NonNullable<TaskQueueItem["source"]>, string>
 const STATUS_ORDER: Record<TaskStatus, number> = {
   running: 0,
   pending: 1,
-  done: 2,
-  dropped: 3,
+  split: 2, // prompt 194: üst iş, parçaları bitene dek Aktif sekmesinde bekleyenlerin altında
+  done: 3,
+  dropped: 4,
 };
 
 function compareTasks(a: TaskQueueItem, b: TaskQueueItem): number {
@@ -179,6 +181,16 @@ export function TaskQueuePanel({
                   {item.source && SOURCE_BADGE[item.source] && (
                     <span className="task-queue-source" title="İşin kaynağı">
                       {SOURCE_BADGE[item.source]}
+                    </span>
+                  )}
+                  {item.parent_id !== undefined && (
+                    <span className="task-queue-source" title="Faz 2 sonucundan çıkan iş parçası (sırası / parça sayısı)">
+                      🧩 {item.piece_index ?? "?"}/{item.piece_count ?? "?"}
+                    </span>
+                  )}
+                  {item.estimate_ms !== undefined && !isDone && (
+                    <span className="task-queue-priority" title="Faz 3'te verilen süre tahmini (kayıtlardan)">
+                      ⏱ ~{Math.round(item.estimate_ms / 6000) / 10} dk
                     </span>
                   )}
                   <span className="task-queue-item-ts date-badge">

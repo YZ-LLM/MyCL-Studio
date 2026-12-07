@@ -97,6 +97,8 @@ import { ensureSecurityToolOnce, ensureSecurityTools } from "./tool-ensure.js";
 import { setRecordContext } from "./record-context.js";
 import {
   appendTask,
+  appendWorkPieces,
+  hasRunnablePiece,
   readTasks,
   removeTask,
   patchTask,
@@ -104,6 +106,14 @@ import {
   taskIntentText,
   taskStatus,
 } from "./task-queue/store.js";
+import {
+  decidePieceSplit,
+  pieceLabel,
+  piecesToTasks,
+  proposeWorkPieces,
+  splitEligibility,
+  splitParentOutcome,
+} from "./task-queue/work-pieces.js";
 import { intakeAndEnqueue, intakeTasks } from "./task-queue/intake.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./task-queue/types.js";
 import { textSimilarity } from "./task-queue/intake.js";
@@ -488,7 +498,7 @@ import { readFile as fsReadFile, stat as fsStat, readdir as fsReaddir } from "no
 import { existsSync } from "node:fs";
 import { refreshCodeMapAtPipelineEnd } from "./code-map.js";
 import { join as pathJoin } from "node:path";
-import type { CostRecord, PhaseId, PhaseSpec, PhaseStatus, State } from "./types.js";
+import type { CostRecord, PhaseId, PhaseSpec, PhaseStatus, RequestedLanguage, State } from "./types.js";
 import type { MyclConfig } from "./config.js";
 
 /**
@@ -4147,7 +4157,11 @@ async function handleTaskQueueRemove({ id }: { id: string }): Promise<void> {
     return;
   }
   try {
+    const before = await readTasks(runtime.state.project_root);
     await removeTask(runtime.state.project_root, id);
+    // Prompt 194: üst iş silindiyse bekleyen parçaları da düşer; parça silindiyse üst işi kapanabilir.
+    await dropPendingPiecesOf(runtime.state.project_root, id, before);
+    await settleSplitParents(runtime.state.project_root, await readTasks(runtime.state.project_root));
     const items = await readTasks(runtime.state.project_root);
     emit("task_queue_changed", { items });
   } catch (err) {
@@ -4353,6 +4367,8 @@ async function finishCompletedTaskAtBoot(taskId: string): Promise<boolean> {
 
 async function emitInitialTaskQueue(projectRoot: string): Promise<void> {
   try {
+    // Prompt 194: kapanış ile kapanış satırı arasında yarıda kalmış üst iş kapanışı açılışta tamamlanır.
+    await settleSplitParents(projectRoot, await readTasks(projectRoot));
     const items = await readTasks(projectRoot);
     // YZLLM 2026-07-03: YARIM iterasyon diskte "running" orphan bırakır. Eskiden körlemesine "pending"e alınıp
     // runDevelopIteration ile Faz 1'den koşuluyordu → current_phase yoksayılıyor → önceki sorular/kararlar TEKRAR
@@ -6713,6 +6729,10 @@ async function runDevelopIteration(
      *  SAYILMAZ, durum sıfırlanmaz, kaldığı fazdan devam edilir. Bu bayrak olmadan wasPipelineCompleted
      *  (proje ömründe ilk Faz 17'den sonra HEP true) niyeti/spec'i her seferinde siliyordu. */
     resumePaused?: boolean;
+    /** Prompt 194: Faz 1/2'yi atlayan başlangıcın sohbet satırı (yoksa güvenlik sistem işi satırı — bugünkü metin). */
+    seedMessage?: string;
+    /** Prompt 194: iş parçasının istenen dili (üst işin Faz 2 sonucu) — yeni yineleme sıfırlamasından sonra geri yazılır. */
+    requestedLanguage?: RequestedLanguage;
   },
 ): Promise<void> {
   _lastDevelopText = text;
@@ -6835,6 +6855,8 @@ async function runDevelopIteration(
       intent_summary_raw: opts.seedIntent,
       current_phase: opts.startPhase,
       iteration_started_at: iterTs,
+      // Prompt 194: parça Faz 2'yi atlar → üst işin istenen dili (yeni yineleme sıfırlaması onu silmişti) geri yazılır.
+      ...(opts.requestedLanguage ? { requested_language: opts.requestedLanguage } : {}),
       updated_at: Date.now(),
     };
     await saveState(runtime.state);
@@ -6845,7 +6867,8 @@ async function runDevelopIteration(
     setRecordContext({ iteration: runtime.state.iteration_count ?? 1, phase: opts.startPhase });
     emitChatMessage(
       "system",
-      `🛡️ Güvenlik sistem işi Faz ${opts.startPhase}'ten ele alınıyor (niyet bulgudan türetildi; Faz 1/2 atlandı).`,
+      opts.seedMessage ??
+        `🛡️ Güvenlik sistem işi Faz ${opts.startPhase}'ten ele alınıyor (niyet bulgudan türetildi; Faz 1/2 atlandı).`,
     );
     // Faz 1/2 atlanıyor ama iterasyon YENİ → gate overlay'i burada derle (kod Faz 5'te yazılacak).
     if (!(await compileIterationOverlay([opts.seedIntent], "seed-iteration"))) return;
@@ -6997,11 +7020,120 @@ function isPipelineParked(): boolean {
 /** Kuyruğu frontend'e gönder (running/done/öncelik değişince UI tazelenir). */
 async function emitQueueChangedFor(projectRoot: string): Promise<void> {
   try {
-    const items = await readTasks(projectRoot);
+    let items = await readTasks(projectRoot);
+    // Prompt 194: kuyruk her değiştiğinde parçaları biten üst işler kapanır (parçanın bittiği bütün yollar buradan geçer).
+    if (await settleSplitParents(projectRoot, items)) items = await readTasks(projectRoot);
     emit("task_queue_changed", { items });
   } catch (err) {
     log.warn("task-queue", "emit changed failed", err);
   }
+}
+
+/**
+ * Prompt 194: bölünmüş üst işleri parçalarının durumuna göre kapatır (`splitParentOutcome`): bütün parçaları bitti → "done",
+ * parça kalmadı ya da biri iptal edildi/silindi → "dropped". Kapanan her üst iş için iz kaydı (`work-split-end`) ve sohbet satırı.
+ * ASLA throw etmez (yazılamazsa görünür not; bir sonraki kuyruk değişikliğinde yeniden denenir). Değişiklik olduysa true.
+ */
+async function settleSplitParents(projectRoot: string, items: TaskQueueItem[]): Promise<boolean> {
+  let changed = false;
+  for (const parent of items.filter((t) => taskStatus(t) === "split")) {
+    const outcome = splitParentOutcome(parent, items);
+    if (outcome === "keep") continue;
+    const pieces = items.filter((t) => t.parent_id === parent.id);
+    const doneCount = pieces.filter((t) => taskStatus(t) === "done").length;
+    const total = parent.piece_count ?? pieces.length;
+    try {
+      const now = Date.now();
+      await patchTask(projectRoot, parent.id, outcome === "done" ? { status: "done", completed_at: now } : { status: "dropped" });
+      changed = true;
+      await appendAuditModule(projectRoot, {
+        ts: now,
+        phase: (runtime.state?.current_phase ?? 1) as PhaseId,
+        event: "work-split-end",
+        caller: "mycl-orchestrator",
+        detail: `parent=${parent.id} sonuc=${outcome} biten=${doneCount}/${total}`,
+      }).catch((e) => log.warn("orchestrator", "work-split-end denetim kaydı yazılamadı", e));
+      emitChatMessage(
+        "system",
+        outcome === "done"
+          ? `🧩 Üst iş tamamlandı: «${parent.text.slice(0, 80)}» — ${total} parçanın hepsi bitti.`
+          : `🧩 Üst iş tamamlanmadan kapandı: «${parent.text.slice(0, 80)}» — ${doneCount}/${total} parça bitti; öteki parçalar iptal edildi ya da silindi.`,
+      );
+    } catch (e) {
+      log.warn("orchestrator", "üst işin durumu güncellenemedi", e);
+      emitChatMessage("system", `⚠️ Üst işin durumu güncellenemedi («${parent.text.slice(0, 60)}»): ${String(e).slice(0, 120)}`);
+    }
+  }
+  return changed;
+}
+
+/**
+ * Prompt 194: iş parçasının bitiş anı — iz kaydına (`work-piece-end`) ve sohbete parça adı, süre ve tahminle tek satır. Parça
+ * değilse hiçbir şey yazmaz (bölünmeyen işin bitişi bugünkü gibi). Kuyruk okunamazsa yalnız log (iş zaten kaydedildi).
+ */
+async function notePieceEnd(
+  projectRoot: string,
+  taskId: string,
+  outcome: "done" | "requeued" | "dropped" | "stopped",
+  reason?: string,
+): Promise<void> {
+  let task: TaskQueueItem | undefined;
+  try {
+    task = (await readTasks(projectRoot)).find((t) => t.id === taskId);
+  } catch (e) {
+    log.warn("orchestrator", "iş parçası bitiş satırı: kuyruk okunamadı", e);
+    return;
+  }
+  if (!task || task.parent_id === undefined) return;
+  const now = Date.now();
+  const elapsedMs = task.started_at ? Math.max(0, (outcome === "done" ? (task.completed_at ?? now) : now) - task.started_at) : undefined;
+  const elapsed = elapsedMs !== undefined ? `süre ${fmtMinutes(elapsedMs)} dk` : "süre bilinmiyor";
+  const est = task.estimate_ms !== undefined ? `tahmin ~${fmtMinutes(task.estimate_ms)} dk` : "tahmin yok";
+  const label = pieceLabel(task);
+  const line =
+    outcome === "done"
+      ? `✅ ${label} bitti — ${elapsed} (${est}).`
+      : outcome === "requeued"
+        ? `↩️ ${label} tamamlanamadı — kuyruğa döndü (deneme ${task.attempts ?? 0}/${MAX_TASK_AUTO_RETRIES}; ${elapsed}, ${est}).`
+        : outcome === "dropped"
+          ? `⏹ ${label} iptal edildi (${elapsed}, ${est}) — üst işin bekleyen parçaları kuyrukta duruyor; hepsini durdurmak için kuyruktan üst işi sil.`
+          : `⏸️ ${label} durdu — kuyrukta bekliyor (${elapsed}, ${est}).`;
+  emitChatMessage("system", line);
+  await appendAuditModule(projectRoot, {
+    ts: now,
+    phase: (runtime.state?.current_phase ?? 1) as PhaseId,
+    event: "work-piece-end",
+    caller: "mycl-orchestrator",
+    detail:
+      `piece=${task.id} parent=${task.parent_id} sira=${task.piece_index ?? "?"}/${task.piece_count ?? "?"} sonuc=${outcome}` +
+      ` sure_ms=${elapsedMs ?? "?"} tahmin_ms=${task.estimate_ms ?? "?"}` +
+      (reason ? ` neden=${reason.replace(/\s+/g, " ").slice(0, 160)}` : ""),
+  }).catch((e) => log.warn("orchestrator", "work-piece-end denetim kaydı yazılamadı", e));
+}
+
+/**
+ * Prompt 194: kullanıcı bölünmüş üst işi kuyruktan sildi → bekleyen parçaları da düşer (otomatik koşmaz). Koşan parça
+ * durdurulmaz (koşan işi silme yolu yok); nasıl durdurulacağı görünür söylenir.
+ */
+async function dropPendingPiecesOf(projectRoot: string, parentId: string, before: TaskQueueItem[]): Promise<void> {
+  const parent = before.find((t) => t.id === parentId);
+  if (!parent || taskStatus(parent) !== "split") return;
+  const pieces = before.filter((t) => t.parent_id === parentId);
+  const pending = pieces.filter((t) => taskStatus(t) === "pending");
+  for (const p of pending) await patchTask(projectRoot, p.id, { status: "dropped" });
+  const running = pieces.find((t) => taskStatus(t) === "running");
+  await appendAuditModule(projectRoot, {
+    ts: Date.now(),
+    phase: (runtime.state?.current_phase ?? 1) as PhaseId,
+    event: "work-split-cancel",
+    caller: "user",
+    detail: `parent=${parentId} dusen=${pending.length}${running ? ` kosan=${running.id}` : ""}`,
+  }).catch((e) => log.warn("orchestrator", "work-split-cancel denetim kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `🧩 Üst iş silindi: «${parent.text.slice(0, 60)}» — bekleyen ${pending.length} parçası da düştü.` +
+      (running ? ` Şu an koşan ${pieceLabel(running)} sürüyor; durdurmak için sohbete \`iptal\` yaz.` : ""),
+  );
 }
 
 /**
@@ -7094,10 +7226,14 @@ async function tryStartTaskBatch(): Promise<boolean> {
   if (runtime.config.features.parallel_task_batching !== true) return false;
   if (runtime.currentTaskId || runtime.currentBatch) return false;
   const root = runtime.state.project_root;
-  const pending = (await readTasks(root).catch(() => [] as TaskQueueItem[]))
+  const queued = await readTasks(root).catch(() => [] as TaskQueueItem[]);
+  // Prompt 194: iş parçaları sıralıdır (her parça öncekilere dayanır) ve öteki işlerin önündedir → bekleyen parça varken küme
+  // kurulmaz, sıradaki parça sıralı yoldan koşar; parça hiçbir kümeye girmez.
+  if (hasRunnablePiece(queued)) return false;
+  const pending = queued
     // MAHKEME CRITICAL (2026-07-18): attempts tavanı SIRALI seçimle aynı — tavanlı iş kümeye de girmez
     // (aksi halde 'otomatik seçilmez' garantisi paralel yoldan deliniyordu, attempts sınırsız artıyordu).
-    .filter((t) => taskStatus(t) === "pending" && !_batchFailedIds.has(t.id) && (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES)
+    .filter((t) => taskStatus(t) === "pending" && t.parent_id === undefined && !_batchFailedIds.has(t.id) && (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES)
     .sort(
       (a, b) =>
         (a.priority ?? Number.POSITIVE_INFINITY) - (b.priority ?? Number.POSITIVE_INFINITY) || a.ts - b.ts,
@@ -7227,6 +7363,7 @@ async function returnTaskToPending(
       "system",
       `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
     );
+    await notePieceEnd(projectRoot, taskId, "stopped", failNote); // prompt 194: parçaysa bitiş satırı
     return MAX_TASK_AUTO_RETRIES;
   }
   // LLM KESİNTİSİ BEKLENİYORKEN deneme SAYILMAZ (YZLLM 2026-07-23 canlı log): iki kanal da kapalıyken
@@ -7242,6 +7379,7 @@ async function returnTaskToPending(
       "system",
       `↩️ İş kuyruğa GERİ kondu — LLM erişimi kapalı olduğundan bu koşum DENEME SAYILMADI (deneme ${kept}/${MAX_TASK_AUTO_RETRIES} korundu); erişim açılınca kaldığı yerden denenecek.`,
     );
+    await notePieceEnd(projectRoot, taskId, "requeued", failNote); // prompt 194
     return kept;
   }
   const attempts = (current?.attempts ?? 0) + 1;
@@ -7256,6 +7394,7 @@ async function returnTaskToPending(
       ? `↩️ İş tamamlanamadı — kuyruğa GERİ kondu (deneme ${attempts}/${MAX_TASK_AUTO_RETRIES}); bir sonraki denemede FARKLI yaklaşım kullanılacak. Neden: ${failNote.slice(0, 120)}`
       : `⏸️ İş ${attempts} denemede tamamlanamadı — kuyrukta bekliyor (düşürülmedi, otomatik tekrar da edilmeyecek). Yeni bir talimat verirsen o bilgiyle yeniden ele alırım. Son neden: ${failNote.slice(0, 120)}`,
   );
+  await notePieceEnd(projectRoot, taskId, attempts < MAX_TASK_AUTO_RETRIES ? "requeued" : "stopped", failNote); // prompt 194
   return attempts;
 }
 
@@ -7264,7 +7403,8 @@ async function startNextPendingTask(): Promise<boolean> {
   if (runtime.currentTaskId) return false; // #4: canlı/parkta işi EZME
   if (runtime.currentBatch) return false; // ⚡ aktif paralel küme varken yeni iş başlatma (2026-07-16)
   const root = runtime.state.project_root;
-  const next = nextPendingTask(await readTasks(root));
+  const queueItems = await readTasks(root);
+  const next = nextPendingTask(queueItems);
   if (!next) {
     _drainActive = false; // bekleyen iş kalmadı → oturum bitti
     return false;
@@ -7288,10 +7428,31 @@ async function startNextPendingTask(): Promise<boolean> {
   // eskiden yalnız Faz 1 sonunda doluyordu → işlenirken boş kalıyordu). Metin zaten TR.
   emitIterationIntent(next.text);
   const attempts = next.attempts ?? 0;
-  emitChatMessage(
-    "system",
-    `▶️ İş başlıyor (öncelik ${next.priority ?? "—"}${attempts > 0 ? `, deneme ${attempts + 1}/${MAX_TASK_AUTO_RETRIES}` : ""}): _"${next.text.slice(0, 90)}"_`,
-  );
+  if (next.parent_id !== undefined) {
+    // Prompt 194: iş parçasının başlangıç anı — sohbete ve iz kaydına parça adı, üst iş ve tahminle tek satır.
+    const parent = queueItems.find((t) => t.id === next.parent_id);
+    const est =
+      next.estimate_ms !== undefined ? `tahmin ~${fmtMinutes(next.estimate_ms)} dk` : "süre tahmini Faz 3'te verilecek";
+    emitChatMessage(
+      "system",
+      `▶️ ${pieceLabel(next)} başlıyor (üst iş «${(parent?.text ?? "?").slice(0, 60)}»` +
+        `${attempts > 0 ? `, deneme ${attempts + 1}/${MAX_TASK_AUTO_RETRIES}` : ""}; ${est}).`,
+    );
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: (next.from_phase ?? 3) as PhaseId,
+      event: "work-piece-start",
+      caller: "mycl-orchestrator",
+      detail:
+        `piece=${next.id} parent=${next.parent_id} sira=${next.piece_index ?? "?"}/${next.piece_count ?? "?"} deneme=${attempts + 1}` +
+        (next.estimate_ms !== undefined ? ` tahmin_ms=${next.estimate_ms}` : ""),
+    }).catch((e) => log.warn("orchestrator", "work-piece-start denetim kaydı yazılamadı", e));
+  } else {
+    emitChatMessage(
+      "system",
+      `▶️ İş başlıyor (öncelik ${next.priority ?? "—"}${attempts > 0 ? `, deneme ${attempts + 1}/${MAX_TASK_AUTO_RETRIES}` : ""}): _"${next.text.slice(0, 90)}"_`,
+    );
+  }
   // BAKIŞ AÇISI DEĞİŞİMİ (YZLLM 2026-07-18): önceki deneme(ler) tamamlanamadıysa ajana nedeni + "aynı
   // yaklaşımı tekrarlama" talimatı ver — kurallar aynen geçerli (sahte yeşil yok, atlama yok).
   const retryContext =
@@ -7315,7 +7476,9 @@ async function startNextPendingTask(): Promise<boolean> {
     // SESSİZ FALLBACK YOK: "kaldığı yerden" sözü tutulamadıysa kullanıcı bunu bilsin.
     emitChatMessage(
       "system",
-      "ℹ️ Bu işi kaldığı yerden sürdüremedim (iterasyon durumu bu arada değişmiş) — baştan ele alıyorum.",
+      start.kind === "seeded"
+        ? `ℹ️ Bu iş parçasını kaldığı yerden sürdüremedim (iterasyon durumu bu arada değişmiş) — Faz ${start.startPhase}'ten yeniden ele alıyorum.`
+        : "ℹ️ Bu işi kaldığı yerden sürdüremedim (iterasyon durumu bu arada değişmiş) — baştan ele alıyorum.",
     );
   }
   if (start.kind === "resume") {
@@ -7327,9 +7490,16 @@ async function startNextPendingTask(): Promise<boolean> {
     });
   } else if (start.kind === "seeded") {
     // Güvenlik/pentest sistem-işi → niyet bulgudan türetildi → from_phase'ten (Faz 3) başla, Faz 1/2 atla.
+    // Prompt 194: iş parçası da aynı yoldan — niyet ve hassasiyet üst işte yapıldı; parçanın istenen dili geri yazılır.
     await runDevelopIteration(taskPrompt, {
       seedIntent: taskPrompt,
       startPhase: start.startPhase as PhaseId,
+      ...(next.parent_id !== undefined
+        ? {
+            seedMessage: `🧩 ${pieceLabel(next)} Faz ${start.startPhase}'ten ele alınıyor (niyet ve hassasiyet üst işte yapıldı; Faz 1/2 atlandı).`,
+            ...(next.requested_language ? { requestedLanguage: next.requested_language } : {}),
+          }
+        : {}),
     });
   } else {
     await runDevelopIteration(taskPrompt);
@@ -7440,6 +7610,7 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
   }
   if (completion.note) emitChatMessage("system", completion.note);
   await patchTask(projectRoot, doneId, { status: "done", completed_at: Date.now() });
+  await notePieceEnd(projectRoot, doneId, "done"); // prompt 194: parçaysa bitiş satırı (üst işi emitQueueChangedFor kapatır)
   await emitQueueChangedFor(projectRoot);
 }
 
@@ -7476,6 +7647,7 @@ async function runRealAppGateFailClosed(state: State): Promise<void> {
         attempts: MAX_TASK_AUTO_RETRIES,
         last_fail: "gerçek-app doğrulama beklenmedik hata",
       }).catch(() => {});
+      await notePieceEnd(state.project_root, gateErrTaskId, "stopped", "gerçek-app doğrulama beklenmedik hata"); // prompt 194
       await emitQueueChangedFor(state.project_root).catch(() => {});
     }
   }
@@ -7514,6 +7686,7 @@ async function runTaskCompletionSteps(state: State): Promise<void> {
         attempts: MAX_TASK_AUTO_RETRIES,
         last_fail: "iterasyon gate denetimi beklenmedik hata",
       }).catch(() => {});
+      await notePieceEnd(state.project_root, ovErrTaskId, "stopped", "iterasyon gate denetimi beklenmedik hata"); // prompt 194
       await emitQueueChangedFor(state.project_root).catch(() => {});
     }
   }
@@ -8603,6 +8776,125 @@ function droppedIterationReset(): Partial<State> {
   };
 }
 
+/** Prompt 194: bölme kararının iz kaydı (`work-split`) — tek parça, bölündü, devredildi ya da atlandı. */
+async function auditWorkSplit(projectRoot: string, detail: string): Promise<void> {
+  await appendAuditModule(projectRoot, {
+    ts: Date.now(),
+    phase: 2,
+    event: "work-split",
+    caller: "mycl-orchestrator",
+    detail: detail.slice(0, 300),
+  }).catch((e) => log.warn("orchestrator", "work-split denetim kaydı yazılamadı", e));
+}
+
+/**
+ * Prompt 194: üst işin akışı burada biter, iş parçalarına devredilir — çalışan iş kimliği boşalır, kuyruk sürücüsü açık kalır;
+ * advanceToNextPhase'in uzlaştırması (`reconcileAndDrainTasks`) ilk parçayı Faz 3'ten başlatır (iş bitince sıradakine geçen
+ * yolun aynısı).
+ */
+function handOffToPieces(): void {
+  runtime.currentTaskId = null;
+  _drainTaskId = null;
+  _lastDevelopText = null; // üst işin metni bir sonraki duruşta kuyruğa geri sızmasın
+  _drainActive = true;
+}
+
+/**
+ * Prompt 194 (Ümit'in isteği): Faz 2 → Faz 3 geçişinde (Faz 3 başlamadan) iş, Faz 2 sonucundaki ayrı işlere bölünür. Model
+ * önerir, kesin kapı karar verir (`decidePieceSplit`). Tek parça → karar kaydedilir (`piece_count` 1), akış bugünkü gibi sürer
+ * (true). İki ya da daha çok parça → parçalar ve üst işin "split" yaması TEK yazımda kuyruğa eklenir ve iş parçalara devredilir
+ * (false: bu akış biter). İnsan onayı isteyen hiçbir soru atlanmaz: brif, kapsam, etki sorusu, spec onayı ve Faz 6 her parçanın
+ * kendi akışında (Faz 3'ten) sorulur.
+ */
+async function runWorkSplitCheckpoint(cfg: MyclConfig): Promise<boolean> {
+  const st = runtime.state;
+  if (!st) return true;
+  const root = st.project_root;
+  const taskId =
+    runtime.currentTaskId && (runtime.currentTaskRoot === null || runtime.currentTaskRoot === root) ? runtime.currentTaskId : null;
+  let items: TaskQueueItem[];
+  try {
+    items = await readTasks(root);
+  } catch (e) {
+    log.warn("orchestrator", "iş parçası bölmesi: kuyruk okunamadı", e);
+    await auditWorkSplit(root, `atlandı: kuyruk okunamadı (${String(e).slice(0, 120)})`);
+    emitChatMessage("system", "⚠️ İş parçalarına bölme yapılamadı (iş kuyruğu okunamadı) — iş tek parça olarak sürüyor.");
+    return true;
+  }
+  const task = taskId ? items.find((t) => t.id === taskId) : undefined;
+  const elig = splitEligibility(task, items);
+  if (elig.kind === "skip" || !task) {
+    if (elig.kind === "skip" && elig.visible) {
+      await auditWorkSplit(root, `atlandı: ${elig.reason}`);
+      emitChatMessage("system", `ℹ️ İş parçalarına bölme atlandı: ${elig.reason} — iş tek parça olarak sürüyor.`);
+    }
+    return true;
+  }
+  if (elig.kind === "adopt") {
+    // Parçaları zaten kuyrukta: yeniden bölme yok, aynı parça ikinci kez eklenmez — üst iş parçalara devredilir.
+    await patchTask(root, task.id, { status: "split", piece_count: elig.pieceCount });
+    await auditWorkSplit(root, `devredildi: parent=${task.id} parca=${elig.pieceCount} (parçalar zaten kuyrukta)`);
+    emitChatMessage(
+      "system",
+      `🧩 «${task.text.slice(0, 60)}» işinin ${elig.pieceCount} parçası zaten kuyrukta — yeniden bölmüyorum, parçalara geçiyorum.`,
+    );
+    handOffToPieces();
+    await emitQueueChangedFor(root);
+    return false;
+  }
+  const summary = (st.intent_summary ?? "").trim();
+  const proposed = summary
+    ? await proposeWorkPieces(cfg, root, taskIntentText(task), summary).catch((e: unknown) => {
+        log.warn("orchestrator", "iş parçası bölmesi başarısız (tek parça sürer)", e);
+        return null;
+      })
+    : null;
+  const decision = decidePieceSplit(proposed);
+  if (decision.kind === "single") {
+    await patchTask(root, task.id, { piece_count: 1 }).catch((e) =>
+      log.warn("orchestrator", "bölme kararı (tek parça) kuyruğa yazılamadı", e),
+    );
+    await auditWorkSplit(root, `tek parça: task=${task.id} neden=${decision.reason}`);
+    if (decision.note) emitChatMessage("system", decision.note);
+    await emitQueueChangedFor(root);
+    return true;
+  }
+  const pieces = piecesToTasks(task, decision.pieces, {
+    now: Date.now(),
+    newId: randomUUID,
+    ...(st.requested_language ? { requestedLanguage: st.requested_language } : {}),
+  });
+  try {
+    await appendWorkPieces(root, task.id, pieces);
+  } catch (e) {
+    // Yazım hata verdi: parçalar dosyaya girdiyse (üst iş "split") devredilir; girmediyse iş tek parça sürer — ikisi birden olmaz.
+    const after = await readTasks(root).catch(() => [] as TaskQueueItem[]);
+    const written = after.some((t) => t.parent_id === task.id);
+    log.warn("orchestrator", "iş parçaları kuyruğa yazılırken hata", { error: String(e), written });
+    if (!written) {
+      await auditWorkSplit(root, `tek parça: task=${task.id} neden=parçalar kuyruğa yazılamadı (${String(e).slice(0, 120)})`);
+      emitChatMessage(
+        "system",
+        `⚠️ İş parçaları kuyruğa yazılamadı (${String(e).slice(0, 120)}) — iş tek parça olarak sürüyor.`,
+      );
+      return true;
+    }
+  }
+  await auditWorkSplit(
+    root,
+    `bölündü: parent=${task.id} parca=${pieces.length} ids=${pieces.map((p) => p.id.slice(0, 8)).join(",")}`,
+  );
+  emitChatMessage(
+    "system",
+    `🧩 Faz 2 sonucu ${pieces.length} ayrı iş çıkardı — her biri bir iş parçası olarak kuyruğa eklendi ve sırayla Faz 3'ten ` +
+      `işlenecek (öteki bekleyen işlerin önünde). Üst iş «${task.text.slice(0, 60)}» bütün parçaları bitince tamamlanır:\n` +
+      pieces.map((p) => `${p.piece_index}. ${p.text}`).join("\n"),
+  );
+  handOffToPieces();
+  await emitQueueChangedFor(root);
+  return false;
+}
+
 /**
  * Prompt 178 (Ümit'in isteği): Faz 3 ile Faz 4 arasındaki etki denetim noktası. Faz 3'ün etki analizinde bozulan ya da istenmeden
  * değişen var olan davranış varsa (`impactEscalation`) akış durur ve kullanıcıya sorulur (davranış onayı soru yolu, otomatik cevap
@@ -8802,10 +9094,12 @@ async function cancelCurrentWork(): Promise<void> {
     // geçme) + çalışan işi "dropped" işaretle (currentTaskId serbest; auto-retry yok).
     _drainActive = false;
     if (runtime.currentTaskId) {
+      const cancelledId = runtime.currentTaskId;
       await patchTask(runtime.state.project_root, runtime.currentTaskId, {
         status: "dropped",
       });
       runtime.currentTaskId = null;
+      await notePieceEnd(runtime.state.project_root, cancelledId, "dropped", "kullanıcı iptali"); // prompt 194: parçaysa
       await emitQueueChangedFor(runtime.state.project_root);
     }
     // ⚡ MAHKEME CRITICAL (2026-07-16): aktif paralel KÜME de iptali görmeli — yoksa küme işleri
@@ -8978,6 +9272,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // değişti mi bakılır (Faz 5 kapsam dışıysa Faz 6 bir kez yeniden açılır; koştuysa yalnız ölçülür).
     if (cur === 6 && next === 7) {
       state = await recordUiReviewBaseIfNeeded(state);
+    }
+    // Prompt 194: Faz 2 sonucu ayrı işler içeriyorsa iş, Faz 3 başlamadan iş parçalarına bölünür (bölündüyse bu akış biter,
+    // parçalar sırayla Faz 3'ten koşar). Açılışta Faz 3'ten sürdürülen iş de buradan geçer (karar yarıda kaldıysa verilir).
+    if (cur === 2 && next === 3) {
+      const go = await runWorkSplitCheckpoint(cfg);
+      state = runtime.state ?? state;
+      if (!go) return;
     }
     // Prompt 178: Faz 3'ün etki analizi bozulan ya da istenmeden değişen davranış bulduysa Faz 4'ten önce kullanıcıya sorulur.
     if (cur === 3 && next === 4) {

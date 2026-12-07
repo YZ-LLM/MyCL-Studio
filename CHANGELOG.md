@@ -1,5 +1,50 @@
 ## 2026-11-28
 
+- **feat(iş parçaları): Faz 2 sonucundaki her ayrı iş bir iş parçası olur; parçalar üst işe bağlı olarak kuyruğa eklenir, öteki bekleyen işlerin önünde kendi sırasıyla Faz 3'ten koşar; üst iş bütün parçaları bitince biter (prompt 194, birinci kısım)**
+  Ümit'in isteği: "iş parçası faz değil. faz 2 den çıkan sonucun içindeki her bir ayrı iş, iş parçasıdır." Parça başına süre
+  tahmini ve iki CSV kaydı ikinci kısımdadır.
+  Yazılan. (1) `task-queue/work-pieces.ts` (yeni): model Faz 2'nin zenginleştirilmiş özetini ayrı işlere böler (araçsız tek atış,
+  `PIECE_SPLIT_PROMPT`: parça kendi başına teslim edilip test edilen ayrı bir özelliktir; katmanlar ve alt adımlar tek parçadır;
+  kuşkuda tek parça; parça metni özetin o işe ait kısmı ile bütün ortak kısıtlardır). Kesin kapı `decidePieceSplit` karar verir:
+  öneri yoksa ya da okunamadıysa, tek iş çıktıysa, altıdan çok parça önerildiyse (`MAX_WORK_PIECES`) ya da iki ad aynı işse tek
+  parça (tek iş dışında görünür not). `splitEligibility`: parça yeniden bölünmez, kararı verilmiş iş yeniden sorulmaz, Faz 2'yi
+  atlayan iş bölünmez, parçaları zaten kuyruktaysa yeniden bölmeden devredilir. Ayrıca `splitParentOutcome`, `piecesToTasks`,
+  `pieceLabel`. (2) `task-queue/intake.ts`: model çağrısı `runSplitModel` işlevine ayrıldı; ileti girişi aynı model, aynı istem,
+  aynı CLI ayarları, aynı başlık ve aynı hata kaydıyla çağırır. (3) `task-queue/types.ts`, `store.ts`: "split" durumu; parça
+  alanları (`parent_id`, `piece_index`, `piece_count`, `requested_language`) ve tahmin alanları (`estimate_ms`,
+  `estimate_phases`; ikinci kısım doldurur). `appendWorkPieces` parçaları ve üst işin "split" yamasını tek yazımda ekler;
+  `nextPendingTask` parçaları öteki bekleyen işlerin önüne, kendi sıralarıyla koyar; `hasRunnablePiece`. (4)
+  `resume-decision.ts`: parça Faz 3'ten (`from_phase`) tohumlu başlar; bayat sürdürmede de Faz 1'e değil Faz 3'e döner. (5)
+  `index.ts`: Faz 2 → Faz 3 geçişinde, faz değişmeden önce `runWorkSplitCheckpoint`; bölündüyse bu akış biter ve iş parçalara
+  devredilir (`handOffToPieces`: bir iş bitince sıradakine geçen yolun aynısı). Parça güvenlik sistem işinin tohumlu yolundan
+  başlar; üst işin istenen dili duruma geri yazılır. Parçanın başlangıcı (`work-piece-start`) ve bitişi (`work-piece-end`: bitti,
+  kuyruğa döndü, durdu, iptal edildi) sohbete ve kayda parça adıyla yazılır. Kuyruk her değiştiğinde parçaları biten üst iş
+  kapanır (`settleSplitParents`, `work-split-end`); üst işi silmek bekleyen parçalarını düşürür (`work-split-cancel`). Parça
+  paralel kümeye girmez; bekleyen parça varken küme kurulmaz. (6) Arayüz: "🧩 Parçalara bölündü" durumu, parça rozeti (🧩
+  sıra/sayı) ve tahmin rozeti (tahmin ikinci kısımda yazılır).
+  Yeni modül (kural 15, Ümit'in isteği): `work-pieces.ts`. `intake.ts` kullanıcının İLETİSİNİ Faz 1'den önce birbirinden bağımsız
+  işlere böler (kuyruk mükerrer denetimi, öncelik); burası bir işin Faz 2 SONUCUNU sıralı ve üst işe bağlı parçalara böler. Girdi,
+  kayıt ve sıralama kuralı farklı; ortak olan model çağrısı tek yerde kaldı (`runSplitModel`). Yeni model rolü, kapı türü ya da
+  depo yok; parçalar var olan kuyruk dosyasında tutulur.
+  Davranış korunumu (kural 14), kod yolu gezildi: (a) Tek işli istekte Faz 2 → Faz 3 geçişine bir sınıflandırma çağrısı, kuyruğa
+  `piece_count: 1` yaması ve `work-split` kaydı eklenir; faz sırası, onaylar, kapılar, hüküm ve "▶️ İş başlıyor" satırı aynı. (b)
+  İleti girişinin ayrıştırması aynı (testle). Aynı iş iki kez bölünmez (`piece_count` kaydı; parçaları kuyruktaysa devralma),
+  parça yeniden bölünmez, parçalar ile üst işin yaması tek yazımdadır. (c) Bağ ve sıra kuyruk kaydındadır (`parent_id`,
+  `piece_index`); durdurup sürdürme ve açılış bugünkü yollardan geçer. Faz 2 bitip karar verilmeden kapanan iş açılışta Faz
+  3'ten sürerken karar yine verilir (açılış sürdürmesi işi bağlayıp aynı geçişten geçer); bölünmüş işin akışı açılışta yeniden
+  sürdürülmez (bekleyen parça kuyruk işi sayılır), sıradaki parça başlar. Bayat sürdürmede parça Faz 3'ten yeniden başlar. (d)
+  Üst işi silmek bekleyen parçaları düşürür; koşan parça durmaz, sohbete `iptal` yazılınca duracağı söylenir. Bitmeyen parça
+  `returnTaskToPending` yolundan geçer (`MAX_TASK_AUTO_RETRIES` aynı). (e) Her parça Faz 3-17'yi ana döngüden geçer; Faz 6 kuralı
+  aynen işler. (f) Bölme yalnız özet metnine bakar; stack ya da arayüz varsayımı yok. (g) Üst iş Faz 3'e girmeden durur; brif,
+  kapsam, etki sorusu, spec onayı, kavrama kapısı ve Faz 6 her parçanın kendi akışında sorulur.
+  Bilinen sınırlar: tavana takılan parça bugünkü kural gereği kuyrukta bekler ve sıradaki parça koşar (ona dayanıyorsa kendi
+  kapılarında düşer). İleti girişinin "aynı ürünün modülleri tek iştir" kuralından farklı olarak burada özellik düzeyinde bölünür;
+  fazla bölme boru hattı süresini katlar, bu yüzden istem kuşkuda tek parça der ve üst sınır altıdır.
+  Test: `test/work-pieces.test.ts` (yeni): öneri okuma ve kesin kapı, parça kayıtları, uygunluk, üst işin kapanışı, tek yazım ve
+  geri okuma, sıra ve paralel küme dışı, ileti girişinin değişmediği, model yolu, başlangıç kararı ve `index.ts` kablolaması. Var
+  olan testler değişmedi. `docs/fazlar.md`, `docs/arayuz.md` ve README güncellendi. Hiçbir test ya da derleme yerelde koşulmadı;
+  CI ölçer.
+
 - **fix(Faz 4 merceği): onay otomatikse kör nokta merceği onayı bekletmez; sonucu en geç Faz 8 ve Faz 9 başlamadan bugünkü yazımla kayda geçer; onayı insan veriyorsa sıra aynı (prompt 193)**
   Kanıt (deneme 173, `veteriner-uzun-167`): spec 23:39:56'da yazıldı, onay bloğu 23:40:01'de geldi; mercek 23:40:01 → 23:42:00
   (1 dk 59 sn, 22 tur) sürdü ve bu sürede başka iş yürümedi. Onay otomatikti; mercek çıktısı onayı etkilemedi.
