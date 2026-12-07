@@ -874,7 +874,7 @@ export function Settings({
                 />
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 13, color: "var(--fg-bright)" }}>
-                    ⚡ Paralel iş kümeleme
+                    ⚡ İş parçaları ve paralel iş kümeleme
                   </div>
                   <div
                     style={{
@@ -883,7 +883,9 @@ export function Settings({
                       marginTop: 2,
                     }}
                   >
-                    Açık: iş kuyruğunda birbirinden bağımsız 2-3 iş beklerken kod
+                    Açık: Faz 2 sonucundaki ayrı işler iş parçalarına bölünür
+                    (parçalar şimdilik sırayla koşar). Ayrıca iş kuyruğunda
+                    birbirinden bağımsız 2-3 iş beklerken kod
                     yazma kısımları ayrı çalışma kopyalarında AYNI ANDA yapılır,
                     birleştirme sonrası kalite fazları (risk incelemesi + tüm
                     mekanik kapılar + E2E) birleşik sonuçta koşar; UI incelemesi

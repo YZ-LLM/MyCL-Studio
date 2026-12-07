@@ -398,7 +398,7 @@ describe("prompt 194 ikinci kısım: akışa bağlantı (index.ts)", () => {
     expect(src).toContain('markPhaseRowFailed(state.project_root, 13, Date.now());');
     const end = src.slice(src.indexOf("async function notePieceEnd("));
     expect(end.indexOf("await logPhaseRowsClose(projectRoot, taskId);")).toBeGreaterThan(-1);
-    expect(end.indexOf("await logPhaseRowsClose(projectRoot, taskId);")).toBeLessThan(end.indexOf("task.parent_id === undefined) return;"));
+    expect(end.indexOf("await logPhaseRowsClose(projectRoot, taskId);")).toBeLessThan(end.indexOf("if (!task) return;"));
     expect(count("await logPhaseRowsClose(root, task.id);")).toBe(2);
     expect(src).toContain("await logPhaseRowsClose(oldRoot, id);");
   });
@@ -417,5 +417,28 @@ describe("prompt 194 ikinci kısım: akışa bağlantı (index.ts)", () => {
     expect(src).toContain("await patchTask(root, task.id, { estimate_ms: total, estimate_phases: [...items] });");
     expect(src).toContain('event: "work-piece-estimate"');
     expect(src).toContain("if (pieceFrom !== undefined && p < pieceFrom) {");
+  });
+});
+
+describe("prompt 194 ek kararı: bölme paralel çalışma ayarına bağlı, bölünmeyen iş tek iş parçası", () => {
+  const src = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
+  const fnBody = (name: string): string => {
+    const at = src.indexOf(`async function ${name}(`);
+    return src.slice(at, src.indexOf("async function ", at + 10));
+  };
+
+  it("ayar kapalıyken bölme noktası hiçbir şey yapmaz (kuyruk okuma, model çağrısı, ileti yok); bölünürse sıralı koşu sohbette söylenir", () => {
+    const fn = fnBody("runWorkSplitCheckpoint");
+    const gate = fn.indexOf("if (cfg.features.parallel_task_batching !== true) return true;");
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(fn.indexOf("await readTasks(root)"));
+    expect(gate).toBeLessThan(fn.indexOf("proposeWorkPieces("));
+    expect(fn).toContain("paralel küme iş parçalarını henüz almadığı için parçalar aynı anda değil, sırayla ");
+  });
+
+  it("başlangıç ve bitiş satırı her işte yazılır; bölünmeyen iş kendi üst işi ve 1/1 sırasıdır", () => {
+    expect(fnBody("notePieceEnd")).not.toContain("task.parent_id === undefined) return");
+    expect(src).toContain("parent=${task.parent_id ?? task.id} sira=${task.piece_index ?? 1}/${task.piece_count ?? 1} sonuc=");
+    expect(src).toContain("parent=${next.parent_id ?? next.id} sira=${next.piece_index ?? 1}/${next.piece_count ?? 1} deneme=");
   });
 });

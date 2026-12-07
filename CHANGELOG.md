@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **feat(iş parçaları, ek karar): bölme yalnız "⚡ İş parçaları ve paralel iş kümeleme" ayarı açıkken yapılır; bölünmeyen iş tek iş parçası sayılır, başlangıç ve bitiş satırı her işte yazılır (prompt 194, ek karar)**
+  Ümit'in sözü: "worktree ayarı açıksa işi parçalarına bölsün. o zaman süre uzaması ihtimali olmaz. paralel çalışırlar çünkü."
+  Yazılan. `runWorkSplitCheckpoint` ilk satırda `parallel_task_batching` kapalıysa döner: kuyruk okuma, model çağrısı, kayıt ve
+  ileti yok, akış bugünkü gibi. Süre tahmini ve iki CSV zaten her işte vardı; başlangıç ve bitiş satırı (`work-piece-start`,
+  `work-piece-end`, sohbette ad, süre ve tahmin) artık bölünmeyen işte de yazılır (üst iş kendisi, sıra 1/1). Bölme iletisi
+  parçaların neden sırayla koştuğunu söyler. Ayarın adı ve açıklaması yeni davranışı anlatır (`Settings.tsx`).
+  Küme motoru parçaları almıyor: `tryStartTaskBatch` parçaları dışlar ve küme işçisi yalnız işin metniyle Faz 8 kod yazımını
+  koşar; her parçanın Faz 3-7 adımları (brif, spec onayı, Faz 6) ve faz satırları orada yok. Bağlamak tek satır değil, yapılmadı.
+  Risk: bölünmeyen işte sohbete bir başlangıç eki (tahmin) ve bir bitiş satırı eklenir; kuyruğa dönüşte var olan "kuyruğa geri
+  kondu" iletisinin yanında süre ve tahminli satır da çıkar. Test: `test/piece-log.test.ts` iki yeni test; aynı dosyadaki bitiş
+  işlevi çapası yeni yapıya göre değişti (davranış aynı: satır önce kapanır). `docs/fazlar.md`, `docs/arayuz.md`,
+  `docs/modeller-ve-sure.md` ve README güncellendi. Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **feat(iş parçası kaydı): Faz 3 her iş ve iş parçası için ayrı süre tahmini verir, işin kaydına yazar ve işin adıyla sohbete söyler; her işin ve her faz geçişinin satırı `.mycl/` altındaki iki CSV dosyasına yazılır (prompt 194, ikinci kısım)**
   Ümit'in isteği: "mycl faz 3 te her bir iş parçası başına süre tahmini versin" ve "…2 csv dosyası tutarak loglayabilir. …
   önemli olan herşeyin düzgün loglanması."

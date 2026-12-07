@@ -9,7 +9,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 ## Ne yapar
 
 - İsteğini iş listesine alır; birden çok iş varsa ayırır ve sırayla işler.
-- Faz 2'nin sonucunda birden çok ayrı iş varsa her birini iş parçası olarak kuyruğa ekler ve sırayla Faz 3'ten işler; bölünen iş bütün parçaları bitince tamamlanır.
+- Ayarlar'daki "⚡ İş parçaları ve paralel iş kümeleme" ayarı açıksa Faz 2'nin sonucundaki her ayrı işi iş parçası olarak kuyruğa ekler ve sırayla Faz 3'ten işler; bölünen iş bütün parçaları bitince tamamlanır.
 - Faz 3'te her iş ve iş parçası için ayrı süre tahmini verir, kayıt yetersizse bunu söyler. Her işin ve her faz geçişinin tahmini, süresi ve sonucu `.mycl/is-parcalari.csv` ve `.mycl/is-parcasi-fazlari.csv` dosyalarına yazılır.
 - Her işi 17 fazlık bir akıştan geçirir: niyet, brif, spec, arayüz, veritabanı, kod, risk incelemesi ve kalite kapıları.
 - Lint, test, güvenlik ve performans kapılarını dil modeli kullanmadan, gerçek komutlarla koşturur; düşen kapıyı bir kez kendisi düzeltmeyi dener.
@@ -55,7 +55,7 @@ npm run tauri dev
 |---|---|---|
 | 0 | Hata Ayıklama | Bildirdiğin hatanın kök nedenini bulur ve çözüm önerir. |
 | 1 | Niyet Toplama | Ne istediğini netleştirir. |
-| 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. Sonuçta birden çok ayrı iş varsa onları iş parçalarına böler. |
+| 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. Sonuçta birden çok ayrı iş varsa, paralel çalışma ayarı açıkken onları iş parçalarına böler. |
 | 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları, süre tahminini ve model planını önerir. İsteğin var olan neleri bozacağını önceden gösterir; bozulacak bir şey varsa kod yazılmadan sana sorar. |
 | 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. |
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
