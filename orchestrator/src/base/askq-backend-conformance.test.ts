@@ -3,7 +3,7 @@
 // NEDEN: CLI ve SDK backend'leri "birebir davranır" sözleşmesi taşır ama kopyayla yaşıyordu ve ÇOKTAN sapmıştı
 // (SDK qa-askq submitAskqAnswer'da pendingRejecter sıfırlanmıyordu — 4 kopyanın 3'ünde vardı). Bu test, askq
 // state-machine SÖZLEŞMESİNİ 4 backend sınıfının HEPSİNE aynı anda koşar → gelecekte bir kopyada yapılan düzeltme
-// kardeşine yayılmazsa CI kırmızı olur (sapma artık kopya-disiplini değil, CI hatası — önden-çöz KATI #6).
+// kardeşine yayılmazsa CI kırmızı olur (sapma artık kopya-disiplini değil, CI hatası — önden-çöz).
 //
 // Kapsam bilinçli dar: yalnız senkron state-machine (submitAskqAnswer/abort). run()/LLM yolları canlı test ister.
 

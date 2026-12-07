@@ -1512,7 +1512,7 @@ export function filesInUnifiedDiff(unifiedDiff: string): Set<string> {
  * diyerek yakalayabildi.
  *
  * Çözüm kaynağında: "koşmama" artık ZORUNLU bir gerekçe taşıyor. Çağıran gerekçeyi görmezden
- * gelemez — sessiz atlama yazmak için tipi bilerek delmek gerekir (KATI #4 + KATI #6).
+ * gelemez — sessiz atlama yazmak için tipi bilerek delmek gerekir (KATI #4).
  */
 export type ProbeGate =
   | { run: true; candidates: string[] }

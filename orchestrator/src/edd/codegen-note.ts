@@ -8,7 +8,7 @@
 //
 // ÇERÇEVE (mahkeme öncelik-uzlaşması): bu BAĞLAM'dır, kısıt değil. Spec bir davranışı değiştirmek istiyorsa SPEC KAZANIR
 // (foreign'de aktif consent kararı da EDD "koru"dan üstün — ama foreign'de consent kapısı erken-return, çakışma pratikte yok).
-// Correct-by-construction (KATI#6): bilgiyle bozmayı ÖNLE — gate'le sonradan YAKALAMA.
+// Correct-by-construction: bilgiyle bozmayı ÖNLE — gate'le sonradan YAKALAMA.
 //
 // BAYAT KORUMASI (mahkeme Major, KATI#4): tam invalidasyon Faz 4'te. Ama Faz 2'de bile codegen bir dosyayı değiştirince
 // o birimin EDD kaydı bayatlar; burada asgari korkuluk = inline seçilen her birimin GÜNCEL hash'ini analiz-anı hash'iyle

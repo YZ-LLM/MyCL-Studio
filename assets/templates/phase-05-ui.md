@@ -595,10 +595,6 @@ get these right up front and that scan passes clean.
 
 ## Content Security Policy (CSP) — every artifact MUST be 100% CSP-compliant, ZERO `unsafe-*`
 
-**Get this right UP FRONT, while writing — do not rely on a later check to catch it.** MyCL runs a CSP gate
-after this phase as a safety net, but if it fires the phase RE-RUNS (wasted time + tokens). So write CSP-clean
-from the first keystroke: the rules below are not "nice to have", they are how you write every component.
-
 The UI you produce MUST run cleanly under a **strict** Content Security Policy that contains
 **no `unsafe-inline` and no `unsafe-eval`** (and no `*` wildcard source). Write code that needs
 neither, then ship the strict policy so the browser itself enforces it. This is non-negotiable —

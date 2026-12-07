@@ -137,7 +137,7 @@ export function containsMocking(content: string): boolean {
  * SAF (MAHKEME BULGU 2 — false-green guard): üretilen E2E gerçekten bir şey doğruluyor mu? Playwright'ta
  * exit-code 0, `test.skip`/`test.fixme` gövdesi ya da hiç `expect()` olmayan boş test için de 0'dır → "pass"
  * SAHTE olur. Mekanik asgari çıta: en az bir `expect(` VAR + `test.skip`/`test.fixme`/`describe.skip` YOK.
- * (LLM prompt'u zaten güçlü assertion istiyor; bu onun mekanik yedeği — correct-by-construction, KATI #6.)
+ * (LLM prompt'u zaten güçlü assertion istiyor; bu onun mekanik yedeği — correct-by-construction.)
  */
 export function hasSubstantiveTest(content: string): boolean {
   if (/\b(?:test|describe|it)\.(?:skip|fixme)\s*\(/.test(content)) return false; // atlanmış test = doğrulama değil

@@ -625,7 +625,7 @@ async function inspectGateFindingInner(
     priorExperience,
   };
   const signals: InterventionSignals = {
-    // ÖNDEN-ÇÖZ (CLAUDE.md #6): mekanik-taban sinyalleri sabit-false değil, KAYNAĞINDAN türetilir.
+    // ÖNDEN-ÇÖZ: mekanik-taban sinyalleri sabit-false değil, KAYNAĞINDAN türetilir.
     // isStuck: gate hatası bir CLI-hang'inden geliyorsa (idle/wall-clock kill → cli-run.ts/cli-session.ts
     // "cli idle timeout"/"cli wall-clock cap" döndürür, lastFailReason'a sızar) → takılma = mekanik taban →
     // tam tartışma. Bu metinler MyCL-özgü (proje çıktısında nadir) → false-pozitif düşük; sonuç yalnız

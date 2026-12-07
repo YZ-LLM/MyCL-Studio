@@ -4,7 +4,7 @@
 // sorar. EVET → değişiklik + `.feature`+test+kod BİRLİKTE güncellenir (bayat artefakt yok). HAYIR →
 // o davranışın dosyalarına dokunulmaz, davranış olduğu gibi kalır, iterasyonun gerisi sürer.
 //
-// Tasarım (KATI#6 correct-by-construction): kapı değişiklik kümesini Faz 8 başında TAZE hesaplar
+// Tasarım (correct-by-construction): kapı değişiklik kümesini Faz 8 başında TAZE hesaplar
 // (behavior-consent.ts, deterministik spec farkı) → soru her Write'tan önce sorulur. Kararlar diske
 // yazılır (.mycl/behavior-consent.jsonl); kapı her Faz 8 kuruluşunda notu bu kayıtlardan yeniden üretir
 // → retry / sidebar yeniden-koş onay bağlamını KAYBETMEZ (mahkeme bulgusu #5). İmza içerikten türediğinden

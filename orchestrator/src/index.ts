@@ -6411,7 +6411,7 @@ async function executeDispatchedIntent(
 // Her iterasyon KENDİ kısıtlarıyla başlar: kapalı sözlükten (assets/gate-pool.json) seçilen,
 // şema + bağlam doğrulamasından geçmiş gate'ler `.mycl/overlays/current.json` dosyasına yazılır.
 // Derleme iterasyonun İLK adımıdır — kod yazıldıktan sonra öğrenilen bir kısıt engelleyemez,
-// yalnız şikâyet edebilirdi (KATI #6 önden çöz).
+// yalnız şikâyet edebilirdi (önden çöz).
 //
 // SESSİZ "gate'siz devam" YASAK (KATI #4): havuz bozuksa ya da model iki denemede de okunabilir
 // bir öneri üretemediyse iterasyon BAŞLAMAZ. İş kaybolmaz — çağıran erken döner, reconcileAndDrainTasks
@@ -11877,7 +11877,7 @@ async function runPhase17Pentest(
   // yapilmadan sahte yesil). Artik: kosar; kosamazsa GORUNUR atlama yazar (asla "gecti" demez).
   // Tam kapsamli tarama 🛡️ Guvenlik Taramasi butonunda kalir (kullanici kontrollu, tum siddetler).
   const plat = process.platform;
-  // ONDEN COZ (KATI #6): bu faz OTOMATIK kosuyor → icinde AGIR is baslatmaz.
+  // ONDEN COZ: bu faz OTOMATIK kosuyor → icinde AGIR is baslatmaz.
   //  - (2026-11-28, prompt 42 ile DEĞİŞTİ) Araç yoksa önce ortak kurucuyla kurulmaya çalışılır (aşağıda); kurulamazsa
   //    görünür atlama yazar ve mevcut "aracı kur + kapıyı gerçekten koştur" işi açılır (missing_command).
   //  - Dev sunucu AYAGA KALDIRMAZ: Faz 5 sonrasi uygulama zaten ayakta olmali (KATI #8). Ayakta degilse bu
@@ -12038,7 +12038,7 @@ async function handleRunFullTestRequest(): Promise<void> {
   }
   // MAHKEME (2026-07-22, iptal eşzamanlılığı merceği): Full Test ve Bakım Turu AYNI `runtime.fullTestAbort` +
   // tek global banner slotunu paylaşır → ikisi aynı anda koşarsa iptal düğmesi sessizce işlevsiz kalır ve banner
-  // "boşta" derken arka planda iş sürer. Karşılıklı dışlama kaynağında kurulur (korumadan önce engelle — KATI #6).
+  // "boşta" derken arka planda iş sürer. Karşılıklı dışlama kaynağında kurulur (korumadan önce engelle).
   if (runtime.fullTestAbort) {
     emitChatMessage("system", "Şu an bir Full Test / Bakım Turu çalışıyor — bitmesini bekle ya da 'İptal'e bas, sonra yenisini başlat.");
     return;

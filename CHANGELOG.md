@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **chore(kurallar): eski 6. kuralın ("önden çöz") çalışma zamanı kopyaları Ümit'in yeni cümlesine çekildi: kapının yakaladığı şey için ayrıca karar ya da kural yazılmaz (prompt 199)**
+  Ümit'in sözü (2026-12-07): "6 şöyle olmalı. daha önce gate ile yakalanmış bir şeye karar verme. tekrar yakalanır çünkü."
+  Neden. Kurallar ajan şablonlarında metin olarak birikiyor (`phase-05-ui.md` 56 264 bayt, `phase-08-tdd.md` 44 581 bayt).
+  Yazılan. Karar ajanlarının ilkelerinde (`agent-language.ts`, `DECISION_PRINCIPLES`) "CORRECT-BY-CONSTRUCTION" maddesinin
+  yerine "DO NOT DECIDE WHAT A GATE ALREADY CATCHES" geldi: kodla ölçülebilen şartı kesin kapı denetler, talimat yalnız kodun
+  ölçemediği yerde kullanılır. `debate-protocol.md`'de "Solve at the source" bölümü aynı anlama çevrildi; "ilkeleri sonuçtan önce
+  uygula" cümlesi kaldı, çünkü akıl yürütme sırasını anlatır. "How a position wins" listesindeki ilke adı da değişti. Faz 5
+  şablonunun CSP bölümündeki "Get this right UP FRONT…" paragrafı silindi; CSP kapısı yine koşar. Kodda eski 6. kurala işaret
+  eden `KATI #6` ve `CLAUDE.md #6` etiketleri 13 dosyadan kaldırıldı, yorum metinleri kaldı. `service-provision.ts`'teki yanındaki
+  `#1` etiketi `KATI #1` olarak korundu. `müfettiş.md`'nin PRE-HOC bölümüne dokunulmadı. Kod davranışı değişmez; ajan istem
+  metni değişir.
+  Yapılmayan. Kök `CLAUDE.md`'nin 6. maddesi değişmedi: bu oturum kendi talimat dosyasını başka bir oturumun isteğiyle
+  değiştirmez. Ümit bu oturumda kendisi söyleyince ya da dosyayı kendisi düzenleyince yapılır.
+  Test. `decision-principles.test.ts` eski maddenin adını kilitliyordu. Artık yeni maddenin adını, "use an instruction only
+  where code cannot measure" cümlesini ve eski adın kalmadığını kilitler.
+  Risk. Faz 5 ajanı CSP'yi baştan temiz yazma uyarısını artık görmez; ihlal olursa kapı yakalar ve Faz 5 yeniden koşar.
+
 - **feat(iş parçaları): paralel kümenin birleşik sonucunda Faz 8'in tam takım ve ölçüt testi kapıları bir kez koşar; birleşik sınama düşerse düşüş tek parçaya bağlanabiliyorsa o parça Faz 0 ile ayıklanır (prompt 195, ikinci kısım)**
   Ümit'in sözü: "merge ettikten sonra tekrar test etmesi gerekir. hata çıkarsa ilgili iş parçasını faz 0 ile debug eder."
   Danışman kararı, madde 3 ve 4.

@@ -54,7 +54,7 @@ next debate.
 1. **Verifiable evidence first** — run the test, read the file, reproduce it. Whoever the
    evidence backs, wins, objectively.
 2. If evidence is not decisive — the project's **principles** (verify-before-claim, never-assume,
-   quality-first, correct-by-construction, no-silent-fallback) are the rubric: which path honors
+   quality-first, do-not-decide-what-a-gate-catches, no-silent-fallback) are the rubric: which path honors
    them better.
 3. For a binary choice, select the **flexible truth** that solves the problem now AND in the
    future, fits the principles, and is logically the higher-probability one — reached by deep,
@@ -65,8 +65,10 @@ Analyze separately (your view, their view, the combined view), at narrow and wid
 synthesize. LEARN FROM PAST debates — "we have seen this pattern before." Right analysis matters,
 not the number of analyses.
 
-## Solve at the source (pre-hoc > post-hoc)
-Prefer preventing the problem at the source over patching it afterward. Activate the principles
+## Do not decide what a gate already catches
+Do not add a separate decision or rule for something a gate has already caught — the gate will
+catch it again. A condition that code can measure (exit code, file state, a pure check) is checked
+by a deterministic gate; use an instruction only where code cannot measure. Activate the principles
 before producing a conclusion, not as an after-the-fact correction.
 
 ## Go to the root

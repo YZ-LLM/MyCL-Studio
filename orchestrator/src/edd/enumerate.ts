@@ -25,7 +25,7 @@ const SKIP_DIRS = new Set([
 // projeyi birim-birim okuyup davranışını .mycl/edd-analysis.md + edd-progress.jsonl'e YAZAR. Bir `.env`/anahtar
 // dosyasını okuyup içeriğini nota alıntılarsa: (a) sır committable `.mycl`'e sızar (git projesinde `.env` gitignore'lu
 // → kaynak taramasında da görünmez), (b) `.mycl` semgrep'ten elendiği için (semgrep-excludes.ts) bu sızıntı MyCL
-// taramasınca da görülmez = KATI#4 sessiz-fallback. Correct-by-construction (KATI#6): sır dosyasını hiç INGEST etme —
+// taramasınca da görülmez = KATI#4 sessiz-fallback. Correct-by-construction: sır dosyasını hiç INGEST etme —
 // kaynağında çöz, sonradan redakte etmeye çalışma (LLM-redaksiyon yumuşak + entropi-scrub saf-hex secret'ta çözümsüz:
 // hex entropi tavanı 4.0, git-SHA'dan ayrılamaz). Sır dosyaları zaten "davranış" değil (config/kimlik-bilgisi).
 // MEKANİZMA: sabit DOSYA-ADI deseni (aşağıda), gitignore-parse DEĞİL. DÜRÜST KALAN-RİSK: standart-olmayan adlı

@@ -75,7 +75,7 @@ export async function launchWithProvision(
     installFailed,
   });
 
-  // PROAKTİF (KATI #6 correct-by-construction, YZLLM: "bunu MyCL tespit etmeliydi" + "stack-bağımsız olmalı"):
+  // PROAKTİF (correct-by-construction, YZLLM: "bunu MyCL tespit etmeliydi" + "stack-bağımsız olmalı"):
   // app'i çalıştırmadan ÖNCE deps kurulu mu diye BAK — profilin deps_dir'i (node_modules/vendor/.dart_tool…) yok
   // ya da boşsa KUR. Crash'i BEKLEME. Dizin ADI profilden gelir (stack-bağımsız); dizin yoksa deps hiç kurulmamıştır.
   let depsHandled = false;
@@ -290,7 +290,7 @@ export function detectMissingDeps(
 }
 
 /**
- * PROAKTİF deps kontrolü (KATI #6 + #1 stack-bağımsız): profilin deps_dir'i (node_modules/vendor/.dart_tool…) proje
+ * PROAKTİF deps kontrolü (KATI #1 stack-bağımsız): profilin deps_dir'i (node_modules/vendor/.dart_tool…) proje
  * kökünde YOK ya da BOŞ (hiç gerçek paket girdisi yok — yalnız `.bin`/`.cache` gibi nokta-girdiler) mu? → true (kur).
  * Dizin adı ÇAĞIRANDAN (profilden) gelir; MyCL kodu "node_modules" HARDCODE etmez. Bu "hiç kurulmamış" (taze klon /
  * npm-install-koşulmamış) durumunu crash'ten ÖNCE yakalar. Kısmi/bozuk kurulumu (dizin var, gerçek girdi var ama

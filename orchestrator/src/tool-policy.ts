@@ -103,7 +103,7 @@ export function withDangerousBashDeny(disallowed: string[] | undefined): string[
  * "Do NOT call any tool." cümlesiydi. Model parça metinlerini görev sandı ve MyCL'in başlatıldığı
  * klasöre 10 dosya yazdı. Aynı açık iki çağrıda daha vardı (konuşma özeti, proje tipi).
  *
- * Kaynağında çözüm (KATI #6): politika VERİLMEYEN çağrı tam yetkili DEĞİL, ARAÇSIZ sayılır.
+ * Kaynağında çözüm: politika VERİLMEYEN çağrı tam yetkili DEĞİL, ARAÇSIZ sayılır.
  * `disallowedTools` iki başlatıcıda da zorunlu alandır (unutan çağrı derlenmez); bu işlev, tipin
  * göremediği yolları (cast, düz JS) da kapalı tarafa düşürür. Açıkça verilen liste — boş dizi dahil —
  * çağıranın bilinçli kararıdır ve aynen uygulanır (yalnız tehlikeli Bash tabanı eklenir).

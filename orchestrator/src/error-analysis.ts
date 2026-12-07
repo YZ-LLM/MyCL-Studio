@@ -957,7 +957,7 @@ export async function analyzeAndAskError(
     }).catch(() => {});
     return null;
   } finally {
-    // Analiz bitti (başarı/erken-return/hata fark etmez) → çalışan-banner GARANTİ kapanır (sızıntı yok, KATI #6).
+    // Analiz bitti (başarı/erken-return/hata fark etmez) → çalışan-banner GARANTİ kapanır (sızıntı yok).
     // Sonuç askq açarsa ActivityBar zaten "senden cevap bekliyorum"a geçer; auto-resolve'da caller fix banner'ı açar.
     emitPhaseIdle();
   }

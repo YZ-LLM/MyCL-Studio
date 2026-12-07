@@ -2,7 +2,7 @@
 // SAF çekirdeği: spec'lerden AC çıkar, iterasyonlar arası davranış farkını hesapla, kararı kalıcı
 // tut (append-only NDJSON). YZLLM 2026-07-03.
 //
-// Amaç (KATI#6 correct-by-construction): MyCL var olan davranışı sessizce değiştirmesin. Faz 8
+// Amaç (correct-by-construction): MyCL var olan davranışı sessizce değiştirmesin. Faz 8
 // kodgen BAŞLAMADAN önce, önceki iterasyonun spec'i ile bunun spec'ini deterministik karşılaştırıp
 // DEĞİŞEN/KALDIRILAN davranışları çıkarırız → kapı bunları kullanıcıya sorar (behavior-consent-gate.ts).
 //
