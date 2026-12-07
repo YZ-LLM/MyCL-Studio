@@ -1,5 +1,46 @@
 ## 2026-11-28
 
+- **feat(iş parçası kaydı): Faz 3 her iş ve iş parçası için ayrı süre tahmini verir, işin kaydına yazar ve işin adıyla sohbete söyler; her işin ve her faz geçişinin satırı `.mycl/` altındaki iki CSV dosyasına yazılır (prompt 194, ikinci kısım)**
+  Ümit'in isteği: "mycl faz 3 te her bir iş parçası başına süre tahmini versin" ve "…2 csv dosyası tutarak loglayabilir. …
+  önemli olan herşeyin düzgün loglanması."
+  Yazılan. (1) Tahmin: akış kuyruktaki bir işe bağlıysa Faz 3 tahmini işin kaydına yazılır (`estimate_ms`, `estimate_phases`),
+  denetim kaydına `work-piece-estimate` olayıyla geçer ve İş Kuyruğu panelinde ⏱ rozetiyle görünür; kapsam cevabındaki yeniden
+  hesap ve Faz 4'teki Faz 8 güncellemesi kaydı da günceller. İleti işin adını taşır (`renderEstimateMessage` isteğe bağlı
+  `label`); geçmiş kaydı olmayan fazlar "⚠️ Kayıt yetersiz" satırında sayılır; kayıt hiç okunamazsa ileti bunu yine işin adıyla
+  söyler. İş parçasının tahmininde Faz 1 ve 2 atlanacak sayılır (parça Faz 3'ten başlar). (2) `task-queue/piece-log.ts` (yeni):
+  `is-parcalari.csv` iş başına bir satırdır (üst iş, parça kimliği, sıra, ad, metin, durum, toplam tahmin, başlangıç, bitiş, gerçek
+  süre, sonuç); kuyruk her değiştiğinde kuyruktan yeniden üretilir, silinen işin satırı "silindi" durumuyla kalır.
+  `is-parcasi-fazlari.csv` iş ve faz geçişi başına bir satırdır (parça kimliği, faz, geçiş sayısı, tahmin, tahmin kaynağı,
+  başlangıç, bitiş, gerçek süre, sonuç). Faz başlarken satır "sürüyor" yazılır (ana döngü ve Faz 1'in iki başlangıç yolu); sonraki
+  faz başlayınca ya da iş bitince, durunca, kuyruğa dönünce, iptal edilince, parçalara devredilince ve proje değişince sonucu ve
+  süresi yazılır. Sonuç denetim kaydından hükmün kendi hesabıyla çıkar (`lastOutcomeByPhase`, `classifyCompletionDetail`; ikinci
+  bir sınıflama yok): çözülmeyen düşüş, kabul edilen ya da tanınmayan tamamlanma "düştü"; atlama "atlandı"; temiz tamamlanma
+  "geçti"; hiçbiri "kesildi". Faz düşüş yolları (`failPhase`, süre bütçesi aşımı, Faz 13 sonu) bellekte işaret koyar. Gerçek
+  süreden geçişte soru cevabı beklenen süre düşülür (akış sonu karşılaştırmasıyla aynı ölçü). Her yazım geçici dosyaya yazılıp
+  yerine taşınır; koşu yarıda kesilirse o ana kadarki satırlar kalır, açık kalan satır sonraki açılışta "kesildi" olur. Dosya
+  yazılamaz ya da okunamazsa sohbette görünür uyarı çıkar (aynı hata bir kez), akış sürer, sonraki geçişte yeniden yazılır.
+  Yeni modül (kural 15, Ümit'in isteği): `piece-log.ts`. MyCL'de CSV yazan modül yok (kayıtlar NDJSON: `audit.log`, `cost.jsonl`,
+  `task-queue.jsonl`); var olan kayıtların biçimini değiştirmek onların okurlarını bozardı. Yeni depo değil: iş tablosu kuyruktan
+  üretilir, faz satırının sonucu denetim kaydından okunur, faz tablosunun tek kaynağı kendi dosyasıdır. Yeni model rolü, kapı türü
+  ya da öğrenme deposu yok.
+  Davranış korunumu (kural 14), kod yolu gezildi: (a) Kuyruğa bağlı olmayan akışta tahmin iletisi bayt bayt aynı (testle); kuyruk
+  işinde başlığa işin adı ve gerekiyorsa "Kayıt yetersiz" satırı eklenir. Faz sırası, onaylar, kapılar ve hüküm aynı; faz satırı
+  yalnız kayıt yazar, karar vermez; CSV hatası akışı durdurmaz. (b) Kuyruğa ekleme, silme ve ileti girişi aynı; ardından yalnız iki
+  dosya yazılır. (c) Açılış ve sürdürme aynı yollardan geçer; açılışta iki dosya yazılır, önceki süreçten açık satır "kesildi"
+  olur. (d) İptal, kuyruğa dönüş ve düşüş aynı yollardan geçer (`notePieceEnd` artık her işte önce açık satırı kapatır; bölünmeyen
+  işin sohbet ve denetim satırları aynı). (e) Faz 6 kuralı aynı; inceleme süren Faz 6 satırı "sürüyor" kalır. (f) Stack bağımsız:
+  yalnız kuyruk ve denetim kaydı okunur. (g) Faz 1-2'nin tahminden düşmesi yalnız iş parçasındadır; bölünmeyen işin tahmini bugünkü
+  kapsam kararıyla aynı.
+  Bilinen sınırlar: Faz 6 satırının süresi senin inceleme süreni de içerir (inceleme soru değil park olduğu için düşülmez); Faz 17
+  satırı iş tamamlanma adımları bitince kapanır. Satırlar yalnız kuyruktaki bir işe bağlı akışta yazılır: yan paneldeki tek faz
+  koşusu, Faz 0 ve paralel iş kümesi (ayar açıkken; kümede çalışan iş kimliği tutulmaz) faz satırı yazmaz. Kapının kendi içindeki
+  düzeltme aynı satırdadır; faza dönüş ve yeniden deneme yeni satırdır.
+  Test: `test/piece-log.test.ts` (yeni): CSV hücresi ve okuma, saat ve dakika, faz sonucu (hükümle aynı sınıflar), iki tablonun
+  satırları, dosyaya yazım (geçiş sayısı, düşüş işareti, soru bekleme düşümü, tahmin doldurma, yeniden başlatmada "kesildi",
+  silinen iş, yazım ve okuma hatası), tahmin iletisinin adlı ve adsız hâli, `index.ts` kablolaması. Var olan testler değişmedi.
+  `docs/hafiza-ve-dosyalar.md`, `docs/modeller-ve-sure.md`, `docs/fazlar.md`, `docs/arayuz.md` ve README güncellendi. Hiçbir test
+  ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **feat(iş parçaları): Faz 2 sonucundaki her ayrı iş bir iş parçası olur; parçalar üst işe bağlı olarak kuyruğa eklenir, öteki bekleyen işlerin önünde kendi sırasıyla Faz 3'ten koşar; üst iş bütün parçaları bitince biter (prompt 194, birinci kısım)**
   Ümit'in isteği: "iş parçası faz değil. faz 2 den çıkan sonucun içindeki her bir ayrı iş, iş parçasıdır." Parça başına süre
   tahmini ve iki CSV kaydı ikinci kısımdadır.

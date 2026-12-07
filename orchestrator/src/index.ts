@@ -114,6 +114,7 @@ import {
   splitEligibility,
   splitParentOutcome,
 } from "./task-queue/work-pieces.js";
+import { closePhaseRows, markPhaseRowFailed, startPhaseRow, writeTaskLogs } from "./task-queue/piece-log.js";
 import { intakeAndEnqueue, intakeTasks } from "./task-queue/intake.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./task-queue/types.js";
 import { textSimilarity } from "./task-queue/intake.js";
@@ -231,6 +232,7 @@ import {
   readSharedPhaseDurations,
   renderComparisonTable,
   renderEstimateMessage,
+  type PhaseEstimate,
   failedPhasesOf,
   sharedRecordsForRun,
 } from "./cost-forecast.js";
@@ -2027,7 +2029,14 @@ async function estimateSkipSet(state: State): Promise<Set<number>> {
   const skip = new Set<number>();
   // Prompt 152: genç projede Faz 11 ve 17 atlanır → tahminde 0 ve "Atlanacak" satırında (akışın kendi kararıyla aynı işlev).
   const age = await projectAgeStatus(state.project_root);
+  // Prompt 194: iş parçası Faz 3'ten başlar (Faz 1-2 üst işte yapıldı) → parçanın tahmininde başlangıç fazından öncekiler 0.
+  const queued = await currentQueueTask(state.project_root);
+  const pieceFrom = queued?.parent_id !== undefined ? (queued.from_phase ?? 3) : undefined;
   for (const p of ESTIMATE_PHASES) {
+    if (pieceFrom !== undefined && p < pieceFrom) {
+      skip.add(p);
+      continue;
+    }
     if (AGE_GATED_PHASES.has(p) && !age.run) {
       skip.add(p);
       continue;
@@ -2076,7 +2085,11 @@ async function emitPhaseEstimateAfterBrief(state: State): Promise<State> {
     [costs, shared] = await Promise.all([readCosts(state.project_root), readSharedPhaseDurations()]);
   } catch (e) {
     log.warn("orchestrator", "süre tahmini: kayıt okunamadı", { error: String(e) });
-    emitChatMessage("system", "⏳ Süre tahmini: tahmin için yeterli kayıt yok (kayıt okunamadı) — akış sürüyor.");
+    const unread = await currentQueueTask(state.project_root); // prompt 194: kuyruk işinde ileti işin adını taşır
+    emitChatMessage(
+      "system",
+      `⏳ Süre tahmini${unread ? ` — ${pieceLabel(unread)}` : ""}: tahmin için yeterli kayıt yok (kayıt okunamadı) — akış sürüyor.`,
+    );
     return state;
   }
   const skip = await estimateSkipSet(state);
@@ -2087,7 +2100,9 @@ async function emitPhaseEstimateAfterBrief(state: State): Promise<State> {
     stack: state.stack ?? "unknown",
     skip,
   });
-  emitChatMessage("system", renderEstimateMessage(items));
+  // Prompt 194: kuyruk işinde (iş parçası ya da bölünmeyen iş) ileti işin adını taşır; kayıt yetersizse açıkça söyler.
+  const task = await currentQueueTask(state.project_root);
+  emitChatMessage("system", renderEstimateMessage(items, task ? { label: pieceLabel(task) } : undefined));
   const next: State = {
     ...state,
     phase_estimate: {
@@ -2098,6 +2113,7 @@ async function emitPhaseEstimateAfterBrief(state: State): Promise<State> {
     updated_at: Date.now(),
   };
   await saveState(next);
+  if (task) await recordTaskEstimate(state.project_root, task, items); // prompt 194: tahmin iş kaydına ve CSV'ye
   return next;
 }
 
@@ -2163,6 +2179,9 @@ async function adjustPhase8EstimateAfterSpec(state: State): Promise<State> {
     updated_at: Date.now(),
   };
   await saveState(next);
+  // Prompt 194: güncellenen tahmin koşan kuyruk işinin kaydına da yazılır.
+  const task = await currentQueueTask(state.project_root);
+  if (task && next.phase_estimate) await recordTaskEstimate(state.project_root, task, next.phase_estimate.items);
   return next;
 }
 
@@ -2440,6 +2459,7 @@ async function failIfPhaseBudgetExceeded(n: PhaseId, evidence: string): Promise<
       '"Tekrar Dene" ile yeniden başlatabilirsin.',
   );
   emitPhaseChanged(n, n, "error");
+  if (runtime.state) markPhaseRowFailed(runtime.state.project_root, n, Date.now()); // prompt 194: faz satırı "düştü"
   await appendAuditModule(runtime.state.project_root, {
     ts: Date.now(),
     phase: n,
@@ -2500,6 +2520,7 @@ async function failPhase(
   const message = phaseFailMessage(n, ctrl);
   emitChatMessage("error", message);
   emitPhaseChanged(n, n, "error");
+  if (runtime.state) markPhaseRowFailed(runtime.state.project_root, n, Date.now()); // prompt 194: faz satırı "düştü"
   if (!runtime.state || !runtime.config) return;
   const errCtx: ErrorContext = { phase: n, message, detail: ctrl?.lastFailReason };
   // TIMEOUT-DIVERT bayrağı (mahkeme 2026-07-09 sahte-yeşil fix): bu failPhase turu bir gate-timeout divert'i mi. Öyleyse
@@ -4064,6 +4085,7 @@ async function restartPhase1WithIntent(intentText: string): Promise<void> {
   });
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 advanceToNextPhase loop'u DIŞINDA çalışır → cost-bucket'ı
   // burada set et ki Faz 1 token+süresi de çizelgeye yazılsın (flush'u sonraki faz geçişinde loop yapar).
+  await logPhaseStart(runtime.state.project_root, 1); // prompt 194: faz satırı (CSV)
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
   phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
   try {
@@ -4143,6 +4165,8 @@ async function handleTaskQueueAdd({ text }: { text: string }): Promise<void> {
     await appendTask(runtime.state.project_root, task);
     const items = await readTasks(runtime.state.project_root);
     emit("task_queue_changed", { items });
+    const queueRoot = runtime.state.project_root;
+    await pieceLogSafe(() => writeTaskLogs(queueRoot, items)); // prompt 194: iki CSV
     // Yeni iş eklendi → iş-listesi sürücüsünü ateşle (sistem boştaysa hemen işler).
     await kickWorkQueue();
   } catch (err) {
@@ -4164,6 +4188,8 @@ async function handleTaskQueueRemove({ id }: { id: string }): Promise<void> {
     await settleSplitParents(runtime.state.project_root, await readTasks(runtime.state.project_root));
     const items = await readTasks(runtime.state.project_root);
     emit("task_queue_changed", { items });
+    const queueRoot = runtime.state.project_root;
+    await pieceLogSafe(() => writeTaskLogs(queueRoot, items)); // prompt 194: iki CSV (silinen işin satırı "silindi" kalır)
   } catch (err) {
     log.warn("task-queue", "remove failed", err);
     emitError("İş kuyruğundan silme başarısız", String(err));
@@ -4370,6 +4396,8 @@ async function emitInitialTaskQueue(projectRoot: string): Promise<void> {
     // Prompt 194: kapanış ile kapanış satırı arasında yarıda kalmış üst iş kapanışı açılışta tamamlanır.
     await settleSplitParents(projectRoot, await readTasks(projectRoot));
     const items = await readTasks(projectRoot);
+    // Prompt 194: iki CSV açılışta yazılır; önceki süreçten açık kalan faz satırı "kesildi" olur.
+    await pieceLogSafe(() => writeTaskLogs(projectRoot, items));
     // YZLLM 2026-07-03: YARIM iterasyon diskte "running" orphan bırakır. Eskiden körlemesine "pending"e alınıp
     // runDevelopIteration ile Faz 1'den koşuluyordu → current_phase yoksayılıyor → önceki sorular/kararlar TEKRAR
     // soruluyordu. Artık: iterasyon MID-FLIGHT ise (running orphan + iterasyon-kapsamlı interrupted-faz + intent dolu)
@@ -6924,6 +6952,7 @@ async function runDevelopIteration(
   // sonra gelen Faz 5 koşusunu rötuş kipine sokar (deneme koşusu 7). Faz 1 bu alanı okumaz.
   if (uiTweakStaleOnEnter(runtime.state, 1)) await dropStaleUiTweak(1 as PhaseId);
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 loop DIŞINDA → cost-bucket'ı burada set et (flush sonraki geçişte).
+  await logPhaseStart(runtime.state.project_root, 1); // prompt 194: faz satırı (CSV)
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
   phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
   try {
@@ -7024,9 +7053,89 @@ async function emitQueueChangedFor(projectRoot: string): Promise<void> {
     // Prompt 194: kuyruk her değiştiğinde parçaları biten üst işler kapanır (parçanın bittiği bütün yollar buradan geçer).
     if (await settleSplitParents(projectRoot, items)) items = await readTasks(projectRoot);
     emit("task_queue_changed", { items });
+    await pieceLogSafe(() => writeTaskLogs(projectRoot, items)); // prompt 194: iki CSV kuyruktan yeniden yazılır
   } catch (err) {
     log.warn("task-queue", "emit changed failed", err);
   }
+}
+
+/** Prompt 194: son görünür CSV yazım hatası — aynı hata ikinci kez sohbete yazılmaz; başarılı yazım sıfırlar. */
+let _pieceLogErrorShown: string | null = null;
+
+/** Prompt 194: iki CSV kaydının yazımı. Yazılamazsa görünür hata (kural 4); akış durmaz, sonraki geçişte yeniden denenir. */
+async function pieceLogSafe(op: () => Promise<void>): Promise<void> {
+  try {
+    await op();
+    _pieceLogErrorShown = null;
+  } catch (e) {
+    const msg = String(e).slice(0, 240);
+    log.warn("orchestrator", "iş parçası kaydı (CSV) yazılamadı", { error: msg });
+    if (_pieceLogErrorShown !== msg) {
+      _pieceLogErrorShown = msg;
+      emitChatMessage("system", `⚠️ İş parçası kaydı (CSV) yazılamadı: ${msg} — akış sürüyor; kayıt sonraki geçişte yeniden denenecek.`);
+    }
+  }
+}
+
+/** Prompt 194: bu projede koşan kuyruk işinin kimliği (akış bir kuyruk işine bağlı değilse null). */
+function currentQueueTaskId(root: string): string | null {
+  return runtime.currentTaskId && (runtime.currentTaskRoot === null || runtime.currentTaskRoot === root)
+    ? runtime.currentTaskId
+    : null;
+}
+
+/** Prompt 194: koşan kuyruk işinin kaydı (yoksa ya da kuyruk okunamazsa undefined). */
+async function currentQueueTask(root: string): Promise<TaskQueueItem | undefined> {
+  const id = currentQueueTaskId(root);
+  if (!id) return undefined;
+  try {
+    return (await readTasks(root)).find((t) => t.id === id);
+  } catch (e) {
+    log.warn("orchestrator", "koşan kuyruk işi okunamadı", e);
+    return undefined;
+  }
+}
+
+/** Prompt 194: faz geçişi başladı → koşan kuyruk işi için faz satırı (CSV). Kuyruk işine bağlı olmayan akışta satır yok. */
+async function logPhaseStart(root: string, phase: number): Promise<void> {
+  const taskId = currentQueueTaskId(root);
+  if (!taskId) return;
+  await pieceLogSafe(async () =>
+    startPhaseRow(root, { taskId, phase, now: Date.now(), askqNow: askqWaitTotalMs(), items: await readTasks(root) }),
+  );
+}
+
+/** Prompt 194: işin akışı bitti (tamamlandı, kuyruğa döndü, durdu, iptal, parçalara devredildi) → açık faz satırı kapanır. */
+async function logPhaseRowsClose(root: string, taskId: string): Promise<void> {
+  await pieceLogSafe(async () =>
+    closePhaseRows(root, { taskId, now: Date.now(), askqNow: askqWaitTotalMs(), items: await readTasks(root) }),
+  );
+}
+
+/**
+ * Prompt 194 (Ümit'in isteği: "mycl faz 3 te her bir iş parçası başına süre tahmini versin"): Faz 3'te verilen tahmin koşan
+ * kuyruk işinin kaydına yazılır (toplam ve faz başına) ve iz kaydına geçer; kuyruk ve CSV'ler tazelenir. Yazılamazsa görünür.
+ */
+async function recordTaskEstimate(root: string, task: TaskQueueItem, items: readonly PhaseEstimate[]): Promise<void> {
+  const total = items.reduce((a, e) => a + e.ms, 0);
+  try {
+    await patchTask(root, task.id, { estimate_ms: total, estimate_phases: [...items] });
+  } catch (e) {
+    log.warn("orchestrator", "süre tahmini iş kaydına yazılamadı", e);
+    emitChatMessage("system", `⚠️ ${pieceLabel(task)} için süre tahmini iş kaydına yazılamadı: ${String(e).slice(0, 160)}`);
+    return;
+  }
+  const count = (s: PhaseEstimate["source"]): number => items.filter((e) => e.source === s).length;
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 3,
+    event: "work-piece-estimate",
+    caller: "mycl-orchestrator",
+    detail:
+      `task=${task.id}${task.parent_id !== undefined ? ` parent=${task.parent_id} sira=${task.piece_index ?? "?"}/${task.piece_count ?? "?"}` : ""}` +
+      ` toplam_ms=${total} proje=${count("project")} benzer=${count("shared")} baslangic=${count("baseline")} atlanacak=${count("skipped")}`,
+  }).catch((e) => log.warn("orchestrator", "work-piece-estimate denetim kaydı yazılamadı", e));
+  await emitQueueChangedFor(root);
 }
 
 /**
@@ -7068,8 +7177,8 @@ async function settleSplitParents(projectRoot: string, items: TaskQueueItem[]): 
 }
 
 /**
- * Prompt 194: iş parçasının bitiş anı — iz kaydına (`work-piece-end`) ve sohbete parça adı, süre ve tahminle tek satır. Parça
- * değilse hiçbir şey yazmaz (bölünmeyen işin bitişi bugünkü gibi). Kuyruk okunamazsa yalnız log (iş zaten kaydedildi).
+ * Prompt 194: işin bitiş anı. Her işte açık faz satırı (CSV) kapanır; iş parçasıysa iz kaydına (`work-piece-end`) ve sohbete
+ * parça adı, süre ve tahminle tek satır (bölünmeyen işin sohbeti bugünkü gibi). Kuyruk okunamazsa yalnız log (iş zaten kaydedildi).
  */
 async function notePieceEnd(
   projectRoot: string,
@@ -7077,6 +7186,8 @@ async function notePieceEnd(
   outcome: "done" | "requeued" | "dropped" | "stopped",
   reason?: string,
 ): Promise<void> {
+  // Her iş için (parça olsun olmasın): açık faz satırı kapanır — sonuç denetim kaydından (CSV, madde 4).
+  await logPhaseRowsClose(projectRoot, taskId);
   let task: TaskQueueItem | undefined;
   try {
     task = (await readTasks(projectRoot)).find((t) => t.id === taskId);
@@ -8120,6 +8231,7 @@ async function releaseTaskOfOtherProject(activeRoot: string): Promise<boolean> {
       status: "pending",
       last_fail: "proje değişti — iş yarıda bırakıldı (deneme sayılmadı)",
     }).catch((e: unknown) => log.warn("orchestrator", "önceki projenin işi geri konamadı", e));
+    await logPhaseRowsClose(oldRoot, id); // prompt 194: yarıda bırakılan geçişin satırı o anda kapanır ("kesildi")
   }
   log.info("orchestrator", "önceki projenin yarım işi kendi kuyruğuna geri kondu", { id, oldRoot, activeRoot });
   emitChatMessage(
@@ -8838,6 +8950,7 @@ async function runWorkSplitCheckpoint(cfg: MyclConfig): Promise<boolean> {
       "system",
       `🧩 «${task.text.slice(0, 60)}» işinin ${elig.pieceCount} parçası zaten kuyrukta — yeniden bölmüyorum, parçalara geçiyorum.`,
     );
+    await logPhaseRowsClose(root, task.id); // üst işin açık faz satırı (Faz 2) kapanır
     handOffToPieces();
     await emitQueueChangedFor(root);
     return false;
@@ -8890,6 +9003,7 @@ async function runWorkSplitCheckpoint(cfg: MyclConfig): Promise<boolean> {
       `işlenecek (öteki bekleyen işlerin önünde). Üst iş «${task.text.slice(0, 60)}» bütün parçaları bitince tamamlanır:\n` +
       pieces.map((p) => `${p.piece_index}. ${p.text}`).join("\n"),
   );
+  await logPhaseRowsClose(root, task.id); // üst işin açık faz satırı (Faz 2) kapanır
   handOffToPieces();
   await emitQueueChangedFor(root);
   return false;
@@ -9323,6 +9437,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     setRecordContext({ phase: next });
     emitPhaseChanged(cur, next, "running");
     log.info("orchestrator", "phase advance", { from: cur, to: next });
+    await logPhaseStart(state.project_root, next); // prompt 194: faz satırı (CSV)
 
     // RÖTUŞ İSTEĞİNİN ÖMRÜ (2026-11-27, deneme koşusu 6): akış Faz 6'ya geçiyorsa durumda kalan rötuş
     // isteği artık uygulanmayacaktır — başarısız rötuşa mahkeme "devam" dediyse buraya istek SİLİNMEDEN
@@ -10207,6 +10322,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // sürdürür (takılma yok — kullanıcı override edebilir).
       if (next === 13) {
         emitPhaseChanged(13, 13, "error");
+        markPhaseRowFailed(state.project_root, 13, Date.now()); // prompt 194: faz satırı "düştü"
         // YZLLM 2026-06-11 ("Faz 11/13'teydim niye Faz 8'e döndü"): Faz 13 güvenlik bulgusunu ÖNCE FAZIN İÇİNDE
         // odaklı-minimal düzelt + Faz 13'ü YENİDEN doğrula (diğer mekanik gate'ler gibi). Çözülürse Faz 8'e/codegen'e
         // HİÇ dönmez (8→9→…→13 yeniden-koşma yok). Yalnız Oto-cevap açıkken + bir kez (gateAutofixTried).

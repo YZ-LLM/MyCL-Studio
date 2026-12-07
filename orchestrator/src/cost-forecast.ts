@@ -205,17 +205,26 @@ const SOURCE_TR: Record<EstimateSource, string> = {
   skipped: "atlanacak",
 };
 
-/** SAF: Faz 3 sonrası tahmin iletisi. Toplam 20 dakikayı aşıyorsa açıkça söyler. */
-export function renderEstimateMessage(estimates: readonly PhaseEstimate[]): string {
+/**
+ * SAF: Faz 3 sonrası tahmin iletisi. Toplam 20 dakikayı aşıyorsa açıkça söyler.
+ * Prompt 194: kuyruk işinde `label` (iş parçasının ya da işin adı) başlığa eklenir ve geçmiş kaydı olmayan
+ * fazlar "Kayıt yetersiz" satırıyla açıkça söylenir. `label` yoksa ileti bugünküyle bayt bayt aynıdır.
+ */
+export function renderEstimateMessage(estimates: readonly PhaseEstimate[], opts?: { label?: string }): string {
   const total = estimates.reduce((a, e) => a + e.ms, 0);
   const lines = estimates
     .filter((e) => e.source !== "skipped")
     .map((e) => `• Faz ${e.phase}: ~${fmtMinutes(e.ms)} dk (${SOURCE_TR[e.source]})`);
   const skipped = estimates.filter((e) => e.source === "skipped").map((e) => e.phase);
+  const label = opts?.label ? opts.label : undefined;
+  const baseline = estimates.filter((e) => e.source === "baseline").map((e) => e.phase);
   return (
-    `⏳ Süre tahmini (kayıtlardan; Faz 6 incelemesi senin süren olduğu için dahil değil): toplam ~${fmtMinutes(total)} dk\n` +
+    `⏳ Süre tahmini${label ? ` — ${label}` : ""} (kayıtlardan; Faz 6 incelemesi senin süren olduğu için dahil değil): toplam ~${fmtMinutes(total)} dk\n` +
     lines.join("\n") +
     (skipped.length > 0 ? `\n• Atlanacak: Faz ${skipped.join(", ")}` : "") +
+    (label && baseline.length > 0
+      ? `\n⚠️ Kayıt yetersiz: Faz ${baseline.join(", ")} için geçmiş süre kaydı yok — bu fazların tahmini ölçüm değil, faz bütçesinin üçte biri olan başlangıç değeri.`
+      : "") +
     (total > 20 * 60_000 ? `\n⚠️ Tahmin 20 dakikayı aşıyor (~${fmtMinutes(total)} dk).` : "")
   );
 }

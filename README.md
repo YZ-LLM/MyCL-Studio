@@ -10,6 +10,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 
 - İsteğini iş listesine alır; birden çok iş varsa ayırır ve sırayla işler.
 - Faz 2'nin sonucunda birden çok ayrı iş varsa her birini iş parçası olarak kuyruğa ekler ve sırayla Faz 3'ten işler; bölünen iş bütün parçaları bitince tamamlanır.
+- Faz 3'te her iş ve iş parçası için ayrı süre tahmini verir, kayıt yetersizse bunu söyler. Her işin ve her faz geçişinin tahmini, süresi ve sonucu `.mycl/is-parcalari.csv` ve `.mycl/is-parcasi-fazlari.csv` dosyalarına yazılır.
 - Her işi 17 fazlık bir akıştan geçirir: niyet, brif, spec, arayüz, veritabanı, kod, risk incelemesi ve kalite kapıları.
 - Lint, test, güvenlik ve performans kapılarını dil modeli kullanmadan, gerçek komutlarla koşturur; düşen kapıyı bir kez kendisi düzeltmeyi dener.
 - Kodu yazan ajanı bir kum havuzunda çalıştırır ve test düzeneğini gevşeten düzeltmeleri reddeder. Var olan bir testin beklentisi değiştirilerek, bir kural kod içi işaretle susturularak ya da ölçü ayarı gevşetilerek kapı geçilemez; davranış değişecekse ya da güvenlik bulgusu yanlış alarmsa sorulur. Onaylanan spec sonradan değiştirilemez; değişirse onaylı hâli geri yazılır.
