@@ -687,16 +687,23 @@ export async function getDiffSinceRef(
  * Paralel codegen için İZOLE çalışma kopyası (git worktree): `<projectRoot>/.mycl/worktrees/<id>`'de
  * mevcut HEAD'den detached bir worktree kurar → worker burada kendi modülünü yazar (diğerlerinden izole).
  * Başarısızsa null döner → caller SERİ yola düşer (fail-closed). git repo değil / worktree desteklenmiyorsa null.
+ * Prompt 195: `base` (commit kimliği) verilirse worktree HEAD'den değil ondan kurulur — çalışma ağacının anlık görüntüsü
+ * (`recordParallelBase`); MyCL'in var olan projede kaydedilmemiş işi de worktree'de görünsün. Geçersiz kimlik → null.
  */
 export async function createWorktree(
   projectRoot: string,
   id: string,
+  base?: string,
 ): Promise<{ path: string } | null> {
+  if (base !== undefined && !/^[0-9a-f]{40}$/i.test(base)) {
+    log.warn("git", "worktree tabanı geçersiz → seri yola düşülecek", { id });
+    return null;
+  }
   const safe = id.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 60) || "mod";
   const wtPath = join(projectRoot, ".mycl", "worktrees", safe);
   // Tekrar-çalıştırma güvenliği: varsa önce kaldır.
   await runGit(projectRoot, ["worktree", "remove", "--force", wtPath]).catch(() => undefined);
-  const r = await runGit(projectRoot, ["worktree", "add", "--detach", wtPath, "HEAD"]);
+  const r = await runGit(projectRoot, ["worktree", "add", "--detach", wtPath, base ?? "HEAD"]);
   if (r.code !== 0) {
     log.warn("git", "worktree add başarısız → seri yola düşülecek", {
       id,
@@ -867,6 +874,21 @@ export async function recordUiReviewBase(
   iterationTs: number,
 ): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
   return recordWorkTreeRef(projectRoot, UI_REVIEW_BASE_REF, `MyCL UI review base ${iterationTs}`);
+}
+
+/** Prompt 195: paralel kümenin kod yazımı başlamadan önceki proje ağacı (worktree'lerin tabanı ve kümede eklenen satırlar). */
+export const PARALLEL_BASE_REF = "refs/mycl/parallel-base";
+
+/**
+ * Prompt 195: çalışma ağacının anlık görüntüsü (istek tabanıyla aynı yol; HEAD, dallar ve kullanıcının indeksi değişmez) →
+ * `refs/mycl/parallel-base`. Parçaların worktree'leri bundan kurulur: MyCL var olan projede commit atmadığı için HEAD'den kurulan
+ * worktree önceki parçaların arayüz dosyalarını ve projenin kaydedilmemiş işini görmezdi.
+ */
+export async function recordParallelBase(
+  projectRoot: string,
+  ts: number,
+): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
+  return recordWorkTreeRef(projectRoot, PARALLEL_BASE_REF, `MyCL parallel base ${ts}`);
 }
 
 /** Şimdiki ağacı (geçici indeksle) MyCL kimliğiyle ebeveynsiz bir commit nesnesine sarar ve verilen özel ref altına yazar. */

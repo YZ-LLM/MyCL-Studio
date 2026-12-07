@@ -385,7 +385,9 @@ describe("prompt 194 ikinci kısım: akışa bağlantı (index.ts)", () => {
   const count = (s: string): number => src.split(s).length - 1;
 
   it("faz satırı ana döngüde ve Faz 1'in iki başlangıç yolunda açılır; atlama olaylarından önce", () => {
-    expect(count("await logPhaseStart(")).toBe(3);
+    // Prompt 195: dördüncü yer — kodu kümede bekletilemeyen parçanın Faz 8 satırı bugünkü Faz 8'den hemen önce açılır.
+    expect(count("await logPhaseStart(")).toBe(4);
+    expect(src).toContain("await logPhaseStart(state.project_root, 8);");
     expect(count("await logPhaseStart(runtime.state.project_root, 1);")).toBe(2);
     const at = src.indexOf("await logPhaseStart(state.project_root, next);");
     expect(at).toBeGreaterThan(src.indexOf('emitPhaseChanged(cur, next, "running");'));
@@ -399,7 +401,8 @@ describe("prompt 194 ikinci kısım: akışa bağlantı (index.ts)", () => {
     const end = src.slice(src.indexOf("async function notePieceEnd("));
     expect(end.indexOf("await logPhaseRowsClose(projectRoot, taskId);")).toBeGreaterThan(-1);
     expect(end.indexOf("await logPhaseRowsClose(projectRoot, taskId);")).toBeLessThan(end.indexOf("if (!task) return;"));
-    expect(count("await logPhaseRowsClose(root, task.id);")).toBe(2);
+    // Prompt 195: üçüncü yer — parça Faz 3–7'yi bitirip kodunu kümeye bırakınca açık satırı (Faz 7) kapanır.
+    expect(count("await logPhaseRowsClose(root, task.id);")).toBe(3);
     expect(src).toContain("await logPhaseRowsClose(oldRoot, id);");
   });
 
@@ -433,7 +436,9 @@ describe("prompt 194 ek kararı: bölme paralel çalışma ayarına bağlı, bö
     expect(gate).toBeGreaterThan(-1);
     expect(gate).toBeLessThan(fn.indexOf("await readTasks(root)"));
     expect(gate).toBeLessThan(fn.indexOf("proposeWorkPieces("));
-    expect(fn).toContain("paralel küme iş parçalarını henüz almadığı için parçalar aynı anda değil, sırayla ");
+    // Prompt 195: parçalar artık paralel kümeye girer; ileti bunu söyler (eski "aynı anda değil, sırayla" sözü kaldırıldı).
+    expect(fn).toContain("Kapsamı ayrık parçaların kodu, parçalar Faz 3–7'yi bitirince izole worktree'lerde ");
+    expect(fn).not.toContain("henüz almadığı");
   });
 
   it("başlangıç ve bitiş satırı her işte yazılır; bölünmeyen iş kendi üst işi ve 1/1 sırasıdır", () => {

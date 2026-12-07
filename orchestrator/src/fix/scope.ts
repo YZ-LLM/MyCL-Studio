@@ -29,6 +29,9 @@ export const WRITE_EVENTS: ReadonlySet<string> = new Set([
   "code-edit",
   "ui-file-write",
   "ui-tweak-applied",
+  // Prompt 195: paralel kümede worktree'de yazılıp ana ağaca birleştirilen dosya (ajanın kendi yazma olayları worktree'nin
+  // kaydında kalır; ana kayda birleştirme anında dosya başına bu olay yazılır). detail = projeye göre yol.
+  "parallel-module-integrated",
 ]);
 
 /** Non-git fallback: codegen'in bu iterasyonda yazdığı dosyalar (audit write-event'lerinden). Deterministik. */

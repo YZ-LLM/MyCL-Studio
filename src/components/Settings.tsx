@@ -884,7 +884,8 @@ export function Settings({
                     }}
                   >
                     Açık: Faz 2 sonucundaki ayrı işler iş parçalarına bölünür
-                    (parçalar şimdilik sırayla koşar). Ayrıca iş kuyruğunda
+                    (parçalar Faz 3–7'yi sırayla koşar; kapsamı ayrık parçaların
+                    kodu sonra ayrı çalışma kopyalarında aynı anda yazılır). Ayrıca iş kuyruğunda
                     birbirinden bağımsız 2-3 iş beklerken kod
                     yazma kısımları ayrı çalışma kopyalarında AYNI ANDA yapılır,
                     birleştirme sonrası kalite fazları (risk incelemesi + tüm

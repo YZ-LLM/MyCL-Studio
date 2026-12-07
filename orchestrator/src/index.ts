@@ -29,7 +29,7 @@ import {
 } from "./config.js";
 import { loadOrInit, save as saveState } from "./state.js";
 import { ensurePendingIterationDir, currentSpecPath, specRequiredMessage } from "./devs-paths.js";
-import { verifyApprovedSpec } from "./phase-artifacts.js";
+import { readSpecForGate, saveApprovedSpec, verifyApprovedSpec } from "./phase-artifacts.js";
 import {
   runBehaviorConsentGate,
   resolveConsentAnswer,
@@ -99,6 +99,7 @@ import {
   appendTask,
   appendWorkPieces,
   hasRunnablePiece,
+  isStagedPiece,
   readTasks,
   removeTask,
   patchTask,
@@ -107,16 +108,20 @@ import {
   taskStatus,
 } from "./task-queue/store.js";
 import {
+  combinePieceSpecs,
   decidePieceSplit,
+  orphanedStagedPieces,
+  pieceCodeBrief,
   pieceLabel,
   piecesToTasks,
   proposeWorkPieces,
+  renumberAcIds,
   splitEligibility,
   splitParentOutcome,
 } from "./task-queue/work-pieces.js";
 import { closePhaseRows, markPhaseRowFailed, startPhaseRow, writeTaskLogs } from "./task-queue/piece-log.js";
 import { intakeAndEnqueue, intakeTasks } from "./task-queue/intake.js";
-import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./task-queue/types.js";
+import { MAX_TASK_AUTO_RETRIES, type PieceCodeInput, type TaskQueueItem } from "./task-queue/types.js";
 import { textSimilarity } from "./task-queue/intake.js";
 import {
   decideSystemTask,
@@ -244,7 +249,7 @@ import {
   planDomainOfPhase,
   reviewerPlanNoteFor,
 } from "./escalation.js";
-import { countAcceptanceCriteria } from "./phase-8.js";
+import { countAcceptanceCriteria, languageRequirementLine, parseAcIds, refusedAcIds } from "./phase-8.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
   countBlockingSecurityFindings,
@@ -445,9 +450,9 @@ import { readEddProgress, summarizeProgress } from "./edd/progress.js";
 import { composeOpenStatus, formatOpenStatus, type OpenStatusInput } from "./open-status.js";
 import { attachEddCodegenNote } from "./edd/codegen-note.js";
 import { reviewMergedModules, formatReview } from "./module-parallel/review.js";
-import { runParallelModules } from "./module-parallel/dispatch.js";
+import { runParallelModules, type ParallelOutcome } from "./module-parallel/dispatch.js";
 import { makeScopedCodegenWorker } from "./module-parallel/worker.js";
-import { candidatesToModules, judgeBatch, MAX_BATCH } from "./task-batch.js";
+import { candidatesToModules, judgeBatch, MAX_BATCH, PIECE_JUDGE_NOTE, piecePrefix } from "./task-batch.js";
 import {
   changedSinceIterationBase,
   ensureLocalGitRepo,
@@ -455,6 +460,7 @@ import {
   isGitRepo,
   isWorkingTreeClean,
   recordIterationBase,
+  recordParallelBase,
   recordUiReviewBase,
 } from "./git.js";
 import { realAppGateDecision, buildRealAppVerifyMarker, decideFullDevelopGate } from "./realapp-gate-signal.js";
@@ -497,10 +503,10 @@ import { isProcessAlive, isProcessAliveSync, managedAppRecentOutput } from "./pr
 import { stopActiveDevServer } from "./dev-server-launcher.js";
 import { loadI18n, t } from "./i18n.js";
 import { log } from "./logger.js";
-import { readFile as fsReadFile, stat as fsStat, readdir as fsReaddir } from "node:fs/promises";
+import { readFile as fsReadFile, stat as fsStat, readdir as fsReaddir, writeFile as fsWriteFile, mkdir as fsMkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { refreshCodeMapAtPipelineEnd } from "./code-map.js";
-import { join as pathJoin } from "node:path";
+import { dirname as pathDirname, join as pathJoin, relative as pathRelative } from "node:path";
 import type { CostRecord, PhaseId, PhaseSpec, PhaseStatus, RequestedLanguage, State } from "./types.js";
 import type { MyclConfig } from "./config.js";
 
@@ -7455,6 +7461,329 @@ async function tryStartTaskBatch(): Promise<boolean> {
   return true;
 }
 
+// ── Prompt 195: iş parçalarının paralel kümesi ──
+// Ümit (2026-12-07): "worktree açıksa ve o iş parçası paralel geliştirmeye uygunsa, git worktree kullanarak paralel geliştirir ve
+// o işin tüm parçaları bitince merge eder. merge ettikten sonra tekrar test etmesi gerekir. hata çıkarsa ilgili iş parçasını faz 0
+// ile debug eder. bu paragraftakilerin hepsi worktree açıksa yapılır." Danışman kararı (B): her parça Faz 3–7'yi bugünkü gibi
+// sırayla koşar (spec onayı ve Faz 6 her parçada), Faz 8 girdisi parçanın kaydında bekler; son üye Faz 8'e gelince bütün üyelerin
+// kodu var olan motorla (module-parallel) çalışma ağacının anlık görüntüsünden kurulan worktree'lerde paralel yazılır, birleşik
+// sonuç Faz 9–17'den bir kez geçer. Kapsamı ayrık olmayan parça kümeye girmez, ötekilerden sonra bugünkü tam yolla koşar.
+
+/** Prompt 195: Faz 7 → 8 geçişinde parçanın yolu — bugünkü Faz 8, kodunu kümeye bırakıp bekleme, ya da kümenin kodunu yazma. */
+type PieceBatchStep =
+  | { kind: "normal" }
+  | { kind: "stage"; task: TaskQueueItem }
+  | { kind: "ready"; current: TaskQueueItem; staged: TaskQueueItem[] };
+
+/** Parça sırası (üst işte 1'den). */
+function byPieceIndex(a: TaskQueueItem, b: TaskQueueItem): number {
+  return (a.piece_index ?? 0) - (b.piece_index ?? 0);
+}
+
+/** Prompt 195: parça kümeden çıkar (üyelik silinir, tek atış: bu oturumda yeniden kümelenmez); kodu bugünkü yoldan yazılır. */
+async function leavePieceBatch(root: string, task: TaskQueueItem, reason: string): Promise<void> {
+  _batchFailedIds.add(task.id);
+  await patchTask(root, task.id, { batch_scope: null }).catch((e) => log.warn("orchestrator", "küme üyeliği silinemedi", e));
+  emitChatMessage("system", `ℹ️ ${pieceLabel(task)} paralel kümeden çıktı (${reason}) — kodu bugünkü yoldan, sırayla yazılıyor.`);
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 8,
+    event: "piece-batch-leave",
+    caller: "mycl-orchestrator",
+    detail: `piece=${task.id} neden=${reason.replace(/\s+/g, " ").slice(0, 160)}`,
+  }).catch((e) => log.warn("orchestrator", "piece-batch-leave denetim kaydı yazılamadı", e));
+  await emitQueueChangedFor(root);
+}
+
+/**
+ * Prompt 195: Faz 7 → 8 geçişinde (kod yazılmadan) üyelik kararı. Parçanın ve ondan SONRA gelen bekleyen parçaların (aynı üst
+ * iş, en çok MAX_BATCH) kapsamlarını var olan hakem önerir, kesin kapı (`shouldParallelize`) ve ardışıklık kuralı (`piecePrefix`)
+ * karar verir. Küme kurulursa üyelerin kapsamı kayda yazılır ve güncel kuyruk döner; kurulmazsa null (bugünkü yol, görünür not).
+ */
+async function formPieceBatch(cfg: MyclConfig, root: string, task: TaskQueueItem, items: TaskQueueItem[]): Promise<TaskQueueItem[] | null> {
+  const later = items
+    .filter(
+      (t) =>
+        t.id !== task.id &&
+        t.parent_id === task.parent_id &&
+        (t.piece_index ?? 0) > (task.piece_index ?? 0) &&
+        taskStatus(t) === "pending" &&
+        !isStagedPiece(t) &&
+        t.batch_scope === undefined &&
+        !_batchFailedIds.has(t.id) &&
+        (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES,
+    )
+    .sort(byPieceIndex);
+  if (later.length === 0) return null;
+  if (!(await isGitRepo(root).catch(() => false))) {
+    batchSkipNotice("git deposu değil — iş parçaları sırayla işleniyor");
+    return null;
+  }
+  const ordered = [task, ...later].slice(0, MAX_BATCH);
+  const candidates = await judgeBatch(cfg, ordered, root, PIECE_JUDGE_NOTE).catch((e: unknown) => {
+    log.warn("orchestrator", "parça kümesi hakemi hatası → sıralı akış", e);
+    return null;
+  });
+  const members = piecePrefix(ordered, candidates);
+  if (!members) {
+    batchSkipNotice("sıradaki iş parçalarının kapsamları ayrık bulunamadı — parçalar sırayla işleniyor (güvenli taraf)");
+    return null;
+  }
+  for (const m of members) await patchTask(root, m.task.id, { batch_scope: m.scope_paths });
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 7,
+    event: "piece-batch-formed",
+    caller: "mycl-orchestrator",
+    detail: members.map((m) => `${m.task.id.slice(0, 8)}=[${m.scope_paths.join(",")}]`).join(" ").slice(0, 300),
+  }).catch((e) => log.warn("orchestrator", "piece-batch-formed denetim kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `⚡ ${members.length} iş parçasının kapsamı ayrık bulundu: ${members.map((m) => pieceLabel(m.task)).join(", ")}. ` +
+      "Her biri Faz 3–7'yi (spec onayı ve arayüz incelemesi dahil) sırayla koşacak; kodları son parça Faz 8'e gelince izole " +
+      "worktree'lerde paralel yazılıp birleştirilecek, birleşik sonuç Faz 9–17'den bir kez geçecek.",
+  );
+  await emitQueueChangedFor(root);
+  return readTasks(root);
+}
+
+/**
+ * Prompt 195: Faz 7 → 8 geçişinin parça kümesi kararı (soru sormaz; davranış onayı Faz 8 dalında bugünkü yerinde sorulur).
+ * Ayar kapalı, parça değil, düzeltme kipi ya da küme koşuyorsa bugünkü yol. Üye değilse üyelik denenir. Kümede kodu henüz
+ * yazılmayı bekleyecek (Faz 3–7'si bitmemiş) üye varsa bu parça bekler ("stage"); yoksa kümenin kodu şimdi yazılır ("ready").
+ */
+async function planPieceBatch(state: State, cfg: MyclConfig): Promise<PieceBatchStep> {
+  if (cfg.features.parallel_task_batching !== true || runtime.currentBatch) return { kind: "normal" };
+  // Faz 0'ın düzeltme yönlendirmesi (Faz 8 düzeltme kipi) yeni parça kodu değildir.
+  if (state.pending_backend_fix || state.fix_checkpoint_ref) return { kind: "normal" };
+  const root = state.project_root;
+  const id = currentQueueTaskId(root);
+  if (!id) return { kind: "normal" };
+  let items: TaskQueueItem[];
+  try {
+    items = await readTasks(root);
+  } catch (e) {
+    log.warn("orchestrator", "parça kümesi: kuyruk okunamadı → bugünkü yol", e);
+    return { kind: "normal" };
+  }
+  let task = items.find((t) => t.id === id);
+  if (!task || task.parent_id === undefined || _batchFailedIds.has(task.id)) return { kind: "normal" };
+  if (task.batch_scope === undefined) {
+    const formed = await formPieceBatch(cfg, root, task, items);
+    if (!formed) return { kind: "normal" };
+    items = formed;
+    task = items.find((t) => t.id === id);
+    if (!task || task.batch_scope === undefined) return { kind: "normal" };
+  }
+  // Faz 7'nin ürettiği veritabanı göçünü Faz 8 uygular; worktree'deki ajan uygulayamaz (komut çalıştırma yasağı).
+  if (state.pending_migrations && state.pending_migrations.length > 0) {
+    await leavePieceBatch(root, task, "Faz 7 veritabanı göçü üretti; göçü Faz 8 uygular");
+    return { kind: "normal" };
+  }
+  const members = items.filter((t) => t.id !== id && t.parent_id === task!.parent_id && t.batch_scope !== undefined);
+  const waiting = members.filter(
+    (t) => taskStatus(t) === "pending" && !isStagedPiece(t) && (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES,
+  );
+  if (waiting.length > 0) return { kind: "stage", task };
+  const staged = members.filter(isStagedPiece).sort(byPieceIndex);
+  if (staged.length === 0) {
+    await leavePieceBatch(root, task, "kümede kodunu bekleyen başka parça kalmadı");
+    return { kind: "normal" };
+  }
+  return { kind: "ready", current: task, staged };
+}
+
+/** Prompt 195: parçanın Faz 8 girdisi — onaylı spec, davranış onayı ve dil notları, istek tabanı, "dokunma" denen ölçütler. */
+async function pieceCodeInput(state: State): Promise<PieceCodeInput> {
+  const spec = await readSpecForGate(state);
+  let refused: string[] = [];
+  try {
+    refused = refusedAcIds(spec, await readBehaviorConsent(state.project_root), state.iteration_count ?? 1);
+  } catch (e) {
+    // Onay kaydı okunamazsa ölçüt dışlanmaz (Faz 8'in kendi kuralı: yanlış düşüş olabilir ama sessiz geçiş olmaz).
+    log.warn("orchestrator", "parça Faz 8 girdisi: davranış onayı okunamadı", e);
+  }
+  const noPaths = state.behavior_consent_no_paths ?? [];
+  const note = [
+    state.pending_edd_context_note ?? "",
+    state.pending_behavior_consent_note ?? "",
+    noPaths.length > 0 ? `Do NOT modify these files (the user refused changing their existing behavior): ${noPaths.join(", ")}` : "",
+    languageRequirementLine(state.requested_language, false),
+  ]
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0)
+    .join("\n\n");
+  const baseOk = Boolean(state.iteration_base_ref) && state.iteration_base_ts === state.iteration_started_at;
+  return {
+    spec,
+    note,
+    ...(baseOk ? { base_ref: state.iteration_base_ref } : {}),
+    ...(refused.length > 0 ? { refused_acs: refused } : {}),
+  };
+}
+
+/**
+ * Prompt 195: parça Faz 3–7'yi bitirdi; Faz 8 girdisi kaydına yazılır, parça "pending" olarak bekler (sıradaki iş olarak
+ * seçilmez) ve akış sıradaki parçaya devredilir. Yazılamazsa false (çağıran bugünkü Faz 8'i koşar; görünür not).
+ */
+async function stagePieceCode(state: State, task: TaskQueueItem): Promise<boolean> {
+  const root = state.project_root;
+  let input: PieceCodeInput;
+  try {
+    input = await pieceCodeInput(state);
+    await patchTask(root, task.id, { status: "pending", code_input: input });
+  } catch (e) {
+    log.warn("orchestrator", "parçanın Faz 8 girdisi kaydedilemedi", e);
+    await leavePieceBatch(root, task, `Faz 8 girdisi kaydedilemedi: ${String(e).slice(0, 120)}`);
+    return false;
+  }
+  await logPhaseRowsClose(root, task.id); // Faz 7 satırı kapanır; Faz 8 satırı kodu yazılırken açılır
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 8,
+    event: "work-piece-staged",
+    caller: "mycl-orchestrator",
+    detail: `piece=${task.id} parent=${task.parent_id ?? task.id} sira=${task.piece_index ?? 1}/${task.piece_count ?? 1} spec_chars=${input.spec.length}`,
+  }).catch((e) => log.warn("orchestrator", "work-piece-staged denetim kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `⏸️ ${pieceLabel(task)}: Faz 3–7 bitti; kodu kümenin öteki parçalarıyla birlikte paralel yazılacak (Faz 8 girdisi kaydında ` +
+      "bekliyor). Sıradaki parça başlıyor.",
+  );
+  handOffToPieces();
+  await emitQueueChangedFor(root);
+  return true;
+}
+
+/** Prompt 195: kümenin kodu yazılamadı → bekleyen üyeler Faz 3'ten sırayla yeniden koşar, son üye bugünkü Faz 8'e geçer. */
+async function abandonPieceBatch(root: string, step: { current: TaskQueueItem; staged: TaskQueueItem[] }, reason: string): Promise<void> {
+  for (const t of step.staged) {
+    _batchFailedIds.add(t.id);
+    await patchTask(root, t.id, { code_input: null, batch_scope: null }).catch((e) =>
+      log.warn("orchestrator", "bekleyen parçanın Faz 8 girdisi silinemedi", e),
+    );
+  }
+  _batchFailedIds.add(step.current.id);
+  await patchTask(root, step.current.id, { batch_scope: null }).catch((e) => log.warn("orchestrator", "küme üyeliği silinemedi", e));
+  emitChatMessage(
+    "system",
+    `⚠️ İş parçalarının kodu paralel yazılamadı (${reason.slice(0, 200)}) — ${pieceLabel(step.current)} kodu şimdi bugünkü ` +
+      `Faz 8'le yazılıyor; bekleyen ${step.staged.length} parça Faz 3'ten sırayla yeniden koşacak (kayıp yok).`,
+  );
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 8,
+    event: "piece-batch-fallback",
+    caller: "mycl-orchestrator",
+    detail: reason.replace(/\s+/g, " ").slice(0, 200),
+  }).catch((e) => log.warn("orchestrator", "piece-batch-fallback denetim kaydı yazılamadı", e));
+  await emitQueueChangedFor(root);
+}
+
+/**
+ * Prompt 195: kümenin son üyesi Faz 8'de — bütün üyelerin kodu var olan motorla paralel yazılır. Worktree'ler çalışma ağacının
+ * anlık görüntüsünden kurulur (MyCL var olan projede commit atmaz; önceki parçaların arayüz dosyaları da orada). Birleşince birleşik
+ * spec yazılır (ölçüt numaraları kaydırılmış; Faz 9–17 bunu okur), bekleyen üyeler kümenin işleri olarak "running" olur.
+ * Motor kodu yazamadıysa "fallback" (çağıran `abandonPieceBatch` + bugünkü Faz 8).
+ */
+async function runPieceBatchCode(
+  state: State,
+  cfg: MyclConfig,
+  step: { current: TaskQueueItem; staged: TaskQueueItem[] },
+): Promise<{ kind: "fallback"; reason: string } | { kind: "merged"; state: State; files: string[] }> {
+  const root = state.project_root;
+  let own: PieceCodeInput;
+  try {
+    own = await pieceCodeInput(state);
+  } catch (e) {
+    return { kind: "fallback", reason: `son parçanın spec'i okunamadı: ${String(e).slice(0, 120)}` };
+  }
+  const ownInput = own;
+  const members = [...step.staged, step.current].sort(byPieceIndex);
+  const inputOf = (t: TaskQueueItem): PieceCodeInput => (t.id === step.current.id ? ownInput : t.code_input!);
+  const specMembers = members.map((t) => ({ label: pieceLabel(t), spec: inputOf(t).spec, acIds: parseAcIds(inputOf(t).spec) }));
+  const combined = combinePieceSpecs(specMembers);
+  const parentText = (await readTasks(root).catch(() => [] as TaskQueueItem[])).find((t) => t.id === step.current.parent_id)?.text;
+  const modules = members.map((t, i) => {
+    const refused = new Set(inputOf(t).refused_acs ?? []);
+    const acIds = specMembers[i]!.acIds.filter((a) => !refused.has(a)).map((a) => renumberAcIds(a, combined.offsets[i] ?? 0));
+    const scope = t.batch_scope ?? [];
+    return {
+      id: t.id,
+      scope_paths: scope,
+      brief: pieceCodeBrief({ label: pieceLabel(t), ...(parentText ? { parentText } : {}), spec: combined.specs[i]!, note: inputOf(t).note, scope, acIds }),
+    };
+  });
+  const base = await recordParallelBase(root, Date.now());
+  if (!base.ok) return { kind: "fallback", reason: `çalışma ağacının anlık görüntüsü alınamadı: ${base.reason}` };
+  emitChatMessage(
+    "system",
+    `⚡ ${members.length} iş parçasının kodu izole worktree'lerde PARALEL yazılıyor: ${members.map((t) => pieceLabel(t)).join(", ")}.`,
+  );
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 8,
+    event: "piece-batch-code-start",
+    caller: "mycl-orchestrator",
+    detail: `n=${members.length} base=${base.ref.slice(0, 12)} ids=${members.map((t) => t.id.slice(0, 8)).join(",")}`,
+  }).catch((e) => log.warn("orchestrator", "piece-batch-code-start denetim kaydı yazılamadı", e));
+  _escalateAcceptChain = 0;
+  _inspectorUnavailableChain = 0;
+  let outcome: ParallelOutcome;
+  try {
+    outcome = await runParallelModules(root, modules, { enabled: true, base: base.ref }, makeScopedCodegenWorker(cfg, state));
+  } catch (e) {
+    outcome = { parallel: true, ok: false, reason: `motor hatası: ${String(e).slice(0, 160)}` };
+  }
+  if (!outcome.parallel || !outcome.ok) return { kind: "fallback", reason: outcome.reason };
+  // Birleşti: bundan sonra geri dönüş yok (kod ana ağaçta) — birleşik spec ve durum yazılır, kalite fazları birleşik sonucu sınar.
+  // Önce küme kaydı: aşağıdaki yazımlardan biri düşerse uzlaştırma bekleyen üyeleri de kuyruğa geri koyar (kayıp yok).
+  runtime.currentBatch = {
+    taskIds: step.staged.map((t) => t.id),
+    filesByTask: outcome.integratedByModule ?? {},
+  };
+  const files = outcome.integratedFiles ?? [];
+  const specPath = currentSpecPath(state);
+  await fsMkdir(pathDirname(specPath), { recursive: true });
+  await fsWriteFile(specPath, combined.text, "utf-8");
+  const specHash = await saveApprovedSpec(state);
+  const firstBase = inputOf(members[0]!).base_ref;
+  const next: State = {
+    ...state,
+    spec_hash: specHash,
+    intent_summary: members.map((t, i) => `${i + 1}. ${taskIntentText(t)}`).join("\n"),
+    // "Bu istekte değişenler" kümenin ilk üyesinin tabanından: önceki üyelerin arayüz dosyaları da kalite fazlarının kapsamına
+    // girer. İlk üyenin tabanı yoksa taban silinir → kapsam HEAD'e göre (daha geniş, güvenli taraf).
+    iteration_base_ref: firstBase,
+  };
+  for (const t of step.staged) {
+    await patchTask(root, t.id, { status: "running", code_input: null, batch_scope: null });
+  }
+  await patchTask(root, step.current.id, { batch_scope: null });
+  // Ajanların kendi yazma olayları worktree'lerin kaydında kaldı; ana kayda birleştirilen her dosya için iş kanıtı.
+  for (const f of files) {
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: 8,
+      event: "parallel-module-integrated",
+      caller: "mycl-orchestrator",
+      detail: f,
+    }).catch((e) => log.warn("orchestrator", "parallel-module-integrated denetim kaydı yazılamadı", e));
+  }
+  await emitQueueChangedFor(root);
+  emitChatMessage(
+    "assistant",
+    `⚡ ${members.length} iş parçasının kodu birleştirildi (${outcome.reason}). Birleşik spec \`${pathRelative(root, specPath)}\` ` +
+      "(ölçüt numaraları parça sırasıyla kaydırıldı); kalite fazları (9–17) birleşik sonuç üstünde bir kez koşacak.",
+  );
+  try {
+    emitChatMessage("assistant", formatReview(await reviewMergedModules(cfg, root, files)));
+  } catch (e) {
+    log.warn("orchestrator", "parça kümesi anlamsal review hatası (non-blocking)", e);
+  }
+  return { kind: "merged", state: next, files };
+}
+
 /** Prompt 172: gerçek uygulama düşüşünün `last_fail` notu (özet + bekleyen adım + kanıt yolu) için üst sınır. */
 const REALAPP_FAIL_NOTE_MAX = 1500;
 
@@ -7522,7 +7851,29 @@ async function startNextPendingTask(): Promise<boolean> {
   if (runtime.currentTaskId) return false; // #4: canlı/parkta işi EZME
   if (runtime.currentBatch) return false; // ⚡ aktif paralel küme varken yeni iş başlatma (2026-07-16)
   const root = runtime.state.project_root;
-  const queueItems = await readTasks(root);
+  let queueItems = await readTasks(root);
+  // Prompt 195: kodunu paralel kümede bekleyen parçanın kümesi düştüyse (ayar kapandı, son üye iptal edildi ya da deneme tavanına
+  // ulaştı) parça sonsuza dek beklemez: Faz 8 girdisi silinir, Faz 3'ten sırayla yeniden koşar (görünür).
+  const orphans = orphanedStagedPieces(queueItems, runtime.config?.features.parallel_task_batching === true);
+  if (orphans.length > 0) {
+    for (const o of orphans) {
+      _batchFailedIds.add(o.id);
+      await patchTask(root, o.id, { code_input: null, batch_scope: null });
+    }
+    emitChatMessage(
+      "system",
+      `ℹ️ Kodunu paralel kümede bekleyen ${orphans.length} iş parçasının kümesi tamamlanamadı (ayar kapalı ya da kümede kodu ` +
+        `yazılacak canlı parça kalmadı) — bu parçalar Faz 3'ten sırayla yeniden koşacak: ${orphans.map((o) => pieceLabel(o)).join(", ")}.`,
+    );
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: (runtime.state.current_phase ?? 1) as PhaseId,
+      event: "piece-batch-orphaned",
+      caller: "mycl-orchestrator",
+      detail: orphans.map((o) => o.id.slice(0, 8)).join(","),
+    }).catch((e) => log.warn("orchestrator", "piece-batch-orphaned denetim kaydı yazılamadı", e));
+    queueItems = await readTasks(root);
+  }
   const next = nextPendingTask(queueItems);
   if (!next) {
     _drainActive = false; // bekleyen iş kalmadı → oturum bitti
@@ -7646,6 +7997,7 @@ async function onBatchMaybeComplete(projectRoot: string): Promise<void> {
     const files = batch.filesByTask[tid] ?? [];
     if (projectOk && files.length > 0) {
       await patchTask(projectRoot, tid, { status: "done", completed_at: Date.now() });
+      await notePieceEnd(projectRoot, tid, "done"); // prompt 195: kümedeki işin de bitiş satırı
     } else {
       // YZLLM 2026-07-18: düşürme yok → pending + fail-set (yeniden KÜMElenmez; sıralı, farklı yaklaşımla denenir).
       _batchFailedIds.add(tid);
@@ -8350,6 +8702,7 @@ async function reconcileAndDrainTasks(): Promise<void> {
         for (const tid of batch.taskIds) {
           _batchFailedIds.add(tid);
           await patchTask(root, tid, batchNoAutoRetry ? { status: "pending", attempts: MAX_TASK_AUTO_RETRIES } : { status: "pending" });
+          await notePieceEnd(root, tid, batchNoAutoRetry ? "stopped" : "requeued", "paralel küme tamamlanmadan durdu"); // prompt 195
         }
         await emitQueueChangedFor(root);
         emitChatMessage(
@@ -9010,8 +9363,8 @@ async function runWorkSplitCheckpoint(cfg: MyclConfig): Promise<boolean> {
   emitChatMessage(
     "system",
     `🧩 Faz 2 sonucu ${pieces.length} ayrı iş çıkardı — her biri bir iş parçası olarak kuyruğa eklendi ve sırayla Faz 3'ten ` +
-      `işlenecek (öteki bekleyen işlerin önünde; paralel küme iş parçalarını henüz almadığı için parçalar aynı anda değil, sırayla ` +
-      `koşar). Üst iş «${task.text.slice(0, 60)}» bütün parçaları bitince tamamlanır:\n` +
+      `işlenecek (öteki bekleyen işlerin önünde). Kapsamı ayrık parçaların kodu, parçalar Faz 3–7'yi bitirince izole worktree'lerde ` +
+      `paralel yazılır. Üst iş «${task.text.slice(0, 60)}» bütün parçaları bitince tamamlanır:\n` +
       pieces.map((p) => `${p.piece_index}. ${p.text}`).join("\n"),
   );
   await logPhaseRowsClose(root, task.id); // üst işin açık faz satırı (Faz 2) kapanır
@@ -9234,6 +9587,7 @@ async function cancelCurrentWork(): Promise<void> {
     if (runtime.currentBatch) {
       for (const tid of runtime.currentBatch.taskIds) {
         await patchTask(runtime.state.project_root, tid, { status: "dropped" });
+        await notePieceEnd(runtime.state.project_root, tid, "dropped", "kullanıcı iptali"); // prompt 195: kümedeki işin bitiş satırı
       }
       runtime.currentBatch = null;
       await emitQueueChangedFor(runtime.state.project_root);
@@ -9258,6 +9612,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   const gateAutofixTried = new Set<number>();
   // Prompt 184: Faz 16 hazırlığı bildirimi değiştirdiği için kesin kapılar bu döngü koşusunda yeniden koşturuldu mu (en çok bir kez).
   let e2eSetupRechecked = false;
+  // Prompt 195: Faz 7 → 8 geçişinde verilen parça kümesi kararı (Faz 8 dalı tüketir; her geçişte yeniden "normal").
+  let pieceStep: PieceBatchStep = { kind: "normal" };
 
   // ARDIŞIK akış: N → N+1, atlamasız. Controller'ı olmayan fazlar skip stub
   // ile geçer (audit phase-N-skipped + phase-N-complete) ama state.current_phase
@@ -9420,6 +9776,12 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     if (next === 8 || next === 9) {
       state = await settleSpecLensBeforeCode(state);
     }
+    // Prompt 195: iş parçası paralel kümede mi — kodu bekletilecek mi, kümenin kodu şimdi mi yazılacak (soru yok; davranış onayı
+    // Faz 8 dalında bugünkü yerinde sorulur). Ayar kapalıyken ya da parça değilse kuyruk bile okunmaz.
+    pieceStep = { kind: "normal" };
+    if (cur === 7 && next === 8) {
+      pieceStep = await planPieceBatch(state, cfg);
+    }
     if (cur === 9 && next === 10) {
       const reopen = await maybeReopenUiReview(state);
       state = runtime.state ?? state;
@@ -9448,7 +9810,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     setRecordContext({ phase: next });
     emitPhaseChanged(cur, next, "running");
     log.info("orchestrator", "phase advance", { from: cur, to: next });
-    await logPhaseStart(state.project_root, next); // prompt 194: faz satırı (CSV)
+    // Prompt 195: kodu kümede yazılacak parçanın Faz 8 satırı açılmaz (Faz 7 satırı bekleme anında kapanır).
+    if (pieceStep.kind !== "stage") await logPhaseStart(state.project_root, next); // prompt 194: faz satırı (CSV)
 
     // RÖTUŞ İSTEĞİNİN ÖMRÜ (2026-11-27, deneme koşusu 6): akış Faz 6'ya geçiyorsa durumda kalan rötuş
     // isteği artık uygulanmayacaktır — başarısız rötuşa mahkeme "devam" dediyse buraya istek SİLİNMEDEN
@@ -10010,6 +10373,52 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // EDD (foreign): mevcut-davranış haritasını Faz 8 codegen notuna kur (consent kapısından hemen sonra; MyCL
       // kökeninde no-op). Codegen var olan kodu bilerek değiştirir (kanıtlı boşluk kapatma). Best-effort — bloke etmez.
       await attachEddCodegenNote(state);
+      // Prompt 195: paralel kümedeki parça. Davranış onayı ve EDD notu yukarıda her parçada bugünkü gibi alındı; notlar parçanın
+      // Faz 8 girdisine yazılır, sonra durumdan silinir (aşağıdaki finally gibi — sonraki parçaya sızmasın).
+      const clearCodegenNotes = (): void => {
+        state.pending_behavior_consent_note = undefined;
+        state.behavior_consent_no_paths = undefined;
+        state.pending_edd_context_note = undefined;
+      };
+      if (pieceStep.kind === "stage") {
+        if (await stagePieceCode(state, pieceStep.task)) {
+          clearCodegenNotes();
+          return; // akış sıradaki parçaya devredildi (reconcile başlatır)
+        }
+        await logPhaseStart(state.project_root, 8); // bekletilemedi → bugünkü Faz 8 (satırı şimdi açılır)
+      } else if (pieceStep.kind === "ready") {
+        let merged: Awaited<ReturnType<typeof runPieceBatchCode>>;
+        try {
+          merged = await runPieceBatchCode(state, cfg, pieceStep);
+        } catch (e) {
+          // Kod ana ağaca birleştikten sonra birleşik spec ya da durum yazılamadı → görünür düşüş (sessiz devam yok).
+          clearCodegenNotes();
+          log.error("orchestrator", "parça kümesi: birleşik sonuç kaydedilemedi", e);
+          await failPhase(8, { lastFailReason: `paralel küme: birleşik sonuç kaydedilemedi — ${String(e).slice(0, 240)}` });
+          return;
+        }
+        if (merged.kind === "merged") {
+          state = merged.state;
+          clearCodegenNotes(); // yeni durum nesnesi notları taşıyor (yayılarak kuruldu) — o da temizlenir
+          runtime.state = state;
+          await saveState(state);
+          await appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: 8,
+            event: "phase-8-complete",
+            caller: "mycl-orchestrator",
+            detail: `parallel_pieces=${pieceStep.staged.length + 1} files=${merged.files.length} gates=none`,
+          });
+          await recordPhaseComplete(8);
+          emitChatMessage(
+            "system",
+            `Faz 8 tamamlandı — ${pieceStep.staged.length + 1} iş parçasının kodu paralel yazılıp birleştirildi (${merged.files.length} dosya).`,
+          );
+          cur = 8;
+          continue;
+        }
+        await abandonPieceBatch(state.project_root, pieceStep, merged.reason);
+      }
       emitChatMessage(
         "system",
         "Faz 8 başlıyor — TDD codegen. Bu biraz sürebilir.",

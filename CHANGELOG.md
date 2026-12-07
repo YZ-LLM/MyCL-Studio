@@ -1,5 +1,39 @@
 ## 2026-11-28
 
+- **feat(iş parçaları): ayar açıkken kapsamı ayrık parçaların kodu izole worktree'lerde paralel yazılır; her parça Faz 3–7'yi sırayla koşar, birleşik sonuç Faz 9–17'den bir kez geçer (prompt 195, birinci kısım)**
+  Ümit'in sözü: "worktree açıksa ve o iş parçası paralel geliştirmeye uygunsa, git worktree kullanarak paralel geliştirir ve
+  o işin tüm parçaları bitince merge eder." Danışman kararı (B): parça spec'siz, onaysız ve Faz 6'sız kalamaz (katı kural 9 ve 2).
+  Yazılan. Faz 7 → 8 geçişinde (`planPieceBatch`) parça ile ondan sonra bekleyen parçalar (aynı üst iş, en çok üç) var olan
+  hakeme (`judgeBatch`, parçalara özgü notla) sorulur; kesin kapı (`shouldParallelize`) ve yeni saf sıra kuralı (`piecePrefix`:
+  küme o parçadan başlayan kesintisiz dizidir, en az iki üye) karar verir, üyelerin kapsamı kuyruk kaydına (`batch_scope`)
+  yazılır. Kümedeki parça Faz 8'e geçmez: davranış onayı ve EDD notu bugünkü yerinde alınır, onaylı spec ve notlar parçanın
+  kaydına (`code_input`) yazılır, parça "bekliyor" kalır ama sıradaki iş olarak seçilmez (`isStagedPiece`), akış sıradaki
+  parçaya devredilir. Son üye Faz 8'e gelince çalışma ağacının anlık görüntüsü `refs/mycl/parallel-base` olarak kaydedilir
+  (`recordParallelBase`; var olan `snapshotWorkTree` ve `recordWorkTreeRef`), worktree'ler ondan kurulur (`createWorktree`'ye
+  taban; verilmezse bugünkü gibi HEAD) ve var olan motor (`runParallelModules` + `makeScopedCodegenWorker`) her parçanın kodunu
+  kendi brifiyle (`pieceCodeBrief`) yazar. Birleşince birleşik spec yazılıp onaylı spec olarak kaydedilir (`combinePieceSpecs`:
+  her `##` bölümü bir kez, parçalar `###` altında, ölçüt numaraları parça sırasıyla kaydırılmış); bekleyen üyeler kümenin işleri
+  olur (var olan `runtime.currentBatch`), birleşik sonuç Faz 9–17'den bir kez geçer ve kümenin bütün işleri birlikte biter.
+  Kapsamı ayrık olmayan, Faz 7'de veritabanı göçü üreten ya da kümede tek kalan parça bunu sohbette söyleyip bugünkü yoldan
+  koşar. Motor kodu yazamazsa son üye bugünkü Faz 8'e geçer, bekleyen üyeler Faz 3'ten yeniden koşar. Kümesi kalmamış bekleyen
+  parça (ayar kapatıldı, öteki üyeler düştü) kuyruk seçiminden önce bırakılır ve Faz 3'ten koşar. Faz 0'ın düzeltme kipi kümeye
+  girmez. Birleşen her dosya ana denetim kaydına `parallel-module-integrated` olarak yazılır (ajanların kendi yazma olayları
+  worktree'nin kaydında kalıyordu; iş teslim kanıtı ana kaydı okur). CSV: her parçanın Faz 3–7 satırları kendi adına, birleşik
+  kodun Faz 8–17 satırları son üyenin adına yazılır; öteki üyelerin bitiş satırı küme bitince, durunca ya da iptalde yazılır.
+  Ayar kapalıyken hiçbir yol değişmez (`planPieceBatch` ilk satırda döner). Ayarlar paneli, README ve `docs/` (fazlar,
+  arayüz, hafıza ve dosyalar) yeni davranışı yazar.
+  Test. Yeni `piece-parallel-batch.test.ts`: kuyruk kaydının gidiş dönüşü ve silinmesi, bekleyen parçanın seçilmemesi, sıra
+  kuralı, kümesiz kalan parça matrisi, birleşik spec ve ölçüt kaydırma, brif, gerçek git deposunda anlık görüntü tabanı
+  (HEAD'de olmayan commit'lenmemiş dosya worktree'de var) ve motorun tabanla uçtan uca koşusu. `piece-log.test.ts`'in üç iddiası
+  bilerek değişen davranış için güncellendi: `logPhaseStart` çağrı sayısı 3'ten 4'e (bekletilemeyen parçanın Faz 8 satırı),
+  `logPhaseRowsClose(root, task.id)` sayısı 2'den 3'e (bekletilen parçanın Faz 7 satırı kapanır), bölme iletisi artık
+  "paralel küme iş parçalarını henüz almaz" demiyor.
+  Yeni modül yok (kural 15): yardımcılar var olan `work-pieces.ts`, `task-batch.ts`, `git.ts` ve `index.ts`'e eklendi; motor,
+  hakem, kesin kapı ve küme kaydı var olanlardır.
+  Risk. Worktree'lerde bağımlılık klasörleri (node_modules, venv) yoktur: ajanlar test koşamaz; paket dosyasına ya da kapsamı
+  dışındaki ortak bir dosyaya dokunması gereken parça kümeyi düşürür ve bekleyen parçalar Faz 3'ten (spec ve Faz 6 soruları
+  dahil) yeniden koşar. Faz 8'in kesin kapıları bu kısımda birleşik sonuçta koşmaz; ikinci kısım bağlar.
+
 - **fix(kayıt): Opus 5 ve Sonnet 5 çağrılarında düşünce metni artık kayda gelir; CLI ajanları düşünce özetini `--thinking-display summarized` bayrağıyla ister (prompt 197)**
   Kanıt (deneme 180, `veteriner-uzun-167/.mycl/trace.log`): düşünce yalnız `claude-haiku-4-5` çağrılarında vardı; Opus 5 ve
   Sonnet 5 çağrılarında "sağlayıcı düşünce metnini boş verdi" yazıyordu.

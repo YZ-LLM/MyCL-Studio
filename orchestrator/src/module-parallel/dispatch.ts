@@ -89,7 +89,8 @@ async function integrateWorktrees(
 export async function runParallelModules(
   projectRoot: string,
   modules: ModuleWork[],
-  opts: { enabled: boolean },
+  /** Prompt 195: `base` — worktree'lerin kurulacağı commit (çalışma ağacının anlık görüntüsü); yoksa HEAD (bugünkü yol). */
+  opts: { enabled: boolean; base?: string },
   runWorker: RunWorker,
 ): Promise<ParallelOutcome> {
   const gate = shouldParallelize(modules, opts);
@@ -101,7 +102,7 @@ export async function runParallelModules(
     for (const w of wts) await removeWorktree(projectRoot, w.path);
   };
   for (const m of modules) {
-    const wt = await createWorktree(projectRoot, m.id);
+    const wt = await createWorktree(projectRoot, m.id, opts.base);
     if (!wt) {
       await cleanup();
       return { parallel: false, reason: `worktree kurulamadı (${m.id}) → seri` };

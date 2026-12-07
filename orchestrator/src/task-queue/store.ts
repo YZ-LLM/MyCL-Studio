@@ -15,6 +15,7 @@ import {
   TASK_SOURCES,
   TASK_STATUSES,
   TaskQueueError,
+  type PieceCodeInput,
   type TaskQueueItem,
   type TaskQueuePatch,
   type TaskQueueTombstone,
@@ -108,6 +109,8 @@ export async function patchTask(
     | "piece_count"
     | "estimate_ms"
     | "estimate_phases"
+    | "batch_scope"
+    | "code_input"
   >,
 ): Promise<void> {
   const record: TaskQueuePatch = { _patch: taskId, ts: Date.now(), ...patch };
@@ -126,6 +129,23 @@ function parseEstimatePhases(raw: unknown): PhaseEstimate[] | undefined {
       out.push({ phase: e.phase, ms: e.ms, source: e.source as PhaseEstimate["source"] });
     }
   }
+  return out;
+}
+
+/** Prompt 195: kayıttaki kapsam listesi (boş olmayan dizgeler); geçersizse undefined. */
+function parseScopeList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+  return out.length > 0 ? out : undefined;
+}
+
+/** Prompt 195: kayıttaki Faz 8 girdisi; spec metni yoksa geçersiz sayılır (undefined). */
+function parseCodeInput(raw: unknown): PieceCodeInput | undefined {
+  const r = raw as { spec?: unknown; note?: unknown; base_ref?: unknown; refused_acs?: unknown } | null;
+  if (!r || typeof r !== "object" || typeof r.spec !== "string" || !r.spec.trim()) return undefined;
+  const out: PieceCodeInput = { spec: r.spec, note: typeof r.note === "string" ? r.note : "" };
+  if (typeof r.base_ref === "string" && /^[0-9a-f]{40}$/i.test(r.base_ref)) out.base_ref = r.base_ref;
+  if (Array.isArray(r.refused_acs)) out.refused_acs = r.refused_acs.filter((x): x is string => typeof x === "string");
   return out;
 }
 
@@ -179,6 +199,17 @@ export async function readTasks(
       if (typeof obj.estimate_ms === "number") merged.estimate_ms = obj.estimate_ms;
       const patchEst = parseEstimatePhases(obj.estimate_phases);
       if (patchEst) merged.estimate_phases = patchEst;
+      // Prompt 195: `null` alanı siler (taban kayda yayılırken üstüne yazılsın diye alan tanımsız olarak tutulur).
+      if (obj.batch_scope === null) merged.batch_scope = undefined;
+      else {
+        const scope = parseScopeList(obj.batch_scope);
+        if (scope) merged.batch_scope = scope;
+      }
+      if (obj.code_input === null) merged.code_input = undefined;
+      else {
+        const input = parseCodeInput(obj.code_input);
+        if (input) merged.code_input = input;
+      }
       patches.set(obj._patch, merged);
       continue;
     }
@@ -229,14 +260,23 @@ export function taskStatus(item: TaskQueueItem): TaskStatus {
 }
 
 /**
+ * Prompt 195: Faz 3–7'sini bitirip kodunun paralel kümede yazılmasını bekleyen iş parçası. Kuyrukta "pending" görünür ama
+ * sıradaki iş olarak seçilmez; kümenin son üyesi Faz 8'e gelince kodu ötekilerle birlikte yazılır.
+ */
+export function isStagedPiece(item: TaskQueueItem): boolean {
+  return item.parent_id !== undefined && taskStatus(item) === "pending" && Boolean(item.code_input?.spec);
+}
+
+/**
  * Sıradaki işlenecek iş: status="pending" olanlar arasından öncelik (1=en
  * yüksek; alan yoksa Infinity = en sona) sonra eklenme zamanı (FIFO). Yoksa null.
  */
 export function nextPendingTask(items: TaskQueueItem[]): TaskQueueItem | null {
   // YZLLM 2026-07-18 ("düşürme, çöz"): MAX_TASK_AUTO_RETRIES'i doldurmuş işler otomatik SEÇİLMEZ ama
   // kuyrukta pending olarak GÖRÜNÜR kalır (kaybolmaz) — kullanıcı yeni talimat verince/elle tetikleyince sürer.
+  // Prompt 195: kodu paralel kümede yazılmayı bekleyen parça seçilmez (kümenin son üyesi onu Faz 8'de alır).
   const pending = items.filter(
-    (it) => taskStatus(it) === "pending" && (it.attempts ?? 0) < MAX_TASK_AUTO_RETRIES,
+    (it) => taskStatus(it) === "pending" && (it.attempts ?? 0) < MAX_TASK_AUTO_RETRIES && !isStagedPiece(it),
   );
   if (pending.length === 0) return null;
   pending.sort((a, b) => {

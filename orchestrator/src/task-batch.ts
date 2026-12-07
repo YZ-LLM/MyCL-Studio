@@ -84,17 +84,52 @@ export async function judgeBatch(
   config: MyclConfig,
   tasks: readonly TaskQueueItem[],
   projectRoot: string,
+  /** Prompt 195: hakeme ek bağlam (iş parçaları için `PIECE_JUDGE_NOTE`); yoksa bugünkü istem. */
+  note?: string,
 ): Promise<BatchCandidate[] | null> {
   if (tasks.length < 2) return null;
   const list = tasks.map((t, i) => `${i}. ${t.text}`).join("\n");
   const res = await runReasoning(config, {
     systemPrompt: JUDGE_SYSTEM,
-    userMessage: `Plan only — do NOT implement. Which of these queued tasks can be coded in parallel?\n\n${list}`,
+    userMessage:
+      `Plan only — do NOT implement. Which of these queued tasks can be coded in parallel?\n\n${list}` +
+      (note ? `\n\n${note}` : ""),
     modelId: selectModelForTask("orchestration", config.selected_models.model_tiers).modelId,
     projectRoot,
   });
   if (!res.ok) return null;
   return parseBatchResponse(res.text, tasks);
+}
+
+/**
+ * Prompt 195: iş parçaları için hakeme ek bağlam. Parçalar tek bir isteğin sıralı parçalarıdır; paralel yazılan parçanın kodu
+ * da testleri de kapsamına girmeli (birleştirme kapsam dışı yazımı reddeder).
+ */
+export const PIECE_JUDGE_NOTE = [
+  "These tasks are consecutive WORK PIECES of ONE request, listed in implementation order (task 0 runs first).",
+  "A piece may build on EARLIER pieces only; a piece that needs another listed piece's code is NOT independent.",
+  "Each parallel piece writes its production code AND its tests: its scope_paths MUST include the test files or test",
+  "directories it will write (e.g. tests/orders/), and no two pieces may share a path or parent directory.",
+].join("\n");
+
+/**
+ * SAF (prompt 195): parçaların paralel kümesi — sıradaki parçadan başlayan ARDIŞIK aday dizisi (en az iki parça). Sıra
+ * `ordered`'dır (parça sırası); aday olmayan ilk parçada dizi biter, ondan sonraki parçalar kümeden sonra sırayla koşar (parça
+ * yalnız öncekilere dayanabilir — sonraki bir parça araya giremez). İki parçadan azsa null.
+ */
+export function piecePrefix(
+  ordered: readonly TaskQueueItem[],
+  candidates: readonly BatchCandidate[] | null,
+): BatchCandidate[] | null {
+  if (!candidates) return null;
+  const byId = new Map(candidates.map((c) => [c.task.id, c] as const));
+  const out: BatchCandidate[] = [];
+  for (const t of ordered) {
+    const c = byId.get(t.id);
+    if (!c) break;
+    out.push(c);
+  }
+  return out.length >= 2 ? out : null;
 }
 
 /** SAF: küme adaylarını module-parallel motorunun ModuleWork girdisine çevir (modül id = iş id). */

@@ -12,8 +12,8 @@ import { extractKindBlock } from "../cli-json.js";
 import type { MyclConfig } from "../config.js";
 import type { RequestedLanguage } from "../types.js";
 import { runSplitModel, textSimilarity } from "./intake.js";
-import { taskStatus } from "./store.js";
-import { MAX_WORK_PIECES, type TaskQueueItem } from "./types.js";
+import { isStagedPiece, taskStatus } from "./store.js";
+import { MAX_TASK_AUTO_RETRIES, MAX_WORK_PIECES, type TaskQueueItem } from "./types.js";
 
 export const PIECE_SPLIT_PROMPT = `Sen MyCL'in iş parçası ayrıştırma yardımcısısın. Sana bir işin kullanıcı isteği ve Faz 2'nin zenginleştirilmiş özeti verilecek. Görevin, özetin içindeki AYRI işleri bulmak.
 
@@ -187,4 +187,127 @@ export async function proposeWorkPieces(
     cliFailLog: "iş parçası bölmesi (CLI) başarısız — iş tek parça sürer",
   });
   return text === null ? null : parsePieceSplit(text);
+}
+
+// ── Prompt 195: parçaların paralel kümesi ──
+// Ümit (2026-12-07): "worktree açıksa ve o iş parçası paralel geliştirmeye uygunsa, git worktree kullanarak paralel geliştirir ve
+// o işin tüm parçaları bitince merge eder. merge ettikten sonra tekrar test etmesi gerekir." Her küme üyesi Faz 3–7'yi kendi
+// akışında koşar, Faz 8 girdisi kaydında bekler (`code_input`); son üye Faz 8'e gelince bütün üyelerin kodu var olan paralel
+// motorla (module-parallel) yazılır, birleşik sonuç Faz 9–17'den bir kez geçer. Yeni modül yok: saf yardımcılar burada.
+
+/**
+ * SAF (prompt 195): kümesi düşmüş bekleyen parçalar — ayar kapalıysa bekleyenlerin hepsi; açıksa aynı üst işin kümesinde kodunu
+ * yazacak canlı üye (bekleyen ama kendisi beklemede olmayan, deneme tavanı dolmamış ya da koşan) kalmamış olanlar. Bunların Faz 8
+ * girdisi silinir, sırayla bugünkü tam yoldan (Faz 3'ten) koşarlar — kuyrukta sonsuza dek beklemezler.
+ */
+export function orphanedStagedPieces(items: readonly TaskQueueItem[], enabled: boolean): TaskQueueItem[] {
+  const staged = items.filter(isStagedPiece);
+  if (!enabled) return staged;
+  return staged.filter(
+    (s) =>
+      !items.some(
+        (t) =>
+          t.id !== s.id &&
+          t.parent_id === s.parent_id &&
+          t.batch_scope !== undefined &&
+          !isStagedPiece(t) &&
+          ((taskStatus(t) === "pending" && (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES) || taskStatus(t) === "running"),
+      ),
+  );
+}
+
+/** Birleşik spec'e giren üye: adı, onaylı spec'i ve spec'in kabul ölçütleri (`parseAcIds`; parçanın kendi numarasıyla). */
+export interface BatchSpecMember {
+  label: string;
+  spec: string;
+  acIds: readonly string[];
+}
+
+/** SAF: metindeki bütün `ACn` adlarını `offset` kadar kaydırır (`AC1-AC5` aralığı da). offset 0 → metin aynen. */
+export function renumberAcIds(text: string, offset: number): string {
+  if (offset <= 0) return text;
+  return text.replace(/\bAC(\d+)\b/g, (_m, n: string) => `AC${Number(n) + offset}`);
+}
+
+/** SAF: `## başlık` bölümleri (spec okuyucusunun kuralı: `relevance/chunk-store.ts`) ve ilk başlıktan önceki metin. */
+function splitLevel2(text: string): { preamble: string; sections: { heading: string; body: string }[] } {
+  const pre: string[] = [];
+  const sections: { heading: string; body: string[] }[] = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^##\s+(.+?)\s*$/);
+    if (m) sections.push({ heading: m[1]!, body: [] });
+    else if (sections.length > 0) sections[sections.length - 1]!.body.push(line);
+    else pre.push(line);
+  }
+  return {
+    preamble: pre.join("\n").trim(),
+    sections: sections.map((s) => ({ heading: s.heading, body: s.body.join("\n").trim() })).filter((s) => s.body.length > 0),
+  };
+}
+
+/**
+ * SAF (prompt 195): küme üyelerinin onaylı spec'lerinden birleşik spec (Faz 9–17 bunu okur). Ölçüt numaraları çakışmasın diye
+ * her üyenin `ACn` adları önceki üyelerin en büyük ölçüt numarasının toplamı kadar kaydırılır. Birleşik metinde her `##` bölümü
+ * bir kez geçer (bölüm okuyucuları ilk eşleşen başlığı alır); altında üyelerin o bölümdeki içeriği üye başlığıyla sırayla durur.
+ * `specs`: üyelerin kaydırılmış spec'leri (kodu yazan ajana bunlar gider); `offsets`: üye başına kaydırma.
+ */
+export function combinePieceSpecs(members: readonly BatchSpecMember[]): { text: string; specs: string[]; offsets: number[] } {
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const m of members) {
+    offsets.push(offset);
+    offset += Math.max(0, ...m.acIds.map((id) => Number(id.replace(/^AC/, "")) || 0));
+  }
+  const specs = members.map((m, i) => renumberAcIds(m.spec, offsets[i] ?? 0));
+  const order: string[] = [];
+  const blocks = new Map<string, { heading: string; parts: string[] }>();
+  const intro: string[] = [`# Combined spec — ${members.length} work pieces coded together`];
+  specs.forEach((spec, i) => {
+    const label = members[i]!.label;
+    const { preamble, sections } = splitLevel2(spec);
+    intro.push(`### ${label}${preamble ? `\n${preamble}` : ""}`);
+    for (const sec of sections) {
+      const key = sec.heading.toLowerCase();
+      let b = blocks.get(key);
+      if (!b) {
+        b = { heading: sec.heading, parts: [] };
+        blocks.set(key, b);
+        order.push(key);
+      }
+      b.parts.push(`### ${label}\n${sec.body}`);
+    }
+  });
+  const text = [intro.join("\n\n"), ...order.map((k) => `## ${blocks.get(k)!.heading}\n\n${blocks.get(k)!.parts.join("\n\n")}`)].join(
+    "\n\n",
+  );
+  return { text: `${text}\n`, specs, offsets };
+}
+
+/** SAF (prompt 195): kümede bir parçanın kodunu yazan ajanın görevi (İngilizce; ajan istemleri gibi). */
+export function pieceCodeBrief(p: {
+  label: string;
+  parentText?: string;
+  spec: string;
+  note: string;
+  scope: readonly string[];
+  acIds: readonly string[];
+}): string {
+  return [
+    `WORK PIECE: ${p.label}${p.parentText ? ` — one piece of the request «${p.parentText.slice(0, 200)}»` : ""}.`,
+    "Implement THIS piece's production code and its tests according to its APPROVED SPEC below. The other pieces of the same " +
+      "request are being coded at the same time in other isolated copies — do not implement their work.",
+    "Test-first: write the tests for the acceptance criteria, then the code that makes them pass.",
+    p.acIds.length > 0
+      ? `Name each test after the acceptance criteria it covers: every criterion ID (${p.acIds.join(", ")}) must appear in at least ` +
+        "one test name, e.g. it('AC4 rejects an empty title'). The IDs are already numbered for the combined run; use them exactly."
+      : "",
+    `Write ALL files (code and tests) inside your scope paths: ${p.scope.join(", ")}.`,
+    "Dependency folders (node_modules, virtual environments) are NOT present in this isolated copy and you must not install " +
+      "anything. If a test command cannot run here, do not try to fix that — MyCL runs the full test suite and checks the " +
+      "criterion tests on the merged result.",
+    p.note.trim(),
+    `APPROVED SPEC:\n${p.spec}`,
+  ]
+    .filter((x) => x.length > 0)
+    .join("\n\n");
 }

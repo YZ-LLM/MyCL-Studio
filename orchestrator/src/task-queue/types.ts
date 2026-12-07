@@ -105,6 +105,28 @@ export interface TaskQueueItem {
   estimate_ms?: number;
   /** Prompt 194: Faz 3'te verilen faz başına süre tahmini (kayıt kaynağıyla). */
   estimate_phases?: PhaseEstimate[];
+  /**
+   * Prompt 195: parçanın paralel kümeye üyeliği — hakemin öngördüğü ayrık yazma kapsamı (kod ve test yolları). Yalnız parçalarda
+   * ve paralel çalışma ayarı açıkken; küme kodu yazmaya başlayınca ya da üyelik düşünce silinir.
+   */
+  batch_scope?: string[];
+  /**
+   * Prompt 195: Faz 3–7'sini bitirmiş küme üyesinin Faz 8 girdisi — kodu kümenin öteki parçalarıyla birlikte yazılmayı bekler.
+   * Doluyken parça "pending" görünür ama sıradaki iş olarak seçilmez (`isStagedPiece`).
+   */
+  code_input?: PieceCodeInput;
+}
+
+/** Prompt 195: bekleyen küme üyesinin Faz 8 girdisi (parçanın kendi akışında üretilir, kodu kümede yazılırken kullanılır). */
+export interface PieceCodeInput {
+  /** Parçanın onaylı spec metni (Faz 4 onayı). */
+  spec: string;
+  /** Kod yazan ajana giden ek notlar (davranış onayı, mevcut davranış haritası, dil kısıtı); yoksa boş. */
+  note: string;
+  /** Parçanın istek tabanı (`iteration_base_ref`) — birleşik koşunun "bu istekte değişenler" kapsamı ilk üyeninkinden başlar. */
+  base_ref?: string;
+  /** Davranış onayında "dokunma" denen kabul ölçütleri (parçanın kendi numarasıyla) — test beklenmez. */
+  refused_acs?: string[];
 }
 
 /** Prompt 194: Faz 2 sonucunda bir işten çıkabilecek en çok iş parçası — üstü bölünmez (görünür not, tek iş). */
@@ -139,6 +161,10 @@ export interface TaskQueuePatch {
   piece_count?: number;
   estimate_ms?: number;
   estimate_phases?: PhaseEstimate[];
+  /** Prompt 195: `null` üyeliği siler. */
+  batch_scope?: string[] | null;
+  /** Prompt 195: `null` bekleyen Faz 8 girdisini siler. */
+  code_input?: PieceCodeInput | null;
 }
 
 /** Geçerli durum değerleri — patch/parse doğrulaması için. */
