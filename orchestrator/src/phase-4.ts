@@ -6,7 +6,7 @@
 
 import { readFile } from "node:fs/promises";
 import { appendAudit, appendDecision } from "./audit.js";
-import type { ProductionBackend } from "./base/production-schema-controller.js";
+import { approvalIsAutomatic, type ProductionBackend } from "./base/production-schema-controller.js";
 import { createProductionSchemaBackend } from "./base/production-schema-cli-backend.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
@@ -18,7 +18,7 @@ import { modelChoiceLineIfChanged } from "./model-catalog.js";
 import { blindspotLensDecision, specIsConsequential } from "./pre-commit-lens-gate.js";
 import { withDevsPath } from "./devs-paths.js";
 import { APPROVED_SPEC_REL, saveApprovedSpec } from "./phase-artifacts.js";
-import { runBlindspotLens, lensActions, lensHighAuditDetail } from "./pre-commit-lens.js";
+import { runBlindspotLens, lensActions, lensHighAuditDetail, type LensResult } from "./pre-commit-lens.js";
 import { buildRelevantEngineeringBrief } from "./relevance/injectors.js";
 import { substitute } from "./template-engine.js";
 import {
@@ -190,8 +190,111 @@ ${risks}
 ${assumptions}`;
 }
 
+/**
+ * Kör nokta merceğinin sonucunu kayda geçir: temiz değilse sohbet iletisi, `blindspot-lens` sayımı, her `high` görüş.
+ * Mercek İZ BIRAKIR (2026-09-18): eskiden çıktı yalnız sohbete basılıyordu, yani merceğin koşup koşmadığı ve ne bulduğu sonradan
+ * ölçülemiyordu. Prompt 130: `high` görüşler iş AÇMAZ; her biri bir denetim olayı olur ve aynı yinelemenin Faz 9'u onu kod
+ * kurulduktan sonra çürütücüyle doğrular. Prompt 193: onay insandaysa onaydan önce, otomatikse Faz 8'den önce çağrılır.
+ */
+async function writeSpecLensResult(projectRoot: string, lens: LensResult): Promise<void> {
+  const acts = lensActions(lens);
+  if (!lens.clean && acts.chat) emitChatMessage("system", acts.chat);
+  if (acts.auditDetail) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: 4,
+      event: "blindspot-lens",
+      caller: "mycl-orchestrator",
+      detail: acts.auditDetail,
+    }).catch(() => {});
+  }
+  for (const b of acts.high) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: 4,
+      event: "blindspot-lens-high",
+      caller: "mycl-orchestrator",
+      detail: lensHighAuditDetail(b),
+    }).catch(() => {});
+  }
+}
+
+/** Prompt 193: arka planda koşan merceğin sonucu ve bitip bitmediği. Sonuç hiç reddetmez (beklenmeyen hata bugünkü hata notuna döner). */
+interface BackgroundLens {
+  result: Promise<LensResult>;
+  settled: () => boolean;
+}
+
+function inBackground(lens: Promise<LensResult>): BackgroundLens {
+  let done = false;
+  const result = lens
+    .catch((e: unknown): LensResult => ({ ran: true, clean: false, blindspots: [], error: String(e).slice(0, 160) }))
+    .finally(() => {
+      done = true;
+    });
+  return { result, settled: () => done };
+}
+
+/** Prompt 193: onaylanan spec'in beklenmeyen merceği; proje başına bir kayıt (proje değişse de sonuç kaybolmaz). */
+interface HeldSpecLens extends BackgroundLens {
+  iterationStartedAt: number | undefined;
+  specHash: string;
+}
+const heldSpecLens = new Map<string, HeldSpecLens>();
+
+/** Prompt 193: bellekteki sonuç MyCL yeniden başladığı için kaybolduysa denetim kaydındaki mercek hatası ayrıntısı. */
+export const SPEC_LENS_LOST_DETAIL = "error=sonuç yeniden başlatmada kayboldu";
+
+/**
+ * Prompt 193 (deneme 173: onay otomatikken Faz 4 merceği 1 dk 59 sn bekletti, sonucu onayı etkilemedi). Onay otomatik verildiyse
+ * mercek onaydan önce beklenmez; sonucu en geç Faz 8 ya da Faz 9 başlamadan burada beklenir ve bugünkü yazımla kayda geçer
+ * (sohbet iletisi, `blindspot-lens`, `blindspot-lens-high`; Faz 9 `high` görüşleri bugünkü gibi bulur). Tutulan sonuç yalnız bu
+ * projenin şu anki onaylı spec'ine ve yinelemesine aitse yazılır: spec düzeltildi, iptal edildi ya da yeniden yazıldıysa ya da iş
+ * düştüyse eski spec'in sonucu yazılmaz (giriş merceğindeki "başlarken yakala, yazarken karşılaştır" deseni). Durumda bu spec için
+ * işaret var ama bellekte sonuç yoksa MyCL arada yeniden başlamıştır: kayıp görünür söylenir ve mercek hatası gibi kaydedilir.
+ * Dönen yama işareti temizler; çağıran durumu kaydeder. Merceğe süre sınırı yok: ölçü aynı, yalnız bekleme yeri değişti.
+ */
+export async function settleDeferredSpecLens(state: State): Promise<Partial<State>> {
+  const root = state.project_root;
+  const held = heldSpecLens.get(root);
+  heldSpecLens.delete(root);
+  const marker = state.spec_lens_deferred;
+  const patch: Partial<State> = marker ? { spec_lens_deferred: undefined } : {};
+  if (held && held.specHash === state.spec_hash && held.iterationStartedAt === state.iteration_started_at) {
+    if (!held.settled()) {
+      emitChatMessage("system", "⏳ Faz 4'ün bağımsız kör nokta merceği hâlâ sürüyor; sonucunu Faz 8'den önce bekliyorum.");
+    }
+    await writeSpecLensResult(root, await held.result);
+    return patch;
+  }
+  if (held) {
+    log.info("phase-4", "beklenmeyen spec merceğinin sonucu yazılmadı: onaylı spec ya da yineleme değişti", {
+      held: held.specHash.slice(0, 12),
+      current: (state.spec_hash ?? "").slice(0, 12),
+    });
+  }
+  if (marker && marker.spec_hash === state.spec_hash && marker.iteration_started_at === state.iteration_started_at) {
+    emitChatMessage(
+      "system",
+      "⚠️ Faz 4'ün bağımsız kör nokta merceğinin sonucu MyCL yeniden başladığı için kayboldu; Faz 9 bu spec için mercek görüşü almayacak.",
+    );
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: 4,
+      event: "blindspot-lens",
+      caller: "mycl-orchestrator",
+      detail: SPEC_LENS_LOST_DETAIL,
+    }).catch(() => {});
+  }
+  return patch;
+}
+
 export class Phase4Controller {
   private base: ProductionBackend | null = null;
+  /** Prompt 193: boru hattı açar; açık değilse (tek faz koşusu) mercek bugünkü gibi onaydan önce beklenir. */
+  private lensDeferral = false;
+  /** Prompt 193: bu taslağın beklenmeyen merceği (yalnız onay otomatikse); her yeni taslak öncekini düşürür. */
+  private deferredLens: BackgroundLens | null = null;
   /** Fail durumunda kullanıcıya gösterilecek mesaj için error context. */
   public lastFailReason?: string;
   public statePatch: Partial<State> = {};
@@ -203,6 +306,14 @@ export class Phase4Controller {
     this.state = deps.state;
     this.config = deps.config;
     this.spec = deps.spec;
+  }
+
+  /**
+   * Prompt 193: onay otomatik verilecekse kör nokta merceği onaydan önce beklenmez; onaylanan spec'e bağlanıp tutulur ve sonucunu
+   * `settleDeferredSpecLens` Faz 8 ya da Faz 9 başlamadan yazar. Yalnız o çağrıyı yapan boru hattı açar.
+   */
+  deferLensOnAutoApproval(): void {
+    this.lensDeferral = true;
   }
 
   submitAskqAnswer(askqId: string, selected_tr: string): void {
@@ -298,8 +409,10 @@ export class Phase4Controller {
       },
       // v15.15: spec KOMİT olmadan (onay askq'sı çıkmadan) ÖNCE bağımsız kör-nokta merceği —
       // bu spec'i YAZMAYAN ayrı bir ajan paranteze alınan varsayım/eksik-AC/en-güçlü-itirazı yakalar;
-      // bulgular GÖRÜNÜR (onay öncesi chat). Fail-safe: mercek hatası onayı bloklamaz.
+      // bulgular GÖRÜNÜR (onay öncesi chat; prompt 193: onay otomatikse Faz 8 öncesi). Fail-safe: mercek hatası onayı bloklamaz.
       preApprovalHook: async (writeInput) => {
+        // Prompt 193: yeni taslak öncekinin beklenmeyen merceğini düşürür (düzeltilen ya da iptal edilen spec'in sonucu yazılmaz).
+        this.deferredLens = null;
         // #1 (varsayım görünürlüğü): yapay zekânın kullanıcı-demediği varsayımlarını onaydan ÖNCE görünür kıl.
         // Kapı DEĞİL (tek tek onaylatmaz; alan korunur) — kullanıcı yanlış görürse itiraz eder.
         const specInput = writeInput as unknown as SpecData;
@@ -328,36 +441,20 @@ export class Phase4Controller {
           isReversible: false,
         });
         if (dec !== "run") return;
-        const lens = await runBlindspotLens(
+        const lens = runBlindspotLens(
           this.config,
           this.state.project_root,
           "spec",
           specToMarkdown(writeInput as unknown as SpecData),
           this.state.intent_summary,
         );
-        // Mercek artık İZ BIRAKIYOR (2026-09-18): eskiden çıktı yalnız sohbete basılıyordu, yani
-        // merceğin koşup koşmadığı ve ne bulduğu sonradan ölçülemiyordu. Prompt 130: `high` görüşler iş AÇMAZ;
-        // her biri bir denetim olayı olur ve aynı yinelemenin Faz 9'u onu kod kurulduktan sonra çürütücüyle doğrular.
-        const acts = lensActions(lens);
-        if (!lens.clean && acts.chat) emitChatMessage("system", acts.chat);
-        if (acts.auditDetail) {
-          await appendAudit(this.state.project_root, {
-            ts: Date.now(),
-            phase: 4,
-            event: "blindspot-lens",
-            caller: "mycl-orchestrator",
-            detail: acts.auditDetail,
-          }).catch(() => {});
+        // Prompt 193: onay otomatikse (otomatik onay ya da "hiçbir şey sorma") mercek beklenmez; onay gelince spec'e bağlanır.
+        if (this.lensDeferral && approvalIsAutomatic(4)) {
+          this.deferredLens = inBackground(lens);
+          return;
         }
-        for (const b of acts.high) {
-          await appendAudit(this.state.project_root, {
-            ts: Date.now(),
-            phase: 4,
-            event: "blindspot-lens-high",
-            caller: "mycl-orchestrator",
-            detail: lensHighAuditDetail(b),
-          }).catch(() => {});
-        }
+        // Onayı insan veriyor: bugünkü gibi mercek biter, bulgular görünür, sonra onay sorulur.
+        await writeSpecLensResult(this.state.project_root, await lens);
       },
     });
 
@@ -419,9 +516,25 @@ export class Phase4Controller {
           `⚠️ Faz 4: onaylı spec kopyası \`${APPROVED_SPEC_REL}\` yazılamadı (${String(err).slice(0, 120)}) — spec değişirse geri yazılamaz, yalnız görünür bildirilir.`,
         );
       }
+      // Prompt 193: bu onayın beklenmeyen merceği onaylanan spec'e bağlanıp tutulur (sonucu Faz 8'den önce yazılır); tutulan yoksa bu
+      // projenin önceki onayından kalan kayıt düşer (yeni onaylı spec onun yerine geçti). Tek faz koşusu bu kayda dokunmaz.
+      const deferred = this.deferredLens;
+      this.deferredLens = null;
+      if (this.lensDeferral) {
+        if (deferred) {
+          heldSpecLens.set(this.state.project_root, {
+            ...deferred,
+            iterationStartedAt: this.state.iteration_started_at,
+            specHash,
+          });
+        } else {
+          heldSpecLens.delete(this.state.project_root);
+        }
+      }
       this.statePatch = {
         spec_approved: true,
         spec_hash: specHash,
+        spec_lens_deferred: deferred ? { iteration_started_at: this.state.iteration_started_at, spec_hash: specHash } : undefined,
       };
       log.info("phase-4", "complete", { spec_hash: specHash });
       return "complete";

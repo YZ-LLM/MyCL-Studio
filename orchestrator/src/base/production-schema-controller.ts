@@ -17,7 +17,7 @@ import { runTurn, type ApiMessage, type ToolDef } from "../claude-api.js";
 import type { MyclConfig } from "../config.js";
 import { localizeOptionLabels, t } from "../i18n.js";
 import { emitAskq, emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
-import { autoAnswerPick } from "../auto-answer.js";
+import { autoAnswerPick, autoAnswerSuggested, type AutoAnswerCategory } from "../auto-answer.js";
 import { log } from "../logger.js";
 import { translate } from "../translator.js";
 import { runComprehensionGate } from "../spec-comprehension.js";
@@ -50,7 +50,8 @@ export interface ProductionRunOpts {
   /**
    * v15.15: Onay (askApproval) ÖNCESİ çağrılır — pre-hoc bağımsız kör-nokta merceği için. writeInput
    * = son yazılan artefakt girdisi (örn. spec). Side-effect (mercek koş + bulguları GÖRÜNÜR emit);
-   * onayı BLOKLAMAZ. SDK + CLI backend'lerin İKİSİ de çağırır (abonelik paritesi). Hata yutulur.
+   * onayı BLOKLAMAZ. SDK + CLI backend'lerin İKİSİ de çağırır (abonelik paritesi). Hata yutulur. Prompt 193: Faz 4'te onay
+   * otomatikse kanca merceği başlatıp beklemeden döner (sonucu Faz 8'den önce yazılır); karar kancanın içindedir, iki arka uç aynı.
    */
   preApprovalHook?: (writeInput: Record<string, unknown>) => Promise<void>;
 }
@@ -82,6 +83,23 @@ export const PRODUCTION_ABORT_SENTINEL = Symbol("production-aborted");
 interface PendingAskq {
   options_en: string[];
   options_tr: string[];
+}
+
+/**
+ * Onay sorusunun otomatik cevap kategorisi (YZLLM 2026-07-08): Faz 4 spec onayı = safe-flow (foreign'de oto); Faz 7 DB onayı =
+ * dangerous-write (foreign'de kullanıcıda — DB şema aşağı-akışta migration/kod tetikler). Prompt 193: `askApproval` ile onaydan
+ * önceki karar (`approvalIsAutomatic`) aynı kaynaktan okur.
+ */
+export function approvalAnswerCategory(phaseId: PhaseId): AutoAnswerCategory {
+  return phaseId === 7 ? "dangerous-write" : "safe-flow";
+}
+
+/**
+ * Prompt 193: bu fazın onay sorusu şu anki ayarla otomatik cevaplanır mı (otomatik onay ya da "hiçbir şey sorma"). `askApproval`'ın
+ * kararıyla aynı: onay sorusunda öneri yoktur, `isApproval` ile karar kategoriye ve ayara bağlıdır.
+ */
+export function approvalIsAutomatic(phaseId: PhaseId): boolean {
+  return autoAnswerSuggested(approvalAnswerCategory(phaseId), { isApproval: true });
 }
 
 /** Artefakt hash'i — iki transport'un ortak fonksiyonu (mahkeme denetimi 2026-07-11: ikinci kopya kaldırıldı). */
@@ -167,9 +185,8 @@ export abstract class ProductionSchemaSharedCore {
     const question_tr = r.text + t(`askq.approval_suffix.${suffixKey}`, "tr");
 
     // Oto-cevap (YZLLM 2026-06-15): açıksa onayı UI'a göstermeden ilk seçenekle (Onayla) ver — CLI+SDK parite.
-    // Kategori (YZLLM 2026-07-08): Faz 4 spec onayı = safe-flow (foreign'de oto); Faz 7 DB onayı = dangerous-write
-    // (foreign'de kullanıcıda — DB şema aşağı-akışta migration/kod tetikler).
-    const auto = autoAnswerPick(options_tr, undefined, this.opts.phaseId === 7 ? "dangerous-write" : "safe-flow", {
+    // Kategori tek kaynakta (`approvalAnswerCategory`; prompt 193 onaydan önceki karar da oradan okur).
+    const auto = autoAnswerPick(options_tr, undefined, approvalAnswerCategory(this.opts.phaseId), {
       isApproval: true,
     });
     let selected_tr: string;

@@ -1,5 +1,44 @@
 ## 2026-11-28
 
+- **fix(Faz 4 merceği): onay otomatikse kör nokta merceği onayı bekletmez; sonucu en geç Faz 8 ve Faz 9 başlamadan bugünkü yazımla kayda geçer; onayı insan veriyorsa sıra aynı (prompt 193)**
+  Kanıt (deneme 173, `veteriner-uzun-167`): spec 23:39:56'da yazıldı, onay bloğu 23:40:01'de geldi; mercek 23:40:01 → 23:42:00
+  (1 dk 59 sn, 22 tur) sürdü ve bu sürede başka iş yürümedi. Onay otomatikti; mercek çıktısı onayı etkilemedi.
+  Yazılan. (1) `phase-4.ts`: onay öncesi kancada mercek başlar; onay otomatikse (otomatik onay ya da "hiçbir şey sorma"; karar
+  `approvalIsAutomatic(4)`) ve denetleyiciyi boru hattı açtıysa (`deferLensOnAutoApproval`) beklenmez. Varsayım çevirisi ve
+  iletisi onaydan önce kalır. Onay gelince sonuç onaylanan spec'e (özet ve yineleme) bağlanıp proje başına bellekte tutulur,
+  durum yamasına işaret (`spec_lens_deferred`) yazılır. `settleDeferredSpecLens` Faz 8 ya da Faz 9 başlamadan sonucu bekler
+  (mercek hâlâ sürüyorsa sohbette bekleme satırı) ve bugünkü yazımı yapar: sohbet iletisi, `blindspot-lens`,
+  `blindspot-lens-high`. Yazım tek işlevde (`writeSpecLensResult`); insan onayı yolu da onu çağırır. (2)
+  `production-schema-controller.ts`: onay sorusunun kategorisi tek işlevde (`approvalAnswerCategory`); `askApproval` ve onaydan
+  önceki karar (`approvalIsAutomatic`) oradan okur. (3) `index.ts`: boru hattının Faz 4'ü ertelemeyi açar; boru hattı (`next`
+  8 ya da 9) ve tek faz koşusu (Faz 8 ya da 9) önce `settleSpecLensBeforeCode` çağırır, işaret silinince durum kaydedilir.
+  (4) `types.ts`: `spec_lens_deferred` (yineleme ve spec özeti).
+  Yeni modül yok (kural 15): var olan kanca, var olan yazım ve var olan durum dosyası kullanıldı; yeni kapı, model rolü, depo ya
+  da olay türü yok. Mercek istemi, modeli, tur sayısı ve süre sınırı aynı; yalnız bekleme yeri değişti.
+  Davranış korunumu (kural 14), kod yolu gezildi: (a) İnsan onayında sıra aynı: kanca merceği bekler, bulgular görünür ve kayda
+  geçer, sonra kavrama kapısı ve onay sorusu (testle sabit). Tek faz koşusu (yalnız Faz 4) ertelemeyi açmaz, otomatik onayda da
+  bugünkü gibi bekler. Faz 3 ve Faz 7 onayları aynı (kategori aynı değerleri verir). (b) Otomatik onayda iki olay Faz 8'den
+  önce, Faz 4 olayı olarak ve yinelemenin başlangıcından sonra yazılır; Faz 9'un okuyucusu (`lensDebateFindings`) görüşü bulur
+  (testle). Faz 9'a Faz 8'siz geçilirse de Faz 9'dan önce yazılır. (c) Mercek hatası bugünkü notu üretir
+  ("Bağımsız mercek çalışmadı (…) — normal akışla devam edildi.", `error=` sayımı); otomatik onayda arka plandaki beklenmeyen
+  ret de aynı nota döner; insan onayında ret bugünkü gibi kancanın hata yakalamasına düşer; akış durmaz. (d) Her yeni taslak öncekinin
+  bekleyen merceğini düşürür; iptal edilen ya da onaylanmayan taslağınki tutulmaz; yeni onaylı spec eskisinin kaydını değiştirir
+  ya da siler; yazmadan önce proje, spec özeti ve yineleme karşılaştırılır (giriş merceğindeki "başlarken yakala, yazarken
+  karşılaştır" deseni). Eski spec'in sonucu yazılmaz. (e) Arayüzsüz projede Faz 5 ve 6 atlansa da bekleme noktası Faz 8'in
+  önüdür. (f) Koşu Faz 4 ile Faz 8 arasında durdurulup aynı süreçte sürdürülürse sonuç bellekte durur, Faz 8'den önce yazılır.
+  MyCL yeniden başlarsa sonuç kaybolur (arka plandaki mercek çağrısı süreçle biter): durumdaki işaret bu spec ve yinelemeye
+  aitse sohbete "Faz 4'ün bağımsız kör nokta merceğinin sonucu MyCL yeniden başladığı için kayboldu; Faz 9 bu spec için mercek
+  görüşü almayacak." yazılır ve mercek hatası olarak kaydedilir (`blindspot-lens`, `error=sonuç yeniden başlatmada
+  kayboldu`). (g) Merceğe süre sınırı eklenmedi, tur sayısı değişmedi.
+  Bilinen sınır: otomatik onay kararı merceğin başladığı anda verilir; ayar tam o saniyelerde kapatılırsa onay sorusu
+  bulgulardan önce gelir, bulgular yine Faz 8'den önce yazılır (kaybolmaz). Merceğin jetonları bittiği anda koşan fazın hesabına
+  yazılır (girişteki karar merceği gibi).
+  Test: `test/spec-lens-deferral.test.ts` (yeni): onay kararının `askApproval` ile aynı olması, otomatik onayda onayın mercek
+  bitmeden gelmesi ve sonucun Faz 8 öncesi yazılıp Faz 9'ca okunması, "hiçbir şey sorma", bekleme satırı, insan onayı ve tek
+  faz koşusunda bugünkü sıra, mercek hatası ve ret, düzelt, iptal, Faz 4'ün yeniden koşusu, yineleme ve proje değişimi,
+  yeniden başlatma kaybı, `index.ts` ve iki arka ucun kablolaması. Var olan testler değişmedi. `docs/fazlar.md` güncellendi;
+  README merceği anlatmıyor, değişmedi. Hiçbir test ya da derleme yerelde koşulmadı; CI ölçer.
+
 - **fix(mahkeme süre sınırı): mahkemenin tek turu en çok 300 sn sürer (abonelik ve API yolu aynı sabit); sınırda kesilen tur hüküm uydurmaz, "değerlendirme üretilemedi" yoluna düşer ve nedeni taşır; Faz 10, 11 ve 12'de müfettişe ulaşılamayan tur artık kabul edilip geçilmez (prompt 192)**
   Kanıt (deneme 166): Faz 8 düşüşünden sonra mahkeme 11 dk sürdü. Turun toplam süre sınırı yoktu: CLI yolunda `cli-run`
   varsayılanı 30 dk, SDK yolunda (`runReadOnlySdkLoop`) hiç. Deneme 164 ve 165'te ölçülen gerçek turlar 57 sn, 3:03 ve 4:13.

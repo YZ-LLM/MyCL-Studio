@@ -563,6 +563,12 @@ export interface State {
   session_id: string;                 // UUIDv4
   spec_approved: boolean;
   spec_hash?: string;
+  /**
+   * Prompt 193: Faz 4 onayı otomatikti, kör nokta merceği beklenmedi; sonucu bellekte tutuluyor ve henüz yazılmadı. Faz 8 ya da
+   * Faz 9 başlamadan sonuç yazılınca silinir. Bu spec ve yineleme için işaret var ama bellekte sonuç yoksa (MyCL arada yeniden
+   * başladı) kayıp görünür söylenir.
+   */
+  spec_lens_deferred?: { iteration_started_at?: number; spec_hash: string };
   /** Prompt 180: bu yinelemenin mühürlü yapı planının özeti (`.mycl/structure-plan.json`; tek okuyucu `sealedStructurePlan`). */
   structure_plan?: { iteration_started_at: number; spec_hash: string; hash: string };
   /** Prompt 180: yapı planı adımı bu yineleme ve onaylı spec için koştu (plan çıksa da çıkmasa da); rötuş, yeniden deneme ve

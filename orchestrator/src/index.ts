@@ -291,7 +291,7 @@ import {
   workPacketOnDisk,
   type WorkPacketResult,
 } from "./phase-3.js";
-import { Phase4Controller } from "./phase-4.js";
+import { Phase4Controller, settleDeferredSpecLens } from "./phase-4.js";
 import { runStructurePlanStep, STRUCTURE_PLAN_COVERAGE_EVENT, structurePlanCoverageEventDetail } from "./structure-plan.js";
 import {
   planRiskFixPasses,
@@ -2225,6 +2225,19 @@ async function advanceAfterUiReview(): Promise<void> {
     return;
   }
   await advanceToNextPhase(6);
+}
+
+/**
+ * Prompt 193: Faz 8 ya da Faz 9 başlamadan (boru hattı ve tek faz koşusu) otomatik onayda beklenmeyen Faz 4 merceğinin sonucu
+ * yazılır (`settleDeferredSpecLens`); durumdaki işaret temizlendiyse durum kaydedilir. Tutulan sonuç ya da işaret yoksa iş yok.
+ */
+async function settleSpecLensBeforeCode(state: State): Promise<State> {
+  const patch = await settleDeferredSpecLens(state);
+  if (Object.keys(patch).length === 0) return state;
+  const cur = runtime.state ?? state;
+  runtime.state = { ...cur, ...patch, updated_at: Date.now() };
+  await saveState(runtime.state);
+  return runtime.state;
 }
 
 /**
@@ -8977,6 +8990,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       await runStructureCheckpoint(cfg);
       state = runtime.state ?? state;
     }
+    // Prompt 193: otomatik onayda beklenmeyen Faz 4 merceğinin sonucu kod yazımından (Faz 8) ve Faz 9'un okumasından önce yazılır.
+    if (next === 8 || next === 9) {
+      state = await settleSpecLensBeforeCode(state);
+    }
     if (cur === 9 && next === 10) {
       const reopen = await maybeReopenUiReview(state);
       state = runtime.state ?? state;
@@ -9336,6 +9353,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     }
     if (next === 4) {
       const p4 = new Phase4Controller({ state, config: cfg, spec });
+      p4.deferLensOnAutoApproval(); // prompt 193: onay otomatikse mercek beklenmez; sonucu Faz 8'den önce yazılır
       const r = await runController(p4, () => p4.run(), "Spec yazılıyor");
       log.info("orchestrator", "phase 4 end", { result: r });
       if (r === "complete") {
@@ -12716,7 +12734,7 @@ async function runPhaseOnce(
   spec: PhaseSpec,
 ): Promise<string> {
   if (!runtime.state || !runtime.config) return "fail";
-  const state = runtime.state;
+  let state: State = runtime.state;
   const cfg = runtime.config;
 
   // YZLLM (cave5): ENTEGRE (foreign-origin) projede Faz 6 (UI İncelemesi) tek-shot/resume yolunda da ATLANIR
@@ -12767,6 +12785,10 @@ async function runPhaseOnce(
   } catch (err) {
     log.warn("orchestrator", "risk-check audit failed (non-blocking)", err);
   }
+
+  // Prompt 193: tek faz koşusu da Faz 8 ve Faz 9'dan önce boru hattının beklenmeyen Faz 4 merceğinin sonucunu yazar. Yerel durum
+  // `runtime.state` ile aynı nesne kalır (aşağıdaki faz dalları alanları bu nesnede temizler).
+  if (phaseId === 8 || phaseId === 9) state = await settleSpecLensBeforeCode(state);
 
   // Her controller için aynı pattern: new Class(state, config, spec).run()
   let result: string;
