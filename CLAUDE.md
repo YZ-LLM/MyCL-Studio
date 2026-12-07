@@ -18,8 +18,7 @@ Yeni bir katı kural konuşulduğunda buraya ekle (tek doğruluk kaynağı budur
    Güvenlik aracı eksikse atlamak YOK: ya kur ya görünür hata ver.
 5. **MyCL-kodu vs proje-spesifik.** MyCL'in tekrar-takıldığı / loop / yanlış-teşhis = MyCL kodunda
    BEN çözerim; proje-spesifik sorun = MyCL'in runtime işi. İkisini karıştırma.
-6. **Önden-çöz (correct-by-construction).** Doğruyu kaynağında kur (doğru talimat/tip/default) —
-   sonradan gate/test/retry ile yakalamak yerine. Gate son-çare emniyet ağıdır, ilk savunma değil.
+6. **Kapının yakaladığına karar verme.** Daha önce bir kapının yakaladığı şey için ayrıca karar ya da kural yazma; kapı onu yine yakalar.
 7. **Çapraz-platform = macOS + Linux.** Windows kapsam dışı; araç eksikse görünür + fail-closed.
 8. **Faz 5 sonrası uygulama AÇILIR.** UI kurulduktan sonra MyCL uygulamayı ÇALIŞTIRIR (dev server +
    tarayıcı) — inceleme/kullanıcı için ayakta olmalı; sessizce geçmez.

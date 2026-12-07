@@ -11,8 +11,9 @@
   eden `KATI #6` ve `CLAUDE.md #6` etiketleri 13 dosyadan kaldırıldı, yorum metinleri kaldı. `service-provision.ts`'teki yanındaki
   `#1` etiketi `KATI #1` olarak korundu. `müfettiş.md`'nin PRE-HOC bölümüne dokunulmadı. Kod davranışı değişmez; ajan istem
   metni değişir.
-  Yapılmayan. Kök `CLAUDE.md`'nin 6. maddesi değişmedi: bu oturum kendi talimat dosyasını başka bir oturumun isteğiyle
-  değiştirmez. Ümit bu oturumda kendisi söyleyince ya da dosyayı kendisi düzenleyince yapılır.
+  Kök `CLAUDE.md`. 6. madde Ümit'in cümlesiyle değişti: "Kapının yakaladığına karar verme." Numaralar kaymadı, kişisel
+  `~/.claude/CLAUDE.md` değişmedi. Kod oturumu kendi talimat dosyasını başka bir oturumun isteğiyle değiştirmediği için bu
+  değişiklik, Ümit oturumda "Evet, değiştir" dedikten sonra ayrı commit'te yapıldı.
   Test. `decision-principles.test.ts` eski maddenin adını kilitliyordu. Artık yeni maddenin adını, "use an instruction only
   where code cannot measure" cümlesini ve eski adın kalmadığını kilitler.
   Risk. Faz 5 ajanı CSP'yi baştan temiz yazma uyarısını artık görmez; ihlal olursa kapı yakalar ve Faz 5 yeniden koşar.
