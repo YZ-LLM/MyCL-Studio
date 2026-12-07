@@ -57,12 +57,59 @@ export interface HarnessVerdict {
    * (`missing_command` / `stub_script`). Bu türlerde Faz 16 atlandığı için uçtan uca davranışın tek kanıtı budur → PARTIAL.
    */
   integrationMissing: boolean;
+  /**
+   * Prompt 200: Faz 9'dan sonra yapılan düzeltmelerin farkı risk incelemesinden geçmedi (neden; `postReviewStatus`). Doluysa
+   * PASS yerine PARTIAL. Yoksa alan yok (Faz 9 bu yinelemede koşmadı, fark boştu ya da odaklı inceleme koştu).
+   */
+  postReviewGap?: string;
   /** Süreç çıkış kodu: 0=PASS, 2=PARTIAL, 1=FAIL. */
   exitCode: 0 | 1 | 2;
   summary: string;
 }
 
 const COMPLETE_EVENTS = new Set(["phase-17-complete", "phase-20-complete"]);
+
+/** Prompt 200: risk incelemesinin (Faz 9 ya da akış sonundaki odaklı incelemesi) gördüğü ağaç kaydedildi (ayrıntı `ref=` ya da `error=`). */
+export const RISK_REVIEW_BASE_EVENT = "risk-review-base";
+/**
+ * Prompt 200: akış sonu kontrolü — Faz 9'dan sonraki düzeltmelerin farkı. Ayrıntı: `none` (fark boş), `reviewed …` (odaklı inceleme
+ * koştu, yeni düzeltme yok), `fixing …` (odaklı inceleme düzeltme çıkardı, kapılar Faz 10'dan yeniden koşuyor), `unreviewed reason=…`
+ * (inceleme koşamadı). Farkın dosya ve satır aralıkları `diff=` ile yazılır.
+ */
+export const POST_REVIEW_CHECK_EVENT = "post-review-check";
+
+export type PostReviewStatus =
+  | { kind: "not-applicable" | "clean" }
+  | { kind: "unreviewed" | "pending"; reason: string };
+
+/**
+ * SAF (prompt 200): Faz 9'dan sonra yapılan düzeltmelerin odaklı incelemesinin durumu (olaylar kayıt sırasıyla). Risk incelemesinin
+ * ağacı hiç kaydedilmediyse (Faz 9 koşmadı ya da bu özellikten önceki kayıt) `not-applicable`. Kaydedildiyse son kayıttan SONRAKİ
+ * son akış sonu kontrolüne bakılır: `none`/`reviewed` → `clean`; `unreviewed` → nedeniyle; kontrol yoksa ya da son kontrol düzeltmeye
+ * döndüyse (`fixing`) → `pending`. Hüküm `clean` ve `not-applicable` dışında PASS olamaz; açılıştaki tamamlanma `pending`'de işi
+ * sessizce bitirmez.
+ */
+export function postReviewStatus(events: readonly AuditEvent[]): PostReviewStatus {
+  let base = false;
+  let check: AuditEvent | null = null;
+  for (const e of events) {
+    if (e.event === RISK_REVIEW_BASE_EVENT) {
+      base = true;
+      check = null;
+    } else if (e.event === POST_REVIEW_CHECK_EVENT) {
+      check = e;
+    }
+  }
+  if (!base) return { kind: "not-applicable" };
+  if (!check) return { kind: "pending", reason: "akış sonu kontrolü koşmadı" };
+  const d = String(check.detail ?? "");
+  if (d === "none" || d.startsWith("reviewed")) return { kind: "clean" };
+  if (d.startsWith("unreviewed")) {
+    const reason = d.replace(/^unreviewed(?: reason=)?/, "").split(" | diff=")[0].trim();
+    return { kind: "unreviewed", reason: reason || "inceleme koşamadı" };
+  }
+  return { kind: "pending", reason: "odaklı incelemenin düzeltmelerinden sonra fark yeniden ölçülmedi" };
+}
 
 /**
  * Güvenlik-baseline Unit 2 (false-green koruması): bir güvenlik tarayıcısı atlandıysa
@@ -516,6 +563,10 @@ export function computeVerdict(
 
   const integrationMissing = integrationTestsMissing(events, opts?.projectType);
 
+  // Prompt 200: Faz 9'dan sonra yapılan düzeltmeler odaklı risk incelemesinden geçmediyse PASS olamaz.
+  const postReview = postReviewStatus(events);
+  const postReviewGap = postReview.kind === "unreviewed" || postReview.kind === "pending" ? postReview.reason : undefined;
+
   let verdict: Verdict;
   let exitCode: 0 | 1 | 2;
   let summary: string;
@@ -565,6 +616,10 @@ export function computeVerdict(
     exitCode = 2;
     summary =
       "Pipeline tamamlandı ve gate'ler patlamadı AMA entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir.";
+  } else if (postReviewGap !== undefined) {
+    verdict = "PARTIAL";
+    exitCode = 2;
+    summary = `Pipeline tamamlandı ve gate'ler patlamadı AMA Faz 9'dan sonra yapılan düzeltmeler risk incelemesinden geçmedi (${postReviewGap}).`;
   } else if (opts?.verificationGaps && opts.verificationGaps.length > 0) {
     // Gate'ler yeşil AMA isteğin kendisi çalışan uygulamada sınanmadı (prompt 48) → özetle aynı: PASS değil PARTIAL.
     verdict = "PARTIAL";
@@ -587,6 +642,7 @@ export function computeVerdict(
     realAppSkipDetails,
     blockedTools,
     integrationMissing,
+    ...(postReviewGap !== undefined ? { postReviewGap } : {}),
     exitCode,
     summary,
   };

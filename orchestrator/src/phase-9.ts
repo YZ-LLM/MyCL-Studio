@@ -29,6 +29,8 @@ import {
   renderRegressionInputs,
   renderChangedFilesList,
   renderTechDebtFindings,
+  renderPostReviewFocus,
+  type PostReviewFocus,
 } from "./phase-9-tech-debt.js";
 import { type ToolDef } from "./claude-api.js";
 import { backendForRole, type MyclConfig } from "./config.js";
@@ -272,6 +274,11 @@ export class Phase9Controller {
    * yalnız audit'e yazılıp ATILIYORDU → risk bulunuyor ama düzeltilmiyordu (YZLLM'in gözlemi).
    */
   public riskDecisions: RiskDecision[] = [];
+  /**
+   * Prompt 200: akış sonundaki odaklı inceleme — verilince kapsam son risk incelemesinden sonra değişen ürün satırlarına daralır
+   * (taranan ve incelenebilen dosyalar, bağımlılar, dış bulguların zaman penceresi). Verilmezse bugünkü tam Faz 9.
+   */
+  private focus: PostReviewFocus | null = null;
 
   private readonly state: State;
   private readonly config: MyclConfig;
@@ -284,6 +291,11 @@ export class Phase9Controller {
 
   submitAskqAnswer(askqId: string, selected_tr: string): void {
     this.base?.submitAskqAnswer(askqId, selected_tr);
+  }
+
+  /** Prompt 200: odaklı incelemenin girdisi (koşudan önce verilir; inceleme uygulaması aynıdır). */
+  setPostReviewFocus(f: PostReviewFocus): void {
+    this.focus = f;
   }
 
   abort(): void {
@@ -313,6 +325,8 @@ export class Phase9Controller {
     //     mevcut intent'e en alakalı olanlar (eskiden last-30 capping idi).
     // 2026-11-29 (prompt 53): kapsam ve kapsam dışı bölümleri de — bulucu kullanıcının açıkça istemediği şeyi (giriş)
     // "risk" diye koda ekletmesin (koşu 48). Bölüm yoksa tek satırlık not ("(no 'Out of Scope' section in spec)").
+    // Prompt 200: odaklı incelemede taranan dosyalar yalnız farkın dosyaları.
+    const focusFiles = this.focus?.files.map((f) => f.path);
     const [specRisks, specScope, specOutOfScope, phase9AuditRelevant, techDebt] = await Promise.all([
       getSpecSectionMarkdown(this.state.project_root, "Risks", currentSpecPath(this.state)),
       getSpecSectionMarkdown(this.state.project_root, "Scope", currentSpecPath(this.state), { full: true }),
@@ -324,13 +338,16 @@ export class Phase9Controller {
       ),
       // v15.12: bu iterasyonda değişen üretim dosyalarında deterministik teknik
       // borç taraması (Faz 8 per-dosya gate'ini tamamlar; SADECE bu iterasyonun işi).
-      collectIterationTechDebt(this.state),
+      collectIterationTechDebt(this.state, focusFiles),
     ]);
+    // Prompt 200: bulucuların incelemesine açık dosya listesi — odaklı incelemede satır aralıklarıyla fark ve kapsam kuralı.
+    const changedFilesText = this.focus ? renderPostReviewFocus(this.focus) : renderChangedFilesList(techDebt);
     // Prompt 68 inceleme bulgusu: Faz 8'in düşman testi bulguları (ajanın bildirdiği ya da MyCL'in ondan sonraki takım
     // koşusunda gördüğü kırmızı) Faz 9'a hiç ulaşmıyordu — ilgililik süzgeci yalnız Faz 9 olaylarını alıyor. İleti "Faz 9 ele
     // alacak" diyordu; bu yinelemenin bulguları bağlama açıkça eklenir.
     const iterAudit = await readAuditLog(this.state.project_root).catch(() => []);
-    const iterSince = this.state.iteration_started_at ?? 0;
+    // Prompt 200: odaklı incelemede yalnız son risk incelemesinden sonra yazılan dış bulgular (öncekileri ilk inceleme ele aldı).
+    const iterSince = this.focus?.sinceTs ?? this.state.iteration_started_at ?? 0;
     // Prompt 130 (deneme 103): dış bulgular (düşman testi, kör nokta merceği) çok ajanlı modda YALNIZ doğrudan yoldan
     // çürütücüye gider; bulucuların bağlamına eklenmez — eklenince aynı bulgu bir de bulucudan farklı sözcüklerle geliyor,
     // metin birebir tekilleştirmesini geçip iki karar ve iki düzeltme üretiyordu. API yedeğinde (çürütücüsüz tek ajan) bağlam
@@ -351,7 +368,8 @@ export class Phase9Controller {
     // güncellenmemişse → yaşayan dokümantasyon koddan geri kalmış olabilir. Bloke DEĞİL — görünür risk
     // bayrağı (eksik `.feature` takılma döngüsü tehlikesi; gate'e eklenmez). MyCL projeleri için (foreign
     // consent.jsonl'e yazmaz → doğal no-op).
-    const staleConsented = await checkConsentStaleArtifacts(this.state).catch(() => [] as string[]);
+    // Prompt 200: odaklı incelemede bu uyarı yinelenmez (ilk inceleme aynı isteğin onaylarını zaten değerlendirdi).
+    const staleConsented = this.focus ? [] : await checkConsentStaleArtifacts(this.state).catch(() => [] as string[]);
     if (staleConsented.length > 0) {
       await appendAudit(this.state.project_root, {
         ts: Date.now(),
@@ -417,7 +435,7 @@ export class Phase9Controller {
       );
       // Prompt 173: "bu istek eskiyi bozdu mu" merceğinin kesin girdileri — bağımlı dosyalar ve değişen ya da silinen eski
       // testler. Sayılar denetim kaydında; eski test değiştiyse sohbette görünür (hesaplanamayan girdi "n/a").
-      const regression = await collectRegressionInputs(this.state);
+      const regression = await collectRegressionInputs(this.state, focusFiles);
       const oldChanged = regression.oldTests?.filter((t) => t.status === "M") ?? [];
       const oldDeleted = regression.oldTests?.filter((t) => t.status === "D") ?? [];
       await appendAudit(this.state.project_root, {
@@ -449,7 +467,7 @@ export class Phase9Controller {
           intentSummary: this.state.intent_summary,
           phase9Audit: phase9AuditRelevant,
           techDebtFindings: renderTechDebtFindings(techDebt),
-          changedFiles: renderChangedFilesList(techDebt),
+          changedFiles: changedFilesText,
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
           externalFindings,
           // Prompt 178: "Faz 3'ün öngördüğü etkiler" gerileme merceğinin bağlamına (var olan alana metin).
@@ -546,7 +564,7 @@ export class Phase9Controller {
         OUT_OF_SCOPE_PREFIX,
         PHASE_9_AUDIT: phase9AuditForApi,
         TECH_DEBT_FINDINGS: renderTechDebtFindings(techDebt),
-        TECH_DEBT_FILES: renderChangedFilesList(techDebt),
+        TECH_DEBT_FILES: changedFilesText,
         CONVERSATION_CONTEXT: convSection,
       });
       // EDD (foreign): mevcut davranış zemini prompt'un sonuna (inline özet + Read'li CLI backend için edd-analysis.md

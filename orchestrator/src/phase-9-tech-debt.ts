@@ -48,8 +48,8 @@ export interface IterationTechDebt {
   truncated: boolean;
   /** Proje git deposu mu — false ise değişen-dosya kapsamı belirlenemez (dürüst not). */
   gitAvailable: boolean;
-  /** Prompt 165: kapsamın tabanı (`phase-9-tech-debt-scan` ayrıntısı). */
-  base?: "fix-checkpoint" | "iteration" | "head";
+  /** Prompt 165: kapsamın tabanı (`phase-9-tech-debt-scan` ayrıntısı). Prompt 200: `post-review` = akış sonundaki odaklı inceleme. */
+  base?: "fix-checkpoint" | "iteration" | "head" | "post-review";
 }
 
 // Devasa iterasyonda taramayı sınırla — aşımı render'da GÖRÜNÜR not edilir.
@@ -168,7 +168,11 @@ export function formatGateDebtFinding(f: GateDebtFinding): string {
  * İmpure: bu iterasyonda değişen üretim dosyalarını bul (getChangedFiles), oku,
  * tara. Test/spec + kaynak-dışı + node_modules + silinmiş dosyalar elenir.
  */
-export async function collectIterationTechDebt(state: State): Promise<IterationTechDebt> {
+export async function collectIterationTechDebt(
+  state: State,
+  /** Prompt 200: verilince yalnız bu dosyalar taranır (akış sonundaki odaklı incelemenin farkı). */
+  onlyFiles?: readonly string[],
+): Promise<IterationTechDebt> {
   const root = state.project_root;
   const since = state.fix_checkpoint_ref;
 
@@ -189,12 +193,17 @@ export async function collectIterationTechDebt(state: State): Promise<IterationT
   // yoksa bugünkü yol (HEAD'e göre; görünür not). Eskiden HEAD ilk açılışta kaldığı için her istekte bütün proje taranıyordu.
   let changed: string[] = [];
   let base: IterationTechDebt["base"] = "head";
-  try {
-    const w = await workChangedFiles(state);
-    changed = w.files;
-    base = workBaseLabel(w.base);
-  } catch (err) {
-    log.warn("phase-9-tech-debt", "getChangedFiles failed (non-fatal)", err);
+  if (onlyFiles) {
+    changed = [...onlyFiles];
+    base = "post-review";
+  } else {
+    try {
+      const w = await workChangedFiles(state);
+      changed = w.files;
+      base = workBaseLabel(w.base);
+    } catch (err) {
+      log.warn("phase-9-tech-debt", "getChangedFiles failed (non-fatal)", err);
+    }
   }
   const prod = changed.filter(
     (f) => hasSourceExt(f) && !isTestPath(f) && existsSync(join(root, f)),
@@ -346,7 +355,11 @@ export function selectOldTestChanges(changes: readonly StatusChange[]): OldTestC
  * (sessiz "yok" değil). Eski testler YALNIZ istek tabanına göre (düzeltme checkpoint'i bu sorunun tabanı değil: "istekten önce
  * var olan test"); taban yoksa hesaplanamadı.
  */
-export async function collectRegressionInputs(state: State): Promise<RegressionInputs> {
+export async function collectRegressionInputs(
+  state: State,
+  /** Prompt 200: verilince bağımlılar yalnız bu dosyalardan; eski test ve silinen dosya girdisi boş (odaklı inceleme). */
+  onlyFiles?: readonly string[],
+): Promise<RegressionInputs> {
   const root = state.project_root;
   let oldTests: OldTestChange[] | null = null;
   let oldTestsReason: string | undefined;
@@ -354,7 +367,12 @@ export async function collectRegressionInputs(state: State): Promise<RegressionI
   let deletedProd: string[] = [];
   let changedReason: string | undefined;
   const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
-  if (base.kind !== "iteration") {
+  if (onlyFiles) {
+    // Prompt 200: akış sonundaki odaklı inceleme yalnız son risk incelemesinden sonraki ürün farkına bakar. Eski testler ve silinen
+    // dosyalar ilk incelemede değerlendirildi; sonradan onaysız değişen eski testi akış sonu eski test emniyeti yakalar.
+    oldTests = [];
+    changedAll = [...onlyFiles];
+  } else if (base.kind !== "iteration") {
     oldTestsReason = `istek tabanı yok (${"reason" in base ? base.reason : base.kind})`;
   } else {
     try {
@@ -449,4 +467,81 @@ export function renderRegressionInputs(r: RegressionInputs): string {
     `${DEPENDENTS_HEADING} (importers up to 2 levels; untouched code that may rely on what changed)\n---\n${dep}${untraced}${deleted}\n---\n\n` +
     `${OLD_TESTS_HEADING} (they existed before this request)\n---\n${old}\n---\n\n`
   );
+}
+
+// ───────── Prompt 200: Faz 9'dan sonra yapılan düzeltmelerin odaklı incelemesi ─────────
+// Kanıt: Faz 9'dan sonraki düzeltmeler (kapı içi düzeltme, Faz 0, Faz 8 düzeltme kipi, Faz 16 yerinde düzeltme) hiçbir risk
+// incelemesinden geçmiyordu ("Faz 9 atlanır"). Akış sonunda, son risk incelemesinin gördüğü ağaçtan bu yana değişen ürün satırları
+// var olan Faz 9 incelemesine daraltılmış kapsam olarak verilir (ikinci bir inceleme uygulaması yok).
+
+/** Odaklı incelemenin bir dosyası: yol ve son risk incelemesinden bu yana eklenen ya da değişen satır aralıkları (1 tabanlı, kapalı). */
+export interface PostReviewFile {
+  path: string;
+  /** Boş dizi: dosyada yalnız satır silindi (yeni ya da değişen satır yok). */
+  ranges: Array<[number, number]>;
+}
+
+/** Odaklı incelemenin girdisi (Faz 9 denetleyicisine `setPostReviewFocus` ile verilir). */
+export interface PostReviewFocus {
+  /** Son risk incelemesinin gördüğü ağacın commit nesnesi (`git show <ref>:./<yol>` incelenmiş hâli verir). */
+  baseRef: string;
+  /** O ağacın kaydedildiği an: bu andan sonraki dış bulgular (düşman testi, kör nokta merceği) bağlama girer. */
+  sinceTs: number;
+  files: PostReviewFile[];
+}
+
+/** SAF (prompt 200): satır numaralarını sıralı, ardışık aralıklara sıkıştırır (tekrar ve geçersiz numara atılır). */
+export function lineRanges(lines: Iterable<number>): Array<[number, number]> {
+  const sorted = [...new Set(lines)].filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b);
+  const out: Array<[number, number]> = [];
+  for (const n of sorted) {
+    const last = out[out.length - 1];
+    if (last && n === last[1] + 1) last[1] = n;
+    else out.push([n, n]);
+  }
+  return out;
+}
+
+function rangesText(ranges: readonly [number, number][], sep: string): string {
+  return ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(sep);
+}
+
+/**
+ * SAF (prompt 200): ağaç farkından odaklı incelemenin dosyaları — Faz 9'un taradığı sınıf (kaynak uzantılı üretim dosyası, test
+ * değil), ad sırasıyla. Satır haritasında olmayan dosya (yalnız satır silindi) boş aralıkla girer.
+ */
+export function postReviewFiles(
+  files: readonly string[],
+  lines: ReadonlyMap<string, ReadonlySet<number>>,
+): PostReviewFile[] {
+  return [...new Set(files)]
+    .filter((f) => isProdSource(f))
+    .sort()
+    .map((path) => ({ path, ranges: lineRanges(lines.get(path) ?? []) }));
+}
+
+/** Odaklı inceleme listesinin başlığı (testler bu metni arar). */
+export const POST_REVIEW_FOCUS_HEADING = "FOCUSED RE-REVIEW";
+
+/**
+ * SAF (prompt 200): bulucuların "inceleyebileceğin değişen dosyalar" listesinin odaklı hâli — yalnız son risk incelemesinden sonra
+ * değişen satır aralıkları ve kapsam kuralı. API yolunda aynı metin tek ajanın dosya listesine girer.
+ */
+export function renderPostReviewFocus(f: PostReviewFocus): string {
+  const list = f.files.map(
+    (x) => `- ${x.path} — ${x.ranges.length > 0 ? `changed lines ${rangesText(x.ranges, ", ")}` : "only removed lines"}`,
+  );
+  return (
+    `${POST_REVIEW_FOCUS_HEADING}: the files below were changed by fixes made AFTER the last risk review (later quality gates, ` +
+    "error fixes). Review ONLY these changed line ranges and what they directly affect (callers, data flow, removed checks); " +
+    "findings about code outside these ranges are out of scope for this pass. The version the last review saw: " +
+    `\`git show ${f.baseRef}:./<path>\`.\n` +
+    list.join("\n")
+  );
+}
+
+/** SAF (prompt 200): denetim kaydı için kısa fark ("a.ts:10-20,31; b.ts:-"), en çok `max` karakter. */
+export function compactPostReviewDiff(files: readonly PostReviewFile[], max = 400): string {
+  const s = files.map((x) => `${x.path}:${x.ranges.length > 0 ? rangesText(x.ranges, ",") : "-"}`).join("; ");
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }

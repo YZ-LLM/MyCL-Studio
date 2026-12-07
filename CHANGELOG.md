@@ -1,5 +1,33 @@
 ## 2026-11-28
 
+- **feat(akış sonu): Faz 9'dan sonra yapılan düzeltmelerin farkı hükümden önce odaklı risk incelemesinden geçer; inceleme koşmadan ya da koşamazsa hüküm KISMİ olur (prompt 200)**
+  Ümit'in plan isteği (2026-12-07, "denetim zincirindeki beş boşluk", boşluk 1).
+  Neden. Faz 9'dan sonra yapılan düzeltmeler (geç kapı düzeltmeleri, Faz 0 ayıklaması, Faz 10–17'nin yerinde düzeltmeleri) hiçbir
+  risk incelemesi görmüyordu; `docs/fazlar.md` "Kapı düşerse" maddesi düzeltme bitince "Faz 9 atlanır" diyordu. Deneme 183'te Faz 0
+  düzeltmesinden sonra Faz 8 → 9 ve Faz 9 → 10 geçişi aynı saniyede oldu; deneme 176'da Faz 16 yerinde düzeltildi, Faz 9 anında geçildi.
+  Yazılan. Faz 9 incelemesi ve düzeltme dağıtımı bitince proje ağacı `refs/mycl/risk-review-base` ref'ine kaydedilir
+  (`recordRiskReviewBase`; HEAD, dallar ve dosyalar değişmez) ve `risk-review-base` olayı yazılır. Akış sonunda, hükümden ve gerçek
+  uygulama kapısından önce `runPostReviewCheck` bu kayıttan bu yana değişen ürün dosyalarını ve satır aralıklarını ölçer, sonucu
+  `post-review-check` olayına yazar (`diff=dosya:10-20,31`). Fark boşsa inceleme koşmaz (`none`). Fark varsa var olan Faz 9
+  denetleyicisi `setPostReviewFocus` girdisiyle yalnız bu farka daraltılarak koşar: değişen dosya listesi, teknik borç taraması,
+  bağımlı ve eski test girdileri ve dış bulgu penceresi farka iner. Bulgu yoksa (`reviewed`) kayıt tazelenir. "Düzelt" kararları
+  bugünkü dağıtım yoluna (`dispatchRiskFixes`) girer, kayıt tazelenir, kesin kapılar Faz 10'dan yeniden koşar ve fark yeniden ölçülür.
+  Bir istekte en çok iki tur koşar; sonra fark yine varsa dosyalar sohbete yazılır, karar kullanıcıya kalır.
+  Hüküm. `postReviewStatus` son kayıttan sonraki kontrolü okur. Kontrol yoksa, inceleme koşamadıysa (kayıt ya da ölçüm hatası, Faz 9
+  tanımı yok, inceleme düştü, iki tur doldu) ya da odaklı düzeltmelerden sonra fark yeniden ölçülmediyse `computeVerdict` "Tamamlandı"
+  demez, görünür nedenle KISMİ (çıkış 2) döner ve akış sonu özetine uyarı satırı eklenir. Bu istekte Faz 9 koşmadıysa hüküm bugünkü
+  gibidir. Uygulama odaklı inceleme sonuçlanmadan kapanırsa açılışta iş baştan koşar. Silinen dosya farka girmez; ona dayanan kodu
+  kesin kapılar yakalar.
+  Süre. Fark boşsa yalnız birkaç saniyelik ağaç karşılaştırması eklenir; fark varsa odaklı inceleme Faz 9 tartışmasının sınırlarıyla
+  koşar (iki bulucu dalgası en çok 150'şer saniye, çürütücüler en çok 120 saniye; tipik 3–5 dakika), düzeltme çıkarsa kesin kapıların
+  yeniden koşma süresi eklenir.
+  Yeni modül yok (kural 15): kayıt ve ölçüm Prompt 167'nin `recordWorkTreeRef` ve `changedSinceIterationBase` yolunu kullanır,
+  inceleme var olan `Phase9Controller`'dır; değişiklik `git.ts`, `types.ts`, `phase-9-tech-debt.ts`, `phase-9.ts`,
+  `harness-verdict.ts`, `pipeline-end-summary.ts` ve `index.ts` içinde.
+  Bozulma riski. Proje ağacı kaydedilemez ya da fark ölçülemezse (git hatası) o koşunun hükmü KISMİ olur; Faz 9'un kendi dağıtım
+  düzeltmeleri (2026-06-13 kararı) ve odaklı incelemenin dağıtım düzeltmeleri bilerek bu farkın dışındadır.
+  Test. `post-review-check.test.ts`: hüküm durumları, özet uyarısı, satır aralıkları, geçici git deposunda kayıt ve fark, daraltılmış
+  girdiler, akışa bağlantı. Eski testler değişmedi.
 - **feat(iş parçaları): ayar açıkken aynı mesajdan çıkan işler bir üst işin parçaları olur ve Prompt 195'in paralel küme yoluna girer; küme kurulamazsa nedeni denetim kaydına ve sohbete yazılır (prompt 198)**
   Ümit'in isteği: "worktree ayarı açıksa işi parçalarına bölsün… paralel çalışırlar" (2026-12-07).
   Neden (deneme 186). "Hayvan listesine türe göre filtre ekle. Ayrıca randevu listesine tarihe göre … sıralama seçeneği ekle."

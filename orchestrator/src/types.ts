@@ -620,6 +620,14 @@ export interface State {
    * Kaydedilemediyse `ref` yok, `error` var (denetim noktası güvenli tarafta yeniden açar).
    */
   ui_review_base?: { ts: number; ref?: string; error?: string };
+  /**
+   * Prompt 200: risk incelemesinin (Faz 9 ve dağıtımı, ya da akış sonundaki odaklı incelemesi) en son gördüğü proje ağacı
+   * (`refs/mycl/risk-review-base`; `ts` = bu isteğin `iteration_started_at`, yoksa 0). Akış sonunda bu ağaçtan bu yana değişen
+   * ürün satırları odaklı risk incelemesine girer. Kaydedilemediyse `ref` yok, `error` var (akış sonu hükmü görünür KISMİ).
+   * `at`: ağacın kaydedildiği an (odaklı incelemeye bu andan sonraki dış bulgular girer). `rounds`: bu istekte akış sonunda koşan
+   * odaklı inceleme sayısı (en çok iki).
+   */
+  risk_review_base?: { ts: number; at: number; ref?: string; error?: string; rounds: number };
   /** Prompt 167: onaydan sonra arayüz değişti → Faz 6 bu istekte yeniden açıldı (`ts`); `pending` onaya kadar (onayda Faz 10'a geçilir). */
   ui_rereview?: { ts: number; pending: boolean };
   /**

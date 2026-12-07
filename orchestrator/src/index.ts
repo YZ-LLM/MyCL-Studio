@@ -69,7 +69,10 @@ import {
   computeVerdict,
   eventsSince,
   featureVerificationGaps,
+  POST_REVIEW_CHECK_EVENT,
+  postReviewStatus,
   realAppSkipPhrase,
+  RISK_REVIEW_BASE_EVENT,
   type HarnessVerdict,
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
@@ -471,8 +474,10 @@ import {
   isWorkingTreeClean,
   recordIterationBase,
   recordParallelBase,
+  recordRiskReviewBase,
   recordUiReviewBase,
 } from "./git.js";
+import { compactPostReviewDiff, postReviewFiles } from "./phase-9-tech-debt.js";
 import { realAppGateDecision, buildRealAppVerifyMarker, decideFullDevelopGate } from "./realapp-gate-signal.js";
 import { setAgentTraceRoot } from "./agent-trace.js";
 import { buildTouchpointSummary } from "./fix/touch-map.js";
@@ -4335,15 +4340,23 @@ async function finishCompletedTaskAtBoot(taskId: string): Promise<boolean> {
   // Gerçek uygulama kapısının açılıştaki adımı (saf karar: bootRealAppGateStep) — kilitten ÖNCE: `rerun-task` ya da kayıt
   // okunamazsa hiçbir kilit tutulmadan bugünkü drain yoluna düşülür (bekletilmiş mesaj oluşmaz).
   let gateStep: ReturnType<typeof bootRealAppGateStep>;
+  let postReviewPending = false;
   try {
     const iterEvents = eventsSince(await readAuditLog(root), runtime.state.iteration_started_at ?? 0);
     gateStep = bootRealAppGateStep(iterEvents, runtime.state.pending_realapp_verify != null);
+    postReviewPending = postReviewStatus(iterEvents).kind === "pending";
   } catch (err) {
     log.warn("orchestrator", "açılış: denetim kaydı okunamadı → bugünkü yol (iş yeniden koşar)", err);
     return false;
   }
   if (gateStep === "rerun-task") {
     log.info("orchestrator", "açılış: Faz 0 doğrulaması sonuçlanmamış, kararı yeniden kurulamaz → iş yeniden koşacak", { taskId });
+    return false;
+  }
+  // Prompt 200: akış sonundaki odaklı risk incelemesi (Faz 9'dan sonraki düzeltmelerin farkı) sonuçlanmadan kapandıysa iş sessizce
+  // "done" olmaz — bugünkü drain (iş yeniden koşar; yön güvenli, yalnız pahalı).
+  if (postReviewPending) {
+    log.info("orchestrator", "açılış: Faz 9 sonrası düzeltmelerin odaklı incelemesi sonuçlanmamış → iş yeniden koşacak", { taskId });
     return false;
   }
   if (_handlingUserMessage || _draining || _pipelineDepth > 0 || runtime.controller !== null) return false;
@@ -9471,6 +9484,128 @@ async function dispatchRiskFixes(
   return state;
 }
 
+/** Prompt 200: akış sonunda Faz 9'dan sonraki düzeltmelerin farkını inceleyen tur sınırı (bir istekte). */
+const POST_REVIEW_MAX_ROUNDS = 2;
+
+/**
+ * Prompt 200: risk incelemesinin (Faz 9 ve dağıtımı, ya da akış sonundaki odaklı incelemesi) gördüğü proje ağacını kaydeder; akış
+ * sonunda bu ağaçtan bu yana değişen ürün satırları odaklı incelemeye girer. Kaydedilemezse neden durumda kalır ve görünür yazılır
+ * (akış sonu hükmü KISMİ olur). `rounds` verilmezse bu isteğin önceki tur sayısı korunur.
+ */
+async function recordRiskReviewBaseFor(state: State, rounds?: number): Promise<State> {
+  const ts = state.iteration_started_at ?? 0;
+  const keep = rounds ?? (state.risk_review_base?.ts === ts ? state.risk_review_base.rounds : 0);
+  const at = Date.now();
+  const r = await recordRiskReviewBase(state.project_root, ts);
+  const base: NonNullable<State["risk_review_base"]> = r.ok
+    ? { ts, at, ref: r.ref, rounds: keep }
+    : { ts, at, error: r.reason, rounds: keep };
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase: 9,
+    event: RISK_REVIEW_BASE_EVENT,
+    caller: "mycl-orchestrator",
+    detail: r.ok ? `ref=${r.ref.slice(0, 12)} files=${r.files} rounds=${keep}` : `error=${r.reason.slice(0, 160)}`,
+  }).catch((e) => log.warn("orchestrator", "risk-review-base yazılamadı", e));
+  if (!r.ok) {
+    emitChatMessage(
+      "system",
+      `ℹ️ Risk incelemesi anındaki proje durumu kaydedilemedi (${r.reason}) — sonraki düzeltmeler ölçülemeyeceği için akış sonu hükmü KISMİ olacak.`,
+    );
+  }
+  const cur = runtime.state ?? state;
+  runtime.state = { ...cur, risk_review_base: base, updated_at: Date.now() };
+  await saveState(runtime.state);
+  return runtime.state;
+}
+
+/**
+ * Prompt 200: akış sonu hükmünden önce Faz 9'dan sonraki düzeltmelerin farkı. Risk incelemesinin gördüğü ağaç ile şimdiki ağaç
+ * karşılaştırılır (yazma olaylarına güvenilmez); fark yalnız ürün dosyalarıdır (Faz 9'un taradığı sınıf). Fark boşsa inceleme
+ * koşmaz (`none`, süre eklenmez). Varsa VAR OLAN Faz 9 incelemesi farkla daraltılmış kapsamla koşar; "düzelt" kararları bugünkü
+ * dağıtım yoluna girer ve kesin kapılar Faz 10'dan yeniden koşar ("fixed" → çağıran `cur = 9`). Bir istekte en çok iki tur;
+ * üçüncüsü gerekince ya da inceleme koşamazsa görünür not ve `unreviewed` kaydı (hüküm KISMİ). Kullanıcı durdurursa bugünkü
+ * durdurma yolu ("stopped"). Bu istekte risk incelemesi koşmadıysa hiçbir şey yapılmaz (bugünkü davranış).
+ */
+async function runPostReviewCheck(stateIn: State, cfg: MyclConfig): Promise<"continue" | "fixed" | "stopped"> {
+  let state = stateIn;
+  const base = state.risk_review_base;
+  if (!base || base.ts !== (state.iteration_started_at ?? 0)) return "continue";
+  const root = state.project_root;
+  const note = (detail: string): Promise<void> =>
+    appendAuditModule(root, {
+      ts: Date.now(),
+      phase: 9,
+      event: POST_REVIEW_CHECK_EVENT,
+      caller: "mycl-orchestrator",
+      detail,
+    }).catch((e) => log.warn("orchestrator", "post-review-check yazılamadı", e));
+  // Koşamayan inceleme: görünür satır + kayıt (hüküm KISMİ; neden `postReviewStatus` ile özete taşınır).
+  const unreviewed = async (reason: string, chat: string, diff?: string): Promise<"continue"> => {
+    emitChatMessage("system", chat);
+    await note(`unreviewed reason=${reason.slice(0, 200)}${diff ? ` | diff=${diff}` : ""}`);
+    return "continue";
+  };
+  if (!base.ref) {
+    const why = `risk incelemesi anındaki proje durumu kaydedilemedi: ${base.error ?? "neden bilinmiyor"}`;
+    return unreviewed(why, `⚠️ Faz 9'dan sonra yapılan düzeltmeler ölçülemedi (${why}) — odaklı risk incelemesi koşmadı, hüküm KISMİ olacak.`);
+  }
+  const measured = await changedSinceIterationBase(root, base.ref);
+  if (!measured.ok) {
+    const why = `fark ölçülemedi: ${measured.reason}`;
+    return unreviewed(why, `⚠️ Faz 9'dan sonra yapılan düzeltmelerin farkı ölçülemedi (${measured.reason}) — odaklı risk incelemesi koşmadı, hüküm KISMİ olacak.`);
+  }
+  const files = postReviewFiles(measured.files, measured.lines);
+  if (files.length === 0) {
+    await note("none");
+    return "continue";
+  }
+  const diff = compactPostReviewDiff(files);
+  const shown = files.slice(0, 6).map((f) => f.path).join(", ") + (files.length > 6 ? ` (+${files.length - 6})` : "");
+  if (base.rounds >= POST_REVIEW_MAX_ROUNDS) {
+    return unreviewed(
+      `${POST_REVIEW_MAX_ROUNDS} odaklı inceleme turu doldu, son düzeltmelerin farkı incelenmedi`,
+      `⚠️ Faz 9'dan sonra yapılan düzeltmeler ${POST_REVIEW_MAX_ROUNDS} odaklı inceleme turundan sonra yine ürün dosyalarını değiştirdi ` +
+        `(${shown}). Bu son fark incelenmedi; ne yapılacağı senin kararın — hüküm KISMİ.`,
+      diff,
+    );
+  }
+  const spec9 = getSpec(9);
+  if (!spec9) {
+    return unreviewed("Faz 9 tanımı bulunamadı", "⚠️ Faz 9 tanımı bulunamadı — Faz 9'dan sonraki düzeltmelerin odaklı risk incelemesi koşmadı, hüküm KISMİ olacak.", diff);
+  }
+  const round = base.rounds + 1;
+  emitChatMessage(
+    "system",
+    `🔬 Faz 9'dan sonra yapılan düzeltmeler ${files.length} ürün dosyasını değiştirdi (${shown}) — hükümden önce yalnız bu fark ` +
+      `risk incelemesinden geçiyor (tur ${round}/${POST_REVIEW_MAX_ROUNDS}).`,
+  );
+  const p9 = new Phase9Controller({ state, config: cfg, spec: spec9 });
+  p9.setPostReviewFocus({ baseRef: base.ref, sinceTs: base.at, files });
+  const r = await runController(p9, () => p9.run(), "Faz 9 sonrası düzeltmeler inceleniyor");
+  if (r !== "complete") {
+    if (isUserInitiatedAbort()) {
+      await failPhase(9, p9);
+      return "stopped";
+    }
+    const why = `odaklı inceleme koşamadı: ${(p9.lastFailReason ?? "bilinmeyen neden").slice(0, 160)}`;
+    return unreviewed(why, `⚠️ Faz 9'dan sonra yapılan düzeltmelerin ${why} — fark incelenmeden kaldı, hüküm KISMİ olacak.`, diff);
+  }
+  const fixes = p9.riskDecisions.filter((d) => String(d.decision).trim().toLowerCase() === "fix");
+  if (fixes.length === 0) {
+    state = await recordRiskReviewBaseFor(state, round);
+    await note(`reviewed round=${round} fixes=0 | diff=${diff}`);
+    emitChatMessage("system", "✅ Faz 9'dan sonra yapılan düzeltmelerin farkı incelendi — yeni düzeltme gerekmedi.");
+    return "continue";
+  }
+  state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
+  runtime.state = state;
+  state = await recordRiskReviewBaseFor(state, round);
+  await note(`fixing round=${round} fixes=${fixes.length} | diff=${diff}`);
+  emitChatMessage("system", "🔁 Odaklı incelemenin düzeltmeleri yapıldı — kesin kapılar Faz 10'dan yeniden koşuyor, sonra fark yeniden ölçülecek.");
+  return "fixed";
+}
+
 /**
  * Düşen ya da bırakılan işin yineleme durumu sıfırlaması (uzlaştırmanın terminal dalı ve prompt 178'in Faz 3 etki sorusundaki
  * "İsteği değiştireceğim" / "Vazgeç"): sonraki iş bayat niyet, spec onayı ya da faz devralmasın; açılışta yarıda kalmış faz
@@ -9916,6 +10051,15 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
 
     const next = PHASE_TRANSITIONS[cur];
     if (next === null || next === undefined) {
+      // Prompt 200: hükümden önce Faz 9'dan sonraki düzeltmelerin farkı odaklı risk incelemesinden geçer (fark boşsa koşmaz). Yeni
+      // düzeltme çıkarsa kesin kapılar Faz 10'dan yeniden koşar ve akış buraya yeniden gelir (bir istekte en çok iki tur).
+      const postReview = await runPostReviewCheck(state, cfg);
+      state = runtime.state ?? state;
+      if (postReview === "stopped") return;
+      if (postReview === "fixed") {
+        cur = 9 as PhaseId; // PHASE_TRANSITIONS[9] = 10 → kesin kapılar Faz 10'dan
+        continue;
+      }
       // v15.8 (2026-05-30): Akış sonu DÜRÜST özet — istenen vs gerçekte
       // doğrulanan. Yanlış "her şey tamam" hissini önler.
       // 2026-11-28 (prompt 48; koşu 48): GERÇEK UYGULAMA DOĞRULAMASI hükümden ÖNCE — eskiden özet ve `pipeline_end`
@@ -10718,6 +10862,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // state'i değiştirebilir (codegen sonuçları, dev-server pid) → dönen state'i kullan.
         state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
         runtime.state = state;
+        // Prompt 200: incelemenin gördüğü ağaç (dağıtımın düzeltmeleri dahil) kaydedilir; akış sonunda bundan sonraki düzeltmelerin
+        // farkı odaklı incelemeye girer.
+        state = await recordRiskReviewBaseFor(state);
         await recordPhaseComplete(9);
         emitChatMessage("system", "Faz 9 tamamlandı — risk incelemesi onaylandı.");
         cur = 9;

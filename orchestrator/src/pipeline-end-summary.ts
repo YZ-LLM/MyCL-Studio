@@ -113,6 +113,10 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       );
     }
   }
+  // Prompt 200: hükümle aynı kaynak (`postReviewStatus`) — Faz 9'dan sonraki düzeltmelerin farkı incelenmedi.
+  if (verdict?.postReviewGap) {
+    uyarilar.push(`Faz 9'dan sonra yapılan düzeltmeler risk incelemesinden geçmedi (${verdict.postReviewGap}).`);
+  }
   // Prompt 48: hükümle AYNI girdi (featureVerificationGaps). Verilmezse eski v16 kuralı (geriye uyum; testler).
   if (input.verificationGaps) {
     uyarilar.push(...input.verificationGaps);

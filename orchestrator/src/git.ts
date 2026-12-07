@@ -891,6 +891,20 @@ export async function recordParallelBase(
   return recordWorkTreeRef(projectRoot, PARALLEL_BASE_REF, `MyCL parallel base ${ts}`);
 }
 
+/** Prompt 200: risk incelemesinin (Faz 9 ya da akış sonundaki odaklı incelemesi) en son gördüğü proje ağacı. */
+export const RISK_REVIEW_BASE_REF = "refs/mycl/risk-review-base";
+
+/**
+ * Prompt 200: risk incelemesinin gördüğü ağacı kaydeder (istek tabanıyla aynı yol; kullanıcının deposuna dokunulmaz). Akış sonunda
+ * bu ağaçtan bu yana değişen ürün satırları, yani Faz 9'dan sonra yapılan düzeltmelerin farkı, odaklı incelemeye girer.
+ */
+export async function recordRiskReviewBase(
+  projectRoot: string,
+  ts: number,
+): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
+  return recordWorkTreeRef(projectRoot, RISK_REVIEW_BASE_REF, `MyCL risk review base ${ts}`);
+}
+
 /** Şimdiki ağacı (geçici indeksle) MyCL kimliğiyle ebeveynsiz bir commit nesnesine sarar ve verilen özel ref altına yazar. */
 async function recordWorkTreeRef(
   projectRoot: string,

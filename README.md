@@ -17,7 +17,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Arayüz kurduğunda uygulamayı açar ve Faz 6'da senin incelemeni bekler.
 - Her işin başında süre tahmini ve faz başına model planı verir; iş bitince tahmini gerçekle karşılaştırır.
 - Spec onaylanınca kod yazılmadan önce dosya planı çıkarılır ve iş sonunda plana uyum ölçülür.
-- Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar.
+- Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar. Faz 9'dan sonra yapılan düzeltmelerin farkı akış sonunda, sonuçtan önce yeniden bu incelemeden geçer; geçemezse sonuç "Tamamlandı" olmaz.
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.
 - Her model çağrısının girdisini ve modelin düşüncelerini `.mycl/trace.log` günlüğüne yazar. Sağdaki **📜 Kayıtlar** düğmesi bütün kayıtları zaman sırasıyla gösterir ve içlerinde arar; seçtiğin metne sağ tıklayıp yazdığın fikir Enter ile sohbete gider, koşan işi durdurmaz.
 - Varsayılan olarak modellerle doğrudan Türkçe konuşur; arada çevirmen yoktur (Ayarlar → Özellikler → "Türkçe" kapatılırsa modeller İngilizce çalışır ve çevirmen devreye girer).
