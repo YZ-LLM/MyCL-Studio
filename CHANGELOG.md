@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **feat(deploy): `npm run deploy` kaynak değişmediyse derlemeyi atlar; değiştiyse build numarası 1 artar ve uygulamanın sürüm alanına yazılır (prompt 201)**
+  Ümit'in isteği (2026-12-03): "bu projeyi her seferinde derlemek yerine tekrar açılmasını nasıl sağlarım. derleme numarası sadece
+  güncelleme varsa değişmeli", sonra "ekle". Değişiklik o gün ayrı bir oturumda yazıldı ve commit edilmemişti; bu commit üç dosyayı
+  içeriğine dokunmadan kayda alır.
+  Yazılan. `scripts/deploy.sh` uygulamaya giren kaynakların (src, src-tauri, orchestrator, assets, public ve kökteki yapılandırma
+  dosyaları; izlenen ve yok sayılmayan izlenmeyen dosyalar) özetini çıkarır ve `.deploy-state` dosyasındaki son kurulumun özetiyle
+  karşılaştırır. Aynıysa derleme atlanır: uygulama `/Applications` altında kuruluysa hiçbir şey yapılmaz, değilse son paket
+  derlemeden kopyalanır. Değiştiyse build numarası 1 artar, paket bu numarayla (`CFBundleVersion`) derlenir; özet ve numara başarılı
+  kurulumdan sonra `.deploy-state` dosyasına yazılır. `--force` değişiklik olmasa da yeniden derletir; tanınmayan seçenek görünür
+  hatayla durur. `.deploy-state` git dışıdır (`.gitignore`). `docs/kurulum-ve-gelistirme.md` güncel; README deploy'u anlatmadığı
+  için değişmedi.
+  Yeni modül yok (kural 15): değişiklik var olan `scripts/deploy.sh` içinde. Kabuk betiğinin testi yok; CI onu koşturmaz.
+  Bilinen kusur (düzeltilmedi, danışmana bildirildi): çalışma ağacında silinmiş ama silinmesi henüz indekse alınmamış izlenen bir
+  dosya varsa `git ls-files -c` onu listeler, `shasum` okuyamayınca 1 ile çıkar ve `pipefail` ile `set -e` deploy'u özet adımında
+  durdurur.
 - **feat(akış sonu): Faz 9'dan sonra yapılan düzeltmelerin farkı hükümden önce odaklı risk incelemesinden geçer; inceleme koşmadan ya da koşamazsa hüküm KISMİ olur (prompt 200)**
   Ümit'in plan isteği (2026-12-07, "denetim zincirindeki beş boşluk", boşluk 1).
   Neden. Faz 9'dan sonra yapılan düzeltmeler (geç kapı düzeltmeleri, Faz 0 ayıklaması, Faz 10–17'nin yerinde düzeltmeleri) hiçbir

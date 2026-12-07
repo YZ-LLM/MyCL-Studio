@@ -47,3 +47,6 @@ auth.json
 # Local-only dev process (auto-loaded by Claude Code; mutates per development)
 /dev.md
 # Not: CLAUDE.md artık git'te (YZLLM 2026-06-20: "git'e de al, gizli bilgi yok") — katı kural kaynağı.
+
+# deploy.sh derleme durumu (kaynak özeti + build numarası)
+/.deploy-state
