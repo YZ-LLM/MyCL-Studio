@@ -245,7 +245,8 @@ describe("eski test sert sinyal ve düzeltme sınırı (prompt 173)", () => {
   });
   it("kablolama: Faz 9 girdileri hesaplar, denetim olayı yazar, sınırı kararlara uygular", () => {
     const p9 = codeText(readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8"));
-    expect(p9).toContain("const regression = await collectRegressionInputs(this.state);");
+    // Prompt 200: akış sonundaki odaklı incelemede girdiler farkın dosyalarıyla daraltılır (`focusFiles`; tam Faz 9'da tanımsız).
+    expect(p9).toContain("const regression = await collectRegressionInputs(this.state, focusFiles);");
     expect(p9).toContain('event: "phase-9-regression-inputs",');
     expect(p9).toContain("`dependents=${regression.dependents?.length ?? \"n/a\"} ` +");
     // Prompt 178: Faz 3'ün öngördüğü etkiler aynı alana eklenir.

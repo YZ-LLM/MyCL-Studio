@@ -48,7 +48,8 @@ describe("kablolama", () => {
     expect(src).toContain("const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);");
     expect(src).toContain("const late13 = await lateFixRecheck(state, 13, [...sec13Edited]);");
     // Prompt 183/184: üçüncü dönüş noktası Faz 16 hazırlığının bildirim değişikliği (geç düzeltme damgasından bağımsız; döngü koşusunun yerel bayrağı).
-    expect(oneLine(codeText(src)).split("cur = 9 as PhaseId").length - 1).toBe(3);
+    // Prompt 200: dördüncü dönüş noktası akış sonundaki odaklı risk incelemesinin düzeltmeleri (`runPostReviewCheck` → "fixed").
+    expect(oneLine(codeText(src)).split("cur = 9 as PhaseId").length - 1).toBe(4);
     // Faz 6 incelemesi yeniden istenmez: Faz 9'dan sonraki faz 10.
     expect(PHASE_TRANSITIONS[9]).toBe(10);
   });

@@ -3,11 +3,11 @@
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { changedSinceIterationBase, recordRiskReviewBase, RISK_REVIEW_BASE_REF } from "../src/git.js";
+import { changedSinceIterationBase, recordRiskReviewBase, RISK_REVIEW_BASE_REF, snapshotWorkTree } from "../src/git.js";
 import { computeVerdict, POST_REVIEW_CHECK_EVENT, postReviewStatus, RISK_REVIEW_BASE_EVENT } from "../src/harness-verdict.js";
 import { buildPipelineEndLines } from "../src/pipeline-end-summary.js";
 import {
@@ -166,6 +166,22 @@ describe("geçici git deposu: risk incelemesinin ağacından sonraki fark", () =
     // odaksız çağrı bugünkü gibi: istek tabanı yokken eski test girdisi hesaplanamadı
     const full = await collectRegressionInputs(state);
     expect(full.oldTests).toBeNull();
+  });
+  it("anlık görüntü, indeksin yazıldığı saniyede aynı boyutta değişen dosyayı kaçırmaz (kopyanın zamanı korunur)", async () => {
+    // Aynı saniye elle kurulur: dosyanın ve gerçek indeksin zamanı aynı ana çekilir, ctime karşılaştırması kapatılır (yazma
+    // ctime'ı değiştirir). Geçici indeksin zamanı tazelenseydi git dosyayı değişmemiş sayar, ağaca eski hâl girerdi.
+    git("config", "core.trustctime", "false");
+    const t = new Date(1_700_000_000_000);
+    const file = join(dir, "src", "a.ts");
+    await utimes(file, t, t);
+    expect(git("update-index", "--refresh").status).toBe(0); // indeks girdisinin zamanı t (içerik aynı)
+    await writeFile(file, "export const a = 9;\nexport const b = 2;\nexport const c = 3;\n"); // aynı boyut
+    await utimes(file, t, t);
+    await utimes(join(dir, ".git", "index"), t, t);
+    const snap = await snapshotWorkTree(dir);
+    if ("error" in snap) throw new Error(snap.error);
+    const shown = spawnSync("git", ["show", `${snap.tree}:src/a.ts`], { cwd: dir }).stdout.toString();
+    expect(shown).toContain("export const a = 9;");
   });
 });
 

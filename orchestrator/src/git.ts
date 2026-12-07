@@ -15,7 +15,7 @@
 //     bunu görmeli — hata GİZLENMEZ.
 
 import { spawn } from "node:child_process";
-import { copyFile, readFile, rm } from "node:fs/promises";
+import { copyFile, readFile, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
@@ -821,9 +821,35 @@ export const SNAPSHOT_EXCLUDES = [
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 
 /**
+ * Gerçek indeksi geçici indekse kopyalar ve kopyanın zamanını gerçek indeksinkine eşitler (prompt 200, CI kanıtı). Git, indeks
+ * dosyasının zamanıyla aynı saniyede değişmiş görünen dosyayı içerikten yeniden okur ("racy git"). Kopyanın zamanı tazelenirse
+ * (yalnız `copyFile`), indeksin yazıldığı saniyede aynı boyutta değişen dosya değişmemiş sayılır ve anlık görüntüye eski hâli
+ * girer. CI'da `phase-9-regression-lens` testinin "girdi B" senaryosunda aynı ölçümün ilk çağrısı değişen eski testi gördü,
+ * ikincisi kaçırdı (olası neden bu; düzenek `post-review-check.test.ts` içinde kesin olarak sınanır).
+ * Gerçek indeks yoksa (boş depo) geçici indeks boş başlar. Zaman eşitlenemezse kopya silinir ve geçici indeks boş başlar: her
+ * dosya içerikten okunur (yavaş ama doğru).
+ */
+async function copyIndexKeepingTime(realAbs: string, tmpIndex: string): Promise<void> {
+  let st: { atime: Date; mtime: Date };
+  try {
+    st = await stat(realAbs);
+  } catch {
+    return; // gerçek indeks yok (boş depo)
+  }
+  try {
+    await copyFile(realAbs, tmpIndex);
+    // Date milisaniyeye yuvarlar (aşağı): kopyanın zamanı gerçek indeksinkinden ileri geçmez, kuşkulu girdi içerikten okunur.
+    await utimes(tmpIndex, st.atime, st.mtime);
+  } catch {
+    await rm(tmpIndex, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
  * Projenin şimdiki hâlinin ağacı (sha) — geçici indeksle. Gerçek indeks geçici dosyaya KOPYALANIR (değişmeyen dosyalar
- * yeniden okunmasın), `git add -A -- . <dışlamalar>` ile güncellenir, dışlanan yollar geçici indeksten çıkarılır
- * (`git rm --cached`), `git write-tree`. Geçici dosyalar `finally` içinde silinir. Başarısızsa null + neden.
+ * yeniden okunmasın; kopyanın zamanı gerçek indeksinkine eşitlenir, `copyIndexKeepingTime`), `git add -A -- . <dışlamalar>`
+ * ile güncellenir, dışlanan yollar geçici indeksten çıkarılır (`git rm --cached`), `git write-tree`. Geçici dosyalar `finally`
+ * içinde silinir. Başarısızsa null + neden.
  */
 export async function snapshotWorkTree(projectRoot: string): Promise<{ tree: string } | { error: string }> {
   const tmpIndex = join(tmpdir(), `mycl-index-${randomUUID()}`);
@@ -833,7 +859,7 @@ export async function snapshotWorkTree(projectRoot: string): Promise<{ tree: str
     if (idx.code !== 0) return { error: `git rev-parse exit ${idx.code}: ${idx.stderr.slice(0, 120)}` };
     const realIndex = idx.stdout.trim();
     const realAbs = isAbsolute(realIndex) ? realIndex : join(projectRoot, realIndex);
-    await copyFile(realAbs, tmpIndex).catch(() => undefined); // gerçek indeks yoksa (boş depo) boş başlar
+    await copyIndexKeepingTime(realAbs, tmpIndex);
     const add = await runGit(projectRoot, [...NO_HOOKS, "add", "-A", "--", ".", ...SNAPSHOT_EXCLUDES], env);
     if (add.code !== 0) return { error: `git add exit ${add.code}: ${add.stderr.slice(0, 120)}` };
     // Kopyalanan gerçek indeksten gelen (izlenen) dışlanmış yollar da çıkar (ör. kullanıcının izlediği `.env`).

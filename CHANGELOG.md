@@ -24,10 +24,20 @@
   Yeni modül yok (kural 15): kayıt ve ölçüm Prompt 167'nin `recordWorkTreeRef` ve `changedSinceIterationBase` yolunu kullanır,
   inceleme var olan `Phase9Controller`'dır; değişiklik `git.ts`, `types.ts`, `phase-9-tech-debt.ts`, `phase-9.ts`,
   `harness-verdict.ts`, `pipeline-end-summary.ts` ve `index.ts` içinde.
-  Bozulma riski. Proje ağacı kaydedilemez ya da fark ölçülemezse (git hatası) o koşunun hükmü KISMİ olur; Faz 9'un kendi dağıtım
-  düzeltmeleri (2026-06-13 kararı) ve odaklı incelemenin dağıtım düzeltmeleri bilerek bu farkın dışındadır.
+  Bozulma riski. Proje ağacı kaydedilemez ya da fark ölçülemezse (git hatası, MyCL'in depo kuramadığı git'siz proje) o koşunun hükmü
+  KISMİ olur; Faz 9'un kendi dağıtım düzeltmeleri (2026-06-13 kararı) ve odaklı incelemenin dağıtım düzeltmeleri bilerek bu farkın
+  dışındadır.
+  Anlık görüntü düzeltmesi (ilk CI koşusunun kanıtı; kök neden hipotezi, CI doğrulaması bekliyor). `phase-9-regression-lens`
+  testinin "girdi B" senaryosunda aynı ölçümün ilk çağrısı değişen eski testi gördü, ikincisi kaçırdı. Olası neden: `snapshotWorkTree`
+  gerçek indeksi kopyalarken kopyanın zamanı tazeleniyordu; git, indeksin yazıldığı saniyede aynı boyutta değişen dosyayı yalnız
+  indeks dosyasının zamanı doğruysa içerikten yeniden okur. Kopyanın zamanı artık gerçek indeksinkine eşitlenir
+  (`copyIndexKeepingTime`); eşitlenemezse geçici indeks boş başlar ve her dosya içerikten okunur. Düzeltme aynı işlevi kullanan istek
+  tabanı, arayüz onayı ve risk incelemesi ağaçlarının hepsine geçer.
   Test. `post-review-check.test.ts`: hüküm durumları, özet uyarısı, satır aralıkları, geçici git deposunda kayıt ve fark, daraltılmış
-  girdiler, akışa bağlantı. Eski testler değişmedi.
+  girdiler, elle kurulan aynı saniyede aynı boyutta değişen dosya, akışa bağlantı. Bilerek değişen davranış yüzünden üç eski test
+  güncellendi: `late-fix-recheck.test.ts` Faz 10'a dönüş noktası sayısı 3'ten 4'e (yeni nokta odaklı incelemenin düzeltmeleri);
+  `phase-9-regression-lens.test.ts` kablolama satırı odak argümanıyla; `integration/pipeline-e2e.test.ts` git deposu olmayan test
+  projesinde hüküm artık görünür nedenle KISMİ, omurganın geri kalanı bu iki olay çıkarılınca eskisi gibi ölçülür.
 - **feat(iş parçaları): ayar açıkken aynı mesajdan çıkan işler bir üst işin parçaları olur ve Prompt 195'in paralel küme yoluna girer; küme kurulamazsa nedeni denetim kaydına ve sohbete yazılır (prompt 198)**
   Ümit'in isteği: "worktree ayarı açıksa işi parçalarına bölsün… paralel çalışırlar" (2026-12-07).
   Neden (deneme 186). "Hayvan listesine türe göre filtre ekle. Ayrıca randevu listesine tarihe göre … sıralama seçeneği ekle."

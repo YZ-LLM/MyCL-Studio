@@ -128,7 +128,7 @@ import {
 import { loadOrInit, save as saveState } from "../../src/state.js";
 import { appendAudit, readAuditLog, readDecisions, readCosts } from "../../src/audit.js";
 import { recordTokenUsage } from "../../src/ipc.js";
-import { computeVerdict } from "../../src/harness-verdict.js";
+import { computeVerdict, POST_REVIEW_CHECK_EVENT, RISK_REVIEW_BASE_EVENT } from "../../src/harness-verdict.js";
 import { OPT_ACCEPT_CONTINUE, OPT_QUEUE, OPT_REANALYZE } from "../../src/error-analysis.js";
 import { appendTask, readTasks } from "../../src/task-queue/store.js";
 import type { MyclConfig } from "../../src/config.js";
@@ -397,9 +397,16 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     expect(costs.some((c) => c.phase >= 10), "mekanik fazlar (10-17) da cost'ta yazılmalı").toBe(true);
     // Headless harness verdict'i: hiçbir gate DÜŞMEMELİ (mock exec code 0) ve pipeline TAMAMLANMALI.
     // Bu, harness-verdict'in GERÇEK pipeline audit'i üzerinde doğru çalıştığının kanıtı.
-    const v = computeVerdict(events);
+    // Prompt 200: bu test projeyi açma adımını (yerel git deposu kurma) atlar; proje git deposu değil → Faz 9'dan sonraki
+    // düzeltmelerin farkı ölçülemez ve hüküm görünür nedenle KISMİ olur. Omurganın geri kalanının hükmü bu iki olay çıkarılarak
+    // ölçülür (öteki KISMİ nedenleri bu nedenin arkasında gizlenmesin).
+    const v = computeVerdict(events.filter((e) => e.event !== RISK_REVIEW_BASE_EVENT && e.event !== POST_REVIEW_CHECK_EVENT));
     expect(v.gateFailures, JSON.stringify(v.gateFailures)).toHaveLength(0);
     expect(v.completed).toBe(true);
+    // Akış sonu kontrolü yazıldıysa neden "git deposu değil"; olaylar ondan önce okunduysa (sınırlı bekleme) "koşmadı". İkisi de KISMİ.
+    const whole = computeVerdict(events);
+    expect(whole.verdict).toBe("PARTIAL");
+    expect(whole.postReviewGap ?? "").toMatch(/git deposu değil|akış sonu kontrolü koşmadı/);
     // 2026-08-03: hüküm ORTAMA bağlı olabilir — Faz 17 sızma testi artık gerçekten koşuyor; `nuclei`
     // kurulu DEĞİLSE (CI makinesi) o boyut dürüstçe "DOĞRULANMADI" olur ve hüküm KISMİ'ye düşer.
     // Bu doğru davranış; testin amacı "omurga 2→17 çalışıyor mu", "bu makinede güvenlik aracı var mı" DEĞİL.
