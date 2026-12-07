@@ -9,7 +9,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 ## Ne yapar
 
 - İsteğini iş listesine alır; birden çok iş varsa ayırır ve sırayla işler.
-- Ayarlar'daki "⚡ İş parçaları ve paralel iş kümeleme" ayarı açıksa Faz 2'nin sonucundaki her ayrı işi iş parçası olarak kuyruğa ekler. Parçalar Faz 3–7'yi sırayla koşar; kapsamı ayrık parçaların kodu izole git worktree'lerinde paralel yazılıp birleştirilir. Birleşik sonuçta tam test takımı ve kabul ölçütlerinin testleri bir kez koşar, sonra kalite fazları; düşüş tek bir parçaya bağlanırsa o parça Faz 0 ile ayıklanır. Bölünen iş bütün parçaları bitince tamamlanır.
+- Ayarlar'daki "⚡ İş parçaları ve paralel iş kümeleme" ayarı açıksa bir mesajdan çıkan ayrı işleri ve Faz 2'nin sonucundaki her ayrı işi iş parçası olarak kuyruğa ekler. Parçalar Faz 7'ye kadar sırayla koşar (mesajın parçaları Faz 1'den, Faz 2'nin parçaları Faz 3'ten); kapsamı ayrık parçaların kodu izole git worktree'lerinde paralel yazılıp birleştirilir, küme kurulamazsa nedeni sohbete ve denetim kaydına yazılır. Birleşik sonuçta tam test takımı ve kabul ölçütlerinin testleri bir kez koşar, sonra kalite fazları; düşüş tek bir parçaya bağlanırsa o parça Faz 0 ile ayıklanır. Bölünen iş bütün parçaları bitince tamamlanır.
 - Faz 3'te her iş ve iş parçası için ayrı süre tahmini verir, kayıt yetersizse bunu söyler. Her işin ve her faz geçişinin tahmini, süresi ve sonucu `.mycl/is-parcalari.csv` ve `.mycl/is-parcasi-fazlari.csv` dosyalarına yazılır.
 - Her işi 17 fazlık bir akıştan geçirir: niyet, brif, spec, arayüz, veritabanı, kod, risk incelemesi ve kalite kapıları.
 - Lint, test, güvenlik ve performans kapılarını dil modeli kullanmadan, gerçek komutlarla koşturur; düşen kapıyı bir kez kendisi düzeltmeyi dener.

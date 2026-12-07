@@ -2048,8 +2048,9 @@ async function estimateSkipSet(state: State): Promise<Set<number>> {
   // Prompt 152: genç projede Faz 11 ve 17 atlanır → tahminde 0 ve "Atlanacak" satırında (akışın kendi kararıyla aynı işlev).
   const age = await projectAgeStatus(state.project_root);
   // Prompt 194: iş parçası Faz 3'ten başlar (Faz 1-2 üst işte yapıldı) → parçanın tahmininde başlangıç fazından öncekiler 0.
+  // Prompt 198: ileti girişinin parçası Faz 1'den başlar (`from_phase` yok) → tahmini bölünmeyen işinki gibidir.
   const queued = await currentQueueTask(state.project_root);
-  const pieceFrom = queued?.parent_id !== undefined ? (queued.from_phase ?? 3) : undefined;
+  const pieceFrom = queued?.parent_id !== undefined ? queued.from_phase : undefined;
   for (const p of ESTIMATE_PHASES) {
     if (pieceFrom !== undefined && p < pieceFrom) {
       skip.add(p);
@@ -7320,7 +7321,8 @@ async function driveWorkQueue(rawText: string): Promise<void> {
     emitChatMessage("system", queuedBehindParkedMessage(enqueued.length, waiting, matchedOnly));
     return;
   }
-  if (enqueued.length > 1) {
+  // Prompt 198: iletinin işleri bir üst işin parçaları olduysa satırı ileti girişi yazdı (parçalar ve paralel küme yolu).
+  if (enqueued.length > 1 && enqueued.some((t) => t.parent_id === undefined)) {
     emitChatMessage(
       "system",
       `📥 ${enqueued.length} ayrı iş tespit edildi + öneme göre sıralandı — en yüksek öncelikten başlayıp sırayla, her biri Faz 1'den işlenecek.`,
@@ -7348,11 +7350,21 @@ async function driveWorkQueue(rawText: string): Promise<void> {
 const _batchFailedIds = new Set<string>();
 // Görünür-atlama throttle'ı: aynı neden art arda spam olmasın (drain her iş sonunda yeniden dener).
 let _lastBatchSkipNotice = "";
-function batchSkipNotice(reason: string): void {
+async function batchSkipNotice(reason: string): Promise<void> {
   log.info("orchestrator", "paralel küme atlandı → sıralı akış", { reason });
   if (reason === _lastBatchSkipNotice) return;
   _lastBatchSkipNotice = reason;
   emitChatMessage("system", `⚡ Paralel kümeleme bu tur uygulanmadı: ${reason}.`);
+  // Prompt 198: neden sohbetle birlikte denetim kaydına da yazılır (aynı süzgeç: art arda aynı neden bir kez).
+  const root = runtime.state?.project_root;
+  if (!root) return;
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: (runtime.state?.current_phase ?? 1) as PhaseId,
+    event: "task-batch-skip",
+    caller: "mycl-orchestrator",
+    detail: reason.replace(/\s+/g, " ").slice(0, 200),
+  }).catch((e) => log.warn("orchestrator", "task-batch-skip denetim kaydı yazılamadı", e));
 }
 
 /**
@@ -7388,7 +7400,7 @@ async function tryStartTaskBatch(): Promise<boolean> {
   if (!gitOk) {
     // MAHKEME MEDIUM (görünürlük): bayrak AÇIKKEN kullanıcı neden paralel olmadığını görsün —
     // aynı neden tekrarlanırsa spam olmasın (throttle).
-    batchSkipNotice("git deposu değil ya da kaydedilmemiş değişiklik var — işler sıralı işleniyor");
+    await batchSkipNotice("git deposu değil ya da kaydedilmemiş değişiklik var — işler sıralı işleniyor");
     return false;
   }
   // LLM hakem önerir, DETERMİNİSTİK kapı (shouldParallelize) karar verir — fail-closed.
@@ -7397,7 +7409,7 @@ async function tryStartTaskBatch(): Promise<boolean> {
     return null;
   });
   if (!candidates) {
-    batchSkipNotice("bekleyen işler bağımsız/ayrık bulunamadı — işler sıralı işleniyor (güvenli taraf)");
+    await batchSkipNotice("bekleyen işler bağımsız/ayrık bulunamadı — işler sıralı işleniyor (güvenli taraf)");
     return false;
   }
   // Gate overlay: bu yol runDevelopIteration'dan GEÇMEZ (kod doğrudan worktree'lerde yazılır) →
@@ -7513,6 +7525,25 @@ async function leavePieceBatch(root: string, task: TaskQueueItem, reason: string
 }
 
 /**
+ * Prompt 198: iş parçasının paralel kümesi kurulmadı — nedeni denetim kaydına (`piece-batch-skip`) ve sohbete yazılır (deneme
+ * 186'da küme kurulmayan koşuda hiçbir satır yoktu). Karar parça başına Faz 7 → 8 geçişinde bir kez verilir; tekrar süzgeci yok.
+ */
+async function pieceBatchSkip(root: string, task: TaskQueueItem | undefined, reason: string): Promise<void> {
+  log.info("orchestrator", "parça kümesi kurulmadı → sıralı akış", { task: task?.id, reason });
+  emitChatMessage(
+    "system",
+    `⚡ ${task ? pieceLabel(task) : "Bu iş"} için paralel küme kurulmadı: ${reason} — kodu bugünkü yoldan, sırayla yazılıyor.`,
+  );
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: 7,
+    event: "piece-batch-skip",
+    caller: "mycl-orchestrator",
+    detail: `piece=${task?.id ?? "?"} neden=${reason.replace(/\s+/g, " ").slice(0, 200)}`,
+  }).catch((e) => log.warn("orchestrator", "piece-batch-skip denetim kaydı yazılamadı", e));
+}
+
+/**
  * Prompt 195: Faz 7 → 8 geçişinde (kod yazılmadan) üyelik kararı. Parçanın ve ondan SONRA gelen bekleyen parçaların (aynı üst
  * iş, en çok MAX_BATCH) kapsamlarını var olan hakem önerir, kesin kapı (`shouldParallelize`) ve ardışıklık kuralı (`piecePrefix`)
  * karar verir. Küme kurulursa üyelerin kapsamı kayda yazılır ve güncel kuyruk döner; kurulmazsa null (bugünkü yol, görünür not).
@@ -7531,19 +7562,32 @@ async function formPieceBatch(cfg: MyclConfig, root: string, task: TaskQueueItem
         (t.attempts ?? 0) < MAX_TASK_AUTO_RETRIES,
     )
     .sort(byPieceIndex);
-  if (later.length === 0) return null;
+  if (later.length === 0) {
+    await pieceBatchSkip(root, task, "kümeye girecek sonraki bekleyen iş parçası yok");
+    return null;
+  }
   if (!(await isGitRepo(root).catch(() => false))) {
-    batchSkipNotice("git deposu değil — iş parçaları sırayla işleniyor");
+    await pieceBatchSkip(root, task, "proje bir git deposu değil");
     return null;
   }
   const ordered = [task, ...later].slice(0, MAX_BATCH);
+  let judgeError = "";
   const candidates = await judgeBatch(cfg, ordered, root, PIECE_JUDGE_NOTE).catch((e: unknown) => {
     log.warn("orchestrator", "parça kümesi hakemi hatası → sıralı akış", e);
+    judgeError = String(e).slice(0, 120);
     return null;
   });
   const members = piecePrefix(ordered, candidates);
   if (!members) {
-    batchSkipNotice("sıradaki iş parçalarının kapsamları ayrık bulunamadı — parçalar sırayla işleniyor (güvenli taraf)");
+    await pieceBatchSkip(
+      root,
+      task,
+      judgeError
+        ? `kapsam hakemi hata verdi (${judgeError})`
+        : candidates
+          ? "ayrık bulunan parçalar bu parçadan başlayan ardışık bir dizi değil"
+          : "kapsam hakemi sıradaki parçalar için ayrık kapsam önermedi ya da yanıtı alınamadı (güvenli taraf)",
+    );
     return null;
   }
   for (const m of members) await patchTask(root, m.task.id, { batch_scope: m.scope_paths });
@@ -7557,7 +7601,7 @@ async function formPieceBatch(cfg: MyclConfig, root: string, task: TaskQueueItem
   emitChatMessage(
     "system",
     `⚡ ${members.length} iş parçasının kapsamı ayrık bulundu: ${members.map((m) => pieceLabel(m.task)).join(", ")}. ` +
-      "Her biri Faz 3–7'yi (spec onayı ve arayüz incelemesi dahil) sırayla koşacak; kodları son parça Faz 8'e gelince izole " +
+      "Her biri Faz 7'ye kadarki fazları (spec onayı ve arayüz incelemesi dahil) sırayla koşacak; kodları son parça Faz 8'e gelince izole " +
       "worktree'lerde paralel yazılıp birleştirilecek, birleşik sonuç Faz 9–17'den bir kez geçecek.",
   );
   await emitQueueChangedFor(root);
@@ -7581,10 +7625,15 @@ async function planPieceBatch(state: State, cfg: MyclConfig): Promise<PieceBatch
     items = await readTasks(root);
   } catch (e) {
     log.warn("orchestrator", "parça kümesi: kuyruk okunamadı → bugünkü yol", e);
+    await pieceBatchSkip(root, undefined, `iş kuyruğu okunamadı (${String(e).slice(0, 120)})`);
     return { kind: "normal" };
   }
   let task = items.find((t) => t.id === id);
-  if (!task || task.parent_id === undefined || _batchFailedIds.has(task.id)) return { kind: "normal" };
+  if (!task || task.parent_id === undefined) return { kind: "normal" };
+  if (_batchFailedIds.has(task.id)) {
+    await pieceBatchSkip(root, task, "parça bu oturumda paralel kümeden çıkmıştı");
+    return { kind: "normal" };
+  }
   if (task.batch_scope === undefined) {
     const formed = await formPieceBatch(cfg, root, task, items);
     if (!formed) return { kind: "normal" };
@@ -7664,7 +7713,7 @@ async function stagePieceCode(state: State, task: TaskQueueItem): Promise<boolea
   }).catch((e) => log.warn("orchestrator", "work-piece-staged denetim kaydı yazılamadı", e));
   emitChatMessage(
     "system",
-    `⏸️ ${pieceLabel(task)}: Faz 3–7 bitti; kodu kümenin öteki parçalarıyla birlikte paralel yazılacak (Faz 8 girdisi kaydında ` +
+    `⏸️ ${pieceLabel(task)}: Faz 7'ye kadarki fazlar bitti; kodu kümenin öteki parçalarıyla birlikte paralel yazılacak (Faz 8 girdisi kaydında ` +
       "bekliyor). Sıradaki parça başlıyor.",
   );
   handOffToPieces();
@@ -7685,7 +7734,7 @@ async function abandonPieceBatch(root: string, step: { current: TaskQueueItem; s
   emitChatMessage(
     "system",
     `⚠️ İş parçalarının kodu paralel yazılamadı (${reason.slice(0, 200)}) — ${pieceLabel(step.current)} kodu şimdi bugünkü ` +
-      `Faz 8'le yazılıyor; bekleyen ${step.staged.length} parça Faz 3'ten sırayla yeniden koşacak (kayıp yok).`,
+      `Faz 8'le yazılıyor; bekleyen ${step.staged.length} parça kendi başlangıç fazından sırayla yeniden koşacak (kayıp yok).`,
   );
   await appendAuditModule(root, {
     ts: Date.now(),
@@ -8047,7 +8096,7 @@ async function startNextPendingTask(): Promise<boolean> {
     emitChatMessage(
       "system",
       `ℹ️ Kodunu paralel kümede bekleyen ${orphans.length} iş parçasının kümesi tamamlanamadı (ayar kapalı ya da kümede kodu ` +
-        `yazılacak canlı parça kalmadı) — bu parçalar Faz 3'ten sırayla yeniden koşacak: ${orphans.map((o) => pieceLabel(o)).join(", ")}.`,
+        `yazılacak canlı parça kalmadı) — bu parçalar kendi başlangıç fazından sırayla yeniden koşacak: ${orphans.map((o) => pieceLabel(o)).join(", ")}.`,
     );
     await appendAuditModule(root, {
       ts: Date.now(),
@@ -8071,6 +8120,18 @@ async function startNextPendingTask(): Promise<boolean> {
     started_at: Date.now(), // süre görünürlüğü (YZLLM 2026-07-13)
     ...(next.resume_phase !== undefined ? { resume_phase: 0, resume_iter_ts: 0 } : {}),
   });
+  // Prompt 198: ileti girişinin üst işi ilk parçasıyla başlar → kalan parçaları öne geçer (nextPendingTask), küme ardışık koşar.
+  const nextParent = next.parent_id !== undefined ? queueItems.find((t) => t.id === next.parent_id) : undefined;
+  if (nextParent && nextParent.started_at === undefined) {
+    await patchTask(root, nextParent.id, { started_at: Date.now() }).catch((e) => {
+      log.warn("orchestrator", "üst işin başlangıç zamanı yazılamadı", e);
+      emitChatMessage(
+        "system",
+        `⚠️ Üst işin başlangıcı kuyruğa yazılamadı («${nextParent.text.slice(0, 60)}») — kalan parçaları öteki bekleyen ` +
+          "işlerle öncelik sırasıyla koşabilir.",
+      );
+    });
+  }
   _escalateAcceptChain = 0; // per-iş escalate bütçesi (mahkeme major: kuyruk-drain 3226/1688 reset'inden GEÇMİYOR →
   // sayaç görevler-arası birikip sağlıklı sağlayıcıda 4. işi yanlış-halt ederdi; "occasional tolere" sözleşmesi ihlali).
   _inspectorUnavailableChain = 0;

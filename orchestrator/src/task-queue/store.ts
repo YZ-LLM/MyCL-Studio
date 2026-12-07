@@ -63,10 +63,26 @@ export async function appendWorkPieces(
   parentId: string,
   pieces: TaskQueueItem[],
 ): Promise<void> {
-  const path = queuePath(projectRoot);
-  await fs.mkdir(dirname(path), { recursive: true });
   const parentPatch: TaskQueuePatch = { _patch: parentId, ts: Date.now(), status: "split", piece_count: pieces.length };
-  const lines = [...pieces, parentPatch].map((e) => JSON.stringify(enrichRecord(e, 1)) + "\n").join("");
+  await appendEntries(queuePath(projectRoot), [...pieces, parentPatch]);
+}
+
+/**
+ * Prompt 198: ileti girişinin üst işini ve parçalarını TEK yazımda ekler — önce parçalar, sonra üst iş (`appendWorkPieces` deseni:
+ * dosyada üst iş varsa parçaları da vardır).
+ */
+export async function appendMessagePieces(
+  projectRoot: string,
+  parent: TaskQueueItem,
+  pieces: readonly TaskQueueItem[],
+): Promise<void> {
+  await appendEntries(queuePath(projectRoot), [...pieces, parent]);
+}
+
+/** Kayıtları tek write + fsync ile ekler (birlikte anlamlı satırlar yarım kalmasın). */
+async function appendEntries(path: string, entries: readonly object[]): Promise<void> {
+  await fs.mkdir(dirname(path), { recursive: true });
+  const lines = entries.map((e) => JSON.stringify(enrichRecord(e, 1)) + "\n").join("");
   const fh = await openSync(path, "a");
   try {
     await fh.write(lines);
@@ -279,11 +295,19 @@ export function nextPendingTask(items: TaskQueueItem[]): TaskQueueItem | null {
     (it) => taskStatus(it) === "pending" && (it.attempts ?? 0) < MAX_TASK_AUTO_RETRIES && !isStagedPiece(it),
   );
   if (pending.length === 0) return null;
+  // Prompt 198: ileti girişinin üst işi hiç başlamadıysa (`started_at` yok) parçaları öne geçmez — öteki işler gibi öncelik ve
+  // eklenme sırasıyla seçilir, yeni iletinin parçaları önceden bekleyen işlerin önüne geçmez. İlk parçası başlayınca üst iş
+  // başlamış sayılır ve kalan parçaları öne geçer (küme ardışık koşar). Üst işi kuyrukta olmayan parça bugünkü gibi öndedir.
+  const ahead = (t: TaskQueueItem): boolean => {
+    if (t.parent_id === undefined) return false;
+    const parent = items.find((p) => p.id === t.parent_id);
+    return parent === undefined || parent.started_at !== undefined;
+  };
   pending.sort((a, b) => {
     // Prompt 194: iş parçaları öteki bekleyen işlerin ÖNÜNDE ve kendi sıralarıyla (önce bölünen işin parçaları, parça
     // sırasıyla). Parçası olmayan işlerin sırası değişmedi (öncelik, sonra eklenme zamanı).
-    const aPiece = a.parent_id !== undefined;
-    const bPiece = b.parent_id !== undefined;
+    const aPiece = ahead(a);
+    const bPiece = ahead(b);
     if (aPiece !== bPiece) return aPiece ? -1 : 1;
     if (aPiece && bPiece) return a.ts - b.ts || (a.piece_index ?? 0) - (b.piece_index ?? 0);
     const pa = a.priority ?? Number.POSITIVE_INFINITY;

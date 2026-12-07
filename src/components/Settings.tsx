@@ -883,8 +883,8 @@ export function Settings({
                       marginTop: 2,
                     }}
                   >
-                    Açık: Faz 2 sonucundaki ayrı işler iş parçalarına bölünür
-                    (parçalar Faz 3–7'yi sırayla koşar; kapsamı ayrık parçaların
+                    Açık: bir mesajdaki ve Faz 2 sonucundaki ayrı işler iş parçası olur
+                    (parçalar Faz 7'ye kadar sırayla koşar; kapsamı ayrık parçaların
                     kodu sonra ayrı çalışma kopyalarında aynı anda yazılır). Ayrıca iş kuyruğunda
                     birbirinden bağımsız 2-3 iş beklerken kod
                     yazma kısımları ayrı çalışma kopyalarında AYNI ANDA yapılır,

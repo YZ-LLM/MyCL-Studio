@@ -1,5 +1,36 @@
 ## 2026-11-28
 
+- **feat(iş parçaları): ayar açıkken aynı mesajdan çıkan işler bir üst işin parçaları olur ve Prompt 195'in paralel küme yoluna girer; küme kurulamazsa nedeni denetim kaydına ve sohbete yazılır (prompt 198)**
+  Ümit'in isteği: "worktree ayarı açıksa işi parçalarına bölsün… paralel çalışırlar" (2026-12-07).
+  Neden (deneme 186). "Hayvan listesine türe göre filtre ekle. Ayrıca randevu listesine tarihe göre … sıralama seçeneği ekle."
+  iletisini giriş bölücüsü iki ayrı üst işe ayırdı; her iş Faz 2'de tek parça sayıldı, işler sırayla koştu. Kayıtta küme ya da
+  paralel olayı, nedenini söyleyen satır da yoktu.
+  Yazılan. Giriş bölücüsü (`intake.ts`) ayar açıkken iletinin işlerini önce toplar; iki ya da daha çok iş çıkarsa
+  `messagePieces` onları iletinin kendisi olan bir üst işin parçaları yapar (Prompt 194'ün alanları: ortak `parent_id`,
+  `piece_index`, `piece_count`). Üst iş "split" durumunda eklenir ve koşmaz. Parça sırası bugünkü kuyruk sırasıdır (öncelik, sonra
+  iletideki sıra), her parça kendi metnini ve önceliğini korur, Faz 1'den koşar ve Faz 2'de yeniden bölünmez. Parçalar ve üst iş
+  tek yazımda eklenir (`appendMessagePieces`, önce parçalar). Yazım hata verip üst iş dosyaya girmediyse işler bugünkü gibi ayrı
+  eklenir ve küme kurulamayacağı söylenir. Bölme `work-split` olayıyla (`ileti bölündü`) ve sohbette yazılır. İkinci bir bölme ya
+  da küme yok: giriş bölücüsünün sonucu Prompt 194'ün parça kaydına bağlandı, kümeyi Prompt 195'in yolu kurar (Faz 7 → 8). Tek
+  işlik iletide ve ayar kapalıyken giriş bugünkü gibidir.
+  Sıra. Üst işin ilk parçası başlayana dek parçalar öteki bekleyen işler gibi öncelik sırasıyla seçilir; yeni iletinin parçaları
+  önceden bekleyen işlerin önüne geçmez. İlk parça başlayınca üst işin `started_at` alanı yazılır ve kalan parçalar Prompt 194'ün
+  kuralıyla öne geçer, küme ardışık koşar. Prompt 194'ün parçaları (üst işi koşmuştu) ve üst işi kuyrukta olmayan parçalar bugünkü
+  gibi öndedir. Faz 3'ün süre tahmini ileti parçasında Faz 1 ve 2'yi de sayar.
+  Görünür neden. Parça kümesi kurulmadığında neden sohbete ve `piece-batch-skip` olayıyla kayda yazılır: kümeye girecek sonraki
+  bekleyen parça yok, proje git deposu değil, kapsam hakemi ayrık kapsam önermedi ya da hata verdi, ayrık parçalar ardışık değil,
+  parça bu oturumda kümeden çıkmıştı, kuyruk okunamadı. Parça olmayan işlerin eski kümesinin nedenleri de aynı süzgeçle
+  `task-batch-skip` olayıyla kayda yazılır. Parçaya özgü iletilerdeki "Faz 3–7" ve "Faz 3'ten" ifadeleri, ileti parçaları
+  Faz 1'den başladığı için "Faz 7'ye kadarki fazlar" ve "kendi başlangıç fazından" oldu.
+  Yeni modül yok (kural 15): değişiklik var olan `intake.ts`, `store.ts` ve `index.ts` içinde.
+  Davranış değişikliği (ayar açıkken). Çok işli ileti artık parça olarak koşar: her parça Faz 1–7'yi sırayla geçer, kapsamı ayrık
+  parçaların kodu birlikte yazılır, Faz 8 kapıları ve Faz 9–17 birleşik sonuçta bir kez koşar. Bu işler parça olmayan işlerin eski
+  kümesine (yalnız kod yazma kısmı paralel) girmez. Tek parça kalan ileti parçası küme kurulmadığını sohbete yazar.
+  Test. `message-pieces.test.ts`: parça kaydı ve sırası, ayar açık ve kapalı giriş, tek iş ve kuyrukta zaten olan iş, kuyruk sırası
+  kuralı, akışa bağlantı. Eski testler değişmedi.
+  Risk. İletiden çıkan bir parça Faz 2'de yeniden bölünmez; parçanın kendisi birden çok ayrı özellik içeriyorsa alt parçalara
+  ayrılmaz, tek iş olarak koşar.
+
 - **chore(kurallar): eski 6. kuralın ("önden çöz") çalışma zamanı kopyaları Ümit'in yeni cümlesine çekildi: kapının yakaladığı şey için ayrıca karar ya da kural yazılmaz (prompt 199)**
   Ümit'in sözü (2026-12-07): "6 şöyle olmalı. daha önce gate ile yakalanmış bir şeye karar verme. tekrar yakalanır çünkü."
   Neden. Kurallar ajan şablonlarında metin olarak birikiyor (`phase-05-ui.md` 56 264 bayt, `phase-08-tdd.md` 44 581 bayt).

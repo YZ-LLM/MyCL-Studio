@@ -10,6 +10,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { randomUUID } from "node:crypto";
+import { appendAudit } from "../audit.js";
 import { resolveLlmClient } from "../claude-api.js";
 import { extractKindBlock } from "../cli-json.js";
 import { runClaudeCli } from "../cli-run.js";
@@ -18,7 +19,7 @@ import { emitChatMessage, emitClaudeStream, withClaudeStreamBanner } from "../ip
 import { log } from "../logger.js";
 import { selectEffortForTask, selectModelForTask } from "../model-catalog.js";
 import { READ_ONLY_DISALLOWED_TOOLS } from "../tool-policy.js";
-import { appendTask, patchTask, readTasks, taskStatus } from "./store.js";
+import { appendMessagePieces, appendTask, patchTask, readTasks, taskStatus } from "./store.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./types.js";
 
 export interface SplitTask {
@@ -268,6 +269,9 @@ export async function intakeTasks(
   const now = Date.now();
   const items: TaskQueueItem[] = [];
   let skipped = droppedTexts.length;
+  // Prompt 198: paralel çalışma ayarı açıkken iletinin işleri önce toplanır, sonra birlikte yazılır (iki ya da daha çok iş bir üst
+  // işin parçaları olur: `enqueueMessagePieces`). Ayar kapalıyken her iş bugünkü gibi bulunduğu anda eklenir.
+  const asPieces = config.features?.parallel_task_batching === true;
   for (let i = 0; i < tasks.length; i++) {
     const t = tasks[i]!;
     if (acceptedTexts.some((e) => textSimilarity(e, t.text) > 0.7)) {
@@ -285,10 +289,11 @@ export async function intakeTasks(
       source: "auto",
       ...(singleTaskMessage ? { source_text: clean } : {}),
     };
-    await appendTask(projectRoot, item);
+    if (!asPieces) await appendTask(projectRoot, item);
     items.push(item);
     acceptedTexts.push(t.text);
   }
+  const enqueued = asPieces ? await enqueueMessagePieces(projectRoot, clean, items, now) : items;
   if (skipped > 0) {
     // Düşen işlerin metnini de göster (denetim bulgusu, YZLLM 2026-06-15): kullanıcı yanlış
     // eleme olduğunu fark edebilsin — sessiz iş kaybı olmasın.
@@ -298,7 +303,104 @@ export async function intakeTasks(
       `ℹ️ ${skipped} iş zaten kuyrukta vardı (aynı iş) — yeniden eklenmedi: ${list}`,
     );
   }
-  return { enqueued: items, matchedExisting: skipped };
+  return { enqueued, matchedExisting: skipped };
+}
+
+/**
+ * SAF (prompt 198): paralel çalışma ayarı açıkken aynı iletiden çıkan işler bir üst işin parçalarıdır (Prompt 194'ün alanları:
+ * ortak `parent_id`, `piece_index`, `piece_count`); Prompt 195'in paralel küme yolu yalnız parçaları kümeler. Parça sırası
+ * bugünkü kuyruk sırasıdır (öncelik, sonra iletideki sıra) ve eklenme zamanı bu sırayla artar. Parçalar Faz 1'den koşar
+ * (`from_phase` yok: niyet ve hassasiyet her parçada yapılır), her parça kendi metnini ve önceliğini korur. Üst iş hiç koşmaz
+ * ("split"): metni iletinin kendisi, önceliği parçaların en yükseğidir.
+ */
+export function messagePieces(
+  message: string,
+  tasks: readonly TaskQueueItem[],
+  opts: { now: number; newId: () => string },
+): { parent: TaskQueueItem; pieces: TaskQueueItem[] } {
+  const ordered = [...tasks].sort(
+    (a, b) => (a.priority ?? Number.POSITIVE_INFINITY) - (b.priority ?? Number.POSITIVE_INFINITY) || a.ts - b.ts,
+  );
+  const top = ordered[0]?.priority;
+  const parent: TaskQueueItem = {
+    id: opts.newId(),
+    ts: opts.now,
+    text: message,
+    status: "split",
+    source: "auto",
+    piece_count: ordered.length,
+    ...(top !== undefined ? { priority: top } : {}),
+  };
+  const pieces = ordered.map((t, i) => ({
+    ...t,
+    ts: opts.now + 1 + i,
+    parent_id: parent.id,
+    piece_index: i + 1,
+    piece_count: ordered.length,
+  }));
+  return { parent, pieces };
+}
+
+/** Prompt 198: ileti girişinin bölme kaydı — Faz 2'nin bölme kaydıyla aynı olay (`work-split`). Yazılamazsa yalnız log. */
+async function auditMessageSplit(projectRoot: string, detail: string): Promise<void> {
+  await appendAudit(projectRoot, {
+    ts: Date.now(),
+    phase: 1,
+    event: "work-split",
+    caller: "mycl-orchestrator",
+    detail: detail.slice(0, 300),
+  }).catch((e) => log.warn("task-intake", "work-split denetim kaydı yazılamadı", e));
+}
+
+/**
+ * Prompt 198 (ayar açıkken): iletinin işlerini kuyruğa yazar. Tek iş bugünkü gibi tek kayıttır (bölme kararı Faz 2'de verilir).
+ * İki ya da daha çok iş üst işiyle birlikte TEK yazımda parça olarak eklenir; bölme denetim kaydına (`work-split`) ve sohbete
+ * yazılır. Yazım hata verirse: üst iş dosyaya girdiyse parçalar da girmiştir (önce parçalar yazılır); girmediyse işler bugünkü gibi
+ * ayrı ayrı eklenir, küme kurulamayacağı nedeniyle birlikte söylenir ve kaydedilir (iş kaybolmaz).
+ */
+async function enqueueMessagePieces(
+  projectRoot: string,
+  message: string,
+  items: TaskQueueItem[],
+  now: number,
+): Promise<TaskQueueItem[]> {
+  if (items.length < 2) {
+    for (const it of items) await appendTask(projectRoot, it);
+    return items;
+  }
+  const { parent, pieces } = messagePieces(message, items, { now, newId: randomUUID });
+  try {
+    await appendMessagePieces(projectRoot, parent, pieces);
+  } catch (e) {
+    const after = await readTasks(projectRoot).catch(() => [] as TaskQueueItem[]);
+    const written = after.some((t) => t.id === parent.id);
+    log.warn("task-intake", "ileti parçaları kuyruğa yazılırken hata", { error: String(e), written });
+    if (!written) {
+      const present = new Set(after.map((t) => t.id));
+      for (const it of items) if (!present.has(it.id)) await appendTask(projectRoot, it);
+      await auditMessageSplit(
+        projectRoot,
+        `küme kurulamadı: ileti parçaları kuyruğa yazılamadı, işler ayrı eklendi (${String(e).slice(0, 120)})`,
+      );
+      emitChatMessage(
+        "system",
+        `⚠️ İletinin ${items.length} işi bir üst işin parçaları olarak yazılamadı (${String(e).slice(0, 120)}) — ayrı işler ` +
+          "olarak eklendi; paralel küme kurulamayacak, işler sırayla koşacak.",
+      );
+      return items;
+    }
+  }
+  await auditMessageSplit(
+    projectRoot,
+    `ileti bölündü: parent=${parent.id} parca=${pieces.length} ids=${pieces.map((p) => p.id.slice(0, 8)).join(",")}`,
+  );
+  emitChatMessage(
+    "system",
+    `🧩 İletiden ${pieces.length} ayrı iş çıktı — bir üst işin parçaları olarak kuyruğa eklendi; öneme göre sırayla, her biri ` +
+      "Faz 1'den işlenecek. Kapsamı ayrık parçaların kodu, parçalar Faz 7'yi bitirince izole worktree'lerde paralel yazılır ve " +
+      `birleşik sonuç bir kez sınanır:\n${pieces.map((p) => `${p.piece_index}. ${p.text}`).join("\n")}`,
+  );
+  return pieces;
 }
 
 /** Kelimeye böl (küçük harf, kısa/noktalama at) — benzerlik için. */
