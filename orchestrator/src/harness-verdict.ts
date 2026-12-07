@@ -274,7 +274,8 @@ const CLEAN_PREFIX_BY_PHASE: Record<number, string[]> = {
   4: ["sha256="],
   5: ["output_verified"],
   7: ["DB şeması yazıldı"],
-  8: ["green="],
+  // Prompt 195: iş parçalarının paralel kümesi — ayrıntı yalnız birleşik sonuçta tam takım ve ölçüt testi kapıları geçince yazılır.
+  8: ["green=", "parallel_pieces="],
 };
 /** Ayrıntısı serbest metin olan onay fazları (niyet özeti, zenginleştirme, kullanıcı onay metni, risk kararı). */
 const FREE_TEXT_CLEAN_PHASES = new Set([1, 2, 6, 9]);

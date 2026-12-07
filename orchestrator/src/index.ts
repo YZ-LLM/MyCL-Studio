@@ -109,6 +109,7 @@ import {
 } from "./task-queue/store.js";
 import {
   combinePieceSpecs,
+  attributeBatchFail,
   decidePieceSplit,
   orphanedStagedPieces,
   pieceCodeBrief,
@@ -249,7 +250,15 @@ import {
   planDomainOfPhase,
   reviewerPlanNoteFor,
 } from "./escalation.js";
-import { countAcceptanceCriteria, languageRequirementLine, parseAcIds, refusedAcIds } from "./phase-8.js";
+import {
+  AC_EVIDENCE_UNMEASURED_EVENT,
+  acTestEvidence,
+  acTestFilesOf,
+  countAcceptanceCriteria,
+  languageRequirementLine,
+  parseAcIds,
+  refusedAcIds,
+} from "./phase-8.js";
 import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
   countBlockingSecurityFindings,
@@ -454,6 +463,7 @@ import { runParallelModules, type ParallelOutcome } from "./module-parallel/disp
 import { makeScopedCodegenWorker } from "./module-parallel/worker.js";
 import { candidatesToModules, judgeBatch, MAX_BATCH, PIECE_JUDGE_NOTE, piecePrefix } from "./task-batch.js";
 import {
+  addedLinesSinceRefWithCopies,
   changedSinceIterationBase,
   ensureLocalGitRepo,
   getChangedFiles,
@@ -589,7 +599,8 @@ interface OrchestratorRuntime {
   pendingPlanEdit: { plan: PlanProposal } | null;
   /** ⚡ Aktif paralel iş kümesi (2026-07-16) — currentTaskId'den AYRI slot; asla ikisi birden set olmaz.
    *  Birleşik pipeline (9→17) koşarken iş kimlikleri + iş-başına entegre dosyalar (teslimat kanıtı). */
-  currentBatch: { taskIds: string[]; filesByTask: Record<string, string[]> } | null;
+  // Prompt 195: `acsByTask` yalnız iş parçalarının kümesinde — parça → birleşik ölçüt adları (düşen fazı parçaya bağlamak için).
+  currentBatch: { taskIds: string[]; filesByTask: Record<string, string[]>; acsByTask?: Record<string, string[]> } | null;
   // İş kuyruğu (YZLLM 2026-06-14): şu an Faz 1'den işlenen kuyruk işinin id'si.
   // pipeline-end bunu "done"+tarih ile damgalar + sıradaki bekleyen işi başlatır.
   // null → kuyruk-dışı iterasyon (örn. resume) ya da çalışan iş yok.
@@ -2775,6 +2786,12 @@ async function failPhase(
           `elle incele" seçeneklerini sunuyorum.`,
       );
     }
+  }
+  // Prompt 195 (madde 4): iş parçalarının paralel kümesinde birleşik sonuç düştü → düşüş tek parçaya bağlanırsa o parça Faz 0 ile
+  // ayıklanır (Faz 0'ın düzeltmesi düşen faza döner); bağlanamazsa görünür not ve aşağıdaki bugünkü yol. Döngü kırıcı yukarıda
+  // sayar: eşik dolunca bu dal atlanır, bugünkü yol devralır.
+  if (!looped && !opts?.forceFresh && !timeoutDivertActive && runtime.currentBatch?.acsByTask) {
+    if (await debugBatchPieceOnFail(n, ctrl?.lastFailReason ?? message)) return;
   }
   // ── CEVAP-HATIRLAMA MERDİVENİ (YZLLM 2026-07-03): MANUEL modda (oto-cevap kapalı) aynı hata-imzası yine
   // geldiyse kullanıcının önceki cevabını hatırla → Kademe 3 (onaylı) oto-uygula, yoksa Kademe 2 "aynısını
@@ -7690,7 +7707,7 @@ async function runPieceBatchCode(
   state: State,
   cfg: MyclConfig,
   step: { current: TaskQueueItem; staged: TaskQueueItem[] },
-): Promise<{ kind: "fallback"; reason: string } | { kind: "merged"; state: State; files: string[] }> {
+): Promise<{ kind: "fallback"; reason: string } | { kind: "merged"; state: State; files: string[]; check: MergedPiecesCheck }> {
   const root = state.project_root;
   let own: PieceCodeInput;
   try {
@@ -7704,9 +7721,11 @@ async function runPieceBatchCode(
   const specMembers = members.map((t) => ({ label: pieceLabel(t), spec: inputOf(t).spec, acIds: parseAcIds(inputOf(t).spec) }));
   const combined = combinePieceSpecs(specMembers);
   const parentText = (await readTasks(root).catch(() => [] as TaskQueueItem[])).find((t) => t.id === step.current.parent_id)?.text;
+  const acsByTask: Record<string, string[]> = {};
   const modules = members.map((t, i) => {
     const refused = new Set(inputOf(t).refused_acs ?? []);
     const acIds = specMembers[i]!.acIds.filter((a) => !refused.has(a)).map((a) => renumberAcIds(a, combined.offsets[i] ?? 0));
+    acsByTask[t.id] = acIds;
     const scope = t.batch_scope ?? [];
     return {
       id: t.id,
@@ -7716,6 +7735,17 @@ async function runPieceBatchCode(
   });
   const base = await recordParallelBase(root, Date.now());
   if (!base.ok) return { kind: "fallback", reason: `çalışma ağacının anlık görüntüsü alınamadı: ${base.reason}` };
+  // Madde 3: birleşik sonucun tam takım sınaması kümeden önceki temele göre yapılır (önceden kırık testler yeni kırılma sayılmaz;
+  // Faz 8'in kuralı). Temel alınamazsa null → sınama mutlak (daha sıkı) yapılır.
+  emitChatMessage(
+    "system",
+    "📋 Kümenin kodu yazılmadan önce test temeli alınıyor; birleşik sonuç bu temele göre sınanacak (temel ve regresyon " +
+      "iletilerindeki “düzeltme”, kümenin kodu demektir).",
+  );
+  const baseline = await captureRegressionBaseline(state, 8).catch((e: unknown) => {
+    log.warn("orchestrator", "parça kümesi: test temeli alınamadı → sınama mutlak", e);
+    return null;
+  });
   emitChatMessage(
     "system",
     `⚡ ${members.length} iş parçasının kodu izole worktree'lerde PARALEL yazılıyor: ${members.map((t) => pieceLabel(t)).join(", ")}.`,
@@ -7741,6 +7771,7 @@ async function runPieceBatchCode(
   runtime.currentBatch = {
     taskIds: step.staged.map((t) => t.id),
     filesByTask: outcome.integratedByModule ?? {},
+    acsByTask,
   };
   const files = outcome.integratedFiles ?? [];
   const specPath = currentSpecPath(state);
@@ -7781,7 +7812,160 @@ async function runPieceBatchCode(
   } catch (e) {
     log.warn("orchestrator", "parça kümesi anlamsal review hatası (non-blocking)", e);
   }
-  return { kind: "merged", state: next, files };
+  return {
+    kind: "merged",
+    state: next,
+    files,
+    check: {
+      baseline,
+      baseRef: base.ref,
+      files,
+      filesByTask: outcome.integratedByModule ?? {},
+      acsByTask,
+      labels: Object.fromEntries(members.map((t) => [t.id, pieceLabel(t)])),
+    },
+  };
+}
+
+/** Prompt 195: birleşik sonucun Faz 8 kapılarının girdisi (kümeden önceki test temeli, anlık görüntü tabanı, parçaların ölçütleri). */
+interface MergedPiecesCheck {
+  baseline: RegressionBaseline | null;
+  baseRef: string;
+  files: string[];
+  filesByTask: Record<string, string[]>;
+  acsByTask: Record<string, string[]>;
+  labels: Record<string, string>;
+}
+
+/**
+ * Prompt 195 (Danışman kararı, madde 3): Faz 8'in iki kesin kapısı birleşik sonuçta bir kez — tam test takımı (kümeden önceki
+ * temele göre; var olan regresyon koruması) ve kabul ölçütlerinin test karşılığı (kümede eklenen test satırlarında ölçüt adı;
+ * Faz 8'in kesin kanıtı `acTestEvidence`). TDD'nin kırmızıdan başlaması, teknik borç taraması, yeniden üretme testi ve bütünlük
+ * kapısı kümede koşmaz (ajanların kayıtları worktree'de kalır). Geçerse tamamlanma ayrıntısının devamı döner.
+ */
+async function checkMergedPieces(
+  state: State,
+  cfg: MyclConfig,
+  check: MergedPiecesCheck,
+): Promise<{ ok: true; detail: string } | { ok: false; reason: string; suiteGreen: boolean }> {
+  const root = state.project_root;
+  emitChatMessage("system", "🧪 Birleşik sonuç sınanıyor: tam test takımı ve kabul ölçütlerinin testleri (Faz 8'in kesin kapıları, bir kez).");
+  const guard = await runRegressionGuard(state, cfg, 8, check.baseline);
+  if (!guard.ran) {
+    return { ok: false, reason: `paralel küme: birleşik sonuçta tam test takımı koşturulamadı — ${guard.note}`, suiteGreen: false };
+  }
+  if (!guard.pass) {
+    return { ok: false, reason: `paralel küme: birleşik sonuçta testler kırmızı.\n${guard.failureText ?? guard.note}`, suiteGreen: false };
+  }
+  const expected = Object.values(check.acsByTask).flat();
+  const added = await addedLinesSinceRefWithCopies(root, check.baseRef);
+  if (!added.ok) {
+    // Değişen satırlar okunamadı: birleştirilen test dosyalarının tamamına bakılır (dosyaları kümenin ajanları yazdı); görünür.
+    emitChatMessage(
+      "system",
+      `⚠️ Kümede eklenen test satırları okunamadı (${added.reason}) — ölçüt adları birleştirilen test dosyalarının tamamında aranıyor.`,
+    );
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: 8,
+      event: AC_EVIDENCE_UNMEASURED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `paralel küme: ${added.reason}`.slice(0, 300),
+    }).catch((e) => log.warn("orchestrator", "ac-evidence-unmeasured denetim kaydı yazılamadı", e));
+  }
+  const ev = acTestEvidence(expected, await acTestFilesOf(root, check.files, added.ok ? added.lines : null));
+  if (ev.uncovered.length > 0) {
+    const owners = Object.entries(check.acsByTask)
+      .filter(([, acs]) => acs.some((a) => ev.uncovered.includes(a)))
+      .map(([id]) => id);
+    // Yalnız ölçütün sahibi parçaların dosyaları yazılır: öteki parçaların yolu nedende geçerse düşüş parçaya bağlanamaz (madde 4).
+    const ownerFiles = new Set(owners.flatMap((id) => check.filesByTask[id] ?? []));
+    const searched = ev.searched.filter((f) => ownerFiles.has(f));
+    return {
+      ok: false,
+      reason:
+        `paralel küme: kabul ölçütlerinin testi yok: ${ev.uncovered.join(", ")} (${owners.map((id) => check.labels[id] ?? id.slice(0, 8)).join(", ")}). ` +
+        `Parçanın bakılan test dosyaları: ${searched.join(", ") || "yok"}`,
+      suiteGreen: true,
+    };
+  }
+  return {
+    ok: true,
+    detail: `suite=${guard.note === "geçti" ? "green" : "no-new"} ac=${ev.covered.length}/${expected.length}${added.ok ? "" : " ac_lines=whole_files"}`,
+  };
+}
+
+/**
+ * Prompt 195 (madde 4): paralel kümenin birleşik sonucunda düşen fazı parçaya bağlar (`attributeBatchFail`: nedende geçen
+ * birleştirilmiş dosya ya da ölçüt adı). Tek parçaya bağlanırsa Faz 0 o parçanın adı, metni ve dosyalarıyla başlar ve true döner
+ * (Faz 0'ın düzeltmesi düşen faza döner; oto-cevap kapalıyken Faz 0 çözümü kullanıcıya sorar). Bağlanamazsa ya da Faz 0
+ * başlatılamazsa görünür not ve false (çağıran bugünkü düşüş yolunu koşar).
+ */
+async function debugBatchPieceOnFail(n: PhaseId, reason: string): Promise<boolean> {
+  const batch = runtime.currentBatch;
+  const st = runtime.state;
+  if (!batch?.acsByTask || !st) return false;
+  const root = st.project_root;
+  const hit = attributeBatchFail(reason, batch.filesByTask, batch.acsByTask);
+  const items = await readTasks(root).catch(() => [] as TaskQueueItem[]);
+  const labelOf = (id: string): string => {
+    const t = items.find((x) => x.id === id);
+    return t ? pieceLabel(t) : id.slice(0, 8);
+  };
+  if (hit.kind !== "one") {
+    emitChatMessage(
+      "system",
+      hit.kind === "none"
+        ? `ℹ️ Faz ${n} düşüşü kümenin bir parçasına bağlanamadı (hatada parçaların dosyası ya da ölçüt adı geçmiyor) — bugünkü hata yolu çalışıyor.`
+        : `ℹ️ Faz ${n} düşüşü birden çok parçaya bağlanıyor (${hit.taskIds.map(labelOf).join(", ")}) — bugünkü hata yolu çalışıyor.`,
+    );
+    await appendAuditModule(root, {
+      ts: Date.now(),
+      phase: n,
+      event: "piece-batch-fail-unattributed",
+      caller: "mycl-orchestrator",
+      detail: hit.kind === "none" ? "kanıt yok" : `parçalar=${hit.taskIds.map((id) => id.slice(0, 8)).join(",")}`,
+    }).catch((e) => log.warn("orchestrator", "piece-batch-fail-unattributed denetim kaydı yazılamadı", e));
+    return false;
+  }
+  const task = items.find((t) => t.id === hit.taskId);
+  const label = labelOf(hit.taskId);
+  const files = batch.filesByTask[hit.taskId] ?? [];
+  await appendAuditModule(root, {
+    ts: Date.now(),
+    phase: n,
+    event: "piece-batch-fail-attributed",
+    caller: "mycl-orchestrator",
+    detail: `piece=${hit.taskId} kanıt=${hit.evidence.slice(0, 6).join(",")}`.slice(0, 300),
+  }).catch((e) => log.warn("orchestrator", "piece-batch-fail-attributed denetim kaydı yazılamadı", e));
+  emitChatMessage(
+    "system",
+    `🔎 Faz ${n} düşüşü ${label} parçasına ait (kanıt: ${hit.evidence.slice(0, 4).join(", ")}) — o parçayı Faz 0 ile ayıklıyorum.`,
+  );
+  const bugReport = [
+    `Phase ${n} failed on the merged result of work pieces that were coded in parallel in isolated worktrees.`,
+    `The failure belongs to this WORK PIECE: ${label}${task ? ` — «${task.text.slice(0, 400)}»` : ""}.`,
+    files.length > 0 ? `Files this piece wrote: ${files.join(", ")}.` : "",
+    "Debug and fix this piece first; change another piece's files only if the evidence shows the cause is there.",
+    `Failure:\n${reason.slice(0, 2000)}`,
+  ]
+    .filter((x) => x.length > 0)
+    .join("\n");
+  try {
+    await executeDispatchedIntent(
+      bugReport,
+      { handled: false, action: "debug_triage", intent: { kind: "debug", reasoning: "(prompt 195) paralel kümede düşen iş parçası" } },
+      { solutions: [], failed_phase: n },
+    );
+  } catch (e) {
+    log.error("orchestrator", "parçanın Faz 0 ayıklaması başlatılamadı", e);
+    emitChatMessage(
+      "system",
+      `⚠️ ${label} parçasının Faz 0 ayıklaması başlatılamadı (${String(e).slice(0, 160)}) — bugünkü hata yolu çalışıyor.`,
+    );
+    return false;
+  }
+  return true;
 }
 
 /** Prompt 172: gerçek uygulama düşüşünün `last_fail` notu (özet + bekleyen adım + kanıt yolu) için üst sınır. */
@@ -10402,12 +10586,24 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           clearCodegenNotes(); // yeni durum nesnesi notları taşıyor (yayılarak kuruldu) — o da temizlenir
           runtime.state = state;
           await saveState(state);
+          // Madde 3: Faz 8'in kesin kapıları birleşik sonuçta bir kez. Düşerse failPhase düşüşü parçaya bağlamayı dener (madde 4).
+          let gate: Awaited<ReturnType<typeof checkMergedPieces>>;
+          try {
+            gate = await checkMergedPieces(state, cfg, merged.check);
+          } catch (e) {
+            log.error("orchestrator", "parça kümesi: birleşik sonuç sınanamadı", e);
+            gate = { ok: false, reason: `paralel küme: birleşik sonuç sınanamadı — ${String(e).slice(0, 240)}`, suiteGreen: false };
+          }
+          if (!gate.ok) {
+            await failPhase(8, { lastFailReason: gate.reason, lastFailSuiteGreen: gate.suiteGreen });
+            return;
+          }
           await appendAuditModule(state.project_root, {
             ts: Date.now(),
             phase: 8,
             event: "phase-8-complete",
             caller: "mycl-orchestrator",
-            detail: `parallel_pieces=${pieceStep.staged.length + 1} files=${merged.files.length} gates=none`,
+            detail: `parallel_pieces=${pieceStep.staged.length + 1} files=${merged.files.length} ${gate.detail}`,
           });
           await recordPhaseComplete(8);
           emitChatMessage(

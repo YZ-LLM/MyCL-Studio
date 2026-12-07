@@ -10,14 +10,21 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { WRITE_EVENTS } from "../src/fix/scope.js";
+import { classifyCompletionDetail } from "../src/harness-verdict.js";
 import { createWorktree, PARALLEL_BASE_REF, recordParallelBase, removeWorktree } from "../src/git.js";
 import { runParallelModules, type RunWorker } from "../src/module-parallel/dispatch.js";
-import { parseAcIds } from "../src/phase-8.js";
+import { acTestEvidence, acTestFilesOf, parseAcIds } from "../src/phase-8.js";
 import { getSpecSectionMarkdown } from "../src/relevance/injectors.js";
 import { PIECE_JUDGE_NOTE, piecePrefix, type BatchCandidate } from "../src/task-batch.js";
 import { isStagedPiece, nextPendingTask, patchTask, readTasks } from "../src/task-queue/store.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "../src/task-queue/types.js";
-import { combinePieceSpecs, orphanedStagedPieces, pieceCodeBrief, renumberAcIds } from "../src/task-queue/work-pieces.js";
+import {
+  attributeBatchFail,
+  combinePieceSpecs,
+  orphanedStagedPieces,
+  pieceCodeBrief,
+  renumberAcIds,
+} from "../src/task-queue/work-pieces.js";
 import { codeText } from "./helpers/source-text.js";
 
 const piece = (id: string, index: number, extra: Partial<TaskQueueItem> = {}): TaskQueueItem => ({
@@ -298,5 +305,114 @@ describe("akışa bağlantı (index.ts)", () => {
     expect(src).toContain('await notePieceEnd(root, tid, batchNoAutoRetry ? "stopped" : "requeued", "paralel küme tamamlanmadan durdu");');
     // Eski iş kümesi (parça olmayan işler) bugünkü gibi parçaları almaz; parçalar kendi yolundan kümelenir.
     expect(fnBody("tryStartTaskBatch")).toContain("if (hasRunnablePiece(queued)) return false;");
+  });
+});
+
+// İkinci kısım (Danışman kararı, madde 3 ve 4): Faz 8'in kesin kapılarından tam takım ve ölçüt testi birleşik sonuçta bir kez koşar;
+// birleşik sınama düşerse düşüş tek parçaya bağlanabiliyorsa o parça Faz 0 ile ayıklanır, bağlanamıyorsa bugünkü yol görünür koşar.
+
+describe("düşen fazın parçaya bağlanması (madde 4)", () => {
+  const files = { A: ["src/orders/create.ts", "tests/orders/create.test.ts"], B: ["src/users/list.ts", "tests/users/list.test.ts"] };
+  const acs = { A: ["AC1", "AC2"], B: ["AC3"] };
+
+  it("göreli, mutlak ve satır numaralı yol tek parçaya bağlanır", () => {
+    expect(attributeBatchFail("FAIL tests/orders/create.test.ts > adds an order", files, acs)).toEqual({
+      kind: "one",
+      taskId: "A",
+      evidence: ["tests/orders/create.test.ts"],
+    });
+    expect(attributeBatchFail("Error at /home/u/proj/src/users/list.ts:12:5", files, acs)).toEqual({
+      kind: "one",
+      taskId: "B",
+      evidence: ["src/users/list.ts"],
+    });
+  });
+
+  it("ölçüt adı parçaya bağlar; yalnız dosya adı ya da başka numaralı ölçüt bağlamaz", () => {
+    expect(attributeBatchFail("paralel küme: kabul ölçütlerinin testi yok: AC3", files, acs)).toEqual({
+      kind: "one",
+      taskId: "B",
+      evidence: ["AC3"],
+    });
+    expect(attributeBatchFail("create.test.ts failed", files, acs)).toEqual({ kind: "none" });
+    expect(attributeBatchFail("AC12 failed", files, acs)).toEqual({ kind: "none" });
+  });
+
+  it("iki parçaya işaret eden kanıt ve kanıtsız metin bugünkü yola bırakılır", () => {
+    expect(attributeBatchFail("tests/orders/create.test.ts broke and AC3 too", files, acs)).toEqual({ kind: "many", taskIds: ["A", "B"] });
+    expect(attributeBatchFail("lint failed in src/other.ts", files, acs)).toEqual({ kind: "none" });
+  });
+});
+
+describe("birleşik sonucun ölçüt testi kanıtı (madde 3)", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "mycl-ac-files-"));
+    await mkdir(join(dir, "tests"), { recursive: true });
+    await mkdir(join(dir, "src"), { recursive: true });
+    await writeFile(join(dir, "tests", "a.test.ts"), 'it("AC1 x")\nit("AC2 y")\n');
+    await writeFile(join(dir, "src", "a.ts"), "export const a = 1;\n");
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("eklenen satırlar verilirse yalnız onlar sayılır; test olmayan kaynak dosyası bakılmaz", async () => {
+    const only = await acTestFilesOf(dir, ["tests/a.test.ts", "src/a.ts"], new Map([["tests/a.test.ts", new Set([2])]]));
+    expect(only.map((f) => f.rel)).toEqual(["tests/a.test.ts"]);
+    expect(acTestEvidence(["AC1", "AC2"], only)).toMatchObject({ covered: ["AC2"], uncovered: ["AC1"] });
+  });
+
+  it("eklenen satırlar okunamadığında birleştirilen test dosyasının bütün satırlarına bakılır", async () => {
+    const whole = await acTestFilesOf(dir, ["tests/a.test.ts"], null);
+    expect(acTestEvidence(["AC1", "AC2"], whole)).toMatchObject({ covered: ["AC1", "AC2"], uncovered: [] });
+  });
+
+  it("kümenin tamamlanma ayrıntısı temiz sayılır, Faz 8'in bugünkü ölçüsü de aynen", () => {
+    expect(classifyCompletionDetail(8, "parallel_pieces=2 files=5 suite=green ac=4/4")).toBe("clean");
+    expect(classifyCompletionDetail(8, "green=48/3 debt=0 tdd=true suite=true")).toBe("clean");
+    expect(classifyCompletionDetail(8, "gates=none")).toBe("unknown");
+  });
+});
+
+describe("birleşik sınama ve Faz 0 akışa bağlı (index.ts)", () => {
+  const src = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
+  const fnBody = (name: string): string => {
+    const at = src.indexOf(`async function ${name}(`);
+    return src.slice(at, src.indexOf("async function ", at + 10));
+  };
+
+  it("test temeli worktree'lerden önce alınır; kapılar birleşik durum kaydedildikten sonra, tamamlanmadan önce koşar", () => {
+    const run = fnBody("runPieceBatchCode");
+    const baseline = run.indexOf("await captureRegressionBaseline(state, 8)");
+    expect(baseline).toBeGreaterThan(-1);
+    expect(baseline).toBeLessThan(run.indexOf("await runParallelModules("));
+    const block = src.slice(src.indexOf("if (next === 8) {"), src.indexOf("if (next === 9) {"));
+    const gate = block.indexOf("gate = await checkMergedPieces(state, cfg, merged.check);");
+    expect(gate).toBeGreaterThan(block.indexOf("merged = await runPieceBatchCode(state, cfg, pieceStep);"));
+    expect(gate).toBeLessThan(block.indexOf('event: "phase-8-complete"'));
+    expect(block).toContain("await failPhase(8, { lastFailReason: gate.reason, lastFailSuiteGreen: gate.suiteGreen });");
+    expect(block).not.toContain("gates=none");
+  });
+
+  it("tam takım var olan regresyon korumasıyla, ölçüt testi Faz 8'in kesin kanıtıyla sınanır", () => {
+    const chk = fnBody("checkMergedPieces");
+    expect(chk).toContain("await runRegressionGuard(state, cfg, 8, check.baseline);");
+    expect(chk).toContain("await addedLinesSinceRefWithCopies(root, check.baseRef);");
+    expect(chk).toContain("acTestEvidence(expected, await acTestFilesOf(root, check.files, added.ok ? added.lines : null))");
+    expect(chk.indexOf("if (!guard.ran)")).toBeLessThan(chk.indexOf("acTestEvidence("));
+  });
+
+  it("düşüş, döngü kırıcıdan sonra ve hatırlama merdiveninden önce parçaya bağlanır; tek parça Faz 0 ile ayıklanır", () => {
+    const fp = fnBody("failPhase");
+    const hook = fp.indexOf("if (!looped && !opts?.forceFresh && !timeoutDivertActive && runtime.currentBatch?.acsByTask) {");
+    expect(hook).toBeGreaterThan(fp.indexOf("gateFailStreak.set(n, streak);"));
+    expect(hook).toBeLessThan(fp.indexOf("await recallAnswer("));
+    expect(fp).toContain("if (await debugBatchPieceOnFail(n, ctrl?.lastFailReason ?? message)) return;");
+    const dbg = fnBody("debugBatchPieceOnFail");
+    expect(dbg).toContain("attributeBatchFail(reason, batch.filesByTask, batch.acsByTask)");
+    expect(dbg).toContain('action: "debug_triage"');
+    expect(dbg).toContain("{ solutions: [], failed_phase: n }");
+    expect(fnBody("runPieceBatchCode")).toContain("acsByTask,");
   });
 });

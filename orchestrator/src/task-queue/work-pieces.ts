@@ -311,3 +311,37 @@ export function pieceCodeBrief(p: {
     .filter((x) => x.length > 0)
     .join("\n\n");
 }
+
+/** SAF: metinde dosya yolu olarak geçiyor mu — önünde başlangıç, boşluk, tırnak, parantez ya da `/` (mutlak yolun sonu), ardında yol bitişi. */
+function mentionsPath(text: string, rel: string): boolean {
+  const esc = rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[\\s/"'\`(\\[])${esc}(?=$|[\\s:"'\`)\\],;]|\\.(?:\\s|$))`).test(text);
+}
+
+/**
+ * SAF (prompt 195): paralel kümenin birleşik sonucunda düşen fazın nedenini parçaya bağlar. Kanıt iki türdür: nedende geçen,
+ * bir parçanın birleştirilen dosyası (göreli ya da mutlak yolun sonu olarak) ve bir parçanın ölçüt adı (`ACn`, birleşik
+ * numarasıyla). Bağlanan parça tam bir taneyse "one"; hiçbiri ya da birden çoksa çağıran bugünkü düşüş yolunu koşar.
+ */
+export function attributeBatchFail(
+  reason: string,
+  filesByTask: Readonly<Record<string, readonly string[]>>,
+  acsByTask: Readonly<Record<string, readonly string[]>>,
+): { kind: "one"; taskId: string; evidence: string[] } | { kind: "none" } | { kind: "many"; taskIds: string[] } {
+  const hits = new Map<string, string[]>();
+  const add = (id: string, ev: string): void => {
+    const list = hits.get(id) ?? [];
+    if (!list.includes(ev)) list.push(ev);
+    hits.set(id, list);
+  };
+  for (const [id, files] of Object.entries(filesByTask)) {
+    for (const f of files) if (mentionsPath(reason, f)) add(id, f);
+  }
+  const named = new Set([...reason.matchAll(/\bAC(\d+)\b/g)].map((m) => `AC${Number(m[1])}`));
+  for (const [id, acs] of Object.entries(acsByTask)) {
+    for (const ac of acs) if (named.has(ac)) add(id, ac);
+  }
+  const entries = [...hits.entries()];
+  if (entries.length === 1) return { kind: "one", taskId: entries[0]![0], evidence: entries[0]![1] };
+  return entries.length === 0 ? { kind: "none" } : { kind: "many", taskIds: entries.map(([id]) => id) };
+}

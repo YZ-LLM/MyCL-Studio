@@ -275,6 +275,33 @@ export function acTestEvidence(
   };
 }
 
+/**
+ * Prompt 177 (prompt 195'te ayrıldı): ölçüt kanıtı için bakılacak dosyalar — test yolu desenindeki dosyalar ve içinde test işareti
+ * taşıyan kaynak dosyaları; şimdiki içerikleri ve eklenen satırlarıyla. `added` null ise dosyanın bütün satırları eklenmiş sayılır
+ * (paralel kümede değişen satırlar okunamadığında birleştirilen dosyaların tamamına bakılır; görünür not çağıranda).
+ */
+export async function acTestFilesOf(
+  root: string,
+  rels: readonly string[],
+  added: ReadonlyMap<string, ReadonlySet<number>> | null,
+): Promise<AcTestFile[]> {
+  const files: AcTestFile[] = [];
+  for (const rel of rels) {
+    // `isTestPath` `.test.mjs`/`.spec.cts` gibi modül uzantılarını tanımaz (node --test projeleri); burada eklenir.
+    const test = isTestPath(rel) || /\.(?:test|spec)\.[cm][tj]sx?$/.test(rel);
+    if (!test && !isProdPath(rel)) continue;
+    const after = await readFile(join(root, rel), "utf-8").catch(() => null);
+    // Test yolu deseninde olmayan kaynak dosyası yalnız içinde test işareti varsa aranır (Rust, Deno).
+    if (!test && (after === null || !hasInlineTestMarker(after))) continue;
+    const lines =
+      added === null
+        ? new Set<number>(after === null ? [] : after.split("\n").map((_l, i) => i + 1))
+        : (added.get(rel) ?? new Set<number>());
+    files.push({ rel, after, added: lines });
+  }
+  return files;
+}
+
 /** Kesin kanıtın sonucu: ölçüldü ya da ölçülemedi (neden görünür yazılır, ajanın beyanı kullanılır). */
 export type AcFileEvidence =
   | { kind: "ok"; expected: string[]; notExpected: string[]; covered: string[]; uncovered: string[]; searched: string[] }
@@ -2401,16 +2428,7 @@ export class Phase8Controller {
     // Satırlar taşıma ve kopya tespitiyle: bu istekte taşınan ya da eski testten kopyalanan dosyanın eski satırları "yeni" sayılmaz.
     const added = await addedLinesSinceRefWithCopies(root, wc.base.ref);
     if (!added.ok) return { kind: "unmeasured", reason: `değişen satırlar okunamadı: ${added.reason}` };
-    const files: AcTestFile[] = [];
-    for (const rel of wc.files) {
-      // `isTestPath` `.test.mjs`/`.spec.cts` gibi modül uzantılarını tanımaz (node --test projeleri); burada eklenir.
-      const test = isTestPath(rel) || /\.(?:test|spec)\.[cm][tj]sx?$/.test(rel);
-      if (!test && !isProdPath(rel)) continue;
-      const after = await readFile(join(root, rel), "utf-8").catch(() => null);
-      // Test yolu deseninde olmayan kaynak dosyası yalnız içinde test işareti varsa aranır (Rust, Deno).
-      if (!test && (after === null || !hasInlineTestMarker(after))) continue;
-      files.push({ rel, after, added: added.lines.get(rel) ?? new Set<number>() });
-    }
+    const files = await acTestFilesOf(root, wc.files, added.lines);
     return { kind: "ok", expected, notExpected, ...acTestEvidence(expected, files) };
   }
 

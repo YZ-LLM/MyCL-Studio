@@ -1,5 +1,30 @@
 ## 2026-11-28
 
+- **feat(iş parçaları): paralel kümenin birleşik sonucunda Faz 8'in tam takım ve ölçüt testi kapıları bir kez koşar; birleşik sınama düşerse düşüş tek parçaya bağlanabiliyorsa o parça Faz 0 ile ayıklanır (prompt 195, ikinci kısım)**
+  Ümit'in sözü: "merge ettikten sonra tekrar test etmesi gerekir. hata çıkarsa ilgili iş parçasını faz 0 ile debug eder."
+  Danışman kararı, madde 3 ve 4.
+  Yazılan. Kümenin kodu yazılmadan önce var olan `captureRegressionBaseline` ana ağaçta test temelini alır. Birleşip birleşik
+  durum kaydedilince `checkMergedPieces` iki kapıyı koşar: var olan `runRegressionGuard` (tam takım, temele göre; önceden kırık
+  testler yeni kırılma sayılmaz) ve Faz 8'in kesin ölçüt kanıtı (`acTestEvidence`; anlık görüntü tabanından bu yana eklenen test
+  satırlarında birleşik ölçüt adları, davranış onayında "dokunma" denen ölçütler hariç). Eklenen satırlar okunamazsa birleştirilen
+  test dosyalarının tamamına bakılır, bu sohbete ve `ac-evidence-unmeasured` olayıyla kayda yazılır. Faz 8'in dosya seçimi
+  `acTestFilesOf` olarak ayrıldı (davranış aynı; `acFileEvidence` onu çağırır). Kapılar geçerse `phase-8-complete` ayrıntısı
+  `parallel_pieces=N files=M suite=… ac=x/y` olur ve hüküm tablosunda temiz sayılır (`CLEAN_PREFIX_BY_PHASE[8]`); düşerse
+  `failPhase(8)`. `failPhase`'te döngü kırıcıdan sonra, hatırlama merdiveninden önce: iş parçalarının kümesi koşuyorsa (küme
+  kaydında `acsByTask`) düşüş nedenindeki dosya yolları parçaların birleştirilen dosyalarıyla, ölçüt adları parçaların ölçütleriyle
+  eşlenir (`attributeBatchFail`, saf). Tek parçaya çıkarsa Faz 0 o parçanın adı, metni, dosyaları ve düşüş metniyle başlar ve
+  düzeltmesi düşen faza döner (var olan `executeDispatchedIntent` debug yolu; oto-cevap kapalıyken Faz 0 çözümü sorar). Hiçbir
+  parçaya ya da birden çoğuna çıkarsa bu sohbete yazılır ve bugünkü düşüş yolu çalışır. Döngü kırıcının eşiği dolunca bu dal atlanır.
+  Kümede koşmayan Faz 8 kapıları: TDD'nin kırmızıdan başlaması, teknik borç taraması, yeniden üretme testi, uygulamanın bütün
+  denetimi ve bütünlük kapısı (ajanların kayıtları worktree'de kalır; Faz 9–17 birleşik sonucu yine sınar). Ölçütü eksik
+  düşüşünde nedende yalnız ölçütün sahibi parçanın test dosyaları yazılır, yoksa düşüş parçaya bağlanamazdı.
+  Test. `piece-parallel-batch.test.ts`'e: bağlama işlevinin göreli, mutlak ve satır numaralı yolu, ölçüt adını, iki parçalı ve
+  kanıtsız metni; `acTestFilesOf`'un eklenen satır ve bütün dosya kipleri; temiz önek; akış sırası (temel worktree'lerden önce,
+  kapılar kayıttan sonra ve tamamlanmadan önce, bağlama döngü kırıcıdan sonra hatırlamadan önce). Eski test değişmedi.
+  Yeni modül yok (kural 15): bağlama işlevi `work-pieces.ts`'te, kapılar `index.ts`'te var olan işlevleri çağırır.
+  Risk. Ayrıştırılamayan test çıktısında dosya yolu geçmezse düşüş parçaya bağlanamaz ve bugünkü yol çalışır; Faz 0'ın düzeltme
+  planı "full-stack" çıkarsa bugünkü gibi yeni iterasyon başlar ve küme dağılır.
+
 - **feat(iş parçaları): ayar açıkken kapsamı ayrık parçaların kodu izole worktree'lerde paralel yazılır; her parça Faz 3–7'yi sırayla koşar, birleşik sonuç Faz 9–17'den bir kez geçer (prompt 195, birinci kısım)**
   Ümit'in sözü: "worktree açıksa ve o iş parçası paralel geliştirmeye uygunsa, git worktree kullanarak paralel geliştirir ve
   o işin tüm parçaları bitince merge eder." Danışman kararı (B): parça spec'siz, onaysız ve Faz 6'sız kalamaz (katı kural 9 ve 2).
