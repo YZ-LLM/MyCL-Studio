@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **fix(Faz 10 mimari): `arch-check.mjs` test dosyalarını ölçmez; ihlal iletisi dosyanın neden istemci sayıldığını yazar (prompt 203)**
+  Neden. Deneme 190'da (yeni proje) Faz 8'in yazdığı Vitest birim testi `tests/unit/eslint-react-hooks-config.test.js` `node:fs`
+  import ediyordu ve ESLint'e denetlettiği şablon dizgisinde `import … from "react"` geçiyordu. RSC yetili olmayan projede UI
+  kitaplığı import eden dosya kesin istemci sayıldığı için kapı düştü; ileti nedeni söylemediğinden düzeltici üç turda hiçbir şey
+  yazmadı, mahkeme üç kez yanlış alarm dedi, kapı zinciri üç kez aynı turu koştu ve hüküm KISMİ oldu.
+  Yazılan. Test ölçütü simplify-check ile tek: `dist/simplify-rules.js` `isMeasuredSourcePath` (`isTestPath` + `mycl-e2e/`); yeni
+  desen listesi yok. Proje taramasında ve dosya listesi kipinde yollar proje köküne göre bu ölçütten geçer; "N dosya tarandı"
+  yalnız ölçülen dosyaları sayar. Kaynak dosyalar vardı ama hepsi testse çıkış 3 (ölçülmedi); dosya listesinde hiç kaynak dosyası
+  yoksa bugünkü gibi çıkış 0. `dist` içe aktarılamazsa denetim görünür hatayla çıkış 2 verir ("ihlal yok" denmez).
+  `isDefinitelyClient` yerine `clientReason` nedeni döndürür (`.vue`/`.svelte` uzantısı, `"use client"` yönergesi, UI kitaplığı
+  import'u ve adı); ihlal satırı "istemci sayılma nedeni: …" taşır. Dizgi içi import'u ayıklayan ayrıştırıcı, yeni kapı ya da
+  düzeltici yok (kural 15: yeni modül yok, değişiklik var olan betikte).
+  Davranış regresyonu (kural 14). Ürün dosyasındaki gerçek ihlal (ör. `src/` altında `fs` ya da DB sürücüsü import eden bileşen)
+  bugünkü gibi düşer; `server/` ve `.server.*` kuralı, RSC yetili projedeki davranış ve tip-yalnız import ayrımı değişmedi. Test
+  klasöründeki `.vue`/`.svelte` dosyası artık ölçülmez; bu doğrudur, çünkü test klasöründeki bileşen tarayıcı paketine girmez.
+  Çağıranlar: Faz 10 tam tarama (`--project .`) ve dosya listeli kip (`{files}`), ikisi de `phase-registry.ts` ek taraması; yeni
+  akışta test dosyaları ayıklanır, çıkış 2 ve 3 bugünkü gibi görünür atlamadır. Paketli uygulama: `tauri.conf.json` hem
+  `orchestrator/*.mjs` hem `orchestrator/dist/**/*` dosyalarını taşır, simplify-check de aynı `dist` dosyasını zaten kullanıyor.
+  Başka çağıran yok. Kırılma riski: ürün kodu `test/`, `tests/` ya da `spec/` adlı bir klasördeyse (ör. `src/pages/test/`) artık
+  ölçülmez.
+  Testler: `orchestrator/test/arch-check.test.ts` (tmpdir; test dosyası, hepsi test, dosya listesi kipi, üç neden, `dist` yok).
+  Belgeler: `docs/fazlar.md` Faz 10 satırı, `docs/kapilar-ve-hukum.md` ek tarama tablosu.
 - **fix(başlatma): ilk kurulumda spec başlatma komutlarını yapılandırılmış alanda taşır, yoksa yazılmaz; zaman aşımında ileti "öldü" demez, PORT gerçeklerini ve sözleşmesini söyler (prompt 202)**
   Neden. Bir deneme koşusunda sunucu çalıştı ama beklenen port yerine 3210'da dinledi; ileti süreç için "ÖLDÜ" yazdı (zincir süreci
   zaman aşımında kendisi durdurduğu için canlılık sorgusu hep "ölü" diyordu) ve düzeltici yanlış yere baktı. Faz 5 şablonu spec'in

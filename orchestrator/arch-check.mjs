@@ -18,10 +18,15 @@
 // çağırır (runner cwd=hedef-proje). Argümanlar: pozisyonel dosya listesi (scoped {files}) →
 // yalnız onları tara; yoksa --project <dir> (vars. cwd) → bounded recursive tüm-proje.
 // Exit: 0 = geçti / uygulanamaz (atla); 1 = ihlal (bulgu); 2 = beklenmeyen hata
-//       (runner tool_error_codes ile skip → yanlış-blocking yapmaz).
+//       (runner tool_error_codes ile skip → yanlış-blocking yapmaz); 3 = ölçülecek dosya yok.
+//
+// KAPSAM (prompt 203, deneme 190): test dosyaları ölçülmez — tarayıcıya paketlenmez. Tek ölçüt simplify-check ile aynı:
+// `dist/simplify-rules.js` `isMeasuredSourcePath` (`isTestPath` + MyCL'in uçtan uca test klasörü). Deneme 190'da bir Vitest
+// birim testi (ESLint'e denetlettiği örnek kodda `react` geçiyordu) `fs` import ettiği için "istemci" sayılıp kapıyı düşürdü.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, extname, relative, isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function argVal(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -162,16 +167,19 @@ function hasUseClientDirective(content) {
   return /^['"]use client['"]\s*;?/.test(s);
 }
 
-/** Dosya KESİN client mı? .vue|.svelte / "use client" / (RSC-değil + UI import). */
-function isDefinitelyClient(file, content, pkgs, rscCapable) {
-  if (isServerByConvention(file)) return false; // .server.* / server/ → sunucu
+/**
+ * Dosya KESİN client mı? .vue|.svelte / "use client" / (RSC-değil + UI import). Client ise NEDENİ (iletide görünür; prompt 203:
+ * düzeltici ve mahkeme dosyanın neden istemci sayıldığını göremiyordu), değilse null.
+ */
+function clientReason(file, content, pkgs, rscCapable) {
+  if (isServerByConvention(file)) return null; // .server.* / server/ → sunucu
   const ext = extname(file);
-  if (ext === ".vue" || ext === ".svelte") return true;
-  if (hasUseClientDirective(content)) return true;
+  if (ext === ".vue" || ext === ".svelte") return `${ext} uzantısı`;
+  if (hasUseClientDirective(content)) return `"use client" yönergesi`;
   if (!rscCapable) {
-    for (const p of pkgs) if (UI_FRAMEWORKS.has(p)) return true; // SPA component
+    for (const p of pkgs) if (UI_FRAMEWORKS.has(p)) return `UI kitaplığı import'u: ${p}`; // SPA component
   }
-  return false;
+  return null;
 }
 
 /** Tek dosyayı kontrol et → ihlal varsa {file, forbidden[]} döndür, yoksa null. */
@@ -184,9 +192,10 @@ function checkFile(absFile, rscCapable) {
     return null;
   }
   const pkgs = importedPackages(content);
-  if (!isDefinitelyClient(absFile, content, pkgs, rscCapable)) return null;
+  const reason = clientReason(absFile, content, pkgs, rscCapable);
+  if (!reason) return null;
   const forbidden = [...pkgs].filter((p) => DB_DRIVERS.has(p) || SERVER_BUILTINS.has(p));
-  return forbidden.length > 0 ? { file: absFile, forbidden } : null;
+  return forbidden.length > 0 ? { file: absFile, forbidden, reason } : null;
 }
 
 /** Bounded recursive kaynak-dosya toplama (DENY atlar). */
@@ -206,23 +215,42 @@ function collectFiles(dir, depth, acc) {
   }
 }
 
+// Test ölçütü derlenmiş MyCL kaynağından gelir (tek ölçüt). İçe aktarılamazsa denetim koşamaz → görünür hata, çıkış 2
+// (koşucu "araç çalışamadı" diye görünür atlar; "ihlal yok" DENMEZ).
+let rules;
+try {
+  rules = await import(pathToFileURL(join(import.meta.dirname, "dist", "simplify-rules.js")).href);
+  if (typeof rules.isMeasuredSourcePath !== "function") throw new Error("isMeasuredSourcePath dışa aktarılmamış");
+} catch (e) {
+  console.error("architecture: test dosyası ölçütü (dist/simplify-rules.js) yüklenemedi — denetim koşmadı: " + String(e?.message ?? e));
+  process.exit(2);
+}
+/** Proje köküne göre, `/` ayraçlı yol — `isMeasuredSourcePath` yola bakar. */
+const relPath = (f) => relative(projectDir, f).split("\\").join("/");
+
 try {
   const rscCapable = isRscCapable(projectDir);
-  let files;
+  let sources;
   if (explicitFiles.length > 0) {
     // Scoped mod: yalnız verilen dosyalar (kaynak-uzantılı + var olanlar).
-    files = explicitFiles
+    sources = explicitFiles
       .map((f) => (isAbsolute(f) ? f : join(projectDir, f)))
       .filter((f) => SRC_EXT.has(extname(f)));
   } else {
-    files = [];
-    collectFiles(projectDir, 0, files);
+    sources = [];
+    collectFiles(projectDir, 0, sources);
     // Taranacak kaynak dosyası YOKSA "ihlali yok" demek ölçmeden geçti demektir (ör. JS olmayan proje).
     // Çıkış 3 = ölçülemedi → koşucu görünür atlama yazar. Kapsamlı (scoped) modda boş liste meşrudur.
-    if (files.length === 0) {
+    if (sources.length === 0) {
       console.log("architecture: taranacak JS/TS/Vue/Svelte kaynak dosyası yok — bu boyut ölçülmedi.");
       process.exit(3);
     }
+  }
+  // Prompt 203: test dosyaları ölçülmez. Kaynak dosyalar vardı ama hepsi testse ölçülecek dosya kalmadı → çıkış 3 (her iki kipte).
+  const files = sources.filter((f) => rules.isMeasuredSourcePath(relPath(f)));
+  if (files.length === 0 && sources.length > 0) {
+    console.log(`architecture: ${sources.length} kaynak dosyanın hepsi test dosyası; ürün kodu yok — bu boyut ölçülmedi.`);
+    process.exit(3);
   }
 
   const violations = [];
@@ -241,7 +269,7 @@ try {
   console.error("architecture: KATMAN İHLALİ — client (tarayıcı) kodu sunucu-yalnız kaynak import ediyor:");
   for (const v of violations) {
     const rel = isAbsolute(v.file) ? relative(projectDir, v.file) || v.file : v.file;
-    console.error(`  • ${rel} → ${v.forbidden.join(", ")} (client dosyası DB-sürücüsü/server-builtin import edemez; veriyi bir API/server katmanı üzerinden çek)`);
+    console.error(`  • ${rel} → ${v.forbidden.join(", ")} (istemci sayılma nedeni: ${v.reason}; client dosyası DB-sürücüsü/server-builtin import edemez; veriyi bir API/server katmanı üzerinden çek)`);
   }
   process.exit(1);
 } catch (e) {

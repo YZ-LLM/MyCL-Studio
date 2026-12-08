@@ -32,7 +32,7 @@ Her faz ana komuta ek olarak kendi ek taramalarını paralel koşar. "Atlama kod
 
 | Faz | Ek tarama | Araç | Atlama kodu |
 |---|---|---|---|
-| 10 | `entry-graph`, `architecture` | [entry-graph-check.mjs](../orchestrator/entry-graph-check.mjs), [arch-check.mjs](../orchestrator/arch-check.mjs) | 3; 2 ve 3 |
+| 10 | `entry-graph`, `architecture` (test dosyaları ölçülmez) | [entry-graph-check.mjs](../orchestrator/entry-graph-check.mjs), [arch-check.mjs](../orchestrator/arch-check.mjs) | 3; 2 ve 3 |
 | 10 | `code-quality` | semgrep + `assets/quality-rules/code-quality.yml` | 2, 7 |
 | 11 | `simplify-agnostic` (kopya kod) | [simplify-check.mjs](../orchestrator/simplify-check.mjs) | 3 |
 | 12 | `bundle-budget`, `db-schema-perf`, `perf-web` (Lighthouse) | [bundle-budget-check.mjs](../orchestrator/bundle-budget-check.mjs), [db-schema-check.mjs](../orchestrator/db-schema-check.mjs), [perf-web-check.mjs](../orchestrator/perf-web-check.mjs) | 3 |
