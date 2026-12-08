@@ -345,8 +345,13 @@ function lcsPairs(a: readonly string[], b: readonly string[], maxCells = 4_000_0
   return pairs;
 }
 
-/** Bir kayıp kaydı: silinen parça + tabandaki satırı (iletide ve onayda kimlik). */
-const lostItem = (run: string, baseLine: string) => `${run.slice(0, 200)} ⟵ ${baseLine.slice(0, 200)}`;
+/**
+ * Bir kayıp kaydı. Prompt 209: kimlik yalnız zarar gören TABAN SATIRININ normalize metnidir (silinen parça kimliğe girmez).
+ * Deneme 203: eski kayıt `silinen parça ⟵ taban satırı` idi; silinen parça satırın sözcüklerinin o anki içerikle nasıl
+ * hizalandığına bağlıydı, onaylı silinmiş satırın yanına satır eklemek aynı kaybı başka parçalarla yeniden üretiyor ve yalnız
+ * ekleme yapan kapı düzeltmesi "beklentiyi değiştirdi" diye reddediliyordu. 200 karakter sınırı eski kayıtların satır kısmıyla aynı.
+ */
+const lostItem = (baseLine: string) => baseLine.slice(0, 200);
 
 /**
  * SAF: `base` (istek tabanındaki eski test) içeriğinden `after`da kaybolan parçalar. Önce satır düzeyinde (normalize satırlar)
@@ -373,7 +378,7 @@ export function lostExpectations(base: string, after: string | null, rel = ""): 
     for (const i of bIdx) {
       const n = left.get(bKeys[i]!) ?? 0;
       if (n > 0) left.set(bKeys[i]!, n - 1);
-      else out.push(lostItem(bKeys[i]!, bKeys[i]!));
+      else out.push(lostItem(bKeys[i]!));
     }
     return out;
   }
@@ -414,26 +419,18 @@ export function lostExpectations(base: string, after: string | null, rel = ""): 
     return { bt, kept };
   });
   for (const { bt, kept } of passes) {
-    if (bt.length === 0) continue;
-    // Silinen ardışık sözcükler, satır başına bir kayıt.
-    let run: string[] = [];
-    let runLine = -1;
-    const flush = () => {
-      if (run.length === 0) return;
-      const whole = run.length === bl[runLine]!.length;
-      const key = bKeys[runLine]!;
-      const moved = whole && (insertedLines.get(key) ?? 0) > 0;
-      if (moved) insertedLines.set(key, insertedLines.get(key)! - 1);
-      else out.push(lostItem(run.join(" "), key));
-      run = [];
-    };
+    // Prompt 209: birim zarar görmüş taban satırıdır — satırın kaç sözcüğü (ya da kaç ayrı parçası) kaybolursa kaybolsun tek
+    // kayıt. Satırın bütün sözcükleri kaybolduysa ve satır başka yerde birebir eklendiyse taşınmıştır (kayıp değil).
+    const lostCount = new Map<number, number>();
     bt.forEach((x, k) => {
-      if (kept.has(k) || x.line !== runLine) flush();
-      if (kept.has(k)) return;
-      runLine = x.line;
-      run.push(x.t);
+      if (!kept.has(k)) lostCount.set(x.line, (lostCount.get(x.line) ?? 0) + 1);
     });
-    flush();
+    for (const [line, n] of lostCount) {
+      const key = bKeys[line]!;
+      const moved = n === bl[line]!.length && (insertedLines.get(key) ?? 0) > 0;
+      if (moved) insertedLines.set(key, insertedLines.get(key)! - 1);
+      else out.push(lostItem(key));
+    }
   }
   return out;
 }

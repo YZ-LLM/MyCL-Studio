@@ -131,15 +131,15 @@ describe("saf ölçü: eski test içeriğinin kaybı (prompt 174 B)", () => {
   ["skip eklenmesi değil, beklenti silinmesi", "a.test.ts", "test('x', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n", "test('x', () => {\n  expect(a).toBe(1);\n});\n", true],
   ];
   for (const [name, rel, base, after, lost] of cases) it(name, () => expect(lostExpectations(base, after, rel).length > 0).toBe(lost));
-  it("kayıt silinen parçayı ve tabandaki satırı gösterir; sözcükler dize dışındaki boşluktan bağımsız", () => {
+  it("kayıt yalnız zarar gören taban satırıdır (prompt 209: silinen parça kimliğe girmez); sözcükler dize dışındaki boşluktan bağımsız", () => {
     expect(lostExpectations("expect(fee).toHaveText(String(feeValue));\n", "expect(fee).toHaveText(fmt(feeValue));\n", "a.test.ts")).toEqual([
-      "String ⟵ expect ( fee ) . toHaveText ( String ( feeValue ) ) ;",
+      "expect ( fee ) . toHaveText ( String ( feeValue ) ) ;",
     ]);
     expect(testTokenLines("  expect( a ).toBe( 'x y' )\n", "a.test.ts")[0]).toEqual(["expect", "(", "a", ")", ".", "toBe", "(", "'x y'", ")"]);
   });
   it("çok büyük fark: satır çoklu kümesine düşer (güvenli taraf), değişen satır yine kayıp", () => {
     const r = lostExpectations("x\n".repeat(3000) + "expect(a).toBe(1);\n", "y\n".repeat(3000) + "expect(a).toBe(2);\n", "a.test.ts");
-    expect(r).toContain("expect ( a ) . toBe ( 1 ) ; ⟵ expect ( a ) . toBe ( 1 ) ;");
+    expect(r).toContain("expect ( a ) . toBe ( 1 ) ;");
   });
   const L = (b: string, a: string | null) => lostExpectations(b, a, "t/a.test.ts");
   it("ihlal listesi: yalnız eski ve onaysız test; gevşetme türü aynen; yeni dosya ihlal değil", () => {
@@ -243,6 +243,59 @@ describe("birim test kapısında kısıtlı eski test denemesi: saf işlevler (p
     expect(text).toContain("An analysis that calls the old test wrong does NOT permit changing it.");
     expect(text).not.toContain(OLD_TEST_OBSOLETE_MARKER);
     expect(OLD_TEST_SECOND_REFUSAL_NOTE).toBe(" Eski test bu hata için ikinci kez değiştirildi; üçüncü deneme yok.");
+  });
+});
+
+// Prompt 209 (deneme 203): kayıp birimi zarar görmüş taban satırıdır; kimlik yalnız o satırın normalize metni. Eski kayıt
+// `silinen parça ⟵ satır` idi ve parça hizalamaya bağlıydı: onaylı silinmiş satırın yanına yalnız ekleme yapan kapı düzeltmesi
+// "beklentiyi değiştirdi" diye reddediliyordu.
+describe("kayıp birimi taban satırı (prompt 209)", () => {
+  const rel = "t/a.test.ts";
+  const old = new Set([rel]);
+  const BASE = 'it("a", () => {\n  const first = db.insert({ slot: "15:30" });\n  expect(first.conflict).toBe(false);\n});\n';
+  const DELETED = BASE.replace("  expect(first.conflict).toBe(false);\n", "");
+  const ADDED = BASE.replace("  expect(first.conflict).toBe(false);\n", "  expect(first.id).toBeDefined();\n");
+  const LINE = "expect ( first . conflict ) . toBe ( false ) ;";
+
+  it("(a) onaylı silme, sonra yanına ekleme → ihlal yok", () => {
+    const approved = new Map([[rel, lostExpectations(BASE, DELETED, rel)]]);
+    expect(approved.get(rel)).toEqual([LINE]);
+    expect(lostExpectations(BASE, ADDED, rel)).toEqual([LINE]);
+    expect(detectIntegrityViolations([{ rel, base: BASE, before: DELETED, after: ADDED }], old, approved)).toEqual([]);
+  });
+  it("(b) onay yokken geçişten önce silinmiş satırın yanına ekleme → ihlal yok", () => {
+    expect(detectIntegrityViolations([{ rel, base: BASE, before: DELETED, after: ADDED }], old)).toEqual([]);
+    // akış sonu biçimi (before = taban, onaylı)
+    expect(detectIntegrityViolations([{ rel, before: BASE, after: ADDED }], old, new Map([[rel, [LINE]]]))).toEqual([]);
+  });
+  it("(e) bir satırda birkaç ayrı parça kaybolsa da tek birim; kimlik taban satırı", () => {
+    const b = "expect(sum(1, 2)).toBe(3);\n";
+    const a = "expect(total(1, 2)).toEqual(3);\n";
+    expect(lostExpectations(b, a, rel)).toEqual(["expect ( sum ( 1 , 2 ) ) . toBe ( 3 ) ;"]);
+    const v = detectIntegrityViolations([{ rel, before: b, after: a }], old);
+    expect(v[0]!.reason).toBe(`${rel}: bu istekten önce var olan testin 1 yeri değişti ya da silindi (ilk: \`expect ( sum ( 1 , 2 ) ) . toBe ( 3 ) ;\`)`);
+  });
+  it("(f) geçişten önce sağlam olan eski satırı değiştiren geçiş yine ihlal", () => {
+    const two = BASE.replace("  expect(first.conflict).toBe(false);\n", '  expect(first.conflict).toBe(false);\n  expect(first.slot).toBe("15:30");\n');
+    const before = two.replace("  expect(first.conflict).toBe(false);\n", "");
+    const after = before.replace('toBe("15:30")', 'toBe("16:00")');
+    const v = detectIntegrityViolations([{ rel, base: two, before, after }], old, new Map([[rel, [LINE]]]));
+    expect(v.map((x) => x.lost)).toEqual([['expect ( first . slot ) . toBe ( "15:30" ) ;']]);
+  });
+  it("(g) aynı metinli iki satır: biri onaylı, öteki değişirse ihlal", () => {
+    const twin = "expect(s).toBe(200);\nexpect(s).toBe(200);\n";
+    const oneGone = "expect(s).toBe(200);\n";
+    const approved = new Map([[rel, lostExpectations(twin, oneGone, rel)]]);
+    expect(approved.get(rel)).toEqual(["expect ( s ) . toBe ( 200 ) ;"]);
+    const v = detectIntegrityViolations([{ rel, base: twin, before: oneGone, after: "expect(s).toBe(201);\n" }], old, approved);
+    expect(v[0]!.lost).toEqual(["expect ( s ) . toBe ( 200 ) ;"]);
+  });
+  it("BİLEREK: onaylı satırın kalan parçası sonradan değişirse yeni ihlal değil", () => {
+    const partial = BASE.replace("toBe(false)", "toBeFalsy()");
+    const approved = new Map([[rel, lostExpectations(BASE, partial, rel)]]);
+    expect(approved.get(rel)).toEqual([LINE]);
+    const later = BASE.replace("expect(first.conflict).toBe(false);", "expect(first.ok).toBeFalsy();");
+    expect(detectIntegrityViolations([{ rel, base: BASE, before: partial, after: later }], old, approved)).toEqual([]);
   });
 });
 
@@ -529,6 +582,29 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     await editOther(dir);
     const again = await runOldTestGuard(state);
     expect(again.status).toBe("fail");
+  });
+  it("prompt 209 (c): akış sonu — onaylı silmeden sonra yanına satır eklenmiş son durum 'ok', old-test-guard-fail yok", async () => {
+    // Onaylı kayıp: `expect(x()).toBe(1);` satırı silindi (Faz 8 düzeltme kipinde soru "evet").
+    const deleted = OLD.replace("  expect(x()).toBe(1);\n", "");
+    await writeFile(join(dir, "tests", "x.test.ts"), deleted);
+    await recordRegressionOldTestApprovals(state, ["tests/x.test.ts"]);
+    expect((await approvedOldTestLosses(state)).get("tests/x.test.ts")).toEqual(["expect ( x ( ) ) . toBe ( 1 ) ;"]);
+    // Sonra kapı düzeltmesi aynı yere yalnız ekleme yaptı (benzer sözcükler taşıyan satır).
+    await writeFile(join(dir, "tests", "x.test.ts"), OLD.replace("  expect(x()).toBe(1);\n", "  expect(x()).toBeDefined();\n"));
+    expect(await runOldTestGuard(state)).toMatchObject({ status: "ok" });
+    expect((await readAuditLog(dir)).some((e) => e.event === OLD_TEST_GUARD_FAIL_EVENT)).toBe(false);
+  });
+  it("prompt 209 (d): eski biçimli onay kaydı (`parça ⟵ satır`) o satırı onaylar; 'hayır' da aynı kimlikle geri çeker", async () => {
+    const line = "expect ( first . conflict ) . toBe ( false ) ;";
+    const rec = (decision: "yes" | "no", approvedLoss: string[]) =>
+      appendBehaviorConsent(dir, { ts: 1, iteration: 1, sig: "old-test:t/a.test.ts", decision, scope: "old-test-change", priorStatement: "", featureFiles: [], testFiles: ["t/a.test.ts"], approvedLoss });
+    await rec("yes", [`toBe ⟵ ${line}`, OLD_TEST_DELETED_MARK]);
+    expect((await approvedOldTestLosses(state)).get("t/a.test.ts")).toEqual([line, OLD_TEST_DELETED_MARK]);
+    await rec("no", [line]);
+    expect((await approvedOldTestLosses(state)).get("t/a.test.ts")).toEqual([OLD_TEST_DELETED_MARK]);
+    // kural susturma kapsamındaki kimlikler çevrilmez
+    await appendBehaviorConsent(dir, { ts: 1, iteration: 1, sig: "s", decision: "yes", scope: "rule-suppression", priorStatement: "", featureFiles: [], testFiles: ["t/a.test.ts"], approvedLoss: ["a ⟵ b"] });
+    expect((await approvedOldTestLosses(state, "rule-suppression")).get("t/a.test.ts")).toEqual(["a ⟵ b"]);
   });
   it("onay kaydı: 'hayır' yalnız sorulduğu kayıpları geri çeker; Faz 4 davranış onayı eski testi onaylamaz", async () => {
     const rec = (sig: string, decision: "yes" | "no", approvedLoss: string[] | undefined, scope: "old-test-change" | "behavior-consent" = "old-test-change") =>

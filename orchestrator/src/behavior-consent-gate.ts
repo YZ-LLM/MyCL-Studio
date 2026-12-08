@@ -155,6 +155,15 @@ export async function askOldTestChangeConsent(
  * geçerli).
  * Okuma düşerse boş (onaysız sayılır: güvenli taraf).
  */
+/**
+ * Prompt 209: eski biçimli onay kaydı (`silinen parça ⟵ taban satırı`) taban satırı kimliğine çevrilir; yeni biçimde işaret yok.
+ * Eski biçimde bir satır birkaç kayıt taşıyabildiği için o satır geçiş anında süren istekte birden çok kez onaylı sayılabilir.
+ */
+function oldTestLossId(u: string): string {
+  const k = u.indexOf(" ⟵ ");
+  return k >= 0 ? u.slice(k + 3) : u;
+}
+
 export async function approvedOldTestLosses(
   state: Pick<State, "project_root" | "iteration_count">,
   scope: "old-test-change" | "rule-suppression" = "old-test-change",
@@ -164,6 +173,7 @@ export async function approvedOldTestLosses(
   // Çoklu küme: aynı kayıp iki kez onaylanabilir (aynı satırın iki kopyası); "hayır" her biri için bir kopya geri çeker.
   // Prompt 175: aynı kurallarla kural susturma onayları (`rule-suppression` kapsamı, onaylı işaret kimlikleri).
   const out = new Map<string, string[]>();
+  const id = (u: string): string => (scope === "old-test-change" ? oldTestLossId(u) : u);
   for (const r of records) {
     if (r.iteration !== iter || r.scope !== scope) continue;
     for (const f of r.testFiles) {
@@ -173,11 +183,11 @@ export async function approvedOldTestLosses(
       if (r.decision !== "yes") {
         if (!r.approvedLoss) list.length = 0;
         else
-          for (const u of r.approvedLoss) {
+          for (const u of r.approvedLoss.map(id)) {
             const k = list.indexOf(u);
             if (k >= 0) list.splice(k, 1);
           }
-      } else list.push(...(r.approvedLoss ?? []));
+      } else list.push(...(r.approvedLoss ?? []).map(id));
       out.set(f, list);
     }
   }

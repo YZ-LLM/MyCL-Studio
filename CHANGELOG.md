@@ -1,5 +1,29 @@
 ## 2026-11-28
 
+- **fix(eski test koruması): kayıp birimi zarar görmüş taban satırı; eski teste yalnız ekleme yapan düzeltme artık reddedilmez, akış sonu emniyeti onaylı kaybı yeniden saymaz (prompt 209)**
+  Neden. Deneme 203: Faz 10 lint düştü; kapı içi düzeltme iki kez yalnız satır ekledi (kullanılmayan değişkenlere beklenti) ve
+  ikisi de `gate-autofix-old-test-refused` ile geri alındı, iş mahkeme, hata analizi ve Faz 0'a girdi. Kök: kayıp kaydı
+  `silinen parça ⟵ taban satırı` idi; parça satırın sözcüklerinin o anki içerikle hizalanmasına bağlıydı. Onaylı silinmiş satırın
+  yanına benzer sözcüklü satır eklenince aynı kayıp başka parçalarla (`toBe ⟵ …`, `false ⟵ …`) yeniden üretiliyor, onayla ve
+  "geçişten önce olmuş" kayıpla dize eşitliği tutmuyordu. Akış sonu emniyeti aynı ölçüyle onaylı kaybı "onaysız" sayıyordu.
+  Yazılan. `gate-autofix.ts`: `lostExpectations` zarar gören her taban satırı için TEK kayıt döndürür, kaydın metni yalnız o satır
+  (200 karakter, eski kayıtların satır kısmıyla aynı); taşınma denetimi satırın bütün sözcükleri kaybolduysa (eskiden tek parça
+  bütün satırsa; aynı sonuç). Neyin kayıp sayıldığı değişmedi. `multisetMinus` kullanan yerler (`detectIntegrityViolations`,
+  `recordRegressionOldTestApprovals`, `runOldTestGuard`) değişmeden yeni kimliği kullanır. `behavior-consent-gate.ts`:
+  `approvedOldTestLosses` eski biçimli onay kaydında (`parça ⟵ satır`) okun sağını kimlik sayar (yalnız `old-test-change` kapsamı).
+  Davranış regresyonu (kural 14). Geçişten önce sağlam olan eski satırı değiştiren ya da silen geçiş → ihlal, ret, geri alma, tek
+  ek deneme, bildirim ve soru yolu aynen. Bu istekte eklenen içeriği düzeltmek, tabandakini geri getirmek → ihlal değil, aynen.
+  Aynı metinli iki satırdan birinin onayı ötekini kapsamaz; "hayır" yalnız sorulduğu kayıpları geri çeker; mercek yalnız henüz onaylı
+  olmayanı yazar; dosya silme işareti; onaysız kayıpta `old-test-guard-fail` → aynen. İleti "N yeri" artık zarar gören satır sayısı,
+  "ilk" tabandaki satır. Düzelen: onaylı ya da geçişten önce zarar görmüş satırın yanına içerik eklemek ihlal değil (kapı
+  düzeltmesi, Faz 8 düzeltme kipi, akış sonu). BİLEREK değişen (danışman kararı): onaylı ya da geçişten önce zarar görmüş taban
+  satırının kalan parçası sonradan değişirse yeni ihlal sayılmaz; o satır artık bu isteğin içeriğidir. Eski biçimde bir satır birkaç
+  kayıt taşıyabildiği için geçiş anında süren istekte o satır birden çok kez onaylı sayılabilir (ayıklanmadı).
+  `old-test-guard.test.ts` içindeki kayıt biçimi beklentileri yeni birime çevrildi.
+  Kırılma riski. Aynı metinli iki taban satırından biri onaylıyken öteki geçişte zarar görürse kimlik aynı olduğu için hangisinin
+  onaylı olduğu ayırt edilmez; çoklu küme sayımı bugünkü gibi yalnız bir kopyayı kapsar.
+  Kural 15. Yeni modül, yeni kapı, yeni rol, yeni kayıt deposu yok: var olan ölçünün kayıt kimliği değişti.
+
 - **feat(Faz 8 kapısı): yalnız testsiz kabul ölçütü düşürünce düşüş yerine kapı içi tek düzeltme turu; düşen fazın süre ve jeton kaydı Faz 0 kovası açılmadan yazılır (prompt 208)**
   Neden. Deneme 198, 200 ve 201: Faz 8 yalnız "testsiz kabul kriterleri" ile düştü (ölçüt adı test adında yok). 198'de 32 saniyelik
   test adı düzeltmesi için mahkeme, hata analizi ve Faz 0 koştu (5 dk 34 sn); 200 süre sınırında bu yolda kesildi. Ayrıca düşen
