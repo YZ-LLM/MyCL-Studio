@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **feat(Faz 8 kapısı): yalnız testsiz kabul ölçütü düşürünce düşüş yerine kapı içi tek düzeltme turu; düşen fazın süre ve jeton kaydı Faz 0 kovası açılmadan yazılır (prompt 208)**
+  Neden. Deneme 198, 200 ve 201: Faz 8 yalnız "testsiz kabul kriterleri" ile düştü (ölçüt adı test adında yok). 198'de 32 saniyelik
+  test adı düzeltmesi için mahkeme, hata analizi ve Faz 0 koştu (5 dk 34 sn); 200 süre sınırında bu yolda kesildi. Ayrıca düşen
+  geçişin maliyet kovası Faz 0'ın kovası açılınca eziliyordu: `cost.jsonl` düşen Faz 8'i hiç taşımıyordu (akış sonu tablosu Faz 8'i
+  1,1 dk, toplamı 23,9 dk gösterdi; gerçek 41,4 dk) ve Faz 3 tahmini aynı eksik kayıttan öğreniyordu.
+  Yazılan. `phase-8.ts`: kapının ölçüleri ana geçiş gövdesinden `measureTddGate`'e çıktı (ölçüler ve sıraları aynı). Ortak tur gövdesi
+  `runTestOnlyTurn` (dış dünya bağımlılık olarak verilir): `runGateAutofix` → tutmadıysa geri alma → üretim kodu reddi
+  (`strengthenProdGuard`) → MyCL takım koşusu → kırmızıysa geri alma, yeşilse `tdd-green`. Güçlendirme turu (`strengthenTurn`) bu
+  gövdeyi kendi iz satırları ve iletileriyle kullanır; geri alma noktası temizliği ortak `testOnlyTurn`'de. Saf `acCoverageTurnStep`
+  (CLI kipi, ana geçiş, kaynak test dosyaları, ölçüt listesi dolu, kapıyı yalnız kanıtsız ölçüt düşürüyor, geçiş başına bir, durdurma
+  yok, komut var, bütçe aşılmadı — aşıldıysa görünür not), `acCoverageFixRequest` (ölçüt adı ve spec metni, kapının bugünkü iletisi,
+  yol), `acCoverageTurnFlow` (tutmazsa dur; tutarsa kapı baştan ölçülür; geçmezse yedekten geri al). `tryAcCoverageTurn` kapı kararından
+  sonra, düşüş yolundan önce çağrılır; geçen ölçü ilkinin yerine geçer, öteki her durumda ilk ölçü kullanılır. Olaylar
+  `ac-coverage-turn`, `ac-coverage-turn-result`. `index.ts`: kovayı kayda yazma `flushActivePhaseCost`'a çıktı (biçim ve süzgeç
+  aynı); ana döngü başı ve döngü dışındaki üç `beginPhaseCost` (Faz 1 iki yer, Faz 0) önce onu çağırır.
+  Davranış regresyonu (kural 14). Kapı ilk ölçümde geçer → aynen, tur yok. Düşüş nedeni başka ya da karışık (takım kırmızı, teknik
+  borç, "kırmızı önce", yeşil sayısı, uygulama denetimi) → tur yok. Düzeltme kipi, SDK kipi, "beyan" kaynağı, boş ölçüt listesi → tur
+  yok. Takım koşturulamadıysa (`tdd-unverified`) ortam yolu ölçümden hemen sonra aynen. Tur tutar → Faz 8 aynı geçişte tamamlanır
+  (uygulama bütünlüğü denetimi dahil), `ac-claim-unbacked` kaydı kalır. Tur tutmaz (yarıda kaldı, kurulum düştü, koruma reddi, üretim
+  kodu değişti, takım kırmızı, ölçüt hâlâ ya da başka ölçüt kanıtsız) → değişiklik geri alınır; ileti, `lastFailReason`,
+  `lastFailEscalatable`, `lastFailSuiteGreen`, devir kaydı ve `failPhase` ilk ölçüden, turun olmadığı durumla aynı. Durdurma bugünkü
+  yol. Güçlendirme turunun iz satırları, iletileri ve denetim ayrıntıları aynı; tek fark bütçe yüzünden başlamayan turun iz ayrıntısı
+  "duzeltme tutmadi" yerine "sure butcesi asildi (baslamadi)". Olağan biten fazın maliyet kaydı bir kez yazılır (çift kayıt yok;
+  kova alınınca temizlenir). Kaynak metni testleri ortak gövdeye göre bilerek güncellendi (`mutation-rules`, `strengthen-prod-guard`).
+  Kırılma riski. Tur tuttuktan sonra kapının yeniden ölçümü teknik borç ve kanıt olaylarını bir kez daha yazar (aynı içerik); tur
+  geri alınamazsa (`tdd-unverified`) düşüş yine ilk ölçüyle ilerler ve sonraki geçişin çapası takımı yeniden ölçer.
+  Kural 15. Yeni rol, kapı türü ya da kayıt deposu yok: var olan kapı içi düzeltme yolu ve güçlendirme turu gövdesi tek yardımcıda
+  birleşti; maliyet kaydı var olan kodun tek işleve çıkmasıdır.
+
 - **feat(akış sonu): gerçek uygulama doğrulaması düşünce iş kuyruğa dönmeden bir kez Faz 16'ya dönülür; Faz 16'nın onarım döngüsü hatayı akış içinde düzeltir (prompt 207)**
   Neden. Deneme 193 ve 194: Faz 9'un bir düzeltmesi çalışan uygulamayı bozdu, bunu yalnız akış sonundaki kapı yakaladı; kapının
   tek yolu işi kuyruğa döndürmekti (ilk akış 52 dk'da KISMİ, ikinci deneme Faz 1'den yanlış sayfayı düzeltti). İkinci denemede Faz 16

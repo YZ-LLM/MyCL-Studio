@@ -107,7 +107,10 @@ import {
   reportIntegrityMeasureGaps,
   runGateAutofix,
   testTokenLines,
+  type GateAutofixResult,
+  type PostFixInstall,
 } from "./gate-autofix.js";
+import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
 import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
 import { isNeverAsk } from "./auto-answer.js";
@@ -1038,6 +1041,239 @@ export function strengthenProdGuard(
   return changed === null ? { kind: "unverified" } : { kind: "accept" };
 }
 
+// ───────── Kapı içi test turu: ortak gövde (prompt 208) ─────────
+// Test geçerliliği güçlendirme turu (prompt 161/183) ile kabul ölçütü turu (prompt 208) aynı gövdeyi kullanır: var olan kapı içi
+// düzeltme yolu (`runGateAutofix`) → tutmadıysa yedekten geri al → üretim kodu değiştiyse reddet ve geri al → MyCL test takımını
+// kendisi koşar → kırmızıysa geri al, yeşilse `tdd-green`. Tura özgü olan yalnız istek, iz satırı ve iletilerdir.
+
+/** Turun kendine özgü kısmı. */
+export interface TestOnlyTurnSpec {
+  gateLabel: string;
+  request: string;
+  testCmd: string;
+  /** İngilizce denetim ayrıntılarında turun adı (ör. "mutation test-strengthening turn"). */
+  auditName: string;
+  /** Takımı kıran tur geri alındığında iz ayrıntısı. */
+  brokeSuiteTrace: string;
+  /** İz satırı: "not-held" (tutmadı ya da üretim kodu reddi), "reverted" (takımı kırdı), "prod-unverified" (denetlenemedi). */
+  trace: (kind: "not-held" | "reverted" | "prod-unverified", detail: string) => Promise<void>;
+  chat: {
+    notHeldNotRestored: string;
+    brokeSuite: (restored: boolean) => string;
+    prodChanged: (names: string, restored: boolean) => string;
+    prodUnverified: string;
+  };
+}
+
+/** Turun dış dünyası (sınıf verir; testler sahte verir). */
+export interface TestOnlyTurnDeps {
+  root: string;
+  autofix: (gateLabel: string, request: string) => Promise<GateAutofixResult>;
+  install: (editedFiles: readonly string[]) => Promise<PostFixInstall>;
+  aborted: () => boolean;
+  /** Yedekten geri alma (hata → false). */
+  restore: (snap: FixSnapshot) => Promise<boolean>;
+  /** Turun yedeğine göre değişen dosyalar (hesaplanamazsa null). */
+  changedSince: (snap: FixSnapshot | undefined) => Promise<string[] | null>;
+  runSuite: (cmd: string) => Promise<{ code: number }>;
+  /** Faz 8 denetim kaydı. */
+  audit: (event: string, detail: string) => Promise<void>;
+  chat: (text: string) => void;
+  /** Tur geri alınamadı: takım durumu doğrulanmamış. */
+  markUnverified: () => void;
+}
+
+export type TestOnlyTurnOutcome = { held: true; snapshot?: FixSnapshot } | { held: false };
+
+/**
+ * Prompt 161 + 183 + 208: kapı içi tek test turu. Dönen `held: true` ise tur tuttu, üretim koduna dokunmadı ve MyCL'in takım koşusu
+ * yeşil (`tdd-green` yazıldı); `snapshot` turun yedeğidir (çağıran sonraki ölçü düşerse onunla geri alır).
+ */
+export async function runTestOnlyTurn(t: TestOnlyTurnSpec, d: TestOnlyTurnDeps): Promise<TestOnlyTurnOutcome> {
+  const fix = await d.autofix(t.gateLabel, t.request);
+  const inst = fix.ran ? await d.install(fix.editedFiles) : null;
+  if (!fixHeld(fix, inst) || d.aborted()) {
+    // İnceleme bulgusu: tutmayan turun (yarıda kalan, kurulumu düşen ya da durdurulan) düzenlemeleri MyCL'in koşmadığı kodla
+    // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
+    // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
+    // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
+    // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol); prompt 175'in susturma reddi de.
+    const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;
+    const needRestore = fix.snapshot !== undefined && !refusedSelf;
+    const restored = fix.loosened?.length
+      ? fix.loosenedRestored !== false
+      : fix.oldTestRefused?.length
+        ? fix.oldTestRestored !== false
+        : fix.suppressionRefused?.length
+        ? fix.suppressionRestored !== false
+        : fix.configRefused?.length
+        ? fix.configRestored !== false
+        : needRestore
+        ? await d.restore(fix.snapshot!)
+        : true;
+    await t.trace(
+      "not-held",
+      (fix.loosened?.length
+        ? "test duzenegi gevsetildi (reddedildi)"
+        : fix.oldTestRefused?.length
+          ? "eski test degistirildi (reddedildi)"
+          : fix.suppressionRefused?.length
+          ? "kural susturuldu (reddedildi)"
+          : fix.configRefused?.length
+          ? "olcu ayari gevsetildi (reddedildi)"
+          : fix.budgetExceeded
+          ? "sure butcesi asildi (baslamadi)"
+          : "duzeltme tutmadi") +
+        (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
+    );
+    if (!restored) {
+      d.markUnverified();
+      d.chat(t.chat.notHeldNotRestored);
+      await d.audit("tdd-unverified", `${t.auditName} did not hold and could not be reverted — suite state unverified`);
+    }
+    return { held: false };
+  }
+  // Prompt 183: tur üretim kodunu değiştirdiyse REDDEDİLİR (takım koşusundan önce): yedekten geri alınır.
+  if (!(await turnKeptProdCode(t, d, fix.snapshot, fix.editedFiles))) return { held: false };
+  const res = await d.runSuite(t.testCmd);
+  if (res.code !== 0) {
+    // Tur takımı kırdı → turun değişikliği geri alınır; takım tur öncesi yeşil hâlinde (son test sonucu tdd-green kalır).
+    const restored = fix.snapshot ? await d.restore(fix.snapshot) : false;
+    await t.trace("reverted", restored ? t.brokeSuiteTrace : "geri alinamadi");
+    d.chat(t.chat.brokeSuite(restored));
+    if (!restored) {
+      d.markUnverified();
+      await d.audit("tdd-red", `final suite after ${t.auditName}: red, revert failed`);
+    }
+    return { held: false };
+  }
+  await d.audit("tdd-green", `final suite (MyCL anchor) after ${t.auditName}: green`);
+  return { held: true, ...(fix.snapshot ? { snapshot: fix.snapshot } : {}) };
+}
+
+/**
+ * Prompt 183: turun değişen dosyaları (yedeğe göre + Edit ile görülenler) üretim kodu içeriyor mu? Karar saf `strengthenProdGuard`'da.
+ * Ret → yedekten geri alınır, iz "not-held" "uretim kodu degistirildi (reddedildi)" + dosyalar, görünür ileti; false döner. Liste
+ * hesaplanamazsa görünür not ve iz ("prod-unverified"), tur sürer (true).
+ */
+async function turnKeptProdCode(
+  t: TestOnlyTurnSpec,
+  d: TestOnlyTurnDeps,
+  snap: FixSnapshot | undefined,
+  editedFiles: readonly string[],
+): Promise<boolean> {
+  const root = d.root;
+  const edited = editedFiles.map((f) => (isAbsolute(f) ? relative(root, f) : f).replace(/^\.\//, "")).filter((f) => f && !f.startsWith(".."));
+  const guard = strengthenProdGuard(await d.changedSince(snap), edited);
+  if (guard.kind === "accept") return true;
+  if (guard.kind === "unverified") {
+    await t.trace("prod-unverified", "uretim dosyasi denetimi yapilamadi (yedege gore degisen dosyalar hesaplanamadi)");
+    d.chat(t.chat.prodUnverified);
+    return true;
+  }
+  const names = guard.files.slice(0, 5).join(", ") + (guard.files.length > 5 ? ` (+${guard.files.length - 5})` : "");
+  const restored = snap ? await d.restore(snap) : false;
+  await t.trace("not-held", `uretim kodu degistirildi (reddedildi): ${names}` + (restored ? ", geri alindi" : ", GERI ALINAMADI"));
+  d.chat(t.chat.prodChanged(names, restored));
+  if (!restored) {
+    d.markUnverified();
+    await d.audit("tdd-unverified", `${t.auditName} changed production code and could not be reverted — suite state unverified`);
+  }
+  return false;
+}
+
+// ───────── Kabul ölçütü turu (prompt 208) ─────────
+// Deneme 198/200/201: Faz 8 yalnız "testsiz kabul kriterleri" ile düştü (ölçüt adı test adında yok); 32 saniyelik bir test adı
+// düzeltmesi için mahkeme, hata analizi ve Faz 0 koştu (5 dk 34 sn). Düşüş ilan edilmeden önce var olan kapı içi düzeltme yolu bir
+// kez denenir; olay adları hüküm soneki taşımaz (tutmayan tur ayrı düşüş değildir, düşüş kapının kendisidir).
+export const AC_COVERAGE_TURN_EVENT = "ac-coverage-turn";
+export const AC_COVERAGE_TURN_RESULT_EVENT = "ac-coverage-turn-result";
+
+/**
+ * SAF (prompt 208): kabul ölçütü turu bu geçişte açılır mı? Yalnız CLI kipinin ana geçişinde, kanıtın kaynağı test dosyalarıyken ve
+ * kapıyı düşüren TEK ölçü kanıtsız kabul ölçütüyken (son takım koşusu yeşil, teknik borç yok, "kırmızı önce" tutuyor). Geçiş başına
+ * bir tur. Süre bütçesi aşılmışsa tur başlamaz ve bu görünür yazılır (`note`); öteki durumlarda bugünkü yol, not yok.
+ */
+export function acCoverageTurnStep(p: {
+  cliMode: boolean;
+  isFixMode: boolean;
+  acSource: "test-dosyası" | "beyan";
+  acIds: readonly string[];
+  uncovered: readonly string[];
+  gate: Pick<TddGateDecision, "pass" | "acCoverageOk" | "tddOk">;
+  finalSuiteRun: boolean;
+  techDebtCount: number;
+  reproOk: boolean;
+  testCmd: string | null;
+  alreadyUsed: boolean;
+  userAborted: boolean;
+  budgetExceeded: { elapsedMs: number; budgetMs: number } | null;
+}): { run: true } | { run: false; reason: string; note?: string } {
+  if (!p.cliMode || p.isFixMode || p.acSource !== "test-dosyası" || p.acIds.length === 0) return { run: false, reason: "kip ya da kaynak uygun degil" };
+  const onlyAc = !p.gate.pass && !p.gate.acCoverageOk && p.uncovered.length > 0 && p.gate.tddOk && p.finalSuiteRun && p.techDebtCount === 0 && p.reproOk;
+  if (!onlyAc) return { run: false, reason: "dusus nedeni yalniz kanitsiz olcut degil" };
+  if (p.alreadyUsed) return { run: false, reason: "bu geciste tur zaten acildi" };
+  if (p.userAborted) return { run: false, reason: "kullanici durdurdu" };
+  if (!p.testCmd) return { run: false, reason: "test komutu yok" };
+  if (p.budgetExceeded) {
+    return {
+      run: false,
+      reason: "sure butcesi asildi",
+      note:
+        `⏱️ Faz 8 süre bütçesini aştı (${fmtMin(p.budgetExceeded.elapsedMs)} dk / bütçe ${fmtMin(p.budgetExceeded.budgetMs)} dk) — ` +
+        "testsiz kabul ölçütü için kapı içi düzeltme turu başlatmıyorum; kapı düşüşü bugünkü yoldan ilerliyor.",
+    };
+  }
+  return { run: true };
+}
+
+/** SAF (prompt 208): kabul ölçütü turunun isteği. `reason`: kapının bugünkü düşüş metni (aranan dosyalar ve adlandırma kuralı). */
+export function acCoverageFixRequest(p: { uncovered: ReadonlyArray<{ id: string; text: string }>; reason: string }): string {
+  return [
+    "The Phase 8 gate failed ONLY because these acceptance criteria have no test written in this request whose name carries the criterion name:",
+    ...p.uncovered.map((u) => `- ${u.id}: ${u.text}`),
+    `Gate message: ${p.reason}`,
+    "Do this:",
+    "1. First check whether a test written in this request already exercises this criterion's behavior. If it does, add the criterion name to that test's name.",
+    "2. If none does, write a short test that exercises that behavior, with the criterion name in its name.",
+    "3. Do NOT rename a test that carries another criterion's name — that would leave the other criterion without a test.",
+    "4. Do NOT touch production code, and do NOT touch tests that existed before this request.",
+  ].join("\n");
+}
+
+/**
+ * Prompt 208: kabul ölçütü turunun akışı. Tur tutmazsa "not-held" (tur kendi geri almasını yaptı). Tutarsa kapı BAŞTAN ölçülür
+ * (`remeasure`; takım koşturulamadıysa null): geçerse yeni ölçü döner; geçmezse turun değişikliği yedeğinden geri alınır.
+ */
+export async function acCoverageTurnFlow<M extends { gate: { pass: boolean } }>(f: {
+  turn: () => Promise<TestOnlyTurnOutcome>;
+  remeasure: () => Promise<M | null>;
+  restore: (snap: FixSnapshot) => Promise<boolean>;
+}): Promise<{ kind: "passed"; measured: M } | { kind: "not-held" } | { kind: "still-failing"; restored: boolean }> {
+  const t = await f.turn();
+  if (!t.held) return { kind: "not-held" };
+  const m = await f.remeasure();
+  if (m && m.gate.pass) return { kind: "passed", measured: m };
+  const restored = t.snapshot ? await f.restore(t.snapshot) : false;
+  return { kind: "still-failing", restored };
+}
+
+/** Faz 8 kapısının bir ölçümü (prompt 208: ölçüm ayrı işlevde, tur sonrası baştan yapılabilsin). */
+export interface TddGateMeasure {
+  suiteExecutionFailed: false;
+  gate: TddGateDecision;
+  greens: number;
+  reds: number;
+  minGreens: number;
+  techDebtCount: number;
+  finalSuiteRun: boolean;
+  repro: ReproFirstResult;
+  acCov: { tagged: boolean; covered: string[]; uncovered: string[] };
+  acIds: string[];
+  acSource: "test-dosyası" | "beyan";
+  acSearched: string[];
+}
+
 /** SAF: `gate repro` iz satırının alanları (en çok 20 yol; fazlası sayıyla). */
 export function reproTraceFields(isFixMode: boolean, r: ReproFirstResult): Record<string, unknown> {
   const changed = r.changed ?? [];
@@ -1843,6 +2079,8 @@ export class Phase8Controller {
   private cliMode = false;
   /** CLI'da ajanın çalıştırdığı son test komutu — MyCL anchor re-run için. */
   private lastTestCmd: string | null = null;
+  /** Prompt 208: MyCL'in son tam takım koşusunun komutu (kabul ölçütü turu aynı komutla koşar). */
+  private anchorCmd: string | null = null;
   /** Marker self-report audit yazımları — anchor'dan ÖNCE settle edilir (sıra/yarış). */
   private testResultWrites: Promise<void>[] = [];
   /** Ajanın bu geçişte başladığı an (prompt 56): düzeltme kipinde "önce kırmızı" kanıtı yalnız bu andan sonraki olaylardan. */
@@ -2745,182 +2983,14 @@ export class Phase8Controller {
     // v15.7 (2026-05-25): readAuditLogTail(1500) — Phase 8 event'leri ardışık
     // birikiyor (per-AC test-write/green/red + tech-debt scan). 1500 tail
     // tipik 30-50 AC için yeterli marj (her AC ~10-20 audit event).
-    const audit = await readAuditLogTail(this.state.project_root, 1500);
-    // v15.7 (2026-05-25): Iteration-scoped gate. Sadece BU iterasyonun
-    // event'lerini say — eski iterasyonlardan kalan tdd-green'ler bu run'a
-    // sayılmaz. Kullanıcı: "sadece o iterasyondaki iş için yapılacak test".
-    // iteration-N-start event'i sınır olarak kullanılır; iter=1'de event yok
-    // → tüm audit (eski davranış).
-    // KÖK FİX (kod-analiz 2026-06-07): önce state.iteration_started_at (güvenilir, resume de bunu
-    // birincil kullanıyor); sadece o yoksa audit-tail marker'ına düş. Eskiden uzun iterasyonda
-    // (30-50 AC) marker 1500-tail penceresinden taşarsa iterStartTs=0 olup ESKİ iterasyonun
-    // tdd-green'leri sayılıyor → gate YANLIŞ "geçti" veriyordu (false-pass).
-    const iterStart =
-      iterCount > 1
-        ? audit.find((e) => e.event === `iteration-${iterCount}-start`)
-        : undefined;
-    const iterStartTs =
-      iterCount > 1
-        ? (this.state.iteration_started_at ?? iterStart?.ts ?? 0)
-        : 0;
-    // v15.7 (2026-05-25): BUG FIX — observer phase=8 yazıyor (observeTool L371)
-    // ama eski filter phase===9 arıyordu (v15.3 numbering renumber kalıntısı).
-    // 75 tdd-green event yazılmasına rağmen gate "0 green" görüyordu.
-    const p9All = audit.filter((e) => e.phase === 8);
-    const p9 = p9All.filter((e) => e.ts >= iterStartTs);
-    const greens = p9.filter((e) => e.event === "tdd-green").length;
-    const reds = p9.filter((e) => e.event === "tdd-red").length;
-    // ADLİ DENETİM DÜZELTMESİ (2026-09-10): burası "Faz 8'in SON OLAYI" idi. Gerçek niyet ise
-    // "SON TEST SONUCU". Fark, güven katmanını sakat bırakıyordu: mutasyon probu ya da düşman testi
-    // anchor'dan sonra bir TANI olayı yazsaydı `lastEvent` o olay olur ve kapı yanlışlıkla düşerdi —
-    // bu yüzden ikisi de BİLEREK hiç iz bırakmıyordu (layer-cost-report:54-58 bu sınırı belgeliyor).
-    // Sonuç: "temiz koştu" ile "hiç koşmadı" ayırt edilemiyordu ve mekanizmanın 3 ay ölü kalması
-    // hiçbir yerden görünmedi. Kırılganlık probda değil TÜKETİCİDEYDİ; niyet burada kesinleşiyor.
-    //
-    // `tdd-unverified` BİLEREK sonuç ailesinde: test paketi KOŞAMADIĞINDA anchor onu yazar ve o an
-    // "son sonuç" odur — aksi halde ajanın daha ÖNCE beyan ettiği yeşil son sonuç sayılır ve
-    // ölçülemeyen bir koşu yeşil geçerdi (iddia, ölçümün yerine geçemez).
-    const RESULT_EVENTS = new Set(["tdd-green", "tdd-red", "tdd-unverified"]);
-    const results = p9.filter((e) => RESULT_EVENTS.has(e.event));
-    const lastEvent = results.length > 0 ? results[results.length - 1].event : null;
-
-    // Teknik borç (2026-11-28, koşu 31): karar KAPI ANINDA, dosyaların o anki içeriği taranarak verilir. Eskiden
-    // her Write/Edit anında taranıp kapı denetim kaydındaki "dosyanın son tarama olayına" bakıyordu; CLI kipinde
-    // gözlemci araç henüz koşmadan çağrıldığı için `Edit`te düzenlemeden ÖNCEKİ içerik taranıyor, borcu temizleyen
-    // düzenleme "borç var" kaydı üretiyordu (13 sahte düşüş); `Bash`/geri almayla değişen dosya hiç taranmıyor,
-    // kalıcı kabul de kapıya yansımıyordu. Kapsam AYNI: bu yinelemede Faz 8'de yazılan/düzenlenen üretim dosyaları.
-    // `tdd-tech-debt-*` kayıtlarının ve kalıcı kabul deposunun TEK kaynağı bu taramadır.
-    const touched: string[] = [];
-    for (const e of p9) {
-      if (!e.detail) continue;
-      if (e.event === "tdd-prod-write" || (e.event === "code-edit" && !isTestPath(e.detail) && isProdPath(e.detail))) {
-        touched.push(e.detail);
-      }
-    }
-    const debtScan = await scanGateTechDebt(
-      this.state.project_root,
-      touched,
-      await readAcceptedTechDebtKeys(this.state.project_root, "phase-8"),
-    );
-    await this.auditGateTechDebt(debtScan);
-    const techDebtPaths = debtScan.debtPaths;
-    const techDebtFindings = debtScan.findings;
-    const techDebtCount = techDebtPaths.length;
-
-    // AC sayısı — spec.md'den çıkar (v15.7: cache'li).
-    const acCount = await this.getAcCount();
-    // v15.7 (2026-05-25): Integration-first TDD — her AC için ayrı test
-    // ZORUNLU değil. Kullanıcı talebi: "TDD sürecinde gereksiz testler yazmasın, bütünsel testler yapsın".
-    // `min_greens = max(3, ceil(acCount/5))` yeşil sonuç OLAYI sayısıdır (CLI kipinde ajanın `MYCL_TEST_RESULT`
-    // satırları + MyCL'in son koşusu), test sayısı DEĞİL. 2026-11-27 (koşu 18): düzeltme kipi dışında ölçüt adı
-    // taşıyan akışta bu eşik kapıyı düşürmez — yeşil ölçüsü ölçüt kapsamasıdır (decideTddGate). AC sayısı
-    // bilinmiyorsa 1'e fallback.
-    const minGreens =
-      acCount > 0 ? Math.max(3, Math.ceil(acCount / 5)) : 1;
-
-    // Keystone ① + enforcement — AC→test izlenebilirliği (Cichra+Missions: çalıştırılabilir doğrulama-
-    // sözleşmesi; Michal "ölçemiyorsan zorlayamazsın"). Worker testleri AC-id ile etiketliyorsa
-    // (acCov.tagged) VE kapsanmayan AC varsa → gate GEÇMEZ (aşağıda acCoverageOk). Worker hiç etiketlemiyorsa
-    // (SDK modu / eski akış) → tagged=false → enforcement GRACEFUL kapalı (eski davranış, regresyon yok).
-    let acCov: { tagged: boolean; covered: string[]; uncovered: string[] } = {
-      tagged: false,
-      covered: [],
-      uncovered: [],
-    };
-    let acIds: string[] = [];
-    // Prompt 177: kapsamanın kaynağı (test dosyaları ya da ajanın beyanı) ve bakılan test dosyaları.
-    let acSource: "test-dosyası" | "beyan" = "beyan";
-    let acSearched: string[] = [];
-    // Prompt 176 A: kapı ölçütleri okumadan hemen önce onaylı spec ile dosya karşılaştırılır.
-    await verifyApprovedSpec(this.state, 8);
-    try {
-      acIds = await this.getAcIds();
-      const greenDetails = p9.filter((e) => e.event === "tdd-green").map((e) => e.detail ?? "");
-      acCov = acCoverage(acIds, greenDetails);
-      // Prompt 177: CLI kipinde (ajan testleri ölçüt adıyla adlandırır), düzeltme kipi dışında ve ölçüt listesi boş değilken
-      // kapsamanın kanıtı test dosyalarıdır; ajanın satırındaki adlar kanıt değildir. SDK kipi ve düzeltme kipi bugünkü gibi.
-      if (this.cliMode && !this.isFixMode && acIds.length > 0) {
-        const ev: AcFileEvidence = await this.acFileEvidence(acIds).catch((e: unknown) => ({
-          kind: "unmeasured" as const,
-          reason: `ölçüm hatası: ${String(e).slice(0, 120)}`,
-        }));
-        const root = this.state.project_root;
-        const iterTs = this.state.iteration_started_at;
-        if (ev.kind === "ok") {
-          if (ev.notExpected.length > 0)
-            await noteAcEvidenceOnce(
-              root,
-              iterTs,
-              AC_NOT_EXPECTED_EVENT,
-              ev.notExpected.join(","),
-              `ℹ️ Faz 8: ${ev.notExpected.join(", ")} bu istekte test beklemiyor — davranış onayında "dokunma" dendi; kapsamaya sayılmaz.`,
-            );
-          const claimed = acCoverage(ev.expected, greenDetails).covered;
-          const unbacked = claimed.filter((id) => !ev.covered.includes(id));
-          if (unbacked.length > 0)
-            await appendAudit(root, {
-              ts: Date.now(),
-              phase: 8,
-              event: AC_CLAIM_UNBACKED_EVENT,
-              caller: "mycl-orchestrator",
-              detail: unbacked.join(","),
-            });
-          acIds = ev.expected;
-          acCov = { tagged: true, covered: ev.covered, uncovered: ev.uncovered };
-          acSource = "test-dosyası";
-          acSearched = ev.searched;
-        } else {
-          await noteAcEvidenceOnce(
-            root,
-            iterTs,
-            AC_EVIDENCE_UNMEASURED_EVENT,
-            ev.reason,
-            `ℹ️ Faz 8: kabul ölçütü kapsaması test dosyalarından ölçülemedi (${ev.reason}) — ajanın test sonucu satırındaki ölçüt adları kullanılıyor.`,
-          );
-        }
-      }
-    } catch (e) {
-      log.warn("phase-8", "AC coverage hesaplanamadı (non-blocking)", e);
-    }
-    // YZLLM 2026-06-12 ("merdivenleri çok hızlı tırmanıyor, sorun yoktu"): FIX modunda tüm-spec AC kapsama
-    // ZORUNLU DEĞİL. Fix tek bir sorunu çözer (örn. 1 endpoint = AC1), koca 15-AC'lik spec'i yeniden KURMAZ →
-    // AC2..AC15'e test istemek küçük fix'i koca spec'le yargılamaktı (yanlış-fail → boş eskalasyon). Fix'in KENDİ
-    // davranışını repro-first (reproRequired) test eder; regresyonu final anchor (npm test) yakalar. Greenfield
-    // (fix-dışı) codegen'de tam AC izlenebilirliği aynen zorunlu kalır.
-    // (acCoverageOk artık decideTddGate içinde hesaplanır — aynı ifade.)
-
-    // Final full-suite: son 10 event içinde en az 1 tdd-green olmalı
-    // (Bash test komutu + Claude'un final run'ı). Daha sıkı versiyon
-    // pipeline-aware Bash event ekleyebilir; v15.2.4 minimal.
-    // Prompt 161 (inceleme bulgusu): pencere SON TEST SONUCUNA kadar olan olaylardır. Ondan sonrakiler MyCL'in güven katmanının
-    // izleridir (test geçerliliği yoklaması denemeleri, güçlendirme turunun düzenlemeleri, düşman testi) — yeşil çapayı
-    // pencereden itip yeşil takımı "son koşu yok" diye düşürmesinler. Son sonuç olayından önceki olaylar aynen sayılır.
-    const lastResultIdx = (() => {
-      for (let k = p9.length - 1; k >= 0; k--) if (RESULT_EVENTS.has(p9[k]!.event)) return k;
-      return p9.length - 1;
-    })();
-    const last10 = p9.slice(0, lastResultIdx + 1).slice(-10);
-    const finalSuiteRun = last10.some((e) => e.event === "tdd-green");
-
-    log.info("phase-8", "gate evaluate", {
-      audit_count: p9.length,
-      greens,
-      reds,
-      last_event: lastEvent,
-      tech_debt_count: techDebtCount,
-      ac_count: acCount,
-      min_greens: minGreens,
-      final_suite_run: finalSuiteRun,
-    });
-
+    let mg = await this.measureTddGate(iterCount);
     // YZLLM 2026-06-16: SUITE-EXECUTION-FAILURE (E2BIG/ortam) ≠ GERÇEK test-failure. runIntegrityAnchor E2BIG/
     // spawn-faultunda `tdd-unverified` yazıp döner (testler KOŞMADI) → greens=0 / finalSuiteRun=false olur, ama bu
     // KOD hatası DEĞİL. Eskiden gate bunu "0/3 KIRMIZI" (gerçek fail) sanıp escalation/derin-çözüm tetikliyordu
     // (CANLI kanıt: 3 tur boşa + fix doğruyken rollback). Çözüm: final anchor tdd-unverified yazdı + final suite
     // yeşil değil → ortam-fail: lastFailReason'ı E2BIG-marker'la set et → failPhase isEnvironmentError YAKALAR
     // (dur, kod-fix/escalation YOK) + rollback ATLA (fix doğru olabilir, ortam suite'i koşturamadı).
-    const suiteExecutionFailed = !finalSuiteRun && p9.some((e) => e.event === "tdd-unverified");
-    if (suiteExecutionFailed) {
+    if (mg.suiteExecutionFailed) {
       const msg =
         "Faz 8 final doğrulama ÇALIŞTIRILAMADI — test koşucusu süreç başlatamadı (E2BIG / argument list too long / " +
         "ortam faultu); testler KOŞMADI → kod DOĞRULANAMADI. KOD/TEST hatası DEĞİL; ortam temizlenmeli. Kod düzeltmesi/tırmandırma YAPILMAZ.";
@@ -2929,38 +2999,12 @@ export class Phase8Controller {
       this.lastFailEscalatable = false; // model gücü ortam faultunu çözmez
       return "fail"; // rollback YOK (rollbackFixIfNeeded çağrılmaz): fix doğru olabilir, suite ortam yüzünden koşmadı.
     }
-
-    // "Kırmızı önce" (repro-first) kararı — davranış eskisiyle aynı; 2026-11-27'den beri kararın girdileri
-    // `gate repro` iz satırına yazılır (koşu 18: muafiyetin neden uygulanmadığı hiçbir kayıtta yoktu).
-    const repro = await evaluateReproFirst({
-      projectRoot: this.state.project_root,
-      isFixMode: this.isFixMode,
-      pendingBackendFix: Boolean(this.state.pending_backend_fix),
-      checkpointRef: this.checkpointRef,
-      fixSnapshot: this.fixSnapshot,
-      events: reproEventsForPass(p9, this.isFixMode, this.fixPassStartTs),
-      baselineFixed: this.baselineFixedTests,
-      gateFixFailedPhase: this.gateFixFailedPhase,
-    });
+    // Prompt 208: kapıyı TEK BAŞINA kanıtsız kabul ölçütü düşürüyorsa düşüş ilan edilmeden önce var olan kapı içi düzeltme yolu
+    // bir kez denenir (`tryAcCoverageTurn`); tutar ve kapı baştan ölçülüp geçerse yeni ölçü kullanılır, yoksa ilk ölçü aynen.
+    const turned = await this.tryAcCoverageTurn(mg);
+    if (turned) mg = turned;
+    const { gate, greens, reds, minGreens, techDebtCount, finalSuiteRun, repro, acCov } = mg;
     const reproOk = repro.reproOk;
-    // Son karar SAF işlevde (decideTddGate): düzeltme kipi dışında ölçüt adı taşıyan akışta yeşil ölçüsü ölçüt
-    // kapsamasıdır, sayım eşiği düşürmez (koşu 18); öteki durumlarda sayım eşiği aynen.
-    const gate = decideTddGate({
-      isFixMode: this.isFixMode,
-      acIds,
-      acCov,
-      acSource,
-      acSearched,
-      greens,
-      minGreens,
-      reds,
-      lastEvent,
-      finalSuiteRun,
-      techDebtCount,
-      techDebtPaths,
-      techDebtFindings,
-      reproOk,
-    });
     const { tddOk, acCoverageOk } = gate;
     // 2026-11-29 (prompt 50): testler yeşil olsa da uygulama bütün hâlinde yanıt vermiyorsa Faz 8 tamamlanmaz.
     const appCheck = gate.pass ? await this.checkAppWhole() : null;
@@ -3171,6 +3215,217 @@ export class Phase8Controller {
       log.warn("phase-8", "handoff write failed (non-blocking)", e);
     }
     return "fail";
+  }
+
+  /**
+   * Faz 8 kapısının bütün ölçüleri (prompt 208'de ana geçişin gövdesinden çıkarıldı; ölçüler ve sıraları aynı). Kapı içi kabul
+   * ölçütü turundan sonra BAŞTAN çağrılır — eski ölçü sonucu kullanılmaz (dosyalardan kanıt dahil). Takım koşturulamadıysa
+   * (`tdd-unverified`, son koşu yeşil değil) "kırmızı önce" ve karar hesaplanmadan döner (çağıran ortam hatası yolunu izler).
+   */
+  private async measureTddGate(iterCount: number): Promise<{ suiteExecutionFailed: true } | TddGateMeasure> {
+    const audit = await readAuditLogTail(this.state.project_root, 1500);
+    // v15.7 (2026-05-25): Iteration-scoped gate. Sadece BU iterasyonun
+    // event'lerini say — eski iterasyonlardan kalan tdd-green'ler bu run'a
+    // sayılmaz. Kullanıcı: "sadece o iterasyondaki iş için yapılacak test".
+    // iteration-N-start event'i sınır olarak kullanılır; iter=1'de event yok
+    // → tüm audit (eski davranış).
+    // KÖK FİX (kod-analiz 2026-06-07): önce state.iteration_started_at (güvenilir, resume de bunu
+    // birincil kullanıyor); sadece o yoksa audit-tail marker'ına düş. Eskiden uzun iterasyonda
+    // (30-50 AC) marker 1500-tail penceresinden taşarsa iterStartTs=0 olup ESKİ iterasyonun
+    // tdd-green'leri sayılıyor → gate YANLIŞ "geçti" veriyordu (false-pass).
+    const iterStart =
+      iterCount > 1
+        ? audit.find((e) => e.event === `iteration-${iterCount}-start`)
+        : undefined;
+    const iterStartTs =
+      iterCount > 1
+        ? (this.state.iteration_started_at ?? iterStart?.ts ?? 0)
+        : 0;
+    // v15.7 (2026-05-25): BUG FIX — observer phase=8 yazıyor (observeTool L371)
+    // ama eski filter phase===9 arıyordu (v15.3 numbering renumber kalıntısı).
+    // 75 tdd-green event yazılmasına rağmen gate "0 green" görüyordu.
+    const p9All = audit.filter((e) => e.phase === 8);
+    const p9 = p9All.filter((e) => e.ts >= iterStartTs);
+    const greens = p9.filter((e) => e.event === "tdd-green").length;
+    const reds = p9.filter((e) => e.event === "tdd-red").length;
+    // ADLİ DENETİM DÜZELTMESİ (2026-09-10): burası "Faz 8'in SON OLAYI" idi. Gerçek niyet ise
+    // "SON TEST SONUCU". Fark, güven katmanını sakat bırakıyordu: mutasyon probu ya da düşman testi
+    // anchor'dan sonra bir TANI olayı yazsaydı `lastEvent` o olay olur ve kapı yanlışlıkla düşerdi —
+    // bu yüzden ikisi de BİLEREK hiç iz bırakmıyordu (layer-cost-report:54-58 bu sınırı belgeliyor).
+    // Sonuç: "temiz koştu" ile "hiç koşmadı" ayırt edilemiyordu ve mekanizmanın 3 ay ölü kalması
+    // hiçbir yerden görünmedi. Kırılganlık probda değil TÜKETİCİDEYDİ; niyet burada kesinleşiyor.
+    //
+    // `tdd-unverified` BİLEREK sonuç ailesinde: test paketi KOŞAMADIĞINDA anchor onu yazar ve o an
+    // "son sonuç" odur — aksi halde ajanın daha ÖNCE beyan ettiği yeşil son sonuç sayılır ve
+    // ölçülemeyen bir koşu yeşil geçerdi (iddia, ölçümün yerine geçemez).
+    const RESULT_EVENTS = new Set(["tdd-green", "tdd-red", "tdd-unverified"]);
+    const results = p9.filter((e) => RESULT_EVENTS.has(e.event));
+    const lastEvent = results.length > 0 ? results[results.length - 1].event : null;
+
+    // Teknik borç (2026-11-28, koşu 31): karar KAPI ANINDA, dosyaların o anki içeriği taranarak verilir. Eskiden
+    // her Write/Edit anında taranıp kapı denetim kaydındaki "dosyanın son tarama olayına" bakıyordu; CLI kipinde
+    // gözlemci araç henüz koşmadan çağrıldığı için `Edit`te düzenlemeden ÖNCEKİ içerik taranıyor, borcu temizleyen
+    // düzenleme "borç var" kaydı üretiyordu (13 sahte düşüş); `Bash`/geri almayla değişen dosya hiç taranmıyor,
+    // kalıcı kabul de kapıya yansımıyordu. Kapsam AYNI: bu yinelemede Faz 8'de yazılan/düzenlenen üretim dosyaları.
+    // `tdd-tech-debt-*` kayıtlarının ve kalıcı kabul deposunun TEK kaynağı bu taramadır.
+    const touched: string[] = [];
+    for (const e of p9) {
+      if (!e.detail) continue;
+      if (e.event === "tdd-prod-write" || (e.event === "code-edit" && !isTestPath(e.detail) && isProdPath(e.detail))) {
+        touched.push(e.detail);
+      }
+    }
+    const debtScan = await scanGateTechDebt(
+      this.state.project_root,
+      touched,
+      await readAcceptedTechDebtKeys(this.state.project_root, "phase-8"),
+    );
+    await this.auditGateTechDebt(debtScan);
+    const techDebtPaths = debtScan.debtPaths;
+    const techDebtFindings = debtScan.findings;
+    const techDebtCount = techDebtPaths.length;
+
+    // AC sayısı — spec.md'den çıkar (v15.7: cache'li).
+    const acCount = await this.getAcCount();
+    // v15.7 (2026-05-25): Integration-first TDD — her AC için ayrı test
+    // ZORUNLU değil. Kullanıcı talebi: "TDD sürecinde gereksiz testler yazmasın, bütünsel testler yapsın".
+    // `min_greens = max(3, ceil(acCount/5))` yeşil sonuç OLAYI sayısıdır (CLI kipinde ajanın `MYCL_TEST_RESULT`
+    // satırları + MyCL'in son koşusu), test sayısı DEĞİL. 2026-11-27 (koşu 18): düzeltme kipi dışında ölçüt adı
+    // taşıyan akışta bu eşik kapıyı düşürmez — yeşil ölçüsü ölçüt kapsamasıdır (decideTddGate). AC sayısı
+    // bilinmiyorsa 1'e fallback.
+    const minGreens =
+      acCount > 0 ? Math.max(3, Math.ceil(acCount / 5)) : 1;
+
+    // Keystone ① + enforcement — AC→test izlenebilirliği (Cichra+Missions: çalıştırılabilir doğrulama-
+    // sözleşmesi; Michal "ölçemiyorsan zorlayamazsın"). Worker testleri AC-id ile etiketliyorsa
+    // (acCov.tagged) VE kapsanmayan AC varsa → gate GEÇMEZ (aşağıda acCoverageOk). Worker hiç etiketlemiyorsa
+    // (SDK modu / eski akış) → tagged=false → enforcement GRACEFUL kapalı (eski davranış, regresyon yok).
+    let acCov: { tagged: boolean; covered: string[]; uncovered: string[] } = {
+      tagged: false,
+      covered: [],
+      uncovered: [],
+    };
+    let acIds: string[] = [];
+    // Prompt 177: kapsamanın kaynağı (test dosyaları ya da ajanın beyanı) ve bakılan test dosyaları.
+    let acSource: "test-dosyası" | "beyan" = "beyan";
+    let acSearched: string[] = [];
+    // Prompt 176 A: kapı ölçütleri okumadan hemen önce onaylı spec ile dosya karşılaştırılır.
+    await verifyApprovedSpec(this.state, 8);
+    try {
+      acIds = await this.getAcIds();
+      const greenDetails = p9.filter((e) => e.event === "tdd-green").map((e) => e.detail ?? "");
+      acCov = acCoverage(acIds, greenDetails);
+      // Prompt 177: CLI kipinde (ajan testleri ölçüt adıyla adlandırır), düzeltme kipi dışında ve ölçüt listesi boş değilken
+      // kapsamanın kanıtı test dosyalarıdır; ajanın satırındaki adlar kanıt değildir. SDK kipi ve düzeltme kipi bugünkü gibi.
+      if (this.cliMode && !this.isFixMode && acIds.length > 0) {
+        const ev: AcFileEvidence = await this.acFileEvidence(acIds).catch((e: unknown) => ({
+          kind: "unmeasured" as const,
+          reason: `ölçüm hatası: ${String(e).slice(0, 120)}`,
+        }));
+        const root = this.state.project_root;
+        const iterTs = this.state.iteration_started_at;
+        if (ev.kind === "ok") {
+          if (ev.notExpected.length > 0)
+            await noteAcEvidenceOnce(
+              root,
+              iterTs,
+              AC_NOT_EXPECTED_EVENT,
+              ev.notExpected.join(","),
+              `ℹ️ Faz 8: ${ev.notExpected.join(", ")} bu istekte test beklemiyor — davranış onayında "dokunma" dendi; kapsamaya sayılmaz.`,
+            );
+          const claimed = acCoverage(ev.expected, greenDetails).covered;
+          const unbacked = claimed.filter((id) => !ev.covered.includes(id));
+          if (unbacked.length > 0)
+            await appendAudit(root, {
+              ts: Date.now(),
+              phase: 8,
+              event: AC_CLAIM_UNBACKED_EVENT,
+              caller: "mycl-orchestrator",
+              detail: unbacked.join(","),
+            });
+          acIds = ev.expected;
+          acCov = { tagged: true, covered: ev.covered, uncovered: ev.uncovered };
+          acSource = "test-dosyası";
+          acSearched = ev.searched;
+        } else {
+          await noteAcEvidenceOnce(
+            root,
+            iterTs,
+            AC_EVIDENCE_UNMEASURED_EVENT,
+            ev.reason,
+            `ℹ️ Faz 8: kabul ölçütü kapsaması test dosyalarından ölçülemedi (${ev.reason}) — ajanın test sonucu satırındaki ölçüt adları kullanılıyor.`,
+          );
+        }
+      }
+    } catch (e) {
+      log.warn("phase-8", "AC coverage hesaplanamadı (non-blocking)", e);
+    }
+    // YZLLM 2026-06-12 ("merdivenleri çok hızlı tırmanıyor, sorun yoktu"): FIX modunda tüm-spec AC kapsama
+    // ZORUNLU DEĞİL. Fix tek bir sorunu çözer (örn. 1 endpoint = AC1), koca 15-AC'lik spec'i yeniden KURMAZ →
+    // AC2..AC15'e test istemek küçük fix'i koca spec'le yargılamaktı (yanlış-fail → boş eskalasyon). Fix'in KENDİ
+    // davranışını repro-first (reproRequired) test eder; regresyonu final anchor (npm test) yakalar. Greenfield
+    // (fix-dışı) codegen'de tam AC izlenebilirliği aynen zorunlu kalır.
+    // (acCoverageOk artık decideTddGate içinde hesaplanır — aynı ifade.)
+
+    // Final full-suite: son 10 event içinde en az 1 tdd-green olmalı
+    // (Bash test komutu + Claude'un final run'ı). Daha sıkı versiyon
+    // pipeline-aware Bash event ekleyebilir; v15.2.4 minimal.
+    // Prompt 161 (inceleme bulgusu): pencere SON TEST SONUCUNA kadar olan olaylardır. Ondan sonrakiler MyCL'in güven katmanının
+    // izleridir (test geçerliliği yoklaması denemeleri, güçlendirme turunun düzenlemeleri, düşman testi) — yeşil çapayı
+    // pencereden itip yeşil takımı "son koşu yok" diye düşürmesinler. Son sonuç olayından önceki olaylar aynen sayılır.
+    const lastResultIdx = (() => {
+      for (let k = p9.length - 1; k >= 0; k--) if (RESULT_EVENTS.has(p9[k]!.event)) return k;
+      return p9.length - 1;
+    })();
+    const last10 = p9.slice(0, lastResultIdx + 1).slice(-10);
+    const finalSuiteRun = last10.some((e) => e.event === "tdd-green");
+
+    log.info("phase-8", "gate evaluate", {
+      audit_count: p9.length,
+      greens,
+      reds,
+      last_event: lastEvent,
+      tech_debt_count: techDebtCount,
+      ac_count: acCount,
+      min_greens: minGreens,
+      final_suite_run: finalSuiteRun,
+    });
+
+    const suiteExecutionFailed = !finalSuiteRun && p9.some((e) => e.event === "tdd-unverified");
+    if (suiteExecutionFailed) return { suiteExecutionFailed: true };
+
+    // "Kırmızı önce" (repro-first) kararı — davranış eskisiyle aynı; 2026-11-27'den beri kararın girdileri
+    // `gate repro` iz satırına yazılır (koşu 18: muafiyetin neden uygulanmadığı hiçbir kayıtta yoktu).
+    const repro = await evaluateReproFirst({
+      projectRoot: this.state.project_root,
+      isFixMode: this.isFixMode,
+      pendingBackendFix: Boolean(this.state.pending_backend_fix),
+      checkpointRef: this.checkpointRef,
+      fixSnapshot: this.fixSnapshot,
+      events: reproEventsForPass(p9, this.isFixMode, this.fixPassStartTs),
+      baselineFixed: this.baselineFixedTests,
+      gateFixFailedPhase: this.gateFixFailedPhase,
+    });
+    const reproOk = repro.reproOk;
+    // Son karar SAF işlevde (decideTddGate): düzeltme kipi dışında ölçüt adı taşıyan akışta yeşil ölçüsü ölçüt
+    // kapsamasıdır, sayım eşiği düşürmez (koşu 18); öteki durumlarda sayım eşiği aynen.
+    const gate = decideTddGate({
+      isFixMode: this.isFixMode,
+      acIds,
+      acCov,
+      acSource,
+      acSearched,
+      greens,
+      minGreens,
+      reds,
+      lastEvent,
+      finalSuiteRun,
+      techDebtCount,
+      techDebtPaths,
+      techDebtFindings,
+      reproOk,
+    });
+    return { suiteExecutionFailed: false, gate, greens, reds, minGreens, techDebtCount, finalSuiteRun, repro, acCov, acIds, acSource, acSearched };
   }
 
   /**
@@ -3431,6 +3686,7 @@ export class Phase8Controller {
     this.baselineFixedTests = this.isFixMode
       ? baselineFixedTests(this.baseline?.failures ?? null, res.code, `${res.stdout}\n${res.stderr}`)
       : [];
+    this.anchorCmd = cmd;
     await appendAudit(this.state.project_root, {
       ts: Date.now(),
       phase: 8,
@@ -3671,106 +3927,40 @@ export class Phase8Controller {
       "system",
       `🔧 Test geçerliliği: ${survived.length} bozukluk hiçbir testi düşürmedi — testleri güçlendirmek için tek düzeltme turu başlıyor.`,
     );
-    // İnceleme bulgusu: kapı içi düzeltme kendi yedeğini geri alma noktası olarak KURAR (ilk kurulan kazanır). Bu tur yeni bir
-    // nokta kurduysa tur bitince kaldırılır — ana geçişin sonraki bir düşüşü bu ara yedeğe dönmesin. Önceden kurulmuş bir
-    // nokta (düzeltme dizisinin) varsa dokunulmaz.
-    const rollbackBefore = peekRollback();
-    try {
-      return await this.strengthenTurn(testCmd, survived);
-    } finally {
-      if (rollbackBefore === null && peekRollback() !== null) disarmRollback();
-    }
+    return await this.strengthenTurn(testCmd, survived);
   }
 
   private async strengthenTurn(
     testCmd: string,
     survived: ReadonlyArray<{ file: string } & LineMutation>,
   ): Promise<Array<{ file: string } & LineMutation>> {
-    const fix = await runGateAutofix(this.state, this.config, 8, "Faz 8 test validity (mutation probe)", mutationFixRequest(survived), undefined, {
-      onBackend: (b) => {
-        this.appFixBackend = b;
-        if (this.userAborted) b.abort();
+    // Prompt 208: tur gövdesi kabul ölçütü turuyla ortak (`runTestOnlyTurn`); iz satırları ve iletiler bugünküyle aynı.
+    const t = await this.testOnlyTurn({
+      gateLabel: "Faz 8 test validity (mutation probe)",
+      request: mutationFixRequest(survived),
+      testCmd,
+      auditName: "mutation test-strengthening turn",
+      brokeSuiteTrace: "guclendirme takimi kirdi, geri alindi",
+      trace: (kind, detail) =>
+        this.recordProbeTrace(
+          kind === "not-held" ? "mutation-probe-fix-not-held" : kind === "reverted" ? "mutation-probe-fix-reverted" : "mutation-probe-prod-check-unverified",
+          detail,
+        ),
+      chat: {
+        notHeldNotRestored: "🔴 Tutmayan test güçlendirme turunun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.",
+        brokeSuite: (restored) =>
+          restored
+            ? "⚠️ Test güçlendirme turu test takımını kırdı — turun değişikliği geri alındı."
+            : "🔴 Test güçlendirme turu test takımını kırdı ve değişiklik geri ALINAMADI — test takımı şu an kırmızı olabilir.",
+        prodChanged: (names, restored) =>
+          restored
+            ? `⚠️ Test güçlendirme turu üretim kodunu değiştirdi (${names}) — tur reddedildi ve geri alındı; kaçan bozukluklar açık kaldı.`
+            : `🔴 Test güçlendirme turu üretim kodunu değiştirdi (${names}) ve değişiklik geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.`,
+        prodUnverified:
+          "ℹ️ Test güçlendirme turunun üretim koduna dokunup dokunmadığı denetlenemedi (yedeğe göre değişen dosyalar hesaplanamadı) — tur bugünkü gibi sürüyor.",
       },
     });
-    this.appFixBackend = null;
-    const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fix.editedFiles) : null;
-    if (!fixHeld(fix, inst) || this.userAborted) {
-      // İnceleme bulgusu: tutmayan turun (yarıda kalan, kurulumu düşen ya da durdurulan) düzenlemeleri MyCL'in koşmadığı kodla
-      // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
-      // İnceleme bulgusu: `editedFiles` yalnız Edit/MultiEdit'i sayar (Write ya da Bash ile yazılan test görünmez) → yedek varsa
-      // her zaman geri al. Gevşetme reddinde geri almayı düzeltme yolu yaptı; onun sonucu kullanılır.
-      // Prompt 174 B: eski test reddi de kendini geri aldı (gevşetme reddiyle aynı yol); prompt 175'in susturma reddi de.
-      const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;
-      const needRestore = fix.snapshot !== undefined && !refusedSelf;
-      const restored = fix.loosened?.length
-        ? fix.loosenedRestored !== false
-        : fix.oldTestRefused?.length
-          ? fix.oldTestRestored !== false
-          : fix.suppressionRefused?.length
-          ? fix.suppressionRestored !== false
-          : fix.configRefused?.length
-          ? fix.configRestored !== false
-          : needRestore
-          ? await restoreSnapshot(fix.snapshot!, this.state.project_root).catch(() => false)
-          : true;
-      await this.recordProbeTrace(
-        "mutation-probe-fix-not-held",
-        (fix.loosened?.length
-          ? "test duzenegi gevsetildi (reddedildi)"
-          : fix.oldTestRefused?.length
-            ? "eski test degistirildi (reddedildi)"
-            : fix.suppressionRefused?.length
-            ? "kural susturuldu (reddedildi)"
-            : fix.configRefused?.length
-            ? "olcu ayari gevsetildi (reddedildi)"
-            : "duzeltme tutmadi") +
-          (needRestore ? (restored ? ", geri alindi" : ", GERI ALINAMADI") : ""),
-      );
-      if (!restored) {
-        this.strengthenLeftUnverified = true;
-        emitChatMessage("system", "🔴 Tutmayan test güçlendirme turunun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.");
-        await appendAudit(this.state.project_root, {
-          ts: Date.now(),
-          phase: 8,
-          event: "tdd-unverified",
-          caller: "mycl-orchestrator",
-          detail: "mutation test-strengthening turn did not hold and could not be reverted — suite state unverified",
-        });
-      }
-      return [...survived];
-    }
-    // Prompt 183: tur üretim kodunu değiştirdiyse REDDEDİLİR (takım koşusundan önce): yedekten geri alınır, kaçanlar kaçan kalır.
-    if (!(await this.strengthenTurnKeptProdCode(fix.snapshot, fix.editedFiles))) return [...survived];
-    const res = await this.runCmdResult(testCmd);
-    if (res.code !== 0) {
-      // Tur takımı kırdı → turun değişikliği geri alınır; takım tur öncesi yeşil hâlinde (son test sonucu tdd-green kalır).
-      const restored = fix.snapshot ? await restoreSnapshot(fix.snapshot, this.state.project_root).catch(() => false) : false;
-      await this.recordProbeTrace("mutation-probe-fix-reverted", restored ? "guclendirme takimi kirdi, geri alindi" : "geri alinamadi");
-      emitChatMessage(
-        "system",
-        restored
-          ? "⚠️ Test güçlendirme turu test takımını kırdı — turun değişikliği geri alındı."
-          : "🔴 Test güçlendirme turu test takımını kırdı ve değişiklik geri ALINAMADI — test takımı şu an kırmızı olabilir.",
-      );
-      if (!restored) {
-        this.strengthenLeftUnverified = true;
-        await appendAudit(this.state.project_root, {
-          ts: Date.now(),
-          phase: 8,
-          event: "tdd-red",
-          caller: "mycl-orchestrator",
-          detail: "final suite after mutation test-strengthening turn: red, revert failed",
-        });
-      }
-      return [...survived];
-    }
-    await appendAudit(this.state.project_root, {
-      ts: Date.now(),
-      phase: 8,
-      event: "tdd-green",
-      caller: "mycl-orchestrator",
-      detail: "final suite (MyCL anchor) after mutation test-strengthening turn: green",
-    });
+    if (!t.held) return [...survived];
     const retry = await runLineMutations({
       projectRoot: this.state.project_root,
       testCmd,
@@ -3786,47 +3976,136 @@ export class Phase8Controller {
   }
 
   /**
-   * Prompt 183: güçlendirme turunun değişen dosyaları (yedeğe göre + Edit ile görülenler) üretim kodu içeriyor mu? Karar saf
-   * `strengthenProdGuard`'da. Ret → yedekten geri alınır, iz `mutation-probe-fix-not-held` "uretim kodu degistirildi
-   * (reddedildi)" + dosyalar, görünür ileti; false döner (çağıran kaçanları aynen döndürür). Liste hesaplanamazsa görünür not ve
-   * iz (`mutation-probe-prod-check-unverified`), tur bugünkü gibi sürer (true).
+   * Prompt 161 + 208: kapı içi tek test turu (güçlendirme turu ve kabul ölçütü turu ortak). Gövde `runTestOnlyTurn`'de.
+   * İnceleme bulgusu: kapı içi düzeltme kendi yedeğini geri alma noktası olarak KURAR (ilk kurulan kazanır). Bu tur yeni bir nokta
+   * kurduysa tur bitince kaldırılır — ana geçişin sonraki bir düşüşü bu ara yedeğe dönmesin. Önceden kurulmuş bir nokta (düzeltme
+   * dizisinin) varsa dokunulmaz.
    */
-  private async strengthenTurnKeptProdCode(snap: FixSnapshot | undefined, editedFiles: readonly string[]): Promise<boolean> {
+  private async testOnlyTurn(spec: TestOnlyTurnSpec): Promise<TestOnlyTurnOutcome> {
     const root = this.state.project_root;
-    const edited = editedFiles.map((f) => (isAbsolute(f) ? relative(root, f) : f).replace(/^\.\//, "")).filter((f) => f && !f.startsWith(".."));
-    const guard = strengthenProdGuard(await changedFilesSinceFixSnapshot(root, snap), edited);
-    if (guard.kind === "accept") return true;
-    if (guard.kind === "unverified") {
-      await this.recordProbeTrace("mutation-probe-prod-check-unverified", "uretim dosyasi denetimi yapilamadi (yedege gore degisen dosyalar hesaplanamadi)");
-      emitChatMessage(
-        "system",
-        "ℹ️ Test güçlendirme turunun üretim koduna dokunup dokunmadığı denetlenemedi (yedeğe göre değişen dosyalar hesaplanamadı) — tur bugünkü gibi sürüyor.",
-      );
-      return true;
+    const rollbackBefore = peekRollback();
+    try {
+      return await runTestOnlyTurn(spec, {
+        root,
+        autofix: async (label, request) => {
+          try {
+            return await runGateAutofix(this.state, this.config, 8, label, request, undefined, {
+              onBackend: (b) => {
+                this.appFixBackend = b;
+                if (this.userAborted) b.abort();
+              },
+            });
+          } finally {
+            this.appFixBackend = null;
+          }
+        },
+        install: (edited) => installAfterFixIfNeeded(this.state, edited),
+        aborted: () => this.userAborted,
+        restore: (snap) => restoreSnapshot(snap, root).catch(() => false),
+        changedSince: (snap) => changedFilesSinceFixSnapshot(root, snap),
+        runSuite: (cmd) => this.runCmdResult(cmd),
+        audit: (event, detail) => appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail }),
+        chat: (text) => emitChatMessage("system", text),
+        markUnverified: () => {
+          this.strengthenLeftUnverified = true;
+        },
+      });
+    } finally {
+      if (rollbackBefore === null && peekRollback() !== null) disarmRollback();
     }
-    const names = guard.files.slice(0, 5).join(", ") + (guard.files.length > 5 ? ` (+${guard.files.length - 5})` : "");
-    const restored = snap ? await restoreSnapshot(snap, root).catch(() => false) : false;
-    await this.recordProbeTrace(
-      "mutation-probe-fix-not-held",
-      `uretim kodu degistirildi (reddedildi): ${names}` + (restored ? ", geri alindi" : ", GERI ALINAMADI"),
-    );
+  }
+
+  /** Prompt 208: bu geçişte kabul ölçütü turu açıldı mı (geçiş başına bir tur). */
+  private acTurnUsed = false;
+
+  /**
+   * Prompt 208: kapıyı TEK BAŞINA kanıtsız kabul ölçütü düşürüyorsa (karar saf `acCoverageTurnStep`'te) var olan kapı içi düzeltme
+   * yolu bir kez denenir. Tur tutarsa kapı BAŞTAN ölçülür; geçerse yeni ölçü döner (Faz 8 aynı geçişte olağan geçiş gibi sürer).
+   * Tutmazsa ya da kapı yine geçmezse turun değişikliği geri alınmıştır ve null döner — çağıran ilk ölçüyle bugünkü düşüş yolunu
+   * izler (ileti, `lastFailReason`, devir kaydı turun olmadığı durumla aynı).
+   */
+  private async tryAcCoverageTurn(mg: TddGateMeasure): Promise<TddGateMeasure | null> {
+    const budget = phaseBudgetExceededNow();
+    const step = acCoverageTurnStep({
+      cliMode: this.cliMode,
+      isFixMode: this.isFixMode,
+      acSource: mg.acSource,
+      acIds: mg.acIds,
+      uncovered: mg.acCov.uncovered,
+      gate: mg.gate,
+      finalSuiteRun: mg.finalSuiteRun,
+      techDebtCount: mg.techDebtCount,
+      reproOk: mg.repro.reproOk,
+      testCmd: this.anchorCmd,
+      alreadyUsed: this.acTurnUsed,
+      userAborted: this.userAborted,
+      budgetExceeded: budget ? { elapsedMs: budget.elapsedMs, budgetMs: budget.budgetMs } : null,
+    });
+    if (!step.run) {
+      if (step.note) emitChatMessage("system", step.note);
+      if (step.reason !== "kip ya da kaynak uygun degil" && step.reason !== "dusus nedeni yalniz kanitsiz olcut degil") {
+        log.info("phase-8", "kabul olcutu turu acilmadi", { reason: step.reason });
+      }
+      return null;
+    }
+    this.acTurnUsed = true;
+    const root = this.state.project_root;
+    const audit = (event: string, detail: string) =>
+      appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail: detail.slice(0, 300) });
+    const records = await readSpecForGate(this.state)
+      .then((md) => parseAcRecords(md))
+      .catch(() => [] as ReturnType<typeof parseAcRecords>);
+    const uncovered = mg.acCov.uncovered.map((id) => ({ id, text: records.find((r) => r.id === id)?.statement || "(criterion text not found in spec)" }));
+    const ids = uncovered.map((u) => u.id).join(", ");
+    await audit(AC_COVERAGE_TURN_EVENT, ids);
     emitChatMessage(
       "system",
-      restored
-        ? `⚠️ Test güçlendirme turu üretim kodunu değiştirdi (${names}) — tur reddedildi ve geri alındı; kaçan bozukluklar açık kaldı.`
-        : `🔴 Test güçlendirme turu üretim kodunu değiştirdi (${names}) ve değişiklik geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.`,
+      `🔧 Faz 8: kapıyı yalnız testsiz kabul ölçütü düşürüyor (${ids}) — düşüş yerine fazın içinde tek düzeltme turu deniyorum (test adı ya da kısa test; üretim koduna dokunulmaz).`,
     );
-    if (!restored) {
-      this.strengthenLeftUnverified = true;
-      await appendAudit(root, {
-        ts: Date.now(),
-        phase: 8,
-        event: "tdd-unverified",
-        caller: "mycl-orchestrator",
-        detail: "mutation test-strengthening turn changed production code and could not be reverted — suite state unverified",
-      });
+    const r = await acCoverageTurnFlow({
+      turn: () =>
+        this.testOnlyTurn({
+          gateLabel: "Faz 8 acceptance-criteria coverage (AC→test)",
+          request: acCoverageFixRequest({ uncovered, reason: mg.gate.reasons.join("; ") }),
+          testCmd: this.anchorCmd!,
+          auditName: "acceptance-criteria test turn",
+          brokeSuiteTrace: "takimi kirdi, geri alindi",
+          trace: (kind, detail) => audit(AC_COVERAGE_TURN_RESULT_EVENT, `${kind}: ${detail}`),
+          chat: {
+            notHeldNotRestored: "🔴 Tutmayan kabul ölçütü turunun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.",
+            brokeSuite: (restored) =>
+              restored
+                ? "⚠️ Kabul ölçütü turu test takımını kırdı — turun değişikliği geri alındı."
+                : "🔴 Kabul ölçütü turu test takımını kırdı ve değişiklik geri ALINAMADI — test takımı şu an kırmızı olabilir.",
+            prodChanged: (names, restored) =>
+              restored
+                ? `⚠️ Kabul ölçütü turu üretim kodunu değiştirdi (${names}) — tur reddedildi ve geri alındı.`
+                : `🔴 Kabul ölçütü turu üretim kodunu değiştirdi (${names}) ve değişiklik geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.`,
+            prodUnverified:
+              "ℹ️ Kabul ölçütü turunun üretim koduna dokunup dokunmadığı denetlenemedi (yedeğe göre değişen dosyalar hesaplanamadı) — tur sürüyor.",
+          },
+        }),
+      remeasure: async () => {
+        const m = await this.measureTddGate(this.state.iteration_count ?? 1);
+        return m.suiteExecutionFailed ? null : m;
+      },
+      restore: (snap) => restoreSnapshot(snap, root).catch(() => false),
+    });
+    if (r.kind === "passed") {
+      await audit(AC_COVERAGE_TURN_RESULT_EVENT, `held: gate passes (${r.measured.gate.measureText})`);
+      emitChatMessage("system", "✅ Faz 8: kabul ölçütü turundan sonra kapı baştan ölçüldü ve geçti — faz sürüyor.");
+      return r.measured;
     }
-    return false;
+    if (r.kind === "still-failing") {
+      await audit(AC_COVERAGE_TURN_RESULT_EVENT, `not-held: gate still fails after the turn${r.restored ? ", geri alindi" : ", GERI ALINAMADI"}`);
+      if (!r.restored) {
+        await audit("tdd-unverified", "acceptance-criteria test turn: gate still failed and the turn could not be reverted — suite state unverified");
+        emitChatMessage("system", "🔴 Kabul ölçütü turundan sonra kapı yine geçmedi ve turun değişikliği geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.");
+        return null;
+      }
+    }
+    emitChatMessage("system", "↩️ Faz 8: kabul ölçütü turu kapıyı geçirmedi (değişikliği geri alındı) — kapı düşüşü bugünkü yoldan ilerliyor.");
+    return null;
   }
 
   /**

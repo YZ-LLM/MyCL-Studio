@@ -4124,6 +4124,7 @@ async function restartPhase1WithIntent(intentText: string): Promise<void> {
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 advanceToNextPhase loop'u DIŞINDA çalışır → cost-bucket'ı
   // burada set et ki Faz 1 token+süresi de çizelgeye yazılsın (flush'u sonraki faz geçişinde loop yapar).
   await logPhaseStart(runtime.state.project_root, 1); // prompt 194: faz satırı (CSV)
+  await flushActivePhaseCost(runtime.state.project_root); // prompt 208: önceki kova ezilmeden kayda
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
   phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
   try {
@@ -6391,6 +6392,7 @@ async function executeDispatchedIntent(
       priorAnalysis,
     });
     // Token çizelgesi (YZLLM 2026-06-17): Faz 0 (Debug) loop DIŞINDA → cost-bucket'ı burada set et.
+    await flushActivePhaseCost(runtime.state.project_root); // prompt 208: önceki kova ezilmeden kayda
     beginPhaseCost(0, runtime.state.iteration_count ?? 1);
     runtime.controller = phase0 as unknown as AnyPhaseController;
     let result: "complete" | "fail" = "fail";
@@ -7003,6 +7005,7 @@ async function runDevelopIteration(
   if (uiTweakStaleOnEnter(runtime.state, 1)) await dropStaleUiTweak(1 as PhaseId);
   // Token çizelgesi (YZLLM 2026-06-17): Faz 1 loop DIŞINDA → cost-bucket'ı burada set et (flush sonraki geçişte).
   await logPhaseStart(runtime.state.project_root, 1); // prompt 194: faz satırı (CSV)
+  await flushActivePhaseCost(runtime.state.project_root); // prompt 208: önceki kova ezilmeden kayda
   beginPhaseCost(1, runtime.state.iteration_count ?? 1);
   phaseBudgetBegin(phaseBudgetIterKey(), 1, Date.now(), askqWaitTotalMs()); // prompt 146
   try {
@@ -10083,51 +10086,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // Faz sınırında bekleyen yönlendirme (deferPhaseRequestToBoundary): akışın KENDİ zincirinde hedef fazdan sür
     // (iç içe çağrı → tek akış kuralına takılmaz), bu döngü biter. Önceki fazın maliyet kaydını içteki döngü yazar.
     if (await takeBoundaryRedirect()) return;
-    // v15.8 (2026-05-31): Önceki fazın token kovasını yaz (LLM turn'ü olduysa).
-    // Faz başlangıcında beginPhaseCost set edildi; burada flush + cost.jsonl.
-    // YZLLM 2026-06-20 (canlı bulgu: "Token çizelgesinde Faz 9 sonrası yok"): MEKANİK fazlar (10-17)
-    // claude-token ÜRETMEZ ama GERÇEK SÜRE alır (gate'ler/Sızma Testi) → kullanıcı tüm pipeline'ı görmeli.
-    // LLM fazları (≤9): token varsa yaz. Mekanik fazlar (≥10): süreleriyle HER ZAMAN yaz (0-token olsa bile).
-    const prevCost = takePhaseCost();
-    if (prevCost && (prevCost.turns > 0 || prevCost.input_tokens > 0 || prevCost.phase >= 10)) {
-      // F1: birincil model = en çok token üreten (model_usage'tan); yalnız TANIMLI
-      // alanları kopyala (USD yoksa undefined → panel token-only; uydurma $ yok).
-      const mu = prevCost.model_usage;
-      const primaryModel = mu
-        ? Object.entries(mu).sort(
-            (a, b) =>
-              b[1].input_tokens + b[1].output_tokens - (a[1].input_tokens + a[1].output_tokens),
-          )[0]?.[0]
-        : undefined;
-      const costRec: CostRecord = {
-        ts: Date.now(),
-        phase: prevCost.phase as PhaseId,
-        iteration: prevCost.iteration,
-        // Faz süresi (ms): kova başlangıcından şimdiye, ANCAK faz-içi askq-bekleme
-        // (kullanıcının soruya cevap verme süresi — MyCL çalışması değil) düşülür
-        // (YZLLM 2026-06-17 token çizelgesi). Math.max(0, …): negatif olmasın (defansif).
-        ...(prevCost.started_at
-          ? { duration_ms: Math.max(0, Date.now() - prevCost.started_at - prevCost.askqWaitMs) }
-          : {}),
-        turns: prevCost.turns,
-        input_tokens: prevCost.input_tokens,
-        output_tokens: prevCost.output_tokens,
-        cache_read_input_tokens: prevCost.cache_read_input_tokens,
-        cache_creation_input_tokens: prevCost.cache_creation_input_tokens,
-        ...(prevCost.total_cost_usd !== undefined
-          ? { total_cost_usd: prevCost.total_cost_usd }
-          : {}),
-        ...(primaryModel ? { model: primaryModel } : {}),
-        ...(mu ? { model_usage: mu } : {}),
-      };
-      await appendCost(state.project_root, costRec).catch((err) =>
-        log.warn("orchestrator", "cost write failed (non-blocking)", err),
-      );
-      // Token-timeline: faz cost'unu frontend'e CANLI yolla (realtime timeline paneli).
-      emit("cost_phase", costRec);
-      // Öngörüyü güncelle (yeni faz verisi geldi → tam-pipeline tahmini tazelensin).
-      void emitCostForecast(state.project_root);
-    }
+    // v15.8 (2026-05-31): Önceki fazın token kovasını yaz (LLM turn'ü olduysa). Prompt 208: kayda yazma tek işlevde
+    // (`flushActivePhaseCost`); döngü dışında kova açan her yer de yenisini açmadan önce onu çağırır.
+    await flushActivePhaseCost(state.project_root);
 
     const next = PHASE_TRANSITIONS[cur];
     if (next === null || next === undefined) {
@@ -11826,6 +11787,59 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
 /** Tam-pipeline (1..17) token+süre öngörüsünü cost.jsonl geçmişinden hesapla + frontend'e yolla.
  * Faz 0 (debug) pipeline-dışı. Cost değişiminde (faz-sonu + load_costs) çağrılır. Best-effort (fail → sessiz geç,
  * öngörü kritik değil). Naif avg×17 yerine per-faz medyan + eksik-faz genel-medyan (cost-forecast.ts). */
+/**
+ * Etkin faz maliyet kovasını kayda yazar ve temizler (kova yoksa ya da süzgeç yazmıyorsa yalnız temizler). Prompt 208: yeni kova
+ * açan her yer (`beginPhaseCost`) ondan ÖNCE bunu çağırır — eskiden yalnız ana döngü başı yazıyordu; Faz 0 kendi kovasını açınca
+ * düşen fazın kovası ezilir, süresi ve jetonu (mahkeme ve hata analizi dahil) hiçbir kayda girmezdi.
+ */
+async function flushActivePhaseCost(projectRoot: string): Promise<void> {
+  // v15.8 (2026-05-31): Önceki fazın token kovasını yaz (LLM turn'ü olduysa).
+  // Faz başlangıcında beginPhaseCost set edildi; burada flush + cost.jsonl.
+  // YZLLM 2026-06-20 (canlı bulgu: "Token çizelgesinde Faz 9 sonrası yok"): MEKANİK fazlar (10-17)
+  // claude-token ÜRETMEZ ama GERÇEK SÜRE alır (gate'ler/Sızma Testi) → kullanıcı tüm pipeline'ı görmeli.
+  // LLM fazları (≤9): token varsa yaz. Mekanik fazlar (≥10): süreleriyle HER ZAMAN yaz (0-token olsa bile).
+  const prevCost = takePhaseCost();
+  if (prevCost && (prevCost.turns > 0 || prevCost.input_tokens > 0 || prevCost.phase >= 10)) {
+    // F1: birincil model = en çok token üreten (model_usage'tan); yalnız TANIMLI
+    // alanları kopyala (USD yoksa undefined → panel token-only; uydurma $ yok).
+    const mu = prevCost.model_usage;
+    const primaryModel = mu
+      ? Object.entries(mu).sort(
+          (a, b) =>
+            b[1].input_tokens + b[1].output_tokens - (a[1].input_tokens + a[1].output_tokens),
+        )[0]?.[0]
+      : undefined;
+    const costRec: CostRecord = {
+      ts: Date.now(),
+      phase: prevCost.phase as PhaseId,
+      iteration: prevCost.iteration,
+      // Faz süresi (ms): kova başlangıcından şimdiye, ANCAK faz-içi askq-bekleme
+      // (kullanıcının soruya cevap verme süresi — MyCL çalışması değil) düşülür
+      // (YZLLM 2026-06-17 token çizelgesi). Math.max(0, …): negatif olmasın (defansif).
+      ...(prevCost.started_at
+        ? { duration_ms: Math.max(0, Date.now() - prevCost.started_at - prevCost.askqWaitMs) }
+        : {}),
+      turns: prevCost.turns,
+      input_tokens: prevCost.input_tokens,
+      output_tokens: prevCost.output_tokens,
+      cache_read_input_tokens: prevCost.cache_read_input_tokens,
+      cache_creation_input_tokens: prevCost.cache_creation_input_tokens,
+      ...(prevCost.total_cost_usd !== undefined
+        ? { total_cost_usd: prevCost.total_cost_usd }
+        : {}),
+      ...(primaryModel ? { model: primaryModel } : {}),
+      ...(mu ? { model_usage: mu } : {}),
+    };
+    await appendCost(projectRoot, costRec).catch((err) =>
+      log.warn("orchestrator", "cost write failed (non-blocking)", err),
+    );
+    // Token-timeline: faz cost'unu frontend'e CANLI yolla (realtime timeline paneli).
+    emit("cost_phase", costRec);
+    // Öngörüyü güncelle (yeni faz verisi geldi → tam-pipeline tahmini tazelensin).
+    void emitCostForecast(projectRoot);
+  }
+}
+
 async function emitCostForecast(projectRoot: string): Promise<void> {
   try {
     const costs = await readCosts(projectRoot);

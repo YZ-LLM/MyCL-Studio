@@ -36,13 +36,15 @@ describe("strengthenProdGuard", () => {
   });
   it("kablolama: karar takım koşusundan önce; ret kaçanları aynen döndürür", () => {
     const p8 = oneLine(codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8")));
-    const fn = p8.slice(p8.indexOf("private async strengthenTurn("), p8.indexOf("private async strengthenTurnKeptProdCode("));
-    const guard = fn.indexOf("if (!(await this.strengthenTurnKeptProdCode(fix.snapshot, fix.editedFiles))) return [...survived];");
-    expect(guard).toBeGreaterThan(fn.indexOf("if (!fixHeld(fix, inst) || this.userAborted) {"));
-    expect(guard).toBeLessThan(fn.indexOf("const res = await this.runCmdResult(testCmd);"));
-    const helper = p8.slice(p8.indexOf("private async strengthenTurnKeptProdCode("));
-    expect(helper).toContain("const guard = strengthenProdGuard(await changedFilesSinceFixSnapshot(root, snap), edited);");
-    expect(helper).toContain('"mutation-probe-fix-not-held", `uretim kodu degistirildi (reddedildi): ${names}`');
+    // Prompt 208: tur gövdesi ortak (`runTestOnlyTurn`); karar ve iz metni aynı.
+    const fn = p8.slice(p8.indexOf("export async function runTestOnlyTurn("), p8.indexOf("async function turnKeptProdCode("));
+    const guard = fn.indexOf("if (!(await turnKeptProdCode(t, d, fix.snapshot, fix.editedFiles))) return { held: false };");
+    expect(guard).toBeGreaterThan(fn.indexOf("if (!fixHeld(fix, inst) || d.aborted()) {"));
+    expect(guard).toBeLessThan(fn.indexOf("const res = await d.runSuite(t.testCmd);"));
+    const helper = p8.slice(p8.indexOf("async function turnKeptProdCode("));
+    expect(helper).toContain("const guard = strengthenProdGuard(await d.changedSince(snap), edited);");
+    expect(helper).toContain('await t.trace("not-held", `uretim kodu degistirildi (reddedildi): ${names}`');
     expect(helper).toContain('"uretim dosyasi denetimi yapilamadi');
+    expect(p8).toContain("changedSince: (snap) => changedFilesSinceFixSnapshot(root, snap),");
   });
 });

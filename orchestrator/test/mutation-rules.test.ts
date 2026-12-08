@@ -240,12 +240,12 @@ describe("özet, istek ve Faz 8 akışı", () => {
   });
   it("Faz 8: tek güçlendirme turu → takım yeşilse tdd-green yeniden + aynı bozukluklar; kırmızıysa geri alma; hâlâ kaçıyorsa uyarı", () => {
     const p8 = readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
-    const fn = p8.slice(p8.indexOf("private async strengthenTurn("));
-    const body = fn.slice(0, fn.indexOf("\n  /**", 10));
-    expect(body.match(/runGateAutofix\(/g)?.length).toBe(1);
-    expect(body.indexOf("restoreSnapshot(fix.snapshot, this.state.project_root)")).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
+    // Prompt 208: tur gövdesi kabul ölçütü turuyla ortak (`runTestOnlyTurn`); güçlendirme turu ona kendi iz ve iletilerini verir.
+    const fn = p8.slice(p8.indexOf("export async function runTestOnlyTurn("));
+    const body = fn.slice(0, fn.indexOf("\n/**", 10));
+    expect(body.indexOf("await d.restore(fix.snapshot)")).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
     // inceleme bulguları: tutmayan tur geri alınır; tur yeni geri alma noktası kurduysa kaldırılır
-    expect(body.indexOf("restoreSnapshot(fix.snapshot!, this.state.project_root)")).toBeLessThan(body.indexOf("if (res.code !== 0) {"));
+    expect(body.indexOf("await d.restore(fix.snapshot!)")).toBeLessThan(body.indexOf("if (res.code !== 0) {"));
     // tutmayan tur: yedek varsa her zaman geri al (Write/Bash ile yazılan test de); gevşetme reddinde onun geri alma sonucu
     // Prompt 174 B: eski test reddi de kendini geri aldı → onun sonucu kullanılır; prompt 175: susturma reddi de
     expect(body).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;");
@@ -254,12 +254,16 @@ describe("özet, istek ve Faz 8 akışı", () => {
     expect(body).toContain("? fix.loosenedRestored !== false");
     expect(body).toContain("? fix.oldTestRestored !== false");
     expect(body).toContain("? fix.suppressionRestored !== false");
-    const wrap = p8.slice(p8.indexOf("private async strengthenTestsForSurvivors("), p8.indexOf("private async strengthenTurn("));
-    expect(wrap).toContain("if (rollbackBefore === null && peekRollback() !== null) disarmRollback();");
+    const turn = p8.slice(p8.indexOf("private async testOnlyTurn("), p8.indexOf("private acTurnUsed"));
+    expect(turn.match(/runGateAutofix\(/g)?.length).toBe(1);
+    expect(turn).toContain("if (rollbackBefore === null && peekRollback() !== null) disarmRollback();");
+    const strengthen = p8.slice(p8.indexOf("private async strengthenTurn("), p8.indexOf("private async testOnlyTurn("));
+    expect(strengthen).toContain('kind === "not-held" ? "mutation-probe-fix-not-held" : kind === "reverted" ? "mutation-probe-fix-reverted" : "mutation-probe-prod-check-unverified"');
+    expect(strengthen).toContain('auditName: "mutation test-strengthening turn",');
+    expect(strengthen.indexOf("mutations: survived,")).toBeGreaterThan(strengthen.indexOf("if (!t.held) return [...survived];"));
     // kapı penceresi son test sonucuna kadar (güven katmanı izleri yeşil çapayı itemez)
     expect(p8).toContain("const last10 = p9.slice(0, lastResultIdx + 1).slice(-10);");
-    expect(body.indexOf('event: "tdd-green",')).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
-    expect(body.indexOf("mutations: survived,")).toBeGreaterThan(body.indexOf('event: "tdd-green",'));
+    expect(body.indexOf('await d.audit("tdd-green", `final suite (MyCL anchor) after ${t.auditName}: green`);')).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
     const probe = p8.slice(p8.indexOf("private async runMutationProbe("), p8.indexOf("private async strengthenTestsForSurvivors("));
     // Prompt 170: güçlendirme yalnız `probeStrengthenStep` izin verince; ertelenen geçiş de kayıt ve uyarıyı yazar.
     expect(probe).toContain("still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);");
