@@ -1,5 +1,23 @@
 ## 2026-11-28
 
+- **chore(Faz 5 CSP): şablondaki taramanın ölçtüğü kuralların uzun anlatımı tek maddeye indi; düzeltme girdisi listede geçen her ihlal türü için şartı ve düzeltme yolunu söyler (prompt 204, plan P4 ölçüm deneyi)**
+  Neden. Faz 5'in kaynak taraması (`violationsInLine`) altı türü ölçüyor ve düşünce fazın içinde düzeltme koşuyor; 101 deneme
+  projesinde 9 düzeltmenin 9'u çözüldü. Deney: kapının ölçtüğü kuralı düşme iletisi şablondaki uzun anlatım kadar iyi öğretiyor mu.
+  Yazılan. `assets/templates/phase-05-ui.md` CSP bölümünden "NO dev carve-out" maddesi, madde 2–4 ve madde 5'teki
+  `style="…"`/`style={{…}}` ile "genuinely dynamic values" maddeleri kaldırıldı; yerine tek İngilizce madde (taramanın ölçtüğü
+  yapılar + ölçmediği tek kural: HTML'e elle `<script>` bloğu yazılmaz). Stil maddesi 3, varlıklar 4 oldu; "item 1" göndermeleri
+  doğru. Şablon boyutu: 55 936 → 54 001 bayt (`wc -c`). `csp-compliance.ts` içinde saf `cspFixHints` türden metne tek kaynak;
+  Faz 5'in `fixGateInPlace("csp", …)` girdisine ihlal listesinin altında listede geçen her tür için bir satır eklenir.
+  Kullanıcıya giden Türkçe sohbet iletisi değişmedi; `visual-design-agent.ts` kendi iletisini kuruyor, dokunulmadı.
+  Davranış regresyonu (kural 14). Dev ortamında `unsafe-*` yasağı ve elle yenileme/nonce yolu artık `unsafe-token` satırından;
+  satır içi olay işleyici yasağı ve JSX/Vue/Svelte serbestliği `inline-event-handler` satırından; `eval`/`new Function`/dizgi
+  zamanlayıcı yasağı `eval`/`string-timer` satırından; `javascript:` URL yasağı `javascript-url` satırından; satır içi stil ve
+  CSS özel değişkeni yolu `inline-style` satırından öğrenilir (hepsi yeni tek maddede de kısaca duruyor). Madde 5'teki çalışma
+  anında `<style>` enjekte eden CSS-in-JS uyarısı da gitti; aynı uyarı madde 3'ün (eski 5) "runtime style libraries" cümlesinde
+  duruyor. `scan-incomplete` için satır yazılmaz. Rötuş kipi de (dosya değiştiren rötuş) aynı CSP kapısından ve aynı girdiden geçer.
+  Kırılma riski: taramanın ölçemediği bir biçimde yazılan ihlal (ör. satır içi stili bir yardımcı işlevle kuran kod) artık
+  şablonda uzun anlatımla önlenmiyor ve yalnız Faz 6 konsol raporunda görünür.
+  Yeni modül, tarama türü, kapı ya da düzeltici yok (kural 15). Test: `orchestrator/test/csp-compliance.test.ts` (`cspFixHints`).
 - **fix(Faz 10 mimari): `arch-check.mjs` test dosyalarını ölçmez; ihlal iletisi dosyanın neden istemci sayıldığını yazar (prompt 203)**
   Neden. Deneme 190'da (yeni proje) Faz 8'in yazdığı Vitest birim testi `tests/unit/eslint-react-hooks-config.test.js` `node:fs`
   import ediyordu ve ESLint'e denetlettiği şablon dizgisinde `import … from "react"` geçiyordu. RSC yetili olmayan projede UI

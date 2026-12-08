@@ -7,6 +7,7 @@ import {
   scanCspViolations,
   ensureCspMeta,
   STRICT_CSP,
+  cspFixHints,
 } from "../src/csp-compliance.js";
 
 describe("csp-compliance · violationsInLine (saf pattern tespiti)", () => {
@@ -155,5 +156,25 @@ describe("csp-compliance · scanCspViolations + ensureCspMeta (IO, /tmp fixture)
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Prompt 204 (plan P4): şablondaki uzun anlatım kaldırıldı; düzeltme girdisi listede geçen her tür için şartı ve yolu söyler.
+describe("csp-compliance · cspFixHints (saf)", () => {
+  it("listede geçen her tür için tek satır, sabit sırada", () => {
+    const h = cspFixHints(["inline-style", "inline-event-handler", "javascript-url", "unsafe-token"]);
+    expect(h.map((x) => x.split(":")[0])).toEqual(["inline-event-handler", "javascript-url", "inline-style", "unsafe-token"]);
+    expect(h[2]).toContain("setProperty('--name', value)");
+    expect(h[3]).toContain("NODE_ENV");
+  });
+
+  it("eval ve string-timer aynı satırı paylaşır, tekrar yazılmaz", () => {
+    expect(cspFixHints(["eval", "string-timer", "eval"])).toHaveLength(1);
+    expect(cspFixHints(["string-timer"])[0]).toContain("pass a function to the timer");
+  });
+
+  it("scan-incomplete ve bilinmeyen tür için satır yok; boş liste boş", () => {
+    expect(cspFixHints(["scan-incomplete", "bilinmeyen"])).toEqual([]);
+    expect(cspFixHints([])).toEqual([]);
   });
 });

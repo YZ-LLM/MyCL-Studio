@@ -26,7 +26,7 @@ import {
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { verifyApprovedSpec } from "./phase-artifacts.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
-import { scanCspViolations, ensureCspMeta } from "./csp-compliance.js";
+import { cspFixHints, scanCspViolations, ensureCspMeta } from "./csp-compliance.js";
 import { runVisualDesignAgent } from "./visual-design-agent.js";
 import { runDesignFanout, negotiateConflicts } from "./design-fanout.js";
 import { designPanelDecision, designSynthesizedInCurrentIteration } from "./design-panel-gate.js";
@@ -1044,7 +1044,9 @@ export class Phase5Controller {
       const ran = await this.fixGateInPlace(
         "csp",
         `CSP ihlali: ${cspViolations.length}`,
-        `CSP violations (code requires unsafe-inline/unsafe-eval; fix each at the given file:line — JSX handler, CSS class, CSS custom property):\n${all}`,
+        `CSP violations (code requires unsafe-inline/unsafe-eval; fix each at the given file:line — JSX handler, CSS class, CSS custom property):\n${all}` +
+          // Prompt 204: listede geçen her tür için şart ve düzeltme yolu (şablondaki uzun anlatımın yerine).
+          cspFixHints(cspViolations.map((v) => v.kind)).map((h) => `\n- ${h}`).join(""),
       );
       if (this.userAborted) return this.abortedDuringGateFix();
       if (ran) cspViolations = await scanCspViolations(this.state.project_root);

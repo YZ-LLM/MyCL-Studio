@@ -34,6 +34,40 @@ export interface CspViolation {
   snippet: string;
 }
 
+/**
+ * Prompt 204 (plan P4): her ihlal türünün şartı ve düzeltme yolu, İngilizce — Faz 5 şablonundaki uzun anlatımın yerini tutar
+ * (kapı ölçtüğü için ajan kuralı düşme iletisinden öğrenir). Tek yer; `eval` ile `string-timer` aynı satırı paylaşır.
+ * `scan-incomplete` (tarama eksik) ve bilinmeyen tür için satır yok.
+ */
+const CSP_FIX_HINTS: ReadonlyArray<{ kinds: readonly string[]; text: string }> = [
+  {
+    kinds: ["inline-event-handler"],
+    text: "inline-event-handler: never write an `on…=\"…\"` attribute in HTML; attach the handler from code (JSX `onClick={fn}`, Vue `@click`, Svelte `on:click`, or `addEventListener`).",
+  },
+  {
+    kinds: ["eval", "string-timer"],
+    text: "eval / string-timer: no `eval`, no `new Function`, no `setTimeout`/`setInterval` with a string body; pass a function to the timer.",
+  },
+  {
+    kinds: ["javascript-url"],
+    text: "javascript-url: no `javascript:` URL in `href`/`src`/router links; use a `<button>` with a handler.",
+  },
+  {
+    kinds: ["inline-style"],
+    text: "inline-style: move fixed styles to a CSS class; for a computed value set a CSS custom property (`el.style.setProperty('--name', value)`) and use `var(--name)` in the class.",
+  },
+  {
+    kinds: ["unsafe-token"],
+    text: "unsafe-token: never write `'unsafe-inline'`/`'unsafe-eval'` in the policy in any environment, not even behind a `NODE_ENV`/`isDev` condition; if the bundler's hot reload then does not fully work, refresh the page manually; use a per-request nonce for the framework's own inline script.",
+  },
+];
+
+/** SAF (prompt 204): listede GEÇEN her tür için tek satır şart ve düzeltme yolu (sabit sırada, tekrarsız). */
+export function cspFixHints(kinds: Iterable<string>): string[] {
+  const present = new Set(kinds);
+  return CSP_FIX_HINTS.filter((h) => h.kinds.some((k) => present.has(k))).map((h) => h.text);
+}
+
 export interface CspMetaResult {
   action: "added" | "present" | "no-html";
   file?: string;
