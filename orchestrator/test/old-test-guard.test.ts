@@ -637,6 +637,71 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     expect(r.status).toBe("unverified");
     expect((await readAuditLog(dir)).some((e) => e.event === OLD_TEST_GUARD_FAIL_EVENT)).toBe(false);
   });
+
+  // Prompt 210: Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" kaydı düzelticinin istemine gider.
+  const CHANGE = {
+    iteration_started_at: 1000,
+    map: "ok" as const,
+    touched_units: ["x"],
+    affected: [{ id: "E1", effect: "changes" as const, requested: true, why: "WHY-210", statement: "x returns 2", sig: "s" }],
+    indirect_units: [],
+    old_tests: [],
+    escalate: false,
+  };
+  const withImpact = (imp: unknown) => ({ ...state, phase3_impact: imp, intent_summary: "INTENT-210" }) as unknown as State;
+  it("210: ilk ve ek deneme bölümü, yasağı ve eski beklentiyi değiştirme yolunu taşır", async () => {
+    h.attempts = [editOld, fixProd];
+    await runGateAutofix(withImpact(CHANGE), config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(2);
+    for (const p of h.prompts) {
+      expect(p).toContain("- changes (requested by the user): x returns 2 — WHY-210");
+      expect(p).toContain("Request intent: INTENT-210");
+      expect(p).toContain("PROHIBITION: do NOT revert app code to the OLD form");
+      expect(p).toContain("SOLE EXCEPTION");
+      expect(p).toContain(`  ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior>`);
+    }
+  });
+  it("210: kısıtlı deneme bölümü, yasağı ve dur cümlesini taşır; değiştirme yolu yok", async () => {
+    h.attempts = [editOld, reportObsolete, fixProd];
+    await runGateAutofix(withImpact(CHANGE), config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[0]).toContain("SOLE EXCEPTION");
+    expect(h.prompts[1]).toContain("OLD TEST CONSTRAINT");
+    expect(h.prompts[1]).toContain("- changes (requested by the user): x returns 2 — WHY-210");
+    expect(h.prompts[1]).toContain("PROHIBITION: do NOT revert app code to the OLD form");
+    expect(h.prompts[1]).toContain("stop without changing files");
+    expect(h.prompts[1]).not.toContain("SOLE EXCEPTION");
+  });
+  it("210: bölüm boşsa (yalnız at_risk) üç istem de bugünkü gibi", async () => {
+    const atRisk = { ...CHANGE, affected: [{ ...CHANGE.affected[0], effect: "at_risk" as const }] };
+    const promptsFor = async (s: State) => {
+      git(dir, "checkout", "-q", "--", ".");
+      h.prompts = [];
+      h.attempts = [editOld, fixProd];
+      await runGateAutofix(s, config, 16, "Faz 16", "1 failed");
+      return [...h.prompts];
+    };
+    // ilk + ek deneme (Faz 16)
+    const today16 = await promptsFor(state);
+    const empty16 = await promptsFor(withImpact(atRisk));
+    expect(today16).toHaveLength(2);
+    expect(empty16).toEqual(today16);
+    expect(empty16.join("\n")).not.toContain("Phase 3 impact record");
+  });
+  it("210: bölüm boşsa kısıtlı istem de bugünkü gibi", async () => {
+    await refusal(14, "retry | tests/x.test.ts: önceki ret");
+    const atRisk = { ...CHANGE, affected: [{ ...CHANGE.affected[0], effect: "at_risk" as const }] };
+    h.attempts = [fixProd];
+    await runGateAutofix(state, config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    const today = [...h.prompts];
+    git(dir, "checkout", "-q", "--", ".");
+    h.prompts = [];
+    h.attempts = [fixProd];
+    await runGateAutofix(withImpact(atRisk), config, 14, "Faz 14", "1 failed", COURT, { courtEscalated: true });
+    expect(today).toHaveLength(1);
+    expect(today[0]).toContain("OLD TEST CONSTRAINT");
+    expect(h.prompts).toEqual(today);
+  });
 });
 
 describe("kablolama (prompt 174 B)", () => {

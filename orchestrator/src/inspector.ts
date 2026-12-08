@@ -575,6 +575,14 @@ export function inspectClarify(
   );
 }
 
+/** Kapı mahkemesinin genel niyet cümlesi. */
+export const GATE_FINDING_DEFAULT_INTENT = "Kod-kalite/gate incelemesi — amaç çalışan, kaliteli, sıfır-gerçek-borç kod.";
+
+/** SAF (prompt 210): kapı mahkemesinin niyeti — genel cümle (ya da verilen niyet) + Faz 3 değişiklik bölümü; bölüm boşsa aynen. */
+export function gateFindingIntent(intent?: string, impactSection?: string): string {
+  return (intent ?? GATE_FINDING_DEFAULT_INTENT) + (impactSection ?? "");
+}
+
 async function inspectGateFindingInner(
   config: MyclConfig,
   opts: {
@@ -582,6 +590,9 @@ async function inspectGateFindingInner(
     gateLabel: string;
     errors: string;
     intent?: string;
+    /** Prompt 210: Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" bölümü (`requestedChangesContextForAgent`).
+     *  Boşsa niyet bugünkü gibi. */
+    impactSection?: string;
     /** YAPISAL yüksek-risk sinyali (caller biliyorsa). Faz 13 güvenlik gate'i true geçer → kelime-regex'ine
      *  bağlı kalma (regex XSS/CSRF/SSRF vb. kaçırabilir). Verilmezse aşağıdaki pozitif-regex'e düşülür. */
     highStakes?: boolean;
@@ -607,7 +618,7 @@ async function inspectGateFindingInner(
   const recalled = await recallLessons(opts.projectRoot, `${opts.gateLabel} ${opts.errors.slice(0, 100)}`).catch(() => []);
   const priorExperience = recalled.length > 0 ? formatLessonsForPrompt(recalled) : undefined;
   const ctx: InspectorContext = {
-    intent: opts.intent ?? "Kod-kalite/gate incelemesi — amaç çalışan, kaliteli, sıfır-gerçek-borç kod.",
+    intent: gateFindingIntent(opts.intent, opts.impactSection),
     trajectory: loop
       ? `"${opts.gateLabel}" hatası ${loop.attempts} odaklı oto-düzeltme denemesine RAĞMEN sürüyor (döngü). ` +
         `Orkestratör muhtemelen YANLIŞ yeri düzeltiyor / olmayan bir sorunu kovalıyor / yanlış sorunu çözüyor — ` +

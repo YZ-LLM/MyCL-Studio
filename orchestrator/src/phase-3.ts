@@ -750,6 +750,39 @@ export function impactContextForAgent(state: Pick<State, "phase3_impact" | "iter
   );
 }
 
+/** Prompt 210: istenen değişiklik bölümünün üst sınırı ve kesim işareti. */
+export const REQUESTED_CHANGES_MAX_CHARS = 2500;
+export const REQUESTED_CHANGES_TRUNCATED = "… [truncated by MyCL]";
+const REQUESTED_CHANGES_RULE =
+  "DIRECTION RULE: a test failing because it verifies the OLD form of a listed behavior is obsolete; do not revert app code to " +
+  "the old behavior; fix that test's expectation.";
+
+/**
+ * SAF (prompt 210): Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" kaydı — kapı mahkemesi, kapı düzelticisi
+ * ve hata analizine giden İngilizce bölüm. Bu yinelemenin haritalı etki kaydında `changes` etkili, kullanıcının istediği ya da
+ * istenmediği hâlde kullanıcının "devam" ile kabul ettiği madde yoksa boş (`at_risk`, `breaks` ve kabul edilmemiş maddeler
+ * girmez). Satır biçimi `impactContextForAgent` ile aynı; sınır aşılırsa liste görünür işaretle kesilir, yön kuralı korunur.
+ */
+export function requestedChangesContextForAgent(
+  state: Pick<State, "phase3_impact" | "iteration_started_at" | "intent_summary" | "intent_summary_raw">,
+): string {
+  const imp = state.phase3_impact;
+  if (!imp || imp.map !== "ok" || imp.iteration_started_at !== state.iteration_started_at) return "";
+  const accepted = imp.escalate && imp.decision === "continue";
+  const items = imp.affected.filter((a) => a.effect === "changes" && (a.requested || accepted));
+  if (items.length === 0) return "";
+  const intent = (state.intent_summary ?? state.intent_summary_raw ?? "").trim();
+  const lines = items.map((a) => `- changes${a.requested ? " (requested by the user)" : " (NOT requested)"}: ${a.statement} — ${a.why}`);
+  let body =
+    "\n\n## This request deliberately changes existing behavior (Phase 3 impact record)\n" +
+    (intent ? `Request intent: ${intent}\n` : "") +
+    `Listed behavior changes:\n${lines.join("\n")}\n` +
+    (items.some((a) => !a.requested) ? "The user accepted the NOT requested changes above and asked to continue.\n" : "");
+  const room = REQUESTED_CHANGES_MAX_CHARS - REQUESTED_CHANGES_RULE.length;
+  if (body.length > room) body = `${body.slice(0, room - REQUESTED_CHANGES_TRUNCATED.length - 1)}${REQUESTED_CHANGES_TRUNCATED}\n`;
+  return body + REQUESTED_CHANGES_RULE;
+}
+
 // ───────────── Prompt 162: iş paketi ─────────────
 // Faz 3'ün etki analizi dokunulacak var olan dosyaları kesin hesaplar; kod yazan ajan (Faz 8, Faz 5) önce bunları okur. Liste
 // yazmayı ENGELLEMEZ: paket dışı yazım istek sonunda yalnız ölçülür (`work-packet-coverage` olayı; hükme etkisi yok).

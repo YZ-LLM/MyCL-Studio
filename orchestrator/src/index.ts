@@ -317,6 +317,7 @@ import {
   escalatedItems,
   impactEscalation,
   Phase3Controller,
+  requestedChangesContextForAgent,
   workPacketCoverageEventDetail,
   workPacketDetail,
   workPacketOnDisk,
@@ -2910,6 +2911,7 @@ async function failPhase(
           projectRoot: runtime.state.project_root,
           gateLabel: `Faz ${n}`,
           errors: ctrl?.lastFailReason ?? message,
+          impactSection: requestedChangesContextForAgent(runtime.state),
         });
         ruling = mahkemeRuling(insp);
         // TECRÜBE-RECORD (Parça 2): mahkeme kararını derse çevir (sorun→kanıtlı-çözüm→ilke; best-effort).
@@ -3101,6 +3103,7 @@ async function failPhase(
           gateLabel: `Faz ${n}`,
           errors: ctrl?.lastFailReason ?? message,
           loop: { attempts: priorCount },
+          impactSection: requestedChangesContextForAgent(runtime.state),
         });
         const ruling = mahkemeRuling(insp);
         // TECRÜBE-RECORD (Parça 2): döngü-mahkemesi kararını derse çevir (best-effort).
@@ -11498,6 +11501,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               projectRoot: state.project_root,
               gateLabel: phaseLabelTR(next, spec),
               errors: outcome.stderr,
+              impactSection: requestedChangesContextForAgent(state),
             });
             const ruling = mahkemeRuling(insp);
             // TECRÜBE-RECORD (Parça 2): bu gate-mahkemesi kararını da derse çevir.

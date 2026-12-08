@@ -25,6 +25,7 @@ import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.j
 import { resolveLlmClient, isApiAccountError, isProviderUnreachable } from "./claude-api.js";
 import { backendForRole, isTurkishMode, orchestratorModelId, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
+import { requestedChangesContextForAgent } from "./phase-3.js";
 import { type AskqOption, emitAskq, emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle, withClaudeStreamBanner } from "./ipc.js";
 import { describeTouchedForFiles } from "./foreign-write-consent.js";
 import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES, MAIN_AGENT_TURKISH_RULE, USER_FACING_CLARITY_RULE } from "./agent-language.js";
@@ -513,6 +514,8 @@ export function buildErrorAnalysisPrompt(
   errCtx: ErrorContext,
   canInvestigate = true,
   projectFacts?: string,
+  /** Prompt 210: Faz 3 değişiklik bölümü (`requestedChangesContextForAgent`); boşsa istem bugünkü gibi. */
+  changesSection?: string,
 ): string {
   return [
     "You are MyCL Studio's orchestrator. A phase in the build pipeline just FAILED.",
@@ -547,6 +550,13 @@ export function buildErrorAnalysisPrompt(
           "INTENTIONAL / by-design (e.g. a dev-only seeded credential a test/review harness needs, a marker the",
           "spec asked for)? If so, it is a FALSE-POSITIVE — say so and recommend the user ACCEPT it (document it),",
           "NOT re-fix it. Repeating the same fix that already failed is the wrong move.",
+        ]
+      : []),
+    ...(changesSection
+      ? [
+          "",
+          changesSection.trim(),
+          "Your solutions MUST NOT revert the listed change: never propose bringing back the OLD form of a listed behavior.",
         ]
       : []),
     "",
@@ -719,6 +729,7 @@ export async function analyzeAndAskError(
     // Proje-gerçeklerini ajana ver (YZLLM: "proje bilgisini cömertçe ver → daha iyi yanıt"; ajan JS/TS bilsin).
     const facts = await buildProjectFacts(state.project_root).catch(() => null);
     const factsSummary = facts?.summary;
+    const changesSection = requestedChangesContextForAgent(state);
     // CANLI BUG (YZLLM 2026-07-21 ekran: şerit "boşta" derken orkestratör analiz ediyordu): eskiden tek-atış
     // emitChatMessage'dı → API yolunda (Anthropic SDK, withClaudeStreamBanner YOK) hiç çalışan-banner yayılmıyor
     // → ActivityBar runningLabel=null görüp 1-3 dk boyunca "boşta" sanıyordu. Kurulu desen (emitPhaseRunning,
@@ -734,7 +745,7 @@ export async function analyzeAndAskError(
         () => runClaudeCli({
         // Prompt 157: Türkçe kipte (çevirmen yok) bulgu metinleri Türkçe yazılır; kapalıyken istem aynen.
         systemPrompt: withReadOnlyProject(
-          buildErrorAnalysisPrompt(errCtx, true, factsSummary) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
+          buildErrorAnalysisPrompt(errCtx, true, factsSummary, changesSection) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
         ),
         userMessage: "Inspect the failure and emit the error_analysis JSON block now.",
         modelId: analysisModel,
@@ -781,7 +792,7 @@ export async function analyzeAndAskError(
         const response = await client.messages.create({
           model,
           max_tokens: 2048,
-          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
+          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary, changesSection) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
           messages: [
             {
               role: "user",

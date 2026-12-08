@@ -37,6 +37,7 @@ import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
 import { appliedPrototypeReader } from "./prototype-cache.js";
 import { isStubGateCommand } from "./base/mechanical-runner.js";
+import { requestedChangesContextForAgent } from "./phase-3.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
 
 /** Düzeltmenin sonucu: koştu mu + ajanın düzenlediği dosyalar (code-edit kayıtlarıyla aynı kaynak). */
@@ -1585,6 +1586,8 @@ export async function runGateAutofix(
   const editedFiles = new Set<string>();
   let snapshot: FixSnapshot | undefined;
   const facts = await buildProjectFacts(state.project_root).catch(() => null);
+  // Prompt 210: Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" kaydı; boşsa istem bugünkü gibi.
+  const changesSection = requestedChangesContextForAgent(state);
   // Prompt 191: kısıtlı denemenin istemi mahkeme ya da müfettiş gerekçesini taşımaz (`withGuidance` false); öteki her satır aynı.
   const systemPromptFor = (withGuidance: boolean): string => [
     `You are fixing ONLY the errors reported by the "${gateLabel}" static-check gate. This is the dedicated`,
@@ -1632,6 +1635,7 @@ export async function runGateAutofix(
     "  and rolled back.",
     "- Tests that existed BEFORE this request are the contract: do NOT change or delete their expectations (adding a NEW",
     "  expectation is fine). MyCL compares your edit with the old test: a changed or deleted old expectation is REJECTED.",
+    ...requestedChangesFixLines(changesSection, !withGuidance),
     "- After fixing, STOP (no further tool calls). Do not run the linter yourself — the gate re-runs automatically.",
     "",
     // Prompt 128 (inceleme bulgusu): Faz 16 (uçtan uca) kapısının oto düzeltmesi mycl-e2e/ testlerine dokunabilir.
@@ -2155,6 +2159,31 @@ export function oldTestConstraintLines(refusals: readonly string[]): string[] {
     "The failure comes from a change made in THIS request: fix the PRODUCTION code so the old test passes UNCHANGED (keep the",
     "markup, names and behavior the old test relies on while keeping this request's new behavior).",
     "An analysis that calls the old test wrong does NOT permit changing it.",
+  ];
+}
+
+/**
+ * SAF (prompt 210): Faz 3 değişiklik bölümü doluysa kapı düzelticisinin istem satırları. Yasak her denemede; eski testin
+ * beklentisini değiştirme yolu yalnız ilk ve ek denemede ("eski test sözleşmedir" kuralının tek istisnası, yalnız listedeki
+ * davranışlar için). Kısıtlı denemede (prompt 191) bu yol yok: eski davranışı geri getirmek tek yolsa dosya değiştirmeden durur.
+ * Bölüm boşsa satır yok (istem bugünkü gibi).
+ */
+export function requestedChangesFixLines(section: string, constrained: boolean): string[] {
+  if (!section) return [];
+  return [
+    "",
+    section.trim(),
+    "- PROHIBITION: do NOT revert app code to the OLD form of a behavior listed above — that change is what this request asks for.",
+    ...(constrained
+      ? ["- In this attempt the old test stays unchanged: if the only way to make the old test pass is to bring back a listed OLD",
+          "  behavior, stop without changing files."]
+      : [
+          "- SOLE EXCEPTION to \"If a test catches a REAL bug, fix the CODE\" and \"Tests that existed BEFORE this request are the",
+          "  contract\", ONLY for the listed behaviors: if a test that existed BEFORE this request fails because it verifies the OLD",
+          "  form of a listed behavior, change that test's expectation to the new behavior and print one line per such file:",
+          `  ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior>`,
+        ]),
+    "",
   ];
 }
 

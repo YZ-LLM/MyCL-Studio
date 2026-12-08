@@ -1,5 +1,12 @@
 ## 2026-11-28
 
+- **Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" kaydı kapı mahkemesine, kapı düzelticisine ve hata analizine gider (prompt 210).**
+  - Neden: üç ajan isteğin hangi davranışı bilerek değiştirdiğini bilmiyordu; eski biçimi doğrulayan eski test düşünce uygulama kodunu eski davranışa döndürmeye yönelebiliyordu.
+  - Yazılan: `phase-3.ts` içinde saf `requestedChangesContextForAgent` (bu yinelemenin haritalı kaydında istenen ya da "devam" ile kabul edilen `changes` maddeleri; niyet, `impactContextForAgent` satır biçimi, yön kuralı; 2500 karakter sınırı ve görünür kesim işareti). Mahkeme: `inspector.ts` `impactSection` seçeneği ve saf `gateFindingIntent` (genel cümle + bölüm); `index.ts` içindeki üç `inspectGateFinding` çağrısı bölümü verir. Düzeltici: `runGateAutofix` bölümü `state`'ten kurar; saf `requestedChangesFixLines` her denemede yasağı, ilk ve ek denemede eski beklentiyi değiştirme yolunu (`MYCL_OLD_TEST_OBSOLETE` satırı; iki kuralın tek istisnası, yalnız listedeki davranışlar), kısıtlı denemede "dosya değiştirmeden dur" cümlesini ekler. Hata analizi: `buildErrorAnalysisPrompt` dördüncü seçenek olarak bölümü alır, iki çağrı da verir; JSON sözleşmesi aynı.
+  - Davranış regresyonu (kural 14): bölüm boşken (kayıt yok, harita yok, başka yineleme, yalnız `at_risk`/`breaks`, kabul edilmemiş istenmemiş madde) mahkemenin niyeti, düzelticinin üç istemi ve hata analizi istemi karakter karakter bugünkü gibi; testlerle sabitlendi. Eski test ölçüsü, ret, ek deneme ve soru sırası, tutmayan düzeltmenin geri alınması ve Faz 16 yeniden başlatması değişmedi; Faz 8, Faz 9 ve `assets/` dokunulmadı.
+  - Kırılma riski: ilk denemede eski beklentiyi değiştiren düzeltme ölçü sırası değişmediği için yine bir kez reddedilir; kullanıcıya soru ek denemeden sonra gelir.
+  - Kural 15: yeni rol, kapı türü ya da depo yok; var olan Faz 3 etki kaydı var olan üç isteme taşındı.
+
 - **fix(eski test koruması): kayıp birimi zarar görmüş taban satırı; eski teste yalnız ekleme yapan düzeltme artık reddedilmez, akış sonu emniyeti onaylı kaybı yeniden saymaz (prompt 209)**
   Neden. Deneme 203: Faz 10 lint düştü; kapı içi düzeltme iki kez yalnız satır ekledi (kullanılmayan değişkenlere beklenti) ve
   ikisi de `gate-autofix-old-test-refused` ile geri alındı, iş mahkeme, hata analizi ve Faz 0'a girdi. Kök: kayıp kaydı
