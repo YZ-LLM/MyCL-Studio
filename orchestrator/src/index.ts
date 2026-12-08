@@ -8771,7 +8771,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
         (backendTail.length > 0 ? ` || backend: ${backendTail.join(" ⏎ ").slice(-700)}` : "") +
         // Prompt 172: bekleyen adım ve kanıt dosyası (ya da yazılamadığı) — ayrıntının sonunda, önceki alanlar aynen.
         ` || bekleyen adım: ${(result.waitingStep ?? WAITING_STEP_UNKNOWN).slice(0, 200)}` +
-        (result.evidencePath ? ` || kanıt: ${result.evidencePath}` : result.evidenceError ? ` || kanıt yazılamadı: ${result.evidenceError.slice(0, 120)}` : ""),
+        (result.evidencePath ? ` || kanıt: ${result.evidencePath}` : result.evidenceError ? ` || kanıt yazılamadı: ${result.evidenceError.slice(0, 120)}` : "") +
+        // Prompt 206: doğrulama ajanının kök neden teşhisi ("test doğru, uygulama bozuk") — yalnız teşhis varken, sonda.
+        (result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 300)}` : ""),
     });
     emitChatMessage(
       "system",
@@ -8780,6 +8782,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
         : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.") +
         (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : "") +
         `\nBekleyen adım: ${result.waitingStep ?? WAITING_STEP_UNKNOWN}` +
+        (result.appBugDiagnosis
+          ? `\nDoğrulama ajanının teşhisi (uygulama hatası, test doğru): ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 600)}`
+          : "") +
         (result.evidencePath
           ? `\nKanıt dosyası (koşuların çıktısı ve hata bağlamı): ${result.evidencePath}`
           : result.evidenceError

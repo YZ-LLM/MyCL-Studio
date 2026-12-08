@@ -13,7 +13,7 @@
 // sayfa-yükleme testi prompt'ta yasak.
 
 import { exec } from "node:child_process";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { appendAudit } from "./audit.js";
@@ -94,6 +94,8 @@ export function buildFailureBugReport(
   featureTr: string,
   specRel: string,
   errorSnippet: string,
+  /** Prompt 206: doğrulama ajanının kök neden teşhisi (uygulama hatası); yoksa bölüm yazılmaz. */
+  appBugDiagnosis?: string,
 ): string {
   return [
     `"${featureTr}" özelliği için otomatik üretilen E2E testi (${specRel}) BAŞARISIZ oldu.`,
@@ -102,6 +104,7 @@ export function buildFailureBugReport(
     `Hata çıktısı:`,
     errorSnippet || "(çıktı yok)",
     ``,
+    ...(appBugDiagnosis ? [`Doğrulama ajanının teşhisi (uygulama hatası, test doğru):`, appBugDiagnosis, ``] : []),
     `CERRAHİ ol: Hatada adı geçen yolu/komponenti (örn. başarısız HTTP isteğinin route handler'ı veya ilgili component) DOĞRUDAN oku ve kök nedeni adlandır. Neden UYGULAMA KODUNDADIR — OS/process forensiği (lsof, ps, dosya handle) YAPMA. Özellik mi bozuk, test mi hatalı ayır; uygun düzeltmeyi öner. Birkaç dosya okuyunca yeterli bilgin olur — uzun keşfe dalma.`,
   ].join("\n");
 }
@@ -222,7 +225,9 @@ export async function runRepairRounds(p: {
   aborted?: () => boolean;
   onRound?: (round: number) => void;
   max?: number;
-}): Promise<{ run: VerifyTestRun; rounds: number; runs: Array<{ label: string; output: string }> }> {
+  /** Prompt 206: senaryo dosyası (mutlak). Verilirse her onarımdan sonra teşhis dosyasına ve senaryonun değişip değişmediğine bakılır. */
+  specAbs?: string;
+}): Promise<RepairRoundsOutcome> {
   const max = p.max ?? VERIFY_REPAIR_MAX_ROUNDS;
   let run = p.first;
   const runs = [{ label: "first run", output: run.output }];
@@ -233,29 +238,91 @@ export async function runRepairRounds(p: {
     // Prompt 190 (deneme 163): turu başlatan başarısız koşunun neden düştüğü kayıtta yoktu (yalnız `verify-repair-rounds`
     // olayı). Çıktısının son 300 karakteri iz kaydına (yalnız gözlem; onarım iletisi ve döngü aynı; denetim kaydına yazılmaz).
     log.info("verify-feature", "onarım turunu başlatan koşu", { round: rounds, output_tail: run.output.slice(-300) });
+    const specBefore = p.specAbs !== undefined ? await safeRead(p.specAbs) : null;
     await p.repair(run.output, rounds);
+    if (p.specAbs !== undefined) {
+      // Prompt 206 (deneme 193, 194): ajan "test doğru, uygulama bozuk" deyip teşhisi yazdıysa yeniden koşu ve yeni tur yok;
+      // sonuç son kırmızı koşu (fail). Teşhis okunur, dosya silinir.
+      const diagnosis = await takeAppBugDiagnosis(p.specAbs);
+      if (diagnosis !== null) return { run, rounds, runs, stop: "app-bug", diagnosis };
+      if ((await safeRead(p.specAbs)) === specBefore) {
+        // Ajan testi değiştirmedi, teşhis de yazmadı: kararsız ilk koşu kendiliğinden geçebilir → bir kez yeniden koş, yeni tur yok.
+        run = await p.rerun();
+        runs.push({ label: `run after repair ${rounds}`, output: run.output });
+        return { run, rounds, runs, stop: "unchanged" };
+      }
+    }
     run = await p.rerun();
     runs.push({ label: `run after repair ${rounds}`, output: run.output });
   }
   return { run, rounds, runs: rounds === 0 ? [{ label: "run", output: run.output }] : runs };
 }
 
+/** Prompt 206: onarım döngüsünün sonucu; `stop` yalnız erken duruşta (teşhis yazıldı ya da senaryo değişmedi). */
+export interface RepairRoundsOutcome {
+  run: VerifyTestRun;
+  rounds: number;
+  runs: Array<{ label: string; output: string }>;
+  stop?: RepairStop;
+  /** `stop === "app-bug"` iken doğrulama ajanının kök neden teşhisi. */
+  diagnosis?: string;
+}
+export type RepairStop = "app-bug" | "unchanged";
+
+/** Prompt 206: doğrulama ajanının kök neden teşhisini yazdığı geçici dosya — senaryo dosyasının yanında. */
+export function appBugPath(spec: string): string {
+  return `${spec}.app-bug.md`;
+}
+
+/** Teşhis metninin üst sınırı (dosya okunduktan sonra). */
+export const APP_BUG_DIAGNOSIS_MAX = 4_000;
+
+/**
+ * Prompt 206: teşhis dosyası varsa metnini al ve dosyayı sil (projede kalmaz; silinemezse görünür uyarı). Yoksa null. Boş dosya
+ * da teşhis sayılır (ajan "uygulama hatası" dedi) ama metnin boş olduğu söylenir.
+ */
+export async function takeAppBugDiagnosis(specAbs: string): Promise<string | null> {
+  const path = appBugPath(specAbs);
+  let text: string;
+  try {
+    text = await readFile(path, "utf-8");
+  } catch {
+    return null;
+  }
+  try {
+    await rm(path, { force: true });
+  } catch (e) {
+    log.warn("verify-feature", "teşhis dosyası silinemedi", e);
+    emitChatMessage("system", `⚠️ Doğrulama ajanının teşhis dosyası silinemedi, projede kaldı: ${path} (${String(e).slice(0, 160)})`);
+  }
+  const t = text.trim().slice(0, APP_BUG_DIAGNOSIS_MAX);
+  return t.length > 0 ? t : "(teşhis dosyası boş)";
+}
+
+/** SAF (prompt 206): iki onarım iletisinin ortak "uygulama hatası" çıkışı (İngilizce). */
+export function appBugInstruction(specRel: string): string {
+  return (
+    ` If the BEHAVIOR itself is wrong and the test is correct, do NOT change the test file: write the root cause (file, line, ` +
+    `mechanism; a few sentences) to ${appBugPath(specRel)} and stop. Do not edit application code.`
+  );
+}
+
 export type RepairRoundsResult = "pass" | "fail" | "weakened" | "aborted" | "guard_tripped";
 
-/** SAF: `verify-repair-rounds` ayrıntısı. */
-export function repairRoundsDetail(rounds: number, result: RepairRoundsResult, specRel: string): string {
-  return `rounds=${rounds} result=${result} spec=${specRel}`.slice(0, 300);
+/** SAF: `verify-repair-rounds` ayrıntısı; erken duruşta nedeni (`stop=app-bug` / `stop=unchanged`). */
+export function repairRoundsDetail(rounds: number, result: RepairRoundsResult, specRel: string, stop?: RepairStop): string {
+  return `rounds=${rounds} result=${result}${stop ? ` stop=${stop}` : ""} spec=${specRel}`.slice(0, 300);
 }
 
 /** Onarım turu koştuysa (`rounds` ≥ 1) `verify-repair-rounds` olayı; koşmadıysa olay yok. */
-async function recordRepairRounds(root: string, rounds: number, result: RepairRoundsResult, specRel: string): Promise<void> {
+async function recordRepairRounds(root: string, rounds: number, result: RepairRoundsResult, specRel: string, stop?: RepairStop): Promise<void> {
   if (rounds < 1) return;
   await appendAudit(root, {
     ts: Date.now(),
     phase: VERIFY_PHASE_ID,
     event: VERIFY_REPAIR_ROUNDS_EVENT,
     caller: "mycl-orchestrator",
-    detail: repairRoundsDetail(rounds, result, specRel),
+    detail: repairRoundsDetail(rounds, result, specRel, stop),
   }).catch((e) => log.warn("verify-feature", "onarım turu kaydı yazılamadı", e));
 }
 
@@ -609,6 +676,7 @@ export async function verifyFeatureHandler(
   // 7. Fail → en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu (prompt 179; her tur en son koşunun gerçek hata çıktısıyla)
   let repairLoss: string[] = [];
   let repairRounds = 0;
+  let appBugDiagnosis: string | undefined;
   if (!run.ok) {
     // Prompt 177: karşılaştırma İLK onarımdan önceki içerikle (ara turlarla değil).
     const beforeRepair = await safeRead(specAbs);
@@ -624,19 +692,22 @@ export async function verifyFeatureHandler(
         await runCodegen(
           buildSystemPrompt(featureEn, slug, snapshot, authConfigured, layout) +
             repairRoundNote(n) +
-            `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} failed:\n${buildRepairContext(latest)}\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature. If the FEATURE itself looks broken (not the test), keep the test correct so it reports the real failure.`,
+            `\n\nPREVIOUS ATTEMPT FAILED. The test at ${specRel} failed:\n${buildRepairContext(latest)}\nRead the existing file and the app, then fix the selectors/assertions so the test correctly exercises the feature.` +
+            appBugInstruction(specRel),
           `Fix the failing test at ${specRel} for: ${featureEn}.`,
           { state, config, modelId, apiKey, toolCtx },
         );
       },
       rerun: () => runGeneratedTest(state.project_root, specRel),
+      specAbs,
     });
     run = loop.run;
     repairRounds = loop.rounds;
+    appBugDiagnosis = loop.diagnosis;
     // Prompt 177: onarım beklenti kaybettirdiyse yeşil "GEÇTİ" denmez (aşağıda dürüst "doğrulayamadım").
     specContent = await safeRead(specAbs);
     if (run.ok) repairLoss = repairExpectationLoss(beforeRepair, specContent, specRel);
-    await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel);
+    await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel, loop.stop);
   }
   if (repairLoss.length > 0) {
     emitChatMessage(
@@ -680,13 +751,15 @@ export async function verifyFeatureHandler(
     const snippet = extractFailSnippet(run.output);
     emitChatMessage(
       "system",
-      `❌ "${targetFeatureTr}" testi **BAŞARISIZ** — test gerçek bir hata yakaladı (mock yok).${snippet ? `\n\nHata özeti:\n${snippet}` : ""}\n\n🔎 Kök nedeni araştırıp çözüm öneriyorum…`,
+      `❌ "${targetFeatureTr}" testi **BAŞARISIZ** — test gerçek bir hata yakaladı (mock yok).${snippet ? `\n\nHata özeti:\n${snippet}` : ""}` +
+        (appBugDiagnosis ? `\n\nDoğrulama ajanının teşhisi (uygulama hatası): ${appBugDiagnosis.slice(0, 600)}` : "") +
+        `\n\n🔎 Kök nedeni araştırıp çözüm öneriyorum…`,
     );
     return {
       statePatch: dev.statePatch,
       followUp: {
         kind: "debug_triage",
-        bugReport: buildFailureBugReport(targetFeatureTr, specRel, snippet),
+        bugReport: buildFailureBugReport(targetFeatureTr, specRel, snippet, appBugDiagnosis),
       },
     };
   }
@@ -718,6 +791,8 @@ export type RealAppGateOutcome =
       evidencePath?: string;
       /** Prompt 172: kanıt dosyası yazılamadıysa nedeni (görünür not). */
       evidenceError?: string;
+      /** Prompt 206: doğrulama ajanının kök neden teşhisi ("test doğru, uygulama bozuk"); yalnız teşhis yazıldıysa. */
+      appBugDiagnosis?: string;
     }
   | {
       outcome: "cannot_run";
@@ -979,15 +1054,17 @@ export async function verifyIntentAgainstApp(
         sysPrompt +
           repairRoundNote(n) +
           // Prompt 131: test iki kez koşar; ikinci koşudaki çakışma test VERİSİNİN düzeltilmesini ister (seçici değil).
-          `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(latest)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion. If the behavior itself is still wrong (not a test error), keep the test correct so it reports the real failure.`,
+          `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(latest)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.` +
+          appBugInstruction(specRel),
         `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
         { state, config, modelId, apiKey, toolCtx },
       );
     },
     rerun: () => runGeneratedTest(state.project_root, specRel),
+    specAbs,
   });
   const run = loop.run;
-  const rounds = (result: RepairRoundsResult) => recordRepairRounds(state.project_root, loop.rounds, result, specRel);
+  const rounds = (result: RepairRoundsResult) => recordRepairRounds(state.project_root, loop.rounds, result, specRel, loop.stop);
 
   // MAHKEME (2026-07-22, sahte-yeşil merceği): iptal ORTADA geldiyse (kullanıcı Full Test'i durdurdu) ve koşum
   // başarısız bittiyse, onarım turları `aborted()` yüzünden başlamadı ya da sürmedi → bu bir GERÇEK bug değil.
@@ -1034,6 +1111,7 @@ export async function verifyIntentAgainstApp(
     slug,
     // Prompt 179: bütün koşular (`first run`, `run after repair 1..N`).
     runs: loop.runs,
+    appBugDiagnosis: loop.diagnosis,
   });
   return {
     result: {
@@ -1041,6 +1119,7 @@ export async function verifyIntentAgainstApp(
       failSnippet: extractFailSnippet(run.output),
       waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
       ...("path" in ev ? { evidencePath: ev.path } : { evidenceError: ev.error }),
+      ...(loop.diagnosis ? { appBugDiagnosis: loop.diagnosis } : {}),
     },
   };
 }
@@ -1084,8 +1163,11 @@ export function buildFailEvidence(p: {
   runs: ReadonlyArray<{ label: string; output: string }>;
   waitingStep: string;
   context: { rel: string; text: string } | { note: string } | null;
+  /** Prompt 206: doğrulama ajanının kök neden teşhisi; yalnız varken ayrı bölüm. */
+  appBugDiagnosis?: string;
 }): string {
   const parts = [`# Real-app verification failure\n\nWaiting step: ${p.waitingStep}\n`];
+  if (p.appBugDiagnosis) parts.push(`## Verification agent diagnosis (app bug, test is correct)\n\n${p.appBugDiagnosis}\n`);
   for (const r of p.runs) {
     const out = stripAnsi(r.output);
     const cut = out.length > EVIDENCE_RUN_MAX_CHARS ? `[first ${out.length - EVIDENCE_RUN_MAX_CHARS} chars cut]\n` : "";
@@ -1108,6 +1190,7 @@ export async function writeRealAppFailEvidence(p: {
   slug: string;
   runs: ReadonlyArray<{ label: string; output: string }>;
   now?: number;
+  appBugDiagnosis?: string;
 }): Promise<{ path: string } | { error: string }> {
   const last = p.runs[p.runs.length - 1]?.output ?? "";
   const cp = errorContextPath(last, p.projectRoot);
@@ -1119,7 +1202,12 @@ export async function writeRealAppFailEvidence(p: {
   } else if (cp) {
     context = { note: `Error context path ${cp.raw} rejected: outside the project root.` };
   }
-  const text = buildFailEvidence({ runs: p.runs, waitingStep: extractWaitingStep(last) ?? WAITING_STEP_UNKNOWN, context });
+  const text = buildFailEvidence({
+    runs: p.runs,
+    waitingStep: extractWaitingStep(last) ?? WAITING_STEP_UNKNOWN,
+    context,
+    ...(p.appBugDiagnosis ? { appBugDiagnosis: p.appBugDiagnosis } : {}),
+  });
   const name = `realapp-fail-${p.requestTs ?? 0}-${p.now ?? Date.now()}-${p.slug.slice(0, 60)}.md`;
   const rel = join(".mycl", "traces", name);
   try {
@@ -1135,13 +1223,25 @@ export async function writeRealAppFailEvidence(p: {
 /**
  * SAF (prompt 172): düşüşün işe ve sonraki denemeye giden notu — özet + bekleyen adım + kanıt dosyası (ya da yazılamadığı).
  */
-export function realAppFailNote(r: { failSnippet: string; waitingStep?: string; evidencePath?: string; evidenceError?: string }): string {
+export function realAppFailNote(r: {
+  failSnippet: string;
+  waitingStep?: string;
+  evidencePath?: string;
+  evidenceError?: string;
+  appBugDiagnosis?: string;
+}): string {
   const evidence = r.evidencePath
     ? ` | kanıt dosyası (Read ile okunabilir): ${r.evidencePath}`
     : r.evidenceError
       ? ` | kanıt dosyası yazılamadı: ${r.evidenceError.slice(0, 120)}`
       : "";
-  return `${r.failSnippet.slice(0, 600)} | bekleyen adım: ${r.waitingStep ?? WAITING_STEP_UNKNOWN}${evidence}`;
+  // Prompt 206: teşhis varken hata özetinin payı 600 → 300; teşhisin ilk 600 karakteri özetten hemen sonra gelir, böylece 1500
+  // sınırında (çağıranın `lastFailMax`) kesilmez (önek + 300 + teşhis ≈ 1000 karakter).
+  const diagnosis = r.appBugDiagnosis
+    ? ` | doğrulama ajanının teşhisi (uygulama hatası): ${r.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 600)}`
+    : "";
+  const snippet = r.failSnippet.slice(0, diagnosis ? 300 : 600);
+  return `${snippet}${diagnosis} | bekleyen adım: ${r.waitingStep ?? WAITING_STEP_UNKNOWN}${evidence}`;
 }
 
 interface CodegenDeps {

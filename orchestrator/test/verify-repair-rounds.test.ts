@@ -143,7 +143,8 @@ describe("tur notu, olay ve kablolama", () => {
     expect(vf).toContain('await rounds("pass"); return { result: { outcome: "pass" } };');
     expect(vf).toContain('await rounds("guard_tripped"); return { result: { outcome: "cannot_run", reason: "guard_tripped" } };');
     // elle doğrulama (sohbet yolu): sonuç ve beklenti kaybı aynı olaya
-    expect(vf).toContain('await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel);');
+    // Prompt 206: erken duruşun nedeni (`loop.stop`) de geçer.
+    expect(vf).toContain('await recordRepairRounds(state.project_root, repairRounds, repairLoss.length > 0 ? "weakened" : run.ok ? "pass" : "fail", specRel, loop.stop);');
   });
 });
 

@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **fix(gerçek uygulama doğrulaması): ajan "test doğru, uygulama bozuk" deyince onarım turları durur; kök neden teşhisi kanıta, iletiye, kayda ve sonraki denemenin notuna taşınır (prompt 206)**
+  Neden. Deneme 193 ve 194: Faz 9 düzeltmesi listeyi "Yükleniyor…" durumunda bıraktı, bunu yalnız gerçek uygulama doğrulaması
+  yakaladı. Doğrulama ajanı ikinci turda kök nedeni buldu (StrictMode altında takılı kalan bayrak); MyCL turları sürdürdü, üçüncü
+  tur geçmişi silinmiş ajanla testi yine düzenledi, teşhis hiçbir yere yazılmadı; sonraki deneme yalnız Playwright satırını aldı.
+  Yazılan. `verify-feature.ts`: iki onarım iletisi ortak `appBugInstruction` ile "davranış yanlışsa testi değiştirme, kök nedeni
+  `<senaryo>.app-bug.md` dosyasına yaz ve bitir; uygulama koduna dokunma" der (eski "testi doğru tut" cümlesinin yerine). Ortak
+  `runRepairRounds` senaryo dosyası verilince her onarımdan sonra bakar: teşhis dosyası varsa yeniden koşu ve yeni tur yok
+  (`stop=app-bug`, sonuç son kırmızı koşu); teşhis yok ve senaryo değişmediyse bir kez yeniden koşu, yeni tur yok
+  (`stop=unchanged`); öteki durumda döngü aynen. `takeAppBugDiagnosis` metni alır ve dosyayı siler (silinemezse görünür uyarı).
+  Teşhis: kanıt dosyasında ayrı bölüm (`buildFailEvidence`), `RealAppGateOutcome` düşüşünde `appBugDiagnosis`, `realAppFailNote`
+  içinde hata özetinden hemen sonra ilk 600 karakter (teşhis varken özetin payı 600 → 300, 1500 sınırında kesilmez), elle
+  doğrulamada `buildFailureBugReport` ve sohbet iletisi. `verify-repair-rounds` ayrıntısına `stop=…`. `index.ts`: "❌ Gerçek
+  uygulama doğrulaması BAŞARISIZ" iletisine teşhis satırı, `realapp-verify-fail` ayrıntısına ` || teşhis: …` (en çok 300).
+  Davranış regresyonu (kural 14). Ajan testi düzeltir ve teşhis yazmazsa turlar bugünkü gibi (en çok 3). Onarımdan sonraki
+  yeşilde sahte ve boş test denetimi ile beklenti kaybı denetimi aynen; erken duruş PASS üretmez (ya son kırmızı, ya bugünkü
+  denetimlerden geçen yeşil). İptal aynen. Ajan testi değiştirmedi, teşhis de yazmadı: bugün kalan turlar da koşardı, artık bir
+  yeniden koşu ve dur. Hem testi değiştirip hem teşhis yazdıysa teşhis geçerli, yeniden koşu yok. Kuyruğa geri koyma, deneme
+  sayısı, `gateFailures`, kanıt dosyasının var olan bölümleri aynen; teşhis bölümü ve satırları yalnız teşhis varken. Teşhis
+  yokken not, ileti ve kayıt ayrıntısı bugünküyle aynı. `CodegenOutcome`, arka uçlar ve `assets/` değişmedi.
+  Kırılma riski. Ajan test hatasını yanlışlıkla uygulama hatası sayıp teşhis yazarsa kalan turlar koşmaz ve iş o denemede düşer;
+  teşhis sonraki denemeye gittiği için yanlış teşhis orada da yön verebilir.
+  Kural 15. Yeni rol, kapı ya da kayıt deposu yok: teşhis dosyası geçicidir, okunur ve silinir; var olan döngü ve notlar taşır.
+
 - **fix(Faz 7 göç): yazılacak göç dosyaları Faz 12/13'ün şema kurallarından yazmadan önce geçer; ret nedeni ve düzeltme yolu ajana döner (prompt 205)**
   Neden. Deneme 193'te Faz 7'nin hedefli düzeltmesi `.mycl/migrations/` altına geri alma bölümü olmayan bir tablo yenilemesi yazdı;
   Faz 13 bu dosyada altı kez `irreversible_migration` buldu, düzelticiler `.mycl/` altına yazamadı, bulgu otomatik kabul edildi
