@@ -28,6 +28,7 @@ import {
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
 import { impactContextForAgent } from "./phase-3.js";
+import { startContractNeed, type StartContractNeed } from "./dev-server-command.js";
 
 /** Prompt 178: Faz 3'ün öngördüğü etki varsa Faz 4'e riskler bölümü talimatıyla. */
 function impactForSpec(text: string): string {
@@ -83,6 +84,23 @@ const TOOL_WRITE_SPEC: ToolDef = {
           },
         },
       },
+      start_commands: {
+        type: "array",
+        description:
+          "How the app is started: one entry per command the user runs (e.g. the dev command, plus backend/frontend commands " +
+          "when they are separate). Each: {command, starts (what it starts), opens_ui (true for the command that opens the UI)}. " +
+          "A single-server start command reads its port from the PORT environment variable; the requested port is only the default when PORT is absent. " +
+          "REQUIRED when the project has no start command yet (first build); omit when the project already has its start commands.",
+        items: {
+          type: "object",
+          required: ["command", "starts"],
+          properties: {
+            command: { type: "string" },
+            starts: { type: "string" },
+            opens_ui: { type: "boolean" },
+          },
+        },
+      },
       assumptions: {
         type: "array",
         description:
@@ -128,6 +146,35 @@ interface SpecData {
   risks: Array<{ title: string; detail: string }>;
   /** #1 (varsayım görünürlüğü): kullanıcının açıkça demediği ama spec'in dayandığı varsayımlar. Opsiyonel. */
   assumptions?: Array<{ assumption: string; why: string }>;
+  /** Prompt 202: başlatma sözleşmesi; "Dev Workflow & Scripts" bölümü bundan basılır. İlk kurulumda zorunlu (`startContractProblem`). */
+  start_commands?: StartCommand[];
+}
+
+export interface StartCommand {
+  command: string;
+  starts: string;
+  opens_ui?: boolean;
+}
+
+/** SAF: boş ya da yer tutucu ("...", CLI iskeletinden kopya) komutlu ya da açıklamasız girdileri ele (ajan yarım nesne gönderebilir). */
+function validStartCommands(raw: unknown): StartCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const real = (v: unknown): boolean => typeof v === "string" && v.trim() !== "" && v.trim() !== "...";
+  return raw.filter(
+    (e): e is StartCommand => !!e && typeof e === "object" && real((e as StartCommand).command) && real((e as StartCommand).starts),
+  );
+}
+
+/**
+ * SAF (prompt 202): başlatma sözleşmesi eksikse ajana dönecek neden, tamamsa null. Zorunlu değilse hep null (var olan projede
+ * bugünkü davranış). Neden kısa tutulur: CLI yolu hatayı 120 karakterde keser.
+ */
+export function startContractProblem(raw: unknown, need: StartContractNeed): string | null {
+  if (!need.required) return null;
+  const entries = validStartCommands(raw);
+  if (entries.length === 0) return "start_commands required: no start command yet; list {command, starts, opens_ui}";
+  if (need.needsUi && !entries.some((e) => e.opens_ui === true)) return "start_commands: set opens_ui=true on the command that opens the UI";
+  return null;
 }
 
 export function specToMarkdown(spec: SpecData): string {
@@ -170,6 +217,18 @@ export function specToMarkdown(spec: SpecData): string {
 ${spec.assumptions.map((a) => `- **${a.assumption}** — ${a.why}`).join("\n")}
 `
       : "";
+  // Prompt 202: Faz 5 şablonu bu bölümü olduğu gibi uygular; metin başlığı aranmaz, yapılandırılmış alandan basılır.
+  const starts = validStartCommands(spec.start_commands);
+  const devWorkflow =
+    starts.length > 0
+      ? `
+## Dev Workflow & Scripts
+
+${starts.map((e) => `- \`${e.command.trim()}\` — ${e.starts.trim().replace(/\s*\n\s*/g, " ")}${e.opens_ui ? " (opens the UI)" : ""}`).join("\n")}
+
+A single-server start command reads its port from the \`PORT\` environment variable; the requested port is the default only when \`PORT\` is absent.
+`
+      : "";
   return `# ${spec.title}
 
 ## Scope
@@ -187,7 +246,7 @@ ${oos}
 ## Risks
 
 ${risks}
-${assumptions}`;
+${devWorkflow}${assumptions}`;
 }
 
 /**
@@ -383,6 +442,15 @@ export class Phase4Controller {
 
     // Escalation (YZLLM 2026-06-11): spec model+eforu PER-DOMAIN merdivenden — bu domain'in öğrenilmiş basamağından
     // YZLLM 2026-06-16: merdiven kaldırıldı — model+efor iş-türüne göre (escalatedModelEffort, config kral).
+    // Prompt 202: başlatma sözleşmesi zorunlu mu. Karar verilemezse (beklenmeyen hata) kontrol görünür atlanır (kural 4).
+    const startNeed: StartContractNeed = await startContractNeed(this.state.project_root, this.state.stack, this.state.project_type)
+      .catch((err: unknown) => ({ required: false as const, skipNote: `başlatma komutu kontrolü yapılamadı (${String(err).slice(0, 120)})` }));
+    if (!startNeed.required && startNeed.skipNote) {
+      emitChatMessage("system", `ℹ️ Faz 4: ${startNeed.skipNote}.`);
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(), phase: 4, event: "start-contract-skipped", caller: "mycl-orchestrator", detail: startNeed.skipNote,
+      }).catch(() => {});
+    }
     const me = escalatedModelEffort(this.state, this.config, "spec");
     const specModelLine = modelChoiceLineIfChanged("phase-4", `🧠 Spec: **${me.modelLabel}** · efor ${me.effort}`);
     if (specModelLine) emitChatMessage("system", specModelLine);
@@ -402,7 +470,18 @@ export class Phase4Controller {
       // TEK choke-point → ikiz yazıcılar (SDK+CLI) paritesi yapısal garanti.
       production: withDevsPath(this.spec.production_config, this.state),
       betas: this.config.claude_code_flags.betas,
-      artifactRenderer: (input) => specToMarkdown(input as unknown as SpecData),
+      artifactRenderer: (input) => {
+        // Prompt 202: ilk kurulumda başlatma sözleşmesi yoksa yazma reddedilir; var olan yeniden deneme yolu ajana nedeni döner.
+        const problem = startContractProblem((input as { start_commands?: unknown }).start_commands, startNeed);
+        if (problem) {
+          emitChatMessage("system", "⚠️ Faz 4: spec başlatma komutlarını içermiyor; yapay zekâdan eklemesi istendi.");
+          void appendAudit(this.state.project_root, {
+            ts: Date.now(), phase: 4, event: "start-contract-missing", caller: "mycl-orchestrator", detail: problem,
+          }).catch(() => {});
+          throw new Error(problem);
+        }
+        return specToMarkdown(input as unknown as SpecData);
+      },
       artifactAuditDetail: (input, hash) => {
         const title = String((input as { title?: string }).title ?? "").slice(0, 80);
         return `sha256=${hash} title="${title}"`;

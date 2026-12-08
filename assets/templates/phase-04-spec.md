@@ -94,7 +94,10 @@ Your job:
    - **Dev Workflow & Scripts (ILK KURULUMDA / dev script'leri yoksa)**: State how `npm run dev` (or stack
      equivalent) MUST behave. **HARD (YZLLM 2026-06-15): if the project ALREADY has working `dev`/`dev:backend`/
      `dev:frontend` scripts (existing iteration), they are DONE — do NOT re-spec them as ACs for this
-     iteration.** Only spec the dev scripts when they are missing (first build). Read the `dev_workflow` tag
+     iteration.** Only spec the dev scripts when they are missing (first build). **Put them in write_spec's
+     `start_commands` field** (one `{command, starts, opens_ui}` per command; `opens_ui: true` on the command
+     that opens the UI) — the orchestrator prints the `## Dev Workflow & Scripts` section from that field, and
+     on a first build a write_spec without it is rejected. Read the `dev_workflow` tag
      from the brief above. When first-build + `concurrent` (full-stack: UI + backend), the spec MUST list
      these scripts as acceptance:
        - `dev` → runs BOTH frontend dev server and backend concurrently
@@ -133,7 +136,7 @@ Your job:
 - An AC contains "should work well", "user-friendly", "fast", or any word you can't turn into a pass/fail check.
 - Scope is one sentence with no explicit exclusions.
 - An AC has no "Given X, when Y, then Z" and no clear binary condition.
-- The error-catalog ACs or the Dev Workflow & Scripts section are missing.
+- The error-catalog ACs are missing, or (first build) the `start_commands` field is empty.
 - You wrote a file path, library name, or architecture decision (that's Phase 5+, not the spec).
 
 ## Verification — "seems right" is never enough
@@ -142,7 +145,7 @@ Before calling write_spec, confirm with evidence, not gut feel:
 
 - **Every AC is testable**: you can name the test (or the Phase 8 check) that would prove it pass/fail. If you can't, rewrite it.
 - **Scope is two-sided**: both what's included AND what's explicitly excluded are written.
-- **Mandatory ACs present**: error catalog (db + middleware + boundary + Hata Kodları page + gitignore) and Dev Workflow & Scripts match the brief's `dev_workflow` tag.
+- **Mandatory ACs present**: error catalog (db + middleware + boundary + Hata Kodları page + gitignore) and, on a first build, `start_commands` match the brief's `dev_workflow` tag.
 - **No implementation leakage**: no file paths / libraries / architecture — only observable behavior.
 
 ## Hard constraints

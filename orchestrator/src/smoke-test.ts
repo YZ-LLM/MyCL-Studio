@@ -10,6 +10,7 @@
 import type { MyclConfig } from "./config.js";
 import {
   buildDevServerFailMessage,
+  devServerFailFacts,
   extractErrorLines,
   openBrowser,
   openProjectBrowserOnce,
@@ -58,10 +59,12 @@ export interface RestartResult {
 }
 
 /** SAF: başlatma düşüşünün düzeltme yoluna giden metni (çıktının başı + sonu). */
-export function startFailureReason(output: string): string {
+export function startFailureReason(output: string, facts = ""): string {
   const shown = output.length > 1500 ? `${output.slice(0, 700)}\n…\n${output.slice(-800)}` : output;
   return (
     "dev server could not be started for the UI review (the app did not open)" +
+    // Prompt 202: son denemenin gerçekleri (zaman aşımı mı çöküş mü, PORT verildi mi, çıktıdaki başka port).
+    (facts ? `\n${facts}` : "") +
     (shown.trim() ? `\n\nSpawn output (the actual error — diagnose THIS, not generic causes):\n${shown}` : "")
   );
 }
@@ -299,10 +302,11 @@ export async function restartDevServerSimple(
     .map((a) => a.output)
     .filter((o): o is string => !!o)
     .join("\n---\n");
+  const lastAttempt = result.attempts[result.attempts.length - 1];
   const diag = await buildDevServerFailMessage(
     state.project_root,
     -1,
-    candidates[0]?.ports[0] ?? 5173,
+    lastAttempt?.port ?? candidates[0]?.ports[0] ?? 5173,
     20_000,
     false,
     {
@@ -310,6 +314,8 @@ export async function restartDevServerSimple(
       depsMissing: await projectDepsMissing(state.project_root, stack),
       output,
       commands: result.attempts.length > 0 ? result.attempts.map((a) => a.cmd) : candidates.map((c) => c.cmd),
+      lastReason: lastAttempt?.reason,
+      portEnv: lastAttempt?.portEnv,
     },
   );
   emitChatMessage(
@@ -320,6 +326,6 @@ export async function restartDevServerSimple(
     ok: false,
     reason: diag,
     firstError: output ? extractErrorLines(output, 1)[0] : undefined,
-    failReason: startFailureReason(output),
+    failReason: startFailureReason(output, devServerFailFacts(lastAttempt)),
   };
 }

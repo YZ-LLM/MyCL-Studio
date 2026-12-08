@@ -608,6 +608,8 @@ async function runDevServer(
             .filter((o): o is string => !!o)
             .join("\n---\n"),
           commands: chainResult.attempts.map((a: DevServerAttempt) => a.cmd),
+          lastReason: last?.reason,
+          portEnv: last?.portEnv,
         },
       );
       const attemptsLog = chainResult.attempts

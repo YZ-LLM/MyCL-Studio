@@ -37,6 +37,7 @@ import type { MyclConfig } from "./config.js";
 import {
   buildDevServerFailMessage,
   clipHeadTail,
+  devServerFailFacts,
   extractErrorLines,
   openBrowser,
   openProjectBrowserOnce,
@@ -1436,7 +1437,13 @@ export class Phase5Controller {
         lastAttempt?.port ?? 5173,
         DEV_SERVER_TIMEOUT_MS,
         isNeverAsk(), // otonom modda "sen çöz + devam et yaz" park talimatı basılmaz (DONMUŞ HEDEF #1)
-        { output: attemptOutput, commands: chainResult.attempts.map((a) => a.cmd) },
+        {
+          output: attemptOutput,
+          commands: chainResult.attempts.map((a) => a.cmd),
+          // Prompt 202: zaman aşımı "öldü" diye yazılmasın; PORT verildi mi iletide görünsün.
+          lastReason: lastAttempt?.reason,
+          portEnv: lastAttempt?.portEnv,
+        },
       );
       const attemptsLog = chainResult.attempts
         .map((a) => `  • \`${a.cmd}\` (port=${a.port}, ${a.reason})`)
@@ -1472,6 +1479,8 @@ export class Phase5Controller {
       // analiz "timeout" değil ASIL hatayı (E2BIG vb.) görsün → doğru fix, döngü kırılır.
       this.lastFailReason =
         `dev server chain exhausted (${chainResult.attempts.length} attempts)` +
+        // Prompt 202: son denemenin gerçekleri (zaman aşımı mı çöküş mü, PORT verildi mi, çıktıdaki başka port).
+        (lastAttempt ? `\n${devServerFailFacts(lastAttempt)}` : "") +
         (realOutput ? `\n\nSpawn output (the actual error — diagnose THIS, not generic causes):\n${realOutputShown}` : "");
       return "fail";
     }

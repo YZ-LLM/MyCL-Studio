@@ -478,6 +478,52 @@ export interface DevServerAttempt {
     | "no_free_port"; // hiç boş port bulunamadı
   /** Spawn'ın GERÇEK çıktısı (stderr/stdout ilk 1500 + son 4000 karakter + spawn-error). Kör-teşhis fix — analiz buna bakar. */
   output?: string;
+  /** Prompt 202: bu denemede sürece `PORT` ortam değişkeni verildi mi (prompt 54 kuralının kararı). Süreç başlatılmadıysa yok. */
+  portEnv?: boolean;
+}
+
+/**
+ * SAF (prompt 202): çıktıda görülen, beklenenden başka yerel portlar (ör. `http://localhost:3210`, `listening on port 3210`).
+ * Sunucu başka portta dinliyorsa iletide ve hata nedeninde adıyla geçer; o port KABUL edilmez (yalnız bildirilir).
+ */
+export function otherLocalPorts(output: string | undefined, expectedPort: number): number[] {
+  if (!output) return [];
+  const found = new Set<number>();
+  const patterns = [
+    /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})\b/gi,
+    /\bport\s*[:=]?\s*(\d{2,5})\b/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of output.matchAll(re)) {
+      const n = Number(m[1]);
+      if (n > 0 && n <= 65535 && n !== expectedPort) found.add(n);
+    }
+  }
+  return [...found].slice(0, 3);
+}
+
+/**
+ * SAF (prompt 202): son denemenin gerçekleri, İngilizce — `lastFailReason`'a (hata analizi, mahkeme, düzeltici) girer.
+ * `port_timeout`'ta "öldü" denmez: süreç çalışıyordu, beklenen portta yanıt vermedi.
+ */
+export function devServerFailFacts(last: DevServerAttempt | undefined): string {
+  if (!last) return "";
+  const what =
+    last.reason === "port_timeout"
+      ? `the process was running but did not answer on the expected port ${last.port}`
+      : last.reason === "process_died"
+        ? `the process exited before answering on port ${last.port}`
+        : last.reason === "port_occupied_unforceable"
+          ? `port ${last.port} was taken and this command cannot be moved to another port`
+          : `no free port was found near ${last.port}`;
+  const parts = [`last attempt \`${last.cmd}\`: ${what}`];
+  if (last.portEnv !== undefined) parts.push(last.portEnv ? `PORT=${last.port} was passed` : "PORT was not passed");
+  const others = otherLocalPorts(last.output, last.port);
+  if (others.length > 0) parts.push(`other local port(s) seen in the output: ${others.join(", ")}`);
+  if (last.reason === "port_timeout" && last.portEnv === true) {
+    parts.push("contract: the server must listen on the PORT environment variable; the requested port is the default only when PORT is absent");
+  }
+  return parts.join("; ") + ".";
 }
 
 // ───────────────── SAF: port sahiplik / boş-port / komut-augment ─────────────────
@@ -652,6 +698,7 @@ export async function tryDevServerChain(
       cmd: cand.cmd,
       port: target,
       reason: handle.exited ? "process_died" : "port_timeout",
+      portEnv: passPortEnv,
       ...(output ? { output } : {}),
     });
     killProcessTree(handle.pid);
@@ -799,6 +846,10 @@ export async function buildDevServerFailMessage(
     output?: string;
     /** Prompt 99: MyCL'in denediği başlatma komutları, sırayla (süreç öldüyse iletide adıyla geçer; kural 1). */
     commands?: readonly string[];
+    /** Prompt 202: son denemenin nedeni. `port_timeout` → süreç çalışıyordu ama beklenen portta yanıt yoktu ("öldü" denmez). */
+    lastReason?: DevServerAttempt["reason"];
+    /** Prompt 202: son denemede `PORT` verildi mi; tanımsızsa satır yazılmaz. */
+    portEnv?: boolean;
   } = {},
 ): Promise<string> {
   // package.json scripts.dev + scripts.start oku — parse fail veya dosya yoksa boş
@@ -825,14 +876,29 @@ export async function buildDevServerFailMessage(
   const DEV_SERVER_RE = /(^|\s|"|')(vite|next|webpack-dev-server|wmr|astro\s+dev)(\s|$)/;
   const hasVite = DEV_SERVER_RE.test(devScript) || delegatedScripts(devScript, allScripts).some((b) => DEV_SERVER_RE.test(b));
   const alive = pid > 0 ? isProcessAlive(pid) : false;
+  // Prompt 202: zincir zaman aşımında süreci kendisi durdurur; o yüzden canlılık sorgusu "öldü" der. Neden `port_timeout`
+  // ise süreç çalışıyordu — sorun beklenen portta yanıt vermemesiydi.
+  const timedOut = opts.lastReason === "port_timeout";
+  const running = alive || timedOut;
+  const others = otherLocalPorts(opts.output, port);
 
   const lines: string[] = [];
   lines.push(`❌ ${opts.phaseLabel ?? "Faz 5"}: Dev server başlatılamadı.`);
-  lines.push(`   pid=${pid}, beklenen port=${port}, timeout=${Math.floor(timeoutMs / 1000)}s.`);
+  lines.push(`   ${pid > 0 ? `pid=${pid}, ` : ""}beklenen port=${port}, timeout=${Math.floor(timeoutMs / 1000)}s.`);
   lines.push(``);
   lines.push(
-    `Process durumu: ${alive ? "✓ canlı (port'ta yanıt yok — port mismatch veya cold-start yavaş)" : `✗ ÖLDÜ (${startCommandsNote(opts.commands)})`}`,
+    `Process durumu: ${
+      timedOut && !alive
+        ? `⚠ süreç çalışıyordu ama beklenen portta (${port}) ${Math.floor(timeoutMs / 1000)} saniyede yanıt vermedi; MyCL durdurdu`
+        : alive
+          ? "✓ canlı (port'ta yanıt yok — port mismatch veya cold-start yavaş)"
+          : `✗ ÖLDÜ (${startCommandsNote(opts.commands)})`
+    }`,
   );
+  if (opts.portEnv !== undefined) {
+    lines.push(`PORT ortam değişkeni: ${opts.portEnv ? `verildi (PORT=${port})` : "verilmedi (bu komut portu kendi bayrağıyla alır)"}`);
+  }
+  if (others.length > 0) lines.push(`Çıktıda görülen başka yerel port: ${others.join(", ")} (kabul edilmedi; beklenen ${port})`);
   if (hasPackageJson) lines.push(`package.json "dev" script: \`${devScript || "(yok)"}\``);
   lines.push(``);
 
@@ -867,6 +933,11 @@ export async function buildDevServerFailMessage(
     lines.push(`Sunucu \`PORT\` ortam değişkenindeki portu dinlemeli (beklenen port ${port}).`);
     const first = opts.commands?.[0];
     if (first && errorLines.length === 0) lines.push(`Elle görmek için: \`cd ${projectRoot} && ${first}\``);
+  } else if (timedOut && opts.portEnv === true) {
+    // Prompt 202: tek sunuculu komut (PORT verilir; Vite ve çok süreçli komutlar prompt 54 gereği bu dala girmez) çalıştı ama
+    // verilen portu dinlemedi. Vite önerisi burada yanıltır; asıl sözleşme PORT.
+    lines.push(`⚠ Sunucu çalıştı ama \`PORT=${port}\` ile verilen portu dinlemedi${others.length > 0 ? ` (çıktıda ${others.join(", ")} görüldü)` : ""}.`);
+    lines.push(`Sözleşme: sunucu \`PORT\` ortam değişkenindeki portu dinlemeli; istenen port yalnız \`PORT\` yokken varsayılan olur.`);
   } else if (!devScript && startScript) {
     // Backend / start-tabanlı proje (dev script YOK ama start VAR — ör. Express `node ./bin/www`). Vite/frontend
     // önerme ALAKASIZ. Gerçek çöküş nedeni (eksik bağımlılık / çalışmayan servis) yukarıdaki çıktıda + MyCL onu
@@ -888,7 +959,7 @@ export async function buildDevServerFailMessage(
   } else if (!alive && errorLines.length > 0) {
     // Gerçek hata yukarıda: tahmin listesi ve "elle başlatıp hatayı görün" yazılmaz (hata zaten görünüyor).
     lines.push(`Asıl neden yukarıdaki hata satırlarında.`);
-  } else if (!alive) {
+  } else if (!running) {
     lines.push(`Olası nedenler:`);
     lines.push(`  • Bağımlılık eksik (örn. node_modules yok) → \`npm install\` çalıştırın`);
     lines.push(`  • Backend bağımlılığı down (DB, env vars vb.) — script çıktısına bakın`);

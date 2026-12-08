@@ -1,5 +1,34 @@
 ## 2026-11-28
 
+- **fix(başlatma): ilk kurulumda spec başlatma komutlarını yapılandırılmış alanda taşır, yoksa yazılmaz; zaman aşımında ileti "öldü" demez, PORT gerçeklerini ve sözleşmesini söyler (prompt 202)**
+  Neden. Bir deneme koşusunda sunucu çalıştı ama beklenen port yerine 3210'da dinledi; ileti süreç için "ÖLDÜ" yazdı (zincir süreci
+  zaman aşımında kendisi durdurduğu için canlılık sorgusu hep "ölü" diyordu) ve düzeltici yanlış yere baktı. Faz 5 şablonu spec'in
+  "Dev Workflow & Scripts" bölümünü olduğu gibi uygular, ama ilk kurulumda bölümün yazılması yalnız şablon ricasıydı.
+  Yazılan (kaynakta önleme). `write_spec` şemasına isteğe bağlı `start_commands` alanı eklendi (`{command, starts, opens_ui}`);
+  `specToMarkdown` "Dev Workflow & Scripts" bölümünü bu alandan basar (tek sunuculu komutun `PORT`'u okuması sözleşmesiyle).
+  `startContractNeed` (dev-server-command.ts) zorunluluğu Faz 5'in aday zinciriyle (`devServerCandidates`) karar verir: aday yoksa
+  zorunlu; stack bilinmiyor ve projede kod yoksa (Faz 1'in `isExistingProject` sınaması) zorunlu; kod var ama stack tanınmıyorsa ya da
+  profil yoksa görünür atlanır (sohbet notu + `start-contract-skipped`). Kütüphane ve komut satırı türünde başlatılacak uzun süreli bir
+  şey olmadığı için zorunlu değildir; API ve ML türünde zorunludur ama arayüz işareti istenmez. Faz 4'ün `artifactRenderer`'ı
+  `startContractProblem` neden döndürürse fırlatır: var olan yeniden deneme yolu (SDK'da üç deneme sonra görünür başarısızlık, CLI'da
+  yeniden yazma) nedeni ajana döner; sohbet notu ve `start-contract-missing` olayı yazılır.
+  Yazılan (doğru neden). `DevServerAttempt.portEnv` (prompt 54 kuralının o denemedeki kararı) eklendi. `buildDevServerFailMessage`
+  `lastReason` ve `portEnv` alır: `port_timeout`'ta "süreç çalışıyordu ama beklenen portta yanıt vermedi" yazar, `pid<=0` yazmaz,
+  `PORT` verilip verilmediğini ve çıktıda görülen başka yerel portu (`otherLocalPorts`, kabul edilmez) yazar; `package.json`'lı projede
+  zaman aşımına uğrayan tek sunuculu komutta Vite önerisi yerine PORT sözleşmesini söyler. Tahmin listesi ("bağımlılık eksik") yalnız
+  süreç gerçekten öldüyse yazılır. Aynı gerçekler `devServerFailFacts` ile İngilizce olarak Faz 5'in `lastFailReason`'ına ve
+  `ensureDevServerForReview`'ın `failReason`'ına girer. Başka porttaki uygulama kabul edilmez; yeni düzeltici ya da kapı türü yok.
+  Davranış regresyonu (kural 14). `buildDevServerFailMessage` çağıranları: Faz 5 (son denemenin nedeni ve `portEnv` geçer;
+  `lastFailReason` gerçeklerle uzar), `ensureDevServerForReview` (Faz 6 incelemesi, Faz 8 `restartDevServerSimple`, index
+  çağıranları; eskiden pid `-1` ile hep "ÖLDÜ" yazardı, artık son denemenin nedenini ve portunu kullanır; `failReason` gerçeklerle
+  uzar), "projeyi çalıştır" (`command.ts`, aynı iki alan). Süreç öldüyse ileti eskisiyle aynıdır; `lastReason` verilmeyen çağrı eski
+  davranıştadır. `write_spec` yolları: ilk kurulum (alan zorunlu), yineleme (komutlar varsa bugünkü gibi), hata düzeltme ve iş parçası
+  (ikisi de aynı `Phase4Controller.run` yolundan geçer; proje komutlu ise değişiklik yok, komutsuz yeni projede alan istenir).
+  Kırılma riski: sıfırdan projede aynı mesajdan çıkan paralel iş parçalarının her biri başlatma komutu yazmak zorunda kalır ve
+  komutlar parçalar arasında farklı olabilir.
+  Yeni modül yok (kural 15): yardımcılar var olan `phase-4.ts`, `dev-server-command.ts`, `dev-server-launcher.ts` içinde; yeni kapı
+  türü yok, var olan yazma yeniden deneme yolu kullanıldı. Testler: `orchestrator/test/start-contract.test.ts` (tmpdir). Belgeler:
+  `docs/fazlar.md` Faz 4 ve Faz 5 satırları, `assets/templates/phase-04-spec.md`. README değişmedi (genel anlatım).
 - **feat(deploy): `npm run deploy` kaynak değişmediyse derlemeyi atlar; değiştiyse build numarası 1 artar ve uygulamanın sürüm alanına yazılır (prompt 201)**
   Ümit'in isteği (2026-12-03): "bu projeyi her seferinde derlemek yerine tekrar açılmasını nasıl sağlarım. derleme numarası sadece
   güncelleme varsa değişmeli", sonra "ekle". Değişiklik o gün ayrı bir oturumda yazıldı ve commit edilmemişti; bu commit üç dosyayı
