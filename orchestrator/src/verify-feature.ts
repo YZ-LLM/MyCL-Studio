@@ -229,6 +229,9 @@ export async function runRepairRounds(p: {
   specAbs?: string;
 }): Promise<RepairRoundsOutcome> {
   const max = p.max ?? VERIFY_REPAIR_MAX_ROUNDS;
+  // Prompt 207: yarıda kesilmiş bir koşudan kalan teşhis dosyası bu koşunun teşhisi sanılmasın ve projede kalmasın — iş başında,
+  // tur koşsa da koşmasa da silinir (metni kullanılmaz).
+  if (p.specAbs !== undefined) await takeAppBugDiagnosis(p.specAbs);
   let run = p.first;
   const runs = [{ label: "first run", output: run.output }];
   let rounds = 0;
@@ -308,6 +311,62 @@ export function appBugInstruction(specRel: string): string {
 }
 
 export type RepairRoundsResult = "pass" | "fail" | "weakened" | "aborted" | "guard_tripped";
+
+// ───────── Prompt 207: akış sonundaki kapı düşünce bir kez Faz 16'ya dönüş ─────────
+// Deneme 193 ve 194: Faz 9'un bir düzeltmesi çalışan uygulamayı bozdu, bunu yalnız akış sonundaki kapı yakaladı ve tek yol işi
+// kuyruğa döndürmekti (ilk akış KISMİ, ikinci deneme Faz 1'den). Kapının yazdığı senaryo projede kalır ve Faz 16 onu koşar; Faz 16'nın
+// var olan onarım döngüsü hatayı akış içinde düzeltir. Kararlar saf (birim testli); yan etkiler `index.ts`'te.
+
+/** Olay adı: kapı düştü, iş kuyruğa dönmeden Faz 16'ya dönüldü (adı `-fail`/`-pass`/`-skipped` ile bitmez; hükme anlam yüklemez). */
+export const REALAPP_PHASE16_RETURN_EVENT = "realapp-phase16-return";
+
+/** SAF: dönüş işareti bu yinelemeye mi ait (`iteration_started_at` ve yineleme sayısı birlikte; başka yinelemenin işareti sayılmaz). */
+export function realAppReturnedThisIteration(
+  s: Pick<State, "realapp_phase16_return" | "iteration_started_at" | "iteration_count">,
+): boolean {
+  const r = s.realapp_phase16_return;
+  return r !== undefined && r.ts === (s.iteration_started_at ?? 0) && r.iter === (s.iteration_count ?? 1);
+}
+
+/**
+ * SAF: Faz 16 bu yinelemede gerçekten koştu mu (kapsamında mı) — son `phase-16-complete` bir atlamanın (`phase-16-skipped…`)
+ * damgası değilse. Hiç tamamlanmadıysa ya da son tamamlanma atlamaysa false (dönüş yapılmaz, bugünkü yol).
+ */
+export function phase16RanThisIteration(iterEvents: ReadonlyArray<{ event: string; detail?: string }>): boolean {
+  let ran = false;
+  let skippedPending = false;
+  for (const e of iterEvents) {
+    if (e.event.startsWith("phase-16-skipped")) skippedPending = true;
+    else if (e.event === "phase-16-complete") {
+      ran = !skippedPending && !String(e.detail ?? "").includes("skipped");
+      skippedPending = false;
+    }
+  }
+  return ran;
+}
+
+/** SAF: kapı `fail` döndüğünde Faz 16'ya dönülür mü; dönülmezse nedeni (iz kaydı için). */
+export function realAppPhase16ReturnDecision(p: {
+  /** Çağrı ana döngüden mi (açılıştaki "akışı bitmiş iş" yolu dönemez). */
+  fromMainLoop: boolean;
+  phase16InScope: boolean;
+  alreadyReturned: boolean;
+  userStopped: boolean;
+}): { ret: true } | { ret: false; why: string } {
+  if (!p.fromMainLoop) return { ret: false, why: "çağrı ana döngüden değil" };
+  if (p.userStopped) return { ret: false, why: "kullanıcı durdurdu" };
+  if (p.alreadyReturned) return { ret: false, why: "bu yinelemede Faz 16'ya bir kez dönüldü" };
+  if (!p.phase16InScope) return { ret: false, why: "Faz 16 bu yinelemede koşmadı" };
+  return { ret: true };
+}
+
+/**
+ * SAF: sentezlenmiş kapının "uygulanamadı" (`cannot_run` + `not_found`) sonucu nötr mü. Faz 16'ya dönülmüş yinelemede değil: aynı
+ * senaryo ilk koşuda yazılıp düşmüştü, şimdi yazılamaması kanıt yokluğudur (öteki `cannot_run` nedenleriyle aynı yol).
+ */
+export function realAppNotFoundIsNeutral(synthesized: boolean, returnedThisIteration: boolean): boolean {
+  return synthesized && !returnedThisIteration;
+}
 
 /** SAF: `verify-repair-rounds` ayrıntısı; erken duruşta nedeni (`stop=app-bug` / `stop=unchanged`). */
 export function repairRoundsDetail(rounds: number, result: RepairRoundsResult, specRel: string, stop?: RepairStop): string {

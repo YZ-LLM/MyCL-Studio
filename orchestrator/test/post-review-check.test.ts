@@ -202,7 +202,7 @@ describe("bağlantılar", () => {
   it("akış sonunda kontrol hükümden ve gerçek uygulama kapısından önce; düzeltme çıkarsa kapılar Faz 10'dan", () => {
     const end = index.indexOf("if (next === null || next === undefined) {");
     const chk = index.indexOf("const postReview = await runPostReviewCheck(state, cfg);", end);
-    const gate = index.indexOf("await runRealAppGateFailClosed(state);", end);
+    const gate = index.indexOf("await runRealAppGateFailClosed(state, { allowPhase16Return: true });", end);
     const summary = index.indexOf("const endVerdict = await emitPipelineEndSummary(state);", end);
     expect(chk).toBeGreaterThan(end);
     expect(gate).toBeGreaterThan(chk);

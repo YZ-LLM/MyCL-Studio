@@ -628,6 +628,12 @@ export interface State {
    * odaklı inceleme sayısı (en çok iki).
    */
   risk_review_base?: { ts: number; at: number; ref?: string; error?: string; rounds: number };
+  /**
+   * Prompt 207: akış sonundaki gerçek uygulama doğrulaması düştü ve iş kuyruğa dönmeden bir kez Faz 16'ya dönüldü. Yinelemeye
+   * bağlıdır (`ts` = bu isteğin `iteration_started_at`, yoksa 0; `iter` = yineleme sayısı); başka yinelemenin işareti yok sayılır.
+   * Dönüşten önce kaydedilir: süreç dönüşün ortasında ölürse sürdürmede ikinci dönüş olmaz.
+   */
+  realapp_phase16_return?: { ts: number; iter: number; at: number };
   /** Prompt 167: onaydan sonra arayüz değişti → Faz 6 bu istekte yeniden açıldı (`ts`); `pending` onaya kadar (onayda Faz 10'a geçilir). */
   ui_rereview?: { ts: number; pending: boolean };
   /**

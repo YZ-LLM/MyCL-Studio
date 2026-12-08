@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **feat(akış sonu): gerçek uygulama doğrulaması düşünce iş kuyruğa dönmeden bir kez Faz 16'ya dönülür; Faz 16'nın onarım döngüsü hatayı akış içinde düzeltir (prompt 207)**
+  Neden. Deneme 193 ve 194: Faz 9'un bir düzeltmesi çalışan uygulamayı bozdu, bunu yalnız akış sonundaki kapı yakaladı; kapının
+  tek yolu işi kuyruğa döndürmekti (ilk akış 52 dk'da KISMİ, ikinci deneme Faz 1'den yanlış sayfayı düzeltti). İkinci denemede Faz 16
+  kapının kalan senaryosunu koştu, düştü, mahkeme düzeltmesi doğru dosyayı onardı ve kesin kapılar 19 saniyede yeniden geçti.
+  Yazılan. `index.ts`: akış sonu kapı çağrısı `allowPhase16Return` ile; kapı `fail` döndüğünde saf `realAppPhase16ReturnDecision`
+  (ana döngü, Faz 16 bu yinelemede koştu — `phase16RanThisIteration`, bu yinelemede dönülmedi, kullanıcı durdurmadı) evet derse
+  iş kimliği boşaltılmaz, kuyruğa geri koyma yok; `realapp-verify-fail` ve kanıt dosyası bugünkü gibi, `realapp-phase16-return`
+  olayı, dönüş iletisi (teşhis dahil), durumda `realapp_phase16_return` (yinelemeye bağlı), Faz 0 işareti yeniden kurulur,
+  `current_phase: 16` kaydedilir; ana döngü `cur = 15` ile Faz 16'dan sürer. Dönülmüş yinelemede `not_found` nötr değil
+  (`realAppNotFoundIsNeutral`). Doğrulama özeti son kapı sonucuna bakar (`lastRealAppVerdict`). `harness-verdict.ts`:
+  `realapp-verify-fail` yalnız sonraki `realapp-verify-pass` ile çözülür. `verify-feature.ts`: `runRepairRounds` senaryo dosyası
+  verilince işin başında bayat `.app-bug.md` dosyasını siler. `types.ts`: `realapp_phase16_return`.
+  Davranış regresyonu (kural 14). Kapı `pass` → aynen. İlk koşuda `cannot_run` → aynen (not_found nötr, öteki nedenler sert).
+  `fail` ama Faz 16 koşmadı, açılış çağrısı, kullanıcı durdurdu ya da kayıt okunamadı → bugünkü kuyruğa geri koyma. Dönüşten sonra
+  Faz 16 onaramazsa akış sona gelir, kapı yeniden düşer, bugünkü yol (ikinci dönüş yok). Odaklı inceleme turları dolduysa bugünkü
+  `unreviewed` yolu. Dönüş sırasında durdurma bugünkü durdurma yolu (iş geçerli iş olarak kalır, tamamlanmaz, kaybolmaz). Dönüşün
+  ortasında süreç ölürse açılış Faz 16'dan sürer (kayıttaki düşüş eski tamamlanmayı bayat yapar), işaret kayıtlı olduğu için ikinci
+  dönüş yok. Dönüş olmayan akışta hüküm aynen: kapı son olay olduğu için düşüş açık kalır. Faz 16'nın döngüsü, üç deneme kuralı,
+  açılıştaki `finish` yolu ve elle doğrulama değişmedi. Kaynak metni testlerinde çağrı biçimi bilerek güncellendi (üç test).
+  Kırılma riski. Dönüşten sonra süreç Faz 17 sırasında ölürse açılış eski `phase-17-complete` yüzünden `finish` yoluna girer ve son
+  kapı olayı düşüş olduğu için iş bugünkü gibi baştan koşar (dar pencere, sessiz "done" yok).
+  Kural 15. Yeni rol, kapı ya da kayıt deposu yok: var olan ana döngü, Faz 16 döngüsü ve kapı yeniden kullanılır; durumda tek alan.
+
 - **fix(gerçek uygulama doğrulaması): ajan "test doğru, uygulama bozuk" deyince onarım turları durur; kök neden teşhisi kanıta, iletiye, kayda ve sonraki denemenin notuna taşınır (prompt 206)**
   Neden. Deneme 193 ve 194: Faz 9 düzeltmesi listeyi "Yükleniyor…" durumunda bıraktı, bunu yalnız gerçek uygulama doğrulaması
   yakaladı. Doğrulama ajanı ikinci turda kök nedeni buldu (StrictMode altında takılı kalan bayrak); MyCL turları sürdürdü, üçüncü

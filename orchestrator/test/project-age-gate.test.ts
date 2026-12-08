@@ -92,7 +92,7 @@ describe("akış kablolaması", () => {
     // Faz 17 taraması bu bloğun SONRASINDA (atlanınca hiç koşmaz); akış sonu işleri döngü dışında
     expect(src.indexOf("const ageSkip = AGE_GATED_PHASES.has(next)")).toBeLessThan(src.indexOf("await runPhase17Pentest(state, cfg);"));
     const end = src.indexOf("const endVerdict = await emitPipelineEndSummary(state);");
-    expect(src.lastIndexOf("await runRealAppGateFailClosed(state);", end)).toBeGreaterThan(0);
+    expect(src.lastIndexOf("await runRealAppGateFailClosed(state, { allowPhase16Return: true });", end)).toBeGreaterThan(0);
   });
   it("elle koşturma etkilenmez: kenar çubuğundan bilerek başlatılan yaşa bağlı faz bir kez, aynı yinelemede koşar", () => {
     const once = src.slice(src.indexOf("async function runPhaseOnce("));

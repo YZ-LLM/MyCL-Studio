@@ -139,13 +139,15 @@ describe("inceleme bulguları", () => {
   const fn = src.slice(src.indexOf("async function finishCompletedTaskAtBoot("), src.indexOf("async function emitInitialTaskQueue("));
   it("gerçek uygulama kapısı bu iterasyonda sonuçlanmadıysa açılışta da koşar (aynı fail-closed sarmalayıcı, tek kopya)", () => {
     expect(src.split("await runRealAppGateFailClosed(").length - 1).toBe(2);
-    expect(src.split("await runRealAppGateAtPipelineEnd(state);").length - 1).toBe(1);
+    expect(src.split("return await runRealAppGateAtPipelineEnd(state, opts);").length - 1).toBe(1);
     expect(fn).toContain("gateStep = bootRealAppGateStep(iterEvents, runtime.state.pending_realapp_verify != null);");
     const gate = fn.indexOf('if (gateStep === "run") await runRealAppGateFailClosed(runtime.state);');
     expect(gate).toBeGreaterThan(0);
     expect(fn.indexOf("await runTaskCompletionSteps(runtime.state);")).toBeGreaterThan(gate);
     // normal akış sonunda sıra aynen: kapı → özet (hüküm) → ... → tamamlanma kuyruğu
-    const g = src.indexOf("await runRealAppGateFailClosed(state);");
+    // Prompt 207: ana döngü çağrısı Faz 16 dönüşüne izin verir; açılış çağrısı vermez (yukarıda `runtime.state` ile, seçeneksiz).
+    const g = src.indexOf("await runRealAppGateFailClosed(state, { allowPhase16Return: true });");
+    expect(g).toBeGreaterThan(0);
     expect(src.indexOf("const endVerdict = await emitPipelineEndSummary(state);", g)).toBeGreaterThan(g);
     expect(src.indexOf("await runTaskCompletionSteps(state);", g)).toBeGreaterThan(g);
   });

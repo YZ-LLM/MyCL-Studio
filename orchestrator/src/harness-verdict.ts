@@ -355,6 +355,18 @@ export const REGRESSION_GUARD_GREEN_DETAIL = "fix sonrası tam test geçti";
  *   (`regression-guard-pass` + `REGRESSION_GUARD_GREEN_DETAIL`, hangi fazda yazılmış olursa olsun) çözülür.
  * Çözülmemiş düşüş → `gateFailures`; çözülmüş → `resolvedFailures` (faz yeniden düşerse yine başarısız).
  */
+/**
+ * SAF (prompt 207): gerçek uygulama kapısının bu yinelemedeki SON sonucu (`realapp-verify-pass|fail|skipped` olaylarının sonuncusu).
+ * Faz 16'ya dönüşten sonra geçen işte ilk düşüş kayıtta kalır ama sonuç "geçti"dir. Olay yoksa null.
+ */
+export function lastRealAppVerdict<E extends { event: string; detail?: string }>(events: readonly E[]): E | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.event === "realapp-verify-pass" || e.event === "realapp-verify-fail" || e.event === "realapp-verify-skipped") return e;
+  }
+  return null;
+}
+
 export function lastOutcomeByPhase(events: AuditEvent[]): {
   gateFailures: GateFailure[];
   resolvedFailures: GateFailure[];
@@ -375,8 +387,22 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
     }
     skippedSince.delete(e.phase);
   };
+  // Prompt 207: akış sonundaki gerçek uygulama kapısının düşüşü (`realapp-verify-fail`) yalnız SONRAKİ bir `realapp-verify-pass` ile
+  // çözülür; Faz 16'ya dönüşte Faz 16'nın kendi tamamlanması onu çözmez (kapı yeniden geçmeden "geçti" denmez). Dönüş olmayan akışta
+  // kapı son olaydır ve düşüşü bugünkü gibi açık kalır.
+  let realappOpen: GateFailure | null = null;
+  let realappResolved: GateFailure | null = null;
   for (const e of events) {
     const exactComplete = e.event === `phase-${e.phase}-complete`;
+    if (e.event === "realapp-verify-fail") {
+      realappOpen ??= { phase: e.phase, event: e.event, detail: e.detail };
+      continue;
+    }
+    if (e.event === "realapp-verify-pass") {
+      if (realappOpen) realappResolved = realappOpen;
+      realappOpen = null;
+      continue;
+    }
     if (e.event.endsWith("-fail")) {
       mark(e);
       continue;
@@ -440,6 +466,10 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
         resolved.set(e.phase, o);
       }
     }
+  }
+  if (realappOpen && !open.has(realappOpen.phase)) open.set(realappOpen.phase, realappOpen);
+  if (realappResolved && !open.has(realappResolved.phase) && !resolved.has(realappResolved.phase)) {
+    resolved.set(realappResolved.phase, realappResolved);
   }
   const byPhase = (a: GateFailure, b: GateFailure) => a.phase - b.phase;
   return {

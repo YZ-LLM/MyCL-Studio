@@ -70,6 +70,7 @@ import {
   eventsSince,
   featureVerificationGaps,
   POST_REVIEW_CHECK_EVENT,
+  lastRealAppVerdict,
   postReviewStatus,
   realAppSkipPhrase,
   RISK_REVIEW_BASE_EVENT,
@@ -500,7 +501,12 @@ import {
   readPlaywrightConfig,
 } from "./playwright-setup.js";
 import {
+  phase16RanThisIteration,
   realAppFailNote,
+  realAppNotFoundIsNeutral,
+  realAppPhase16ReturnDecision,
+  realAppReturnedThisIteration,
+  REALAPP_PHASE16_RETURN_EVENT,
   verifyFeatureHandler,
   runRealAppBugGate,
   verifyIntentAgainstApp,
@@ -1247,9 +1253,11 @@ async function emitVerificationSummary(state: State): Promise<void> {
   const toolGaps = collectToolGaps(thisIter, new Set(installable.map((g) => g.n)));
   // GERÇEK-APP DOĞRULAMA (mekanik faz değil → ayrı event'ler; YZLLM 2026-07-21): fix'in bildirilen bug'ı
   // gerçek çalışan uygulamada çözdüğü kanıtlandı mı? pass=doğrulandı, skipped=araç yok (sarı), fail=aşağıda ❌.
-  const realappPass = thisIter.some((e) => e.event === "realapp-verify-pass");
-  const realappSkip = thisIter.find((e) => e.event === "realapp-verify-skipped");
-  const realappFail = thisIter.some((e) => e.event === "realapp-verify-fail");
+  // Prompt 207: son kapı sonucu sayılır — Faz 16'ya dönüşten sonra geçen işte ilk düşüş "❌" satırı üretmez (kayıtta kalır).
+  const realappLast = lastRealAppVerdict(thisIter);
+  const realappPass = realappLast?.event === "realapp-verify-pass";
+  const realappSkip = realappLast?.event === "realapp-verify-skipped" ? realappLast : undefined;
+  const realappFail = realappLast?.event === "realapp-verify-fail";
   if (realappPass) passed.push("Gerçek uygulama (bildirilen sorun)");
   else if (realappSkip) {
     // not_applicable_* (YZLLM onayı 2026-07-24): sentezlenmiş kapı bu işe uygulanamadı (UI senaryosuna
@@ -8346,9 +8354,12 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
  * Prompt 135: gerçek uygulama doğrulama kapısı + fail-closed sarmalayıcısı (normal akış sonundan çıkarıldı, davranış aynen).
  * Normal akış sonu ve açılıştaki "akışı bitmiş iş" yolu (`finishCompletedTaskAtBoot`) bu tek işlevi çağırır.
  */
-async function runRealAppGateFailClosed(state: State): Promise<void> {
+async function runRealAppGateFailClosed(
+  state: State,
+  opts: { allowPhase16Return?: boolean } = {},
+): Promise<"phase16-return" | void> {
   try {
-    await runRealAppGateAtPipelineEnd(state);
+    return await runRealAppGateAtPipelineEnd(state, opts);
   } catch (err) {
     // FAIL-CLOSED (mahkeme HIGH, 2 müfettiş): gate gövdesindeki çıplak await'ler (saveState/appendAudit/
     // task-queue — AuditError/TaskQueueError atabilir) pipeline'ı çökertip marker'ı KALICI kaybettirebilirdi.
@@ -8588,7 +8599,11 @@ async function runOverlayGateAtPipelineEnd(state: State): Promise<void> {
  * → sentez KOŞMAZ (regresyon yok). Faz 6 revise_ui → Faz 6'da parkeder (insan doğrular). Faz 9 risk-fix → kendi
  * controller döngüsü, pipeline-sonu next===null'a girmez (hâlâ kapsam-dışı — risk-fix'in repro senaryosu yok).
  */
-async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
+async function runRealAppGateAtPipelineEnd(
+  stateIn: State,
+  /** Prompt 207: yalnız ana döngünün akış sonu çağrısı (`allowPhase16Return`) düşüşte bir kez Faz 16'ya dönebilir. */
+  opts: { allowPhase16Return?: boolean } = {},
+): Promise<"phase16-return" | void> {
   const cfg = runtime.config;
   if (!cfg) {
     if (stateIn.pending_realapp_verify) log.warn("realapp-gate", "config yok → gerçek-app doğrulama atlandı (no-op)");
@@ -8733,7 +8748,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
   // oturuyordu. Bu köşe NÖTR uygulanamaz → done NORMAL; özet ➖ basar. MAHKEME HIGH daraltması: YALNIZ
   // not_found — codegen_failed (LLM üretim hattı), guard_tripped (mock/vacuous hile sinyali!), aborted
   // (kesinti/iptal) ve ortamsal engeller SERT kalır; Faz 0 GERÇEK bug marker'ı (synthesized=false) aynen.
-  if (synthesized && result.outcome === "cannot_run" && result.reason === "not_found") {
+  // Prompt 207: Faz 16'ya dönülmüş yinelemede "uygulanamadı" nötr sayılmaz (öteki `cannot_run` nedenleriyle aynı yol).
+  const returnedThisIter = realAppReturnedThisIteration(state);
+  if (realAppNotFoundIsNeutral(synthesized, returnedThisIter) && result.outcome === "cannot_run" && result.reason === "not_found") {
     await appendAuditModule(state.project_root, {
       ts: nowTs,
       phase: 16 as PhaseId,
@@ -8748,10 +8765,34 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
     return; // done NORMAL işler (onTaskMaybeComplete 'done' damgalar) — tavana damgalama YOK.
   }
 
+  // Prompt 207: düşüşte iş kuyruğa dönmeden bir kez Faz 16'ya dönülür mü (ana döngü çağrısı, Faz 16 bu yinelemede koştu, daha önce
+  // dönülmedi, kullanıcı durdurmadı). Dönülürse iş geçerli iş olarak kalır (kimlik yuvaları boşaltılmaz).
+  let phase16Return = false;
+  if (result.outcome === "fail") {
+    const iterEvents = opts.allowPhase16Return
+      ? await readAuditLog(state.project_root)
+          .then((ev) => eventsSince(ev, state.iteration_started_at ?? 0))
+          .catch((e: unknown) => {
+            log.warn("realapp-gate", "Faz 16 dönüşü için denetim kaydı okunamadı → bugünkü yol (kuyruğa geri koyma)", e);
+            return null;
+          })
+      : null;
+    const dec = realAppPhase16ReturnDecision({
+      fromMainLoop: opts.allowPhase16Return === true,
+      phase16InScope: iterEvents !== null && phase16RanThisIteration(iterEvents),
+      alreadyReturned: returnedThisIter,
+      userStopped: isUserInitiatedAbort(),
+    });
+    phase16Return = dec.ret;
+    if (!dec.ret) log.info("realapp-gate", `Faz 16'ya dönülmüyor: ${dec.why}`);
+  }
+
   // fail / cannot_run → done'ı ENGELLE: currentTaskId + _drainTaskId null → onTaskMaybeComplete no-op.
   const taskId = runtime.currentTaskId ?? _drainTaskId;
-  runtime.currentTaskId = null;
-  _drainTaskId = null;
+  if (!phase16Return) {
+    runtime.currentTaskId = null;
+    _drainTaskId = null;
+  }
 
   if (result.outcome === "fail") {
     const runtimeNote = realAppRuntimeNote(runtimeLinesSince(verifyWindowStart));
@@ -8775,12 +8816,9 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
         // Prompt 206: doğrulama ajanının kök neden teşhisi ("test doğru, uygulama bozuk") — yalnız teşhis varken, sonda.
         (result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 300)}` : ""),
     });
-    emitChatMessage(
-      "system",
-      (synthesized
-        ? "❌ Gerçek uygulama doğrulaması BAŞARISIZ — isteğin temel senaryosu çalışan uygulamada geçmedi. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak."
-        : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.") +
-        (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : "") +
+    // Ayrıntı satırları (çalışma zamanı, bekleyen adım, teşhis, kanıt) iki iletide aynı.
+    const failDetailLines =
+      (runtimeNote ? `\nDoğrulama sırasında uygulamanın çıktısında yakalanan hatalar: ${runtimeNote}` : "") +
         `\nBekleyen adım: ${result.waitingStep ?? WAITING_STEP_UNKNOWN}` +
         (result.appBugDiagnosis
           ? `\nDoğrulama ajanının teşhisi (uygulama hatası, test doğru): ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 600)}`
@@ -8789,7 +8827,44 @@ async function runRealAppGateAtPipelineEnd(stateIn: State): Promise<void> {
           ? `\nKanıt dosyası (koşuların çıktısı ve hata bağlamı): ${result.evidencePath}`
           : result.evidenceError
             ? `\n⚠️ Kanıt dosyası yazılamadı: ${result.evidenceError.slice(0, 160)}`
-            : ""),
+            : "");
+    if (phase16Return) {
+      // Prompt 207: kuyruğa geri koyma yok; işaret `continue`'dan ÖNCE kaydedilir (süreç dönüşün ortasında ölürse sürdürmede ikinci
+      // dönüş olmaz). Faz 0 işareti yeniden kurulur: ikinci kapı koşusu aynı doğrulamayı yapsın (sentezde işaret durumda yoktu).
+      // `current_phase: 16`: dönüş anında kapanırsa açılış Faz 16'dan sürer (kayıttaki `realapp-verify-fail` o tamamlanmayı bayat yapar).
+      emitChatMessage(
+        "system",
+        (synthesized
+          ? "❌ Gerçek uygulama doğrulaması düştü — isteğin temel senaryosu çalışan uygulamada geçmedi."
+          : "❌ Gerçek uygulama doğrulaması düştü — bildirilen sorun çalışan uygulamada hâlâ görülüyor.") +
+          " İş kuyruğa dönmeden önce bir kez Faz 16'da onarılacak: kapının yazdığı senaryo Faz 16'da koşacak, düşerse Faz 16 düzeltecek, " +
+          "kesin kapılar yeniden koşacak ve doğrulama yeniden yapılacak." +
+          failDetailLines,
+      );
+      await appendAuditModule(state.project_root, {
+        ts: Date.now(),
+        phase: 16 as PhaseId,
+        event: REALAPP_PHASE16_RETURN_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `iter=${state.iteration_count ?? 1}${result.evidencePath ? ` kanıt=${result.evidencePath}` : ""}`,
+      });
+      state = {
+        ...(runtime.state ?? state),
+        realapp_phase16_return: { ts: state.iteration_started_at ?? 0, iter: state.iteration_count ?? 1, at: Date.now() },
+        pending_realapp_verify: synthesized ? undefined : marker,
+        current_phase: 16 as PhaseId,
+        updated_at: Date.now(),
+      };
+      runtime.state = state;
+      await saveState(state);
+      return "phase16-return";
+    }
+    emitChatMessage(
+      "system",
+      (synthesized
+        ? "❌ Gerçek uygulama doğrulaması BAŞARISIZ — isteğin temel senaryosu çalışan uygulamada geçmedi. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak."
+        : "❌ Gerçek uygulama doğrulaması BAŞARISIZ — bildirilen sorun çalışan uygulamada HÂLÂ görülüyor. İş 'Tamamlandı' DAMGALANMADI; kuyruğa geri kondu, bir sonraki denemede farklı bir yaklaşım kullanılacak.") +
+        failDetailLines,
     );
     if (taskId) {
       // Prompt 172: sonraki deneme özet + bekleyen adım + kanıt dosyası yolunu görür (bu not için `last_fail` sınırı yükseltildi).
@@ -10082,8 +10157,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // doğrula. emitVerificationSummary ÖNCESİNDE: audit event'i (pass/fail/skipped) özet + hükme yansısın.
       // Marker yoksa/karar "koşma" → no-op (KATI #14). Fail/cannot_run done'ı engeller (task kuyruğa döner).
       // Prompt 135: fail-closed sarmalayıcı tek işlevde; açılıştaki "akışı bitmiş iş" yolu da aynı işlevi çağırır.
-      await runRealAppGateFailClosed(state);
+      const gate = await runRealAppGateFailClosed(state, { allowPhase16Return: true });
       state = runtime.state ?? state; // gate marker'ı tüketti + statePatch uygulamış olabilir → yerel state tazele
+      if (gate === "phase16-return") {
+        // Prompt 207: kapı düştü → iş kuyruğa dönmeden bir kez Faz 16'dan sürülür ("fixed" dalının kalıbı; işaret kaydedildi).
+        cur = 15 as PhaseId; // PHASE_TRANSITIONS[15] = 16
+        continue;
+      }
       const endVerdict = await emitPipelineEndSummary(state);
       // Prompt 149: tahmin ile gerçeğin karşılaştırması; PASS ise süreler ortak kayda (tahmin zamanla öğrenir).
       await reportPhaseEstimateAtPipelineEnd(state, endVerdict?.verdict);
