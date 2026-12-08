@@ -224,6 +224,31 @@ export function analyzeDbSchemas(files: readonly DbSchemaFile[]): {
   };
 }
 
+// ───────── Kullanıcı istisna dosyası (prompt 205; TEK KAYNAK) ─────────
+// `.mycl/db-check-allow.json`: kullanıcının bilerek kabul ettiği (dosya + tür) bulgular. `db-schema-check.mjs` (Faz 12/13)
+// ve Faz 7'nin yazmadan önceki ölçümü AYNI okuma ve süzmeyi kullanır.
+
+/** İstisna girdisi: bu dosyadaki bu türden bulgu kapıyı düşürmez. */
+export interface DbAllowEntry {
+  file: string;
+  kind: string;
+}
+
+/** İstisna dosyasını oku. Dosya yoksa ya da okunamazsa boş liste (bugünkü betik davranışı); dizi değilse de boş liste. */
+export async function readDbAllow(projectRoot: string): Promise<DbAllowEntry[]> {
+  try {
+    const parsed: unknown = JSON.parse(await fsp.readFile(joinPath(projectRoot, ".mycl", "db-check-allow.json"), "utf-8"));
+    return Array.isArray(parsed) ? (parsed as DbAllowEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** SAF: istisna dosyasında (dosya + tür) kabul edilmiş bulguları çıkar. */
+export function withoutAllowed(findings: readonly DbFinding[], allow: readonly DbAllowEntry[]): DbFinding[] {
+  return findings.filter((f) => !allow.some((a) => a && a.file === f.file && a.kind === f.kind));
+}
+
 // ───────── Şema kaynağı toplama (prompt 94; TEK KAYNAK) ─────────
 // `db-schema-check.mjs` (Faz 12/13 alt taraması) ve Faz 7 kapsam kararı (index.ts) AYNI yerlere bakar: liste ve yürüyüş
 // burada; betik bunu `dist/db-schema-rules.js`'ten kullanır. Bu bölüm dosya sistemi okur (yukarıdaki kurallar saf kalır).

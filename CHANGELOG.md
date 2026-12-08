@@ -1,5 +1,29 @@
 ## 2026-11-28
 
+- **fix(Faz 7 göç): yazılacak göç dosyaları Faz 12/13'ün şema kurallarından yazmadan önce geçer; ret nedeni ve düzeltme yolu ajana döner (prompt 205)**
+  Neden. Deneme 193'te Faz 7'nin hedefli düzeltmesi `.mycl/migrations/` altına geri alma bölümü olmayan bir tablo yenilemesi yazdı;
+  Faz 13 bu dosyada altı kez `irreversible_migration` buldu, düzelticiler `.mycl/` altına yazamadı, bulgu otomatik kabul edildi
+  (8 dk 34 sn kayıp, hüküm KISMİ). Bu bulguyu düzeltebilecek tek yer dosyayı yazan Faz 7. Ayrıca `sql` alan açıklaması "geri alma
+  için ayrı girdi" diyordu; kural geri almayı aynı dosyada arıyor.
+  Yazılan. `phase-7.ts`: saf `migrationRejection` yazılacak dosyaları (yol + içerik) kurar, diskteki öteki şema dosyalarını bağlam
+  olarak ekler (aynı yoldaki disk dosyasının yerine yazılacak içerik), `analyzeDbSchemas` ile iki boyutu ölçer; yalnız yazılacak
+  dosyalardaki engelleyici ve istisnada olmayan bulgular reddettirir. Çevirici reddedince `throw` eder (prompt 202'deki Faz 4
+  deseni), sohbete bir satır ve denetim kaydına `phase-7-migration-rejected` (bulgularla) yazar. Disk dosyaları ve istisna dosyası
+  arka uç kurulmadan bir kez okunur. Dosya adı tek işlevden (`migrationFileName`/`migrationRelPath`), içerik tek işlevden çıkar;
+  yazma döngüsü aynılarını kullanır. Ret iletisi tür başına yeri (göç sırası, tablo/sütun) ve düzeltme yolunu söyler, 290
+  karakteri aşmaz; sığmayan türler sayıyla söylenir. `sql` açıklaması: yıkıcı adımlı göç geri almayı aynı `sql` içinde `-- down`
+  satırından sonra yorum satırları olarak taşır. `db-schema-rules.ts`: `readDbAllow` ve `withoutAllowed` (istisna okuma ve süzme
+  tek kaynak); `db-schema-check.mjs` bunları kullanır. CLI arka ucu ret nedenini 120 yerine SDK gibi 300 karakterde keser.
+  Davranış regresyonu (kural 14). Bulgusuz göç bugünkü gibi yazılır, `pending_migrations` aynen kurulur. Boş SQL'li göç ölçülmez,
+  yazma anındaki görünür hata aynen kalır. `-- down` taşıyan yıkıcı göç kabul. Dizini aynı yazımın başka göçünde ya da diskteki
+  dosyada olan yabancı anahtar reddedilmez. İstisna dosyasındaki (dosya + tür) bulgu reddettirmez; betiğin süzmesi aynı.
+  Ajan düzeltmezse var olan sınırlar (`MAX_RENDER_FAILURES`, `MAX_TURNS`) görünür Faz 7 başarısızlığı verir. Hedefli mod aynı
+  çeviriciden geçer. Faz 12/13 şema kapıları ve kuralları değişmedi; `.mycl/` yazma koruması değişmedi. Faz 3 ve 4'ün ret
+  iletileri CLI'da 300 karaktere kadar ulaşır. İstisna dosyası dizi değilse betik artık çökmek yerine boş liste sayar.
+  Kırılma riski. Kural yorum satırındaki `CREATE TABLE` metnini de okur (Faz 13'te de böyle); geri alma bölümüne yorum olarak
+  yazılan bir tablo tanımı birincil anahtarsızsa Faz 7 bunu reddeder.
+  Kural 15. Yeni kapı, düzeltici ya da modül yok: var olan şema kuralı yazma anında da çağrılır, var olan yeniden deneme yolu kullanılır.
+
 - **chore(Faz 5 CSP): şablondaki taramanın ölçtüğü kuralların uzun anlatımı tek maddeye indi; düzeltme girdisi listede geçen her ihlal türü için şartı ve düzeltme yolunu söyler (prompt 204, plan P4 ölçüm deneyi)**
   Neden. Faz 5'in kaynak taraması (`violationsInLine`) altı türü ölçüyor ve düşünce fazın içinde düzeltme koşuyor; 101 deneme
   projesinde 9 düzeltmenin 9'u çözüldü. Deney: kapının ölçtüğü kuralı düşme iletisi şablondaki uzun anlatım kadar iyi öğretiyor mu.

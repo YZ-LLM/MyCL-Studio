@@ -172,7 +172,8 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
           md = opts.artifactRenderer(writeInput);
         } catch (err) {
           resume = true;
-          userMessage = `Output could not be rendered (${String(err).slice(0, 120)}). Fix the fields to match the schema and write {"kind":"write",...} again.`;
+          // Prompt 205: SDK ile aynı 300 karakter — Faz 3/4/7 ret nedenleri kesilmeden ulaşır.
+          userMessage = `Output could not be rendered (${String(err).slice(0, 300)}). Fix the fields to match the schema and write {"kind":"write",...} again.`;
           continue;
         }
         // Ortak çekirdek: sha256 + yaz + audit + 📄 (mahkeme 2026-07-11 — SDK ile tek kaynak).

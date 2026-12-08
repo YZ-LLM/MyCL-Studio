@@ -22,6 +22,16 @@ import {
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
+import {
+  analyzeDbSchemas,
+  collectSchemaFiles,
+  readDbAllow,
+  withoutAllowed,
+  type DbAllowEntry,
+  type DbFinding,
+  type DbFindingKind,
+  type DbSchemaFile,
+} from "./db-schema-rules.js";
 
 const TOOL_WRITE_DB: ToolDef = {
   name: "write_db_schema",
@@ -70,7 +80,7 @@ const TOOL_WRITE_DB: ToolDef = {
             sql: {
               type: "string",
               description:
-                "v15.7 (2026-05-27) ZORUNLU. Gerçek, çalıştırılabilir DDL/DML SQL. Şablon/sözde değil. Hedef veritabanı (Postgres/SQLite/MySQL) için VALID syntax. CREATE TABLE, ALTER, INSERT, CREATE INDEX vb. Orkestratör bu SQL'i `.mycl/migrations/NNN-<description>.sql` dosyasına yazar; Phase 8 migration apply komutu ile uygular. Down/rollback için ayrı entry; UP-only migration yeterli değilse iki entry oluştur (örn. 1: create, 2: drop_old).",
+                "v15.7 (2026-05-27) ZORUNLU. Gerçek, çalıştırılabilir DDL/DML SQL. Şablon/sözde değil. Hedef veritabanı (Postgres/SQLite/MySQL) için VALID syntax. CREATE TABLE, ALTER, INSERT, CREATE INDEX vb. Orkestratör bu SQL'i `.mycl/migrations/NNN-<description>.sql` dosyasına yazar; Phase 8 dosyanın tamamını uygular. A migration with a destructive step (DROP TABLE, DROP COLUMN, TRUNCATE) carries its rollback in THIS SAME sql: after the up steps add a line `-- down`, then the reverse steps as comment lines (every line starts with `--`; not executable SQL, or Phase 8 would undo the schema). The schema rules are checked before the file is written.",
             },
           },
         },
@@ -113,6 +123,96 @@ interface DbSchemaData {
   title: string;
   tables: DbTable[];
   migrations: DbMigration[];
+}
+
+/** Prompt 205: göç dosyasının adı TEK işlevden çıkar — yazmadan önce ölçülen ad ile yazılan ad ayrışamaz. */
+export function migrationFileName(m: { order: number; description: string }): string {
+  const order = String(m.order).padStart(3, "0");
+  const slug = String(m.description ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return `${order}-${slug || "migration"}.sql`;
+}
+
+/** Proje köküne göre göç yolu (şema taramasının `collectSchemaFiles` yoluyla aynı biçim). */
+export function migrationRelPath(m: { order: number; description: string }): string {
+  return `.mycl/migrations/${migrationFileName(m)}`;
+}
+
+/** Dosyaya yazılacak içerik (yazma döngüsü ve ölçüm aynı metni kullanır). Boş SQL → null (yazılmaz; görünür hata yazma anında). */
+function migrationContent(m: DbMigration): string | null {
+  const sql = m.sql ?? m.sql_sketch;
+  if (!sql || sql.trim().length === 0) return null;
+  return sql + "\n";
+}
+
+/** Engelleyici bulgu türü başına düzeltme yolu (ajana giden kısa İngilizce). */
+const MIGRATION_FIX_HINTS: Record<DbFindingKind, string> = {
+  irreversible_migration: "end that sql with a `-- down` line + the reverse steps as `--` comment lines, not executable SQL",
+  table_without_pk: "add a PRIMARY KEY",
+  fk_without_index: "add CREATE INDEX on that FK column",
+  plaintext_password: "store a hash (e.g. password_hash), not the secret",
+};
+/** Ret nedeninin üst sınırı: arka uçlar `String(err)` metnini ("Error: " öneki dahil) 300 karakterde keser. */
+const MIGRATION_REJECTION_MAX = 290;
+
+export interface MigrationRejection {
+  /** Ajana dönen neden (yeniden deneme yolu; CLI ve SDK 300 karakterde keser). */
+  message: string;
+  /** Reddettiren bulgular (denetim kaydı ayrıntısı ve sohbet satırı için). */
+  findings: DbFinding[];
+}
+
+/**
+ * SAF (prompt 205): yazılacak göç dosyalarını Faz 12/13'ün şema kurallarından YAZMADAN ÖNCE geçir. Diskteki öteki şema
+ * dosyaları bağlamdır (dizin başka dosyada olabilir); aynı yoldaki disk dosyasının yerine yazılacak içerik kullanılır. Yalnız
+ * yazılacak dosyalardaki engelleyici (istisna dosyasında kabul edilmemiş) bulgular reddettirir; iki boyut da ölçülür.
+ */
+export function migrationRejection(
+  migrations: unknown,
+  diskFiles: readonly DbSchemaFile[],
+  allow: readonly DbAllowEntry[],
+): MigrationRejection | null {
+  if (!Array.isArray(migrations)) return null;
+  const planned: DbSchemaFile[] = [];
+  const orderOf = new Map<string, number>();
+  for (const m of migrations as DbMigration[]) {
+    if (!m || typeof m !== "object") continue;
+    const content = migrationContent(m);
+    if (content === null) continue;
+    const path = migrationRelPath(m);
+    planned.push({ path, content });
+    orderOf.set(path, m.order);
+  }
+  if (planned.length === 0) return null;
+  const files = [...diskFiles.filter((f) => !orderOf.has(f.path)), ...planned];
+  const { security, performance } = analyzeDbSchemas(files);
+  const findings = withoutAllowed([...security, ...performance], allow).filter((f) => f.blocking && orderOf.has(f.file));
+  if (findings.length === 0) return null;
+  // Tür başına bir parça: nerede (göç sırası ve tablo/sütun) + düzeltme yolu. Sığmayan türler sayıyla söylenir (sonraki
+  // yazımda yeniden ölçülür) — ileti hiçbir arka uçta ortadan kesilmez.
+  const where = (f: DbFinding): string => {
+    const name = /"([^"]+)"/.exec(f.detail)?.[1];
+    return `migration ${orderOf.get(f.file)}${name ? ` ${name}` : ""}`;
+  };
+  const kinds = [...new Set(findings.map((f) => f.kind))];
+  const parts = kinds.map((k) => {
+    const of = findings.filter((f) => f.kind === k);
+    const extra = of.length > 2 ? ` +${of.length - 2}` : "";
+    return `[${k}] ${of.slice(0, 2).map(where).join(", ")}${extra}: ${MIGRATION_FIX_HINTS[k]}`;
+  });
+  let message = "Schema rules reject the migrations (checked before writing):";
+  let used = 0;
+  for (const part of parts) {
+    const tail = parts.length - used - 1 > 0 ? ` (+${parts.length - used - 1} more kinds)` : "";
+    if (used > 0 && message.length + 2 + part.length + tail.length > MIGRATION_REJECTION_MAX) break;
+    message += `${used > 0 ? ";" : ""} ${part}`;
+    used++;
+  }
+  if (used < parts.length) message += ` (+${parts.length - used} more kinds)`;
+  return { message, findings };
 }
 
 function schemaToMarkdown(s: DbSchemaData): string {
@@ -223,6 +323,11 @@ export class Phase7Controller {
       this.lastFailReason = `template load failed: ${String(err)}`;
       return "fail";
     }
+    // Prompt 205: çevirici eşzamanlı → diskteki şema dosyaları ve istisna dosyası arka uç kurulmadan bir kez okunur.
+    const [diskSchemaFiles, dbAllow] = await Promise.all([
+      collectSchemaFiles(this.state.project_root),
+      readDbAllow(this.state.project_root),
+    ]);
     const escMe = escalatedModelEffort(this.state, this.config, "db-design");
     this.base = createProductionSchemaBackend({
       tag: "phase-7",
@@ -241,7 +346,24 @@ export class Phase7Controller {
       tools: [TOOL_WRITE_DB, TOOL_APPROVAL],
       production: this.spec.production_config,
       betas: this.config.claude_code_flags.betas,
-      artifactRenderer: (input) => schemaToMarkdown(input as unknown as DbSchemaData),
+      artifactRenderer: (input) => {
+        // Prompt 205: yazılacak göç dosyaları Faz 12/13 şema kurallarından YAZMADAN ÖNCE geçer; ret, var olan yeniden deneme
+        // yoluyla nedeni ajana döner (Faz 4 deseni). Ajan düzeltmezse var olan sınırlar görünür Faz 7 başarısızlığı verir.
+        const rejection = migrationRejection((input as { migrations?: unknown }).migrations, diskSchemaFiles, dbAllow);
+        if (rejection) {
+          const kinds = [...new Set(rejection.findings.map((f) => f.kind))].join(", ");
+          emitChatMessage("system", `⚠️ Faz 7: göç dosyası şema kuralına takıldı (${kinds}); yazılmadı, yapay zekâdan düzeltmesi istendi.`);
+          void appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 7,
+            event: "phase-7-migration-rejected",
+            caller: "mycl-orchestrator",
+            detail: rejection.findings.map((f) => `[${f.kind}] ${f.file}: ${f.detail}`).join("; ").slice(0, 1000),
+          }).catch(() => {});
+          throw new Error(rejection.message);
+        }
+        return schemaToMarkdown(input as unknown as DbSchemaData);
+      },
     });
 
     const outcome = await this.base.run();
@@ -263,8 +385,8 @@ export class Phase7Controller {
         await mkdir(migrationDir, { recursive: true });
         const writtenPaths: string[] = [];
         for (const m of schema.migrations) {
-          const sql = m.sql ?? m.sql_sketch;
-          if (!sql || sql.trim().length === 0) {
+          const content = migrationContent(m);
+          if (content === null) {
             // ZORUNLU alan boş = model/coercion sorunu (sessiz-fallback denetimi). Sessiz skip → migration
             // yazılmaz → DB şeması eksik → Faz 8 yanlış-temiz olabilir. GÖRÜNÜR kıl.
             log.error("phase-7", "migration ZORUNLU SQL'i boş — yazılmadı (DB şeması eksik kalabilir)", { order: m.order, description: m.description });
@@ -274,16 +396,9 @@ export class Phase7Controller {
             );
             continue;
           }
-          const order = String(m.order).padStart(3, "0");
-          const slug = m.description
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "")
-            .slice(0, 60);
-          const filename = `${order}-${slug || "migration"}.sql`;
-          const fullPath = `${migrationDir}/${filename}`;
-          await writeFile(fullPath, sql + "\n", "utf-8");
-          writtenPaths.push(`.mycl/migrations/${filename}`);
+          // Prompt 205: ad ölçümle aynı işlevden (migrationFileName); içerik ölçülenle aynı metin.
+          await writeFile(`${migrationDir}/${migrationFileName(m)}`, content, "utf-8");
+          writtenPaths.push(migrationRelPath(m));
         }
         this.statePatch = { ...this.statePatch, pending_migrations: writtenPaths };
         log.info("phase-7", "migrations written", { count: writtenPaths.length });
