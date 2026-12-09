@@ -166,7 +166,12 @@ describe("(c) sabit max yazan iki yer", () => {
 });
 
 describe("(d) genel eforu doğrudan okuyan yalnız çözümleyici ve Ayarlar okuma olayı", () => {
-  it("kaynak taraması", () => {
+  // Gerçek sözdizim ağacıyla taranır (açıklamalar ağaçta yoktur). `codeText` düzenli ifade değişmezlerini tanımaz:
+  // `claude-api.ts`'teki `[’']` sınıfı onu dize kipine sokup bir açıklamayı kod saydırıyordu (CI 48342932170).
+  it("kaynak taraması", async () => {
+    const mod = await import("typescript");
+    const ts = ((mod as { default?: typeof mod }).default ?? mod) as typeof import("typescript");
+    type TsNode = import("typescript").Node;
     const root = fileURLToPath(new URL("../src/", import.meta.url));
     const files: string[] = [];
     const walk = (d: string): void => {
@@ -177,21 +182,50 @@ describe("(d) genel eforu doğrudan okuyan yalnız çözümleyici ve Ayarlar oku
       }
     };
     walk(root);
-    const hits: Record<string, number> = {};
+    // Okunan nesne genel ayar bayrakları mı: `…claude_code_flags` ya da `flags` (readClaudeCodeFlags sonucu).
+    const isFlags = (e: TsNode, sf: import("typescript").SourceFile): boolean =>
+      /(^|\.)(claude_code_flags|flags)$/.test(e.getText(sf).replace(/[?!\s]/g, ""));
+    const enclosing = (n: TsNode): string => {
+      for (let c: TsNode | undefined = n.parent; c; c = c.parent) {
+        if ((ts.isFunctionDeclaration(c) || ts.isMethodDeclaration(c)) && c.name && ts.isIdentifier(c.name)) return c.name.text;
+      }
+      return "(üst düzey)";
+    };
+    const hits: Record<string, string[]> = {};
     for (const p of files) {
-      const code = codeText(readFileSync(p, "utf-8"));
-      const n =
-        (code.match(/flags\??\.effort\b/g) ?? []).length + (code.match(/claude_code_flags\??\.?\[\s*["'`]effort["'`]\s*\]/g) ?? []).length;
-      if (n > 0) hits[relative(root, p)] = n;
+      const text = readFileSync(p, "utf-8");
+      if (!text.includes("effort")) continue;
+      const sf = ts.createSourceFile(p, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const found: string[] = [];
+      const visit = (n: TsNode): void => {
+        if (ts.isPropertyAccessExpression(n) && n.name.text === "effort" && isFlags(n.expression, sf)) found.push(enclosing(n));
+        if (
+          ts.isElementAccessExpression(n) &&
+          ts.isStringLiteralLike(n.argumentExpression) &&
+          n.argumentExpression.text === "effort" &&
+          isFlags(n.expression, sf)
+        ) {
+          found.push(enclosing(n));
+        }
+        if (
+          ts.isVariableDeclaration(n) &&
+          n.initializer &&
+          ts.isObjectBindingPattern(n.name) &&
+          isFlags(n.initializer, sf) &&
+          n.name.elements.some((el) => (el.propertyName ?? el.name).getText(sf) === "effort")
+        ) {
+          found.push(enclosing(n));
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+      if (found.length > 0) hits[relative(root, p)] = found;
     }
-    expect(hits).toEqual({ "config.ts": 1, "index.ts": 1 });
-    const c = src("../src/config.ts");
-    const resolver = c.slice(c.indexOf("export function effortBaseForModel("), c.indexOf("export function strongTierEffortOrMax("));
-    expect(resolver).toContain("return config.claude_code_flags?.effort;");
+    expect(hits).toEqual({ "config.ts": ["effortBaseForModel"], "index.ts": ["handleReadSelectedModels"] });
     const idx = src("../src/index.ts");
     const reader = idx.slice(idx.indexOf("async function handleReadSelectedModels("), idx.indexOf("async function handleCommandDirect("));
     expect(reader).toContain('effort: flags.effort ?? "max",');
-  });
+  }, 30_000);
 });
 
 describe("(e) eski ayar dosyası (alan yok) bugünkü sonuçları verir", () => {
