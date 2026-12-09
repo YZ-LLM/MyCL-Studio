@@ -19,6 +19,7 @@ import {
   persistDeclinedModelUpgrade,
   readAgentBackends,
   readClaudeCodeFlags,
+  mergeTierEffort,
   readFeatures,
   readSelectedModels,
   orchestratorModelId,
@@ -4512,6 +4513,8 @@ async function handleSaveSelectedModels(
     design_workflow?: ClaudeCodeFlags["design_workflow"];
     agent_teams_optin?: boolean;
     cache_ttl?: ClaudeCodeFlags["cache_ttl"];
+    /** Prompt 213: sınıf başına efor (güçlü, dengeli); boş metin o sınıfı temizler, geçersiz değer yazılmaz. */
+    tier_effort?: Partial<Record<"strong" | "balanced", string>>;
   },
 ): Promise<void> {
   log.info("orchestrator", "save_selected_models", payload);
@@ -4525,7 +4528,7 @@ async function handleSaveSelectedModels(
     // v15.13: tasarım flag'lerini (design_workflow/agent_teams_optin) modellerden ayır;
     // gerisi (translator/main/orchestrator/model_tiers) selected_models'e gider.
     // Eski arayüzden `multi_agent_selection` gelirse ayıklanır ve yok sayılır (Çoklu Ajan Seçimi kaldırıldı, 2026-11-28).
-    const { effort, backends, design_workflow, agent_teams_optin, cache_ttl, ...rest } = payload;
+    const { effort, backends, design_workflow, agent_teams_optin, cache_ttl, tier_effort, ...rest } = payload;
     const { multi_agent_selection: _droppedMultiAgent, ...sel } = rest as typeof rest & { multi_agent_selection?: unknown };
     void _droppedMultiAgent;
     // "Plan Modeli" seçicisinde "— varsayılan —" seçilirse boş string gelir. Alan-bazlı merge boş değeri
@@ -4548,6 +4551,10 @@ async function handleSaveSelectedModels(
     }
     if (cache_ttl === "5m" || cache_ttl === "1h") {
       flagsPatch.cache_ttl = cache_ttl;
+    }
+    // Prompt 213: sınıf başına efor — yalnız geçerli değer yazılır, boş metin o sınıfı temizler (saf kural: mergeTierEffort).
+    if (tier_effort && typeof tier_effort === "object") {
+      flagsPatch.effort_by_tier = mergeTierEffort((await readClaudeCodeFlags()).effort_by_tier, tier_effort);
     }
     if (Object.keys(flagsPatch).length > 0) {
       const { persistClaudeCodeFlags } = await import("./config.js");
@@ -4745,6 +4752,8 @@ async function handleReadSelectedModels(): Promise<void> {
     emit("selected_models", {
       selected: sel ?? null,
       effort: flags.effort ?? "max",
+      // Prompt 213: sınıf başına efor (yalnız seçili sınıflar) — Ayarlar'daki sınıf efor kutuları için.
+      tier_effort: flags.effort_by_tier ?? {},
       backends,
       // v15.13: auto-model katmanları + tasarım fan-out flag'leri — Settings seçicileri için.
       model_tiers: sel?.model_tiers,

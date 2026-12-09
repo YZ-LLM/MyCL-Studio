@@ -9,7 +9,7 @@
 
 import { describeModel, MODEL_CATALOG, selectModelForTask, selectEffortForTask, type ModelTier, type TaskKind } from "./model-catalog.js";
 import type { State } from "./types.js";
-import type { MyclConfig } from "./config.js";
+import { effortBaseForModel, type MyclConfig } from "./config.js";
 
 /**
  * Faz domain'i → iş türü (TaskKind). Sınıf iş türünden gelir (`TASK_RELEVANCE`, prompt 211): planlayan ve denetleyen fazlar
@@ -32,7 +32,7 @@ const UNKNOWN_DOMAIN_TASK: TaskKind = "review";
 /**
  * Bir fazın (domain'in) model+eforu — İŞ TÜRÜNE göre çözülür (YZLLM 2026-06-16, merdiven KALDIRILDI). Tırmanma yok: her faz
  * kendi iş türüne uygun model+eforla TEK seferde çalışır. config KRAL: sınıf→model config'ten (`model_tiers`), efor
- * config'ten (iş türüne göre tavanla). Tek choke-point — fazlar bunu çağırır (imza korundu; `_state` kullanılmıyor).
+ * config'ten (taban çözülen sınıf modelinin eforu — prompt 213 `effortBaseForModel`; iş türüne göre tavanla). Tek choke-point — fazlar bunu çağırır (imza korundu; `_state` kullanılmıyor).
  * Prompt 211: Faz 3'ün faz planı kaldırıldı — Faz 8 ve Faz 9 da sınıfı bu tablodan, eforu Ayarlar'dan alır.
  */
 export function escalatedModelEffort(
@@ -41,8 +41,9 @@ export function escalatedModelEffort(
   domain: string,
 ): { modelId: string; modelLabel: string; effort: string } {
   const task: TaskKind = DOMAIN_TO_TASK[domain] ?? UNKNOWN_DOMAIN_TASK;
-  const effort = selectEffortForTask(task, config.claude_code_flags.effort);
   const m = selectModelForTask(task, config.selected_models.model_tiers);
+  // Prompt 213: taban, işlevin döndürdüğü sınıf modelinden (sınıf eforu seçiliyse o, değilse genel efor); iş türü kuralı üstüne.
+  const effort = selectEffortForTask(task, effortBaseForModel(config, m.modelId));
   // NOT: `m.fromCatalog` BİLEREK taşınmıyor. Katalog dışı model uyarısı config yüklenirken ve ayar
   // kaydedilirken TEK yerden basılıyor (emitUnknownModelWarning); buradan da taşımak, hiçbir fazın
   // okumadığı ölü bir alan olurdu (mahkeme: yarım bağlanmış boru). Gerekirse tek satırla geri gelir.

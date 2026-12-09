@@ -23,7 +23,7 @@ import { runClaudeCli } from "./cli-run.js";
 import { translate } from "./translator.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
 import { resolveLlmClient, isApiAccountError, isProviderUnreachable } from "./claude-api.js";
-import { backendForRole, isTurkishMode, orchestratorModelId, type MyclConfig } from "./config.js";
+import { backendForRole, isTurkishMode, orchestratorModelId, strongTierEffortOrMax, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
 import { requestedChangesContextForAgent } from "./phase-3.js";
 import { type AskqOption, emitAskq, emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle, withClaudeStreamBanner } from "./ipc.js";
@@ -752,7 +752,7 @@ export async function analyzeAndAskError(
         cwd: state.project_root,
         allowedTools: ["Read", "Grep", "Glob", "Bash"],
         disallowedTools: READ_ONLY_DISALLOWED_TOOLS, // salt-okunur hata analizi: yazma + alt-ajan yasak, Bash açık
-        effort: "max", // orkestratör beyin → en yüksek efor (kabul edilen tavan: Opus 4.8 · max)
+        effort: strongTierEffortOrMax(config), // orkestratör beyin → güçlü sınıf eforu seçiliyse o, değilse en yüksek efor (prompt 213)
         onText: (t) => emitClaudeStream({ sub: "text", text: t }),
         observer: (tu) =>
           emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),

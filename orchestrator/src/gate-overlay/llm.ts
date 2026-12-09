@@ -14,7 +14,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveLlmClient } from "../claude-api.js";
 import { runClaudeCli } from "../cli-run.js";
-import { resolveProvider, type MyclConfig } from "../config.js";
+import { effortBaseForModel, resolveProvider, type MyclConfig } from "../config.js";
 import { emitClaudeStream, withClaudeStreamBanner } from "../ipc.js";
 import { log } from "../logger.js";
 import { selectEffortForTask, selectModelForTask } from "../model-catalog.js";
@@ -45,7 +45,7 @@ export async function runOverlaySelection(
     : prompt.user;
   // Risk incelemesi işi → güçlü katman (kaçırılan kısıt da yanlış kısıt da pahalı).
   const model = selectModelForTask("review", config.selected_models.model_tiers).modelId;
-  const effort = selectEffortForTask("review", config.claude_code_flags.effort);
+  const effort = selectEffortForTask("review", effortBaseForModel(config, model));
   const provider = resolveProvider(config, "orchestrator");
   log.info("gate-overlay", "gate secimi basliyor", {
     backend: provider.backend,

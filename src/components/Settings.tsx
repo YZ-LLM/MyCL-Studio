@@ -3,7 +3,7 @@
 import { useEscapeToClose } from "../hooks/useDismissable";
 import { useEffect, useMemo, useState } from "react";
 import { t as i18nT } from "../i18n";
-import type { ModelInfo, AgentBackend, AgentBackends, ModelTiers, DesignWorkflowMode } from "../types/events";
+import type { ModelInfo, AgentBackend, AgentBackends, ModelTiers, DesignWorkflowMode, TierEffortMap } from "../types/events";
 import { isAutoUpdateOnBootEnabled } from "./UpdateButton";
 
 /**
@@ -64,6 +64,8 @@ interface Props {
     cacheTtl?: "5m" | "1h",
     opts?: {
       planModel?: string;
+      /** Prompt 213: sınıf başına efor; boş metin o sınıfı temizler. */
+      tierEffort?: TierEffortMap;
     },
   ) => void;
   /** v15.8: rol başına backend (api/cli) mevcut değerleri — seçiciler için. */
@@ -100,6 +102,8 @@ interface Props {
   currentModelTiers?: ModelTiers;
   /** Plan modunda planı yazan model (boş = varsayılan). */
   currentPlanModel?: string;
+  /** Prompt 213: mevcut sınıf başına efor (güçlü, dengeli; boş = genel efor). */
+  currentTierEffort?: TierEffortMap;
   /** v15.13: mevcut çok-ajanlı tasarım fan-out kapsamı. */
   currentDesignWorkflow?: DesignWorkflowMode;
   /** v15.13: mevcut Agent Teams müzakere opt-in. */
@@ -199,6 +203,7 @@ export function Settings({
   effort,
   currentModelTiers,
   currentPlanModel,
+  currentTierEffort,
   currentBackends,
   currentDesignWorkflow,
   currentAgentTeamsOptIn,
@@ -231,6 +236,10 @@ export function Settings({
   const [planModelSel, setPlanModelSel] = useState<string>(currentPlanModel ?? "");
   const setTier = (tier: keyof ModelTiers, v: string) =>
     setModelTiersSel((prev) => ({ ...prev, [tier]: v || undefined }));
+  // Prompt 213: sınıf başına efor (yalnız güçlü ve dengeli); "" = genel efor.
+  const [tierEffortSel, setTierEffortSel] = useState<TierEffortMap>(currentTierEffort ?? {});
+  const setTierEffort = (tier: keyof TierEffortMap, v: string) =>
+    setTierEffortSel((prev) => ({ ...prev, [tier]: v || undefined }));
   // SABİT (YZLLM 2026-06-22): bu 2 ayar kullanıcı-değiştirilemez (config read-force ezer). Setter YOK +
   // interaktif kontroller UI'dan kaldırıldı; değer yalnız onSaveModels'a (no-op) geçer. Default'lar = sabit değer.
   const [designWorkflowSel] = useState<DesignWorkflowMode>(currentDesignWorkflow ?? "create-only");
@@ -287,6 +296,10 @@ export function Settings({
   useEffect(() => {
     setPlanModelSel(currentPlanModel ?? "");
   }, [currentPlanModel]);
+  // Prompt 213: aynı sessiz kayıp riski — olay gelmeden kaydedilen boş seçim kullanıcının sınıf eforunu silerdi.
+  useEffect(() => {
+    setTierEffortSel(currentTierEffort ?? {});
+  }, [currentTierEffort]);
 
   // Çevirmen modeli sabittir (aşağıda kilitli gösterilir) ve kullanıcı seçemez → kayıt için yalnız ana model gerekir;
   // boş çevirmen alanını orkestratör sabit modelle doldurur.
@@ -496,6 +509,8 @@ export function Settings({
                   Sadece Main backend "Claude Code Aboneliği" seçiliyken etkili.
                   Yüksek efor = daha derin akıl yürütme, daha çok token.
                   <strong> ultracode</strong> = xhigh + dinamik iş akışları; Opus 4.7/4.8 ve Claude 5 ailesi.
+                  Aşağıda strong ya da balanced için efor seçilirse, o sınıfın modeliyle koşan işlerde bu efor
+                  yerine o sınıfın eforu geçerli olur.
                 </p>
               </div>
               {/* Çok-ajanlı tasarım ayarları SABİTLENDİ (YZLLM 2026-06-22) — UI'dan kaldırıldı. Bu div
@@ -533,6 +548,23 @@ export function Settings({
                         ))}
                       </optgroup>
                     </select>
+                    {/* Prompt 213: sınıf başına efor — yalnız strong ve balanced (cheap sınıfa bağlı iş yok). */}
+                    {tier !== "cheap" && (
+                      <select
+                        value={tierEffortSel[tier] ?? ""}
+                        onChange={(e) => setTierEffort(tier, e.target.value)}
+                        style={{ width: 110 }}
+                        title={`${tier} sınıfının modeliyle koşan işlerin eforu`}
+                        data-testid={`settings-tier-effort-${tier}`}
+                      >
+                        <option value="">(genel efor)</option>
+                        {(["low", "medium", "high", "xhigh", "max"] as const).map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 ))}
                 <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "2px 0 0" }}>
@@ -608,7 +640,11 @@ export function Settings({
                     designWorkflowSel,
                     agentTeamsOptInSel,
                     cacheTtlSel,
-                    { planModel: planModelSel },
+                    {
+                      planModel: planModelSel,
+                      // Boş metin BİLEREK gider: "(genel efor)" o sınıfı temizler.
+                      tierEffort: { strong: tierEffortSel.strong ?? "", balanced: tierEffortSel.balanced ?? "" },
+                    },
                   )
                 }
               >

@@ -18,7 +18,7 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { resolveLlmClient } from "./claude-api.js";
 import { runClaudeCli } from "./cli-run.js";
-import { backendForRole, type MyclConfig } from "./config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig } from "./config.js";
 import { signatureOverlap } from "./experience-layer.js";
 import { emitClaudeStream, withClaudeStreamBanner } from "./ipc.js";
 import { log } from "./logger.js";
@@ -210,7 +210,7 @@ async function defaultLlmCall(config: MyclConfig): Promise<LlmCall> {
           cwd: neutralCwd,
           // Girdisi zaten prompt'ta — araçsız (sızıntı vektörü açılmaz).
           disallowedTools: ZERO_TOOLS_DISALLOWED,
-          effort: selectEffortForTask("classification", config.claude_code_flags.effort),
+          effort: selectEffortForTask("classification", effortBaseForModel(config, model)),
           onText: (t) => emitClaudeStream({ sub: "text", text: t }),
           timeoutMs: 90_000,
         }),

@@ -22,6 +22,7 @@ import type {
   AgentBackends,
   AgentEvent,
   ModelTiers,
+  TierEffortMap,
   DesignWorkflowMode,
   CostRecord,
   ModelInfo,
@@ -974,6 +975,8 @@ function App() {
   const [currentModelTiers, setCurrentModelTiers] = useState<ModelTiers | undefined>(undefined);
   /** Plan modunda planı yazan model (boş string = varsayılan davranış). */
   const [currentPlanModel, setCurrentPlanModel] = useState<string>("");
+  /** Prompt 213: sınıf başına efor (güçlü, dengeli); boş = genel efor. */
+  const [currentTierEffort, setCurrentTierEffort] = useState<TierEffortMap>({});
   const [currentDesignWorkflow, setCurrentDesignWorkflow] = useState<DesignWorkflowMode | undefined>(undefined);
   const [currentAgentTeamsOptIn, setCurrentAgentTeamsOptIn] = useState<boolean | undefined>(undefined);
   const [currentCacheTtl, setCurrentCacheTtl] = useState<"5m" | "1h" | undefined>(undefined);
@@ -1063,6 +1066,7 @@ function App() {
         if (ev.data.backends) setCurrentBackends(ev.data.backends);
         if (ev.data.model_tiers) setCurrentModelTiers(ev.data.model_tiers);
         setCurrentPlanModel(ev.data.plan_model ?? "");
+        setCurrentTierEffort(ev.data.tier_effort ?? {});
         if (ev.data.design_workflow) setCurrentDesignWorkflow(ev.data.design_workflow);
         if (typeof ev.data.agent_teams_optin === "boolean")
           setCurrentAgentTeamsOptIn(ev.data.agent_teams_optin);
@@ -1155,10 +1159,13 @@ function App() {
     // sırası karışabilecek bir tuzak olurdu (YZLLM 2026-08-04).
     opts?: {
       planModel?: string;
+      /** Prompt 213: sınıf başına efor; boş metin o sınıfı temizler. */
+      tierEffort?: TierEffortMap;
     },
   ) => {
     setSavingModels(true);
     if (typeof opts?.planModel === "string") setCurrentPlanModel(opts.planModel);
+    if (opts?.tierEffort) setCurrentTierEffort(opts.tierEffort);
     if (effort) setCurrentEffort(effort);
     if (backends) setCurrentBackends(backends);
     if (modelTiers) setCurrentModelTiers(modelTiers);
@@ -1179,6 +1186,8 @@ function App() {
         ...(cacheTtl ? { cache_ttl: cacheTtl } : {}),
         // Boş string BİLEREK gönderilir: "— varsayılan —" seçimi açık temizleme sinyalidir.
         ...(typeof opts?.planModel === "string" ? { plan_model: opts.planModel } : {}),
+        // Prompt 213: boş metin BİLEREK gönderilir — "(genel efor)" seçimi o sınıfın açık temizleme sinyalidir.
+        ...(opts?.tierEffort ? { tier_effort: opts.tierEffort } : {}),
       },
     });
     // config_status sonrası modal kapanır
@@ -1508,6 +1517,7 @@ function App() {
       currentBackends={currentBackends}
       currentModelTiers={currentModelTiers}
       currentPlanModel={currentPlanModel}
+      currentTierEffort={currentTierEffort}
       currentDesignWorkflow={currentDesignWorkflow}
       currentAgentTeamsOptIn={currentAgentTeamsOptIn}
       currentCacheTtl={currentCacheTtl}

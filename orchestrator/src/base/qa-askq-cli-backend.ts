@@ -20,7 +20,7 @@ import { selectEffortForTask } from "../model-catalog.js";
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
 import { isClaudeAvailable } from "../codegen/cli-backend.js";
-import { backendForRole, isAutoMode, cliMissingRemedy } from "../config.js";
+import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy } from "../config.js";
 import { appendHistory } from "../history-loader.js";
 import { recordClarify } from "../clarify-log.js";
 import { localizeOptionLabels, t } from "../i18n.js";
@@ -189,7 +189,7 @@ export class CliQaAskqBackend implements QaAskqBackend {
     const sessionId = randomUUID();
     const systemPrompt = opts.systemPrompt + buildOutputInstruction(opts);
     // Oto-efor (YZLLM): niyet/netleştirme hafif iş → high tavanı (max gereksiz düşünme).
-    const effort = opts.effortOverride ?? selectEffortForTask("intent", opts.config.claude_code_flags.effort);
+    const effort = opts.effortOverride ?? selectEffortForTask("intent", effortBaseForModel(opts.config, opts.modelId));
     // max_questions clarifying turu + onay + birkaç resume/nudge için tampon.
     const maxTurns = askq.max_questions + 4;
 

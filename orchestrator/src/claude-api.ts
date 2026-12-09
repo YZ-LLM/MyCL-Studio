@@ -13,7 +13,7 @@
 // kendi tool set'i, system prompt'u, gate logic'iyle bu wrapper'ı çağırır.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { type AgentRole, type MyclConfig } from "./config.js";
+import { effortBaseForModel, type AgentRole, type MyclConfig } from "./config.js";
 import { emitChatMessage, emitClaudeStream, recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
 import { modelCallLog } from "./agent-trace.js";
@@ -528,7 +528,7 @@ async function runTurnOnce(
   // tool_choice (any/tool) → thinking YOK (mevcut davranış). ultracode → effort:"max" + reminder.
   // ultracode DIŞI effort ARTIK API'ye geçer (eskiden sessizce düşüyordu).
   // Escalation: opts.effortOverride set ise (merdiven aktif) config eforunu EZER → API'da da efor tırmanır.
-  const effort = opts.effortOverride ?? config.claude_code_flags?.effort;
+  const effort = opts.effortOverride ?? effortBaseForModel(config, opts.model); // prompt 213: taban modelin sınıfından
   const thinkingPlan = thinkingConfigFor(
     effort,
     opts.tool_choice,

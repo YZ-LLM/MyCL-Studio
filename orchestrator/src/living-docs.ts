@@ -17,7 +17,7 @@ import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
 import { runReadOnlySdkLoop } from "./sdk-read-loop.js";
 import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
-import { backendForRole, claudeKeyForRole, type MyclConfig } from "./config.js";
+import { backendForRole, claudeKeyForRole, effortBaseForModel, type MyclConfig } from "./config.js";
 import { emitChatMessage, emitClaudeStream, emitTechDoc, emitPhaseRunning, emitPhaseIdle, type ClaudeUsage } from "./ipc.js";
 import { log } from "./logger.js";
 import { templatePath } from "./phase-registry.js";
@@ -466,7 +466,7 @@ export async function updateLivingDocs(
             ? "Inspect the codebase and emit the updated documentation JSON block now."
             : 'Reminder: output ONLY the single {"kind":"docs", ...} JSON block — no prose before or after, no code fences. Emit it now.') +
         ' IMPORTANT: If you CANNOT read the project files (Read/Grep/Glob fail due to permission or sandbox errors), do NOT apologize or invent documentation — instead emit exactly {"kind":"docs","features_md":"MYCL_NO_ACCESS"} and stop.';
-      const effort = selectEffortForTask("verification", config.claude_code_flags.effort); // hafif iş
+      const effort = selectEffortForTask("verification", effortBaseForModel(config, docsModel)); // hafif iş
       const onText = (t: string): void => emitClaudeStream({ sub: "text", text: t });
       const observer = (tu: { name: string; input: Record<string, unknown> }): void =>
         emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input });

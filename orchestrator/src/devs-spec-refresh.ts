@@ -20,7 +20,7 @@ import { appendAudit } from "./audit.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
 import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
-import { backendForRole, type MyclConfig } from "./config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig } from "./config.js";
 import {
   emitChatMessage,
   emitClaudeStream,
@@ -171,7 +171,7 @@ export async function refreshDevsSpecs(
       cwd: state.project_root,
       allowedTools: ["Read", "Grep", "Glob"], // salt-okunur: devs/ + .mycl incele
       disallowedTools: READ_ONLY_DISALLOWED_TOOLS, // alt-ajan/yazma yasak; JSON döner, MyCL yazar
-      effort: selectEffortForTask("verification", config.claude_code_flags.effort),
+      effort: selectEffortForTask("verification", effortBaseForModel(config, specModel)),
       onText: (t) => emitClaudeStream({ sub: "text", text: t }),
       observer: (tu) =>
         emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),

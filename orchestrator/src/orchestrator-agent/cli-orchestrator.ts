@@ -18,7 +18,7 @@
 
 import { runClaudeCli } from "../cli-run.js";
 import { extractLastJsonObject } from "../cli-json.js";
-import { orchestratorModelId, type MyclConfig } from "../config.js";
+import { effortBaseForModel, orchestratorModelId, type MyclConfig } from "../config.js";
 import { selectEffortForTask } from "../model-catalog.js";
 import { emitAgentEvent, type ActiveAskqSnapshot } from "../ipc.js";
 import { log } from "../logger.js";
@@ -159,7 +159,7 @@ export class CliOrchestratorBackend {
         disallowedTools: ORCH_DISALLOWED_TOOLS,
         // Oto-efor (YZLLM): orkestrasyon her turda koşan EN SIK çağrı — high tavanı (Anthropic'in
         // önerilen varsayılanı, kalite tabanı); max/xhigh kısa yönlendirme kararında gereksiz bekletir.
-        effort: selectEffortForTask("orchestration", this.config.claude_code_flags.effort),
+        effort: selectEffortForTask("orchestration", effortBaseForModel(this.config, modelId)),
         timeoutMs: ORCH_TIMEOUT_MS,
         // Hang-timeout (YZLLM gate-fix #4, 2026-06-19): idle 3dk no-output hang'i yakalar; bu wall-clock
         // cap routing'i 30dk default'una düşürmez (runaway/sonsuz-thinking 30→10dk'ya kesilir).

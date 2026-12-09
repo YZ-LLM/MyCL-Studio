@@ -32,6 +32,12 @@ export interface ClaudeCodeFlags {
    * ayrımı uygular.
    */
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultracode";
+  /**
+   * Prompt 213 (Ümit'in isteği, 2026-12-09): sınıf başına efor tabanı — yalnız güçlü ve dengeli sınıf (düşük sınıfa bağlı iş yok).
+   * Boş = genel efor (`effort`). O sınıfın çözülen modeliyle koşan her çağrı tabanı bundan alır (`effortBaseForModel`); iş türü
+   * kuralı (`selectEffortForTask`) tabanın üstüne aynen uygulanır. `ultracode` sınıf eforu değildir; geçersiz değer yok sayılır.
+   */
+  effort_by_tier?: Partial<Record<EffortTier, TierEffort>>;
   betas?: string[];
   /**
    * v15.11 GÜVENLİK: spawn edilen main-ajan `claude` alt-süreçlerinin dosya
@@ -467,6 +473,67 @@ export function orchestratorApiKey(keys: ApiKeys): string {
  */
 export function orchestratorModelId(models: SelectedModels): string {
   return modelForTier("strong", models.model_tiers).id;
+}
+
+/** Prompt 213: sınıf eforu verilebilen sınıflar (düşük sınıfa bağlı iş yok) ve seçenekleri (`ultracode` sınıf eforu değildir). */
+export type EffortTier = "strong" | "balanced";
+export type TierEffort = "low" | "medium" | "high" | "xhigh" | "max";
+const TIER_EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+export function isTierEffort(v: unknown): v is TierEffort {
+  return typeof v === "string" && TIER_EFFORTS.includes(v);
+}
+
+/**
+ * Prompt 213: bir çağrının efor TABANI — çağrının KULLANDIĞI modelden çözülür (iş türünden değil: orkestratör ajanı güçlü sınıfın
+ * modeliyle koşar ama işi "yönlendirme"dir). Sırayla: model güçlü sınıfın çözülen modeliyse ve güçlü eforu seçiliyse o; dengeli
+ * sınıfın çözülen modeliyse ve dengeli eforu seçiliyse o; değilse genel efor (`claude_code_flags.effort`, boş olabilir). İki sınıf
+ * aynı modele çözülürse güçlü sınıfın eforu önce gelir. Sınıf eforu seçilmemişse sonuç genel eforun kendisidir (bugünkü gibi).
+ * İş türü kuralı (`selectEffortForTask`) bu tabanın üstüne uygulanır.
+ */
+export function effortBaseForModel(
+  config: {
+    claude_code_flags?: Pick<ClaudeCodeFlags, "effort" | "effort_by_tier">;
+    selected_models?: Pick<SelectedModels, "model_tiers">;
+  },
+  modelId: string | undefined,
+): ClaudeCodeFlags["effort"] {
+  const byTier = config.claude_code_flags?.effort_by_tier;
+  if (byTier && modelId) {
+    for (const tier of ["strong", "balanced"] as const) {
+      const e = byTier[tier];
+      if (isTierEffort(e) && modelForTier(tier, config.selected_models?.model_tiers).id === modelId) return e;
+    }
+  }
+  return config.claude_code_flags?.effort;
+}
+
+/**
+ * Prompt 213: güçlü sınıfın modeliyle sabit `max` koşan iki çağrının (hata analizi, mahkemede orkestratörün savunması) eforu:
+ * güçlü sınıf eforu seçiliyse o (kullanıcının açık seçimi), değilse eski karar aynen: `max`.
+ */
+export function strongTierEffortOrMax(config: { claude_code_flags?: Pick<ClaudeCodeFlags, "effort_by_tier"> }): TierEffort {
+  const e = config.claude_code_flags?.effort_by_tier?.strong;
+  return isTierEffort(e) ? e : "max";
+}
+
+/**
+ * Prompt 213: Ayarlar'dan gelen sınıf eforu (`save_settings.tier_effort`) → yeni `effort_by_tier`. Yalnız güçlü ve dengeli: boş metin
+ * o sınıfı temizler, geçerli efor yazılır; öteki her değer (alan yok, geçersiz, `ultracode`) o sınıfı olduğu gibi bırakır. Hiç sınıf
+ * kalmazsa undefined (alan ayar dosyasından düşer).
+ */
+export function mergeTierEffort(
+  current: ClaudeCodeFlags["effort_by_tier"],
+  patch: Partial<Record<EffortTier, unknown>> | undefined,
+): ClaudeCodeFlags["effort_by_tier"] {
+  const next: Partial<Record<EffortTier, TierEffort>> = {};
+  for (const tier of ["strong", "balanced"] as const) {
+    const cur = current?.[tier];
+    if (isTierEffort(cur)) next[tier] = cur;
+    const v = patch?.[tier];
+    if (v === "") delete next[tier];
+    else if (isTierEffort(v)) next[tier] = v;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 /** v15.13: Fan-out alt-ajan rolleri (Faz 5 tasarım paneli + Faz 0 kök-neden fan-out). */

@@ -14,7 +14,7 @@ import { appendAudit } from "../audit.js";
 import { resolveLlmClient } from "../claude-api.js";
 import { extractKindBlock } from "../cli-json.js";
 import { runClaudeCli } from "../cli-run.js";
-import { backendForRole, type MyclConfig } from "../config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig } from "../config.js";
 import { emitChatMessage, emitClaudeStream, withClaudeStreamBanner } from "../ipc.js";
 import { log } from "../logger.js";
 import { selectEffortForTask, selectModelForTask } from "../model-catalog.js";
@@ -124,7 +124,7 @@ export async function runSplitModel(
       cwd: projectRoot,
       // Salt sınıflandırma — yazma/alt-ajan yasak (kod okumaya da gerek yok).
       disallowedTools: READ_ONLY_DISALLOWED_TOOLS,
-      effort: selectEffortForTask("verification", config.claude_code_flags.effort),
+      effort: selectEffortForTask("verification", effortBaseForModel(config, model)),
       onText: (t) => emitClaudeStream({ sub: "text", text: t }),
       timeoutMs: 120_000,
       }),

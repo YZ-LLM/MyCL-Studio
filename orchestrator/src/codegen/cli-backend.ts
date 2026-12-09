@@ -29,7 +29,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { mainAgentLanguageReminder } from "../agent-language.js";
-import { isTurkishMode } from "../config.js";
+import { effortBaseForModel, isTurkishMode } from "../config.js";
 import { guardSandboxOrWarn, sandboxSettingsArgs, needsLocalBinding } from "../agent-sandbox.js";
 import { isWriteTool } from "../gate-overlay/decide.js";
 import {
@@ -433,7 +433,7 @@ export class CliCodegenBackend implements CodegenBackend {
     if (!guardSandboxOrWarn()) {
       return { kind: "failed", reason: "sandbox kurulamadı (policy=enforce) — codegen çalıştırılmadı" };
     }
-    const effort = opts.effortOverride ?? opts.config.claude_code_flags.effort ?? "max";
+    const effort = opts.effortOverride ?? effortBaseForModel(opts.config, opts.modelId) ?? "max";
     // İterasyon gate kancaları: TÜM codegen etiketleri alır (hepsi yazma yetenekli).
     const overlay = await overlaySettingsFor({
       projectRoot: opts.state.project_root,

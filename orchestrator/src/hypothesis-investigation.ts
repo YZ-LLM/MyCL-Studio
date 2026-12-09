@@ -14,7 +14,7 @@
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
-import { subagentModelId, type MyclConfig } from "./config.js";
+import { effortBaseForModel, subagentModelId, type MyclConfig } from "./config.js";
 import { HYPOTHESIS_ANGLES } from "./design-fanout.js";
 import { log } from "./logger.js";
 import { emitAgentEvent } from "./ipc.js";
@@ -75,7 +75,7 @@ export async function runHypothesisInvestigations(
             cwd: projectRoot,
             allowedTools: ["Read", "Grep", "Glob", "Bash"],
             disallowedTools: READ_ONLY_DISALLOWED_TOOLS, // salt-okunur hipotez araştırması: yazma + alt-ajan yasak, Bash açık
-            effort: config.claude_code_flags.effort,
+            effort: effortBaseForModel(config, model), // prompt 213: taban modelin sınıfından
             timeoutMs: INVESTIGATION_TIMEOUT_MS,
           });
         } finally {

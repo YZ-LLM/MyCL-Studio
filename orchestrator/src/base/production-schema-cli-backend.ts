@@ -19,7 +19,7 @@ import { runClaudeCliSession, type CliSessionTurnOpts } from "../cli-session.js"
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
 import { isClaudeAvailable } from "../codegen/cli-backend.js";
-import { backendForRole, isAutoMode, cliMissingRemedy } from "../config.js";
+import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy } from "../config.js";
 import { emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
 import { log } from "../logger.js";
 import { withReadOnlyProject } from "../tool-policy.js";
@@ -77,7 +77,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
       kind: "write",
       ...(schemaToSkeleton(writeSchema) as Record<string, unknown>),
     });
-    const effort = opts.effortOverride ?? opts.config.claude_code_flags.effort;
+    const effort = opts.effortOverride ?? effortBaseForModel(opts.config, opts.modelId);
 
     emitClaudeStream({
       sub: "init",

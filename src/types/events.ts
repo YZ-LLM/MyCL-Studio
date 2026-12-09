@@ -255,6 +255,14 @@ export interface ModelTiers {
 }
 /** v15.13: Faz 5 çok-ajanlı tasarım fan-out kapsamı. */
 export type DesignWorkflowMode = "off" | "create-only" | "always";
+/**
+ * Prompt 213: sınıf başına efor tabanı — yalnız güçlü ve dengeli sınıf (low/medium/high/xhigh/max).
+ * Okurken yalnız seçili sınıflar gelir; kaydederken boş metin o sınıfı temizler (genel efora döner).
+ */
+export interface TierEffortMap {
+  strong?: string;
+  balanced?: string;
+}
 
 export interface SelectedModelsEvent {
   kind: "selected_models";
@@ -267,6 +275,8 @@ export interface SelectedModelsEvent {
     backends?: AgentBackends;
     /** v15.13 (auto-model): iş-seviyesi model katmanları — fan-out rolleri için. */
     model_tiers?: ModelTiers;
+    /** Prompt 213: sınıf başına efor (yalnız seçili sınıflar). */
+    tier_effort?: TierEffortMap;
     /** v15.13: çok-ajanlı tasarım fan-out kapsamı. */
     design_workflow?: DesignWorkflowMode;
     /** v15.13: çatışma → gerçek Agent Teams müzakeresi opt-in. */
@@ -621,6 +631,8 @@ export type OrchestratorCommand =
         backends?: Partial<AgentBackends>;
         /** v15.13 (auto-model): iş-seviyesi model katmanları — fan-out rolleri için. */
         model_tiers?: ModelTiers;
+        /** Prompt 213: sınıf başına efor. Boş metin o sınıfı temizler; geçersiz değer yazılmaz. */
+        tier_effort?: TierEffortMap;
         /** v15.13: çok-ajanlı tasarım fan-out kapsamı. */
         design_workflow?: DesignWorkflowMode;
         /** v15.13: çatışma → gerçek Agent Teams müzakeresi opt-in. */

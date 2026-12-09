@@ -26,7 +26,7 @@ import { runPreD1UiProbe } from "./phase-0-ui-probe.js";
 import { runTurn, type ToolDef } from "./claude-api.js";
 import { runHypothesisFanout } from "./design-fanout.js";
 import { runHypothesisInvestigations } from "./hypothesis-investigation.js";
-import { backendForRole, type MyclConfig, cliMissingRemedy, isTurkishMode } from "./config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig, cliMissingRemedy, isTurkishMode } from "./config.js";
 import { ensureErrorCatalog } from "./errors-db.js";
 import { buildReverseImportGraph, getAffected } from "./fix/dep-graph/index.js";
 import { buildFixEvidence, extractFilePaths } from "./fix/evidence.js";
@@ -878,7 +878,7 @@ Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
       // YZLLM onayı 2026-07-30: hata ayıklama bug'ı YENİDEN ÜRETİR — sunucu gerektiren bug'da yerel port şart
       // (kapalıyken EPERM'i proje hatası sanıp yanlış kök neden koyuyordu). Yazma hâlâ yasak.
       sandboxCaps: { localBinding: true },
-      effort: this.config.claude_code_flags.effort,
+      effort: effortBaseForModel(this.config, modelId), // prompt 213: taban modelin sınıfından
       onText: (text) => emitClaudeStream({ sub: "text", text }),
       // tool_use aktivitesini yüzeye çıkar (D1 araştırması Read/Grep/Bash yoğun).
       observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
@@ -909,7 +909,7 @@ Alanlar AYNEN şu şemaya uy (kind hariç): ${schema}`;
         allowedTools: ["Read", "Grep", "Glob", "Bash"],
         disallowedTools: READ_ONLY_DISALLOWED_TOOLS,
         sandboxCaps: { localBinding: true }, // ilk atışla aynı yetenek (force-retry aynı araştırmayı sürdürür)
-        effort: this.config.claude_code_flags.effort,
+        effort: effortBaseForModel(this.config, modelId), // prompt 213: taban modelin sınıfından
         onText: (text) => emitClaudeStream({ sub: "text", text }),
         observer: (tu) => emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input }),
       });

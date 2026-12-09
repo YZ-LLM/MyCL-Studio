@@ -10,7 +10,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveLlmClient } from "./claude-api.js";
 import { runClaudeCli } from "./cli-run.js";
-import { backendForRole, type MyclConfig } from "./config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig } from "./config.js";
 import { loadMessages, type HistoryEntry } from "./history-loader.js";
 import { emit } from "./ipc.js";
 import { log } from "./logger.js";
@@ -162,7 +162,7 @@ export async function runChatSummary(
         cwd: projectRoot,
         // Girdi zaten prompt'ta — araçsız (proje okuması gereksiz; hızlı + sızıntı yüzeyi yok).
         disallowedTools: ZERO_TOOLS_DISALLOWED,
-        effort: selectEffortForTask("orchestration", config.claude_code_flags.effort),
+        effort: selectEffortForTask("orchestration", effortBaseForModel(config, model)),
         timeoutMs: 180_000,
         sideTask: true, // AYRI SÜREÇ: token'lar koşan fazın maliyet kovasına yazılmaz (mahkeme HIGH)
       });

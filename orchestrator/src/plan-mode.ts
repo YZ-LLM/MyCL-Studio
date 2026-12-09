@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { resolveLlmClient } from "./claude-api.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
-import { backendForRole, type MyclConfig } from "./config.js";
+import { backendForRole, effortBaseForModel, type MyclConfig } from "./config.js";
 import { emitChatMessage, emitClaudeStream, withClaudeStreamBanner } from "./ipc.js";
 import { log } from "./logger.js";
 import {
@@ -45,13 +45,14 @@ export function resolvePlanModel(config: MyclConfig): {
   source: "settings" | "auto";
 } {
   const chosen = config.selected_models.plan_model;
-  const configEffort = config.claude_code_flags.effort;
+  // Prompt 213: taban planı yazan modelden (sınıf eforu seçiliyse o, değilse genel efor).
   if (chosen) {
-    return { modelId: chosen, effort: selectEffortForTask("design", configEffort), source: "settings" };
+    return { modelId: chosen, effort: selectEffortForTask("design", effortBaseForModel(config, chosen)), source: "settings" };
   }
+  const modelId = selectModelForTask("orchestration", config.selected_models.model_tiers).modelId;
   return {
-    modelId: selectModelForTask("orchestration", config.selected_models.model_tiers).modelId,
-    effort: selectEffortForTask("orchestration", configEffort),
+    modelId,
+    effort: selectEffortForTask("orchestration", effortBaseForModel(config, modelId)),
     source: "auto",
   };
 }

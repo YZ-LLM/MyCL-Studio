@@ -29,7 +29,7 @@ import { isLlmOutageWaiting } from "./llm-outage.js";
 import { recordLesson, recallLessons, retractLesson, type Lesson } from "./experience-layer.js";
 import { distillAndStoreGlobalLesson } from "./lesson-distill.js";
 import { emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle } from "./ipc.js";
-import { backendForRole, claudeKeyForRole, type MyclConfig } from "./config.js";
+import { backendForRole, claudeKeyForRole, strongTierEffortOrMax, type MyclConfig } from "./config.js";
 import { DECISION_PRINCIPLES } from "./agent-language.js";
 import { log } from "./logger.js";
 
@@ -405,7 +405,7 @@ async function runOrchestratorDefense(
     userMessage: user,
     modelId,
     projectRoot: ctx.projectRoot,
-    effort: "max",
+    effort: strongTierEffortOrMax(config), // prompt 213: güçlü sınıf eforu seçiliyse o, değilse max
   });
   const text = r.ok ? r.text : "";
   const conceded = /"conceded"\s*:\s*true/.test(text);
