@@ -61,8 +61,9 @@ describe("(a) sınıf dağılımı — tablo tek yer", () => {
     expect(selectModelForTask("review", TIERS).modelId).toBe(STRONG);
   });
   it("varsayılan ayarda (katman seçilmemiş) kodu dengeli, denetimi güçlü katalog modeli yapar; ikisi farklı", () => {
-    const writer = escalatedModelEffort(st, cfg("max", undefined), "tdd-codegen").modelId;
-    const reviewer = escalatedModelEffort(st, cfg("max", undefined), "risk-review").modelId;
+    // Boş nesne: açık `undefined` varsayılan parametreyi (test katmanları) devreye sokardı.
+    const writer = escalatedModelEffort(st, cfg("max", {}), "tdd-codegen").modelId;
+    const reviewer = escalatedModelEffort(st, cfg("max", {}), "risk-review").modelId;
     expect(writer).toBe(modelForTier("balanced").id);
     expect(reviewer).toBe(modelForTier("strong").id);
     expect(writer).not.toBe(reviewer);
