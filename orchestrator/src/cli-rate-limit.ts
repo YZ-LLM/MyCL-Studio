@@ -183,6 +183,17 @@ export function isCliUsageLimitError(text: string): boolean {
 }
 
 /**
+ * Prompt 215 (deneme 207): SAF — CLI hata metni modelin GÜVENLİK SÜZGECİ reddi mi (model mesajı yanıtlamadı)? Gerçek metin:
+ * "claude exit=1 :: API Error: Fable 5.2's safeguards flagged this message (https://www.anthropic.com/legal/aup). This sometimes
+ * happens with safe, normal conversations. Claude Code can't respond to this message with Fable 5.2. … change your model."
+ * İmza, metnin model adından bağımsız kısmıdır. Ret modele özgüdür: aynı koşuda aynı modelin öteki çağrıları geçti.
+ * Abonelik sınırı, zaman aşımı ve öteki hatalar eşleşmez.
+ */
+export function isCliSafeguardRefusal(text: string): boolean {
+  return /safeguards flagged this message/.test((text ?? "").toLowerCase());
+}
+
+/**
  * Şu an CLI limitli mi (impure — Date.now). Limit geçtiyse temizler + bir kez
  * "CLI'ye dönüldü" mesajı verir (görünür reset). backendForRole "auto" bunu çağırır.
  */

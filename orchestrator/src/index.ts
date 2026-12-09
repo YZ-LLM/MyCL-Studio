@@ -5468,7 +5468,7 @@ async function handleUserMessageInner(text: string): Promise<void> {
     } else {
       emitChatMessage(
         "system",
-        `🤖 Ajan şu an cevap veremedi (${msg}). Lütfen tekrar yaz; sorun devam ederse Settings'ten orkestratör model seçimini kontrol et.`,
+        `🤖 Ajan şu an cevap veremedi (${msg}). Lütfen tekrar yaz; sorun sürerse Ayarlar'dan güçlü sınıfın modelini kontrol et (orkestratör ajanı o modelle çalışır).`,
       );
     }
   }

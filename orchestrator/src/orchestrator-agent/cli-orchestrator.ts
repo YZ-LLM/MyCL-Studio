@@ -5,7 +5,8 @@
 // özel tool desteklemediği için (sadece built-in Read/Edit/Bash…) karar JSON bloğu
 // olarak istenir; son metinden çıkarılıp mevcut `parseAgentDecision` ile validate
 // edilir. Parse başarısızsa 1 sıkı-nudge retry; yine olmazsa caller (respond.ts)
-// SDK'ya düşer (güvenlik ağı — akış kırılmaz).
+// SDK'ya düşer (güvenlik ağı — akış kırılmaz). Prompt 215: güçlü sınıfın modeli mesajı
+// güvenlik süzgecine takarsa aynı deneme bir kez dengeli sınıfın modeliyle yinelenir (görünür ileti).
 //
 // Araçlar: --allowedTools Read/Grep/Glob/Bash. Orkestratör araştırma için TAM
 // Bash yetkisine sahip (SDK yolundaki strict safe-list'ten daha geniş — bilinçli:
@@ -18,9 +19,10 @@
 
 import { runClaudeCli } from "../cli-run.js";
 import { extractLastJsonObject } from "../cli-json.js";
+import { isCliSafeguardRefusal } from "../cli-rate-limit.js";
 import { effortBaseForModel, orchestratorModelId, type MyclConfig } from "../config.js";
-import { selectEffortForTask } from "../model-catalog.js";
-import { emitAgentEvent, type ActiveAskqSnapshot } from "../ipc.js";
+import { modelForTier, selectEffortForTask } from "../model-catalog.js";
+import { emitAgentEvent, emitChatMessage, type ActiveAskqSnapshot } from "../ipc.js";
 import { log } from "../logger.js";
 import type { State } from "../types.js";
 import { buildOrchestratorSystemPrompt } from "./agent.js";
@@ -133,7 +135,7 @@ export class CliOrchestratorBackend {
   }
 
   private async respondInner(userText: string): Promise<AgentDecision> {
-    const modelId = orchestratorModelId(this.config.selected_models);
+    let modelId = orchestratorModelId(this.config.selected_models);
     const baseSystem = await buildOrchestratorSystemPrompt(
       this.config,
       this.state,
@@ -147,27 +149,37 @@ export class CliOrchestratorBackend {
     });
 
     let lastErr = "";
+    // Prompt 215: model bir respond içinde en çok bir kez değişir.
+    let modelSwitched = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const systemPrompt =
         baseSystem + DECISION_OUTPUT_INSTRUCTION + (attempt > 0 ? STRICT_NUDGE : "");
-      const res = await runClaudeCli({
-        systemPrompt,
-        userMessage: userText,
-        modelId,
-        cwd: this.state.project_root,
-        allowedTools: ORCH_ALLOWED_TOOLS,
-        disallowedTools: ORCH_DISALLOWED_TOOLS,
-        // Oto-efor (YZLLM): orkestrasyon her turda koşan EN SIK çağrı — high tavanı (Anthropic'in
-        // önerilen varsayılanı, kalite tabanı); max/xhigh kısa yönlendirme kararında gereksiz bekletir.
-        effort: selectEffortForTask("orchestration", effortBaseForModel(this.config, modelId)),
-        timeoutMs: ORCH_TIMEOUT_MS,
-        // Hang-timeout (YZLLM gate-fix #4, 2026-06-19): idle 3dk no-output hang'i yakalar; bu wall-clock
-        // cap routing'i 30dk default'una düşürmez (runaway/sonsuz-thinking 30→10dk'ya kesilir).
-        wallClockMs: ORCH_WALL_CLOCK_MS,
-      });
+      let res = await this.runCli(systemPrompt, userText, modelId);
+      // Prompt 215 (deneme 207): güvenlik süzgeci reddi modele özgüdür; aynı modelle ikinci deneme boşa gider. Aynı deneme
+      // (aynı istem) dengeli sınıfın modeliyle yinelenir; değişim deneme hakkı harcamaz (en kötü durumda üç CLI çağrısı).
+      // İki sınıf aynı modele çözülürse ya da düşüş başka türdense (ayrıştırma, zaman aşımı, abonelik sınırı) bugünkü yol aynen:
+      // aynı modelle ikinci deneme, sıkı uyarıyla.
+      if (!res.ok && !modelSwitched && isCliSafeguardRefusal(res.error ?? "")) {
+        const balancedId = modelForTier("balanced", this.config.selected_models.model_tiers).id;
+        if (balancedId !== modelId) {
+          modelSwitched = true;
+          log.warn("cli-orchestrator", "güvenlik süzgeci reddi — model değişiyor", {
+            attempt,
+            from: modelId,
+            to: balancedId,
+            error: res.error,
+          });
+          emitChatMessage(
+            "system",
+            `⚠️ Güçlü sınıfın modeli (${modelId}) bu mesajı güvenlik süzgecine takıldığı için yanıtlamadı; aynı mesajı dengeli sınıfın modeliyle (${balancedId}) yeniden deniyorum.`,
+          );
+          modelId = balancedId;
+          res = await this.runCli(systemPrompt, userText, modelId);
+        }
+      }
       if (!res.ok) {
         lastErr = res.error ?? "cli run failed";
-        log.warn("cli-orchestrator", "cli run not ok", { attempt, error: lastErr });
+        log.warn("cli-orchestrator", "cli run not ok", { attempt, model: modelId, error: lastErr });
         continue;
       }
       const json = extractDecisionJson(res.text);
@@ -207,6 +219,7 @@ export class CliOrchestratorBackend {
         const decision = parseAgentDecision(json);
         log.info("cli-orchestrator", "decision parsed", {
           attempt,
+          model: modelId,
           action: decision.action,
         });
         emitAgentEvent({
@@ -223,5 +236,24 @@ export class CliOrchestratorBackend {
     }
     emitAgentEvent({ sub: "error", error: lastErr });
     throw new CliOrchestratorError(`CLI orkestratör karar veremedi: ${lastErr}`);
+  }
+
+  /** Tek CLI çağrısı. Efor, çağrının gerçekten koştuğu modelden çözülür (prompt 213; prompt 215'te model değişebilir). */
+  private runCli(systemPrompt: string, userText: string, modelId: string): ReturnType<typeof runClaudeCli> {
+    return runClaudeCli({
+      systemPrompt,
+      userMessage: userText,
+      modelId,
+      cwd: this.state.project_root,
+      allowedTools: ORCH_ALLOWED_TOOLS,
+      disallowedTools: ORCH_DISALLOWED_TOOLS,
+      // Oto-efor (YZLLM): orkestrasyon her turda koşan EN SIK çağrı — high tavanı (Anthropic'in
+      // önerilen varsayılanı, kalite tabanı); max/xhigh kısa yönlendirme kararında gereksiz bekletir.
+      effort: selectEffortForTask("orchestration", effortBaseForModel(this.config, modelId)),
+      timeoutMs: ORCH_TIMEOUT_MS,
+      // Hang-timeout (YZLLM gate-fix #4, 2026-06-19): idle 3dk no-output hang'i yakalar; bu wall-clock
+      // cap routing'i 30dk default'una düşürmez (runaway/sonsuz-thinking 30→10dk'ya kesilir).
+      wallClockMs: ORCH_WALL_CLOCK_MS,
+    });
   }
 }
