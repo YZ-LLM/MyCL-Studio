@@ -15,7 +15,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Lint, test, güvenlik ve performans kapılarını dil modeli kullanmadan, gerçek komutlarla koşturur; düşen kapıyı bir kez kendisi düzeltmeyi dener.
 - Kodu yazan ajanı bir kum havuzunda çalıştırır ve test düzeneğini gevşeten düzeltmeleri reddeder. Var olan bir testin beklentisi değiştirilerek, bir kural kod içi işaretle susturularak ya da ölçü ayarı gevşetilerek kapı geçilemez; davranış değişecekse ya da güvenlik bulgusu yanlış alarmsa sorulur. Onaylanan spec sonradan değiştirilemez; değişirse onaylı hâli geri yazılır.
 - Arayüz kurduğunda uygulamayı açar ve Faz 6'da senin incelemeni bekler.
-- Her işin başında süre tahmini ve faz başına model planı verir; iş bitince tahmini gerçekle karşılaştırır.
+- Her işin başında süre tahmini verir; iş bitince tahmini gerçekle karşılaştırır. Planlayan ve denetleyen işler güçlü, kodu yazan ve düzelten işler dengeli modelle koşar; kodu yazan model kendi işini denetlemez.
 - Spec onaylanınca kod yazılmadan önce dosya planı çıkarılır ve iş sonunda plana uyum ölçülür.
 - Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar. Faz 9'dan sonra yapılan düzeltmelerin farkı akış sonunda, sonuçtan önce yeniden bu incelemeden geçer; geçemezse sonuç "Tamamlandı" olmaz.
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.
@@ -57,7 +57,7 @@ npm run tauri dev
 | 0 | Hata Ayıklama | Bildirdiğin hatanın kök nedenini bulur ve çözüm önerir. |
 | 1 | Niyet Toplama | Ne istediğini netleştirir. |
 | 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. Sonuçta birden çok ayrı iş varsa, paralel çalışma ayarı açıkken onları iş parçalarına böler. |
-| 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları, süre tahminini ve model planını önerir. İsteğin var olan neleri bozacağını önceden gösterir; bozulacak bir şey varsa kod yazılmadan sana sorar. |
+| 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları ve süre tahminini önerir. İsteğin var olan neleri bozacağını önceden gösterir; bozulacak bir şey varsa kod yazılmadan sana sorar. |
 | 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. |
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
 | 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |
@@ -76,7 +76,7 @@ npm run tauri dev
 ## Ayrıntılı belgeler
 
 - [Akış ve fazlar](docs/fazlar.md): bir işin nasıl ilerlediği, fazların ayrıntılı tablosu, ajan rolleri.
-- [Arka uçlar, modeller ve süre](docs/modeller-ve-sure.md): abonelik ve API, model seçimi, faz model planı, süre tahmini, faz süre bütçeleri.
+- [Arka uçlar, modeller ve süre](docs/modeller-ve-sure.md): abonelik ve API, iş türüne göre model seçimi, süre tahmini, faz süre bütçeleri.
 - [Doğrulama kapıları ve hüküm](docs/kapilar-ve-hukum.md): kapı listeleri, ek taramalar, sonucun nasıl hesaplandığı.
 - [Güvenlik sınırları](docs/guvenlik.md): kum havuzu, korunan dosyalar, bilinen sınırlar.
 - [Hafıza, öğrenme ve diskteki dosyalar](docs/hafiza-ve-dosyalar.md): MyCL'in neyi nerede tuttuğu.

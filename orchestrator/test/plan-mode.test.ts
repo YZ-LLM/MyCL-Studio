@@ -137,8 +137,11 @@ describe("resolvePlanModel — planı hangi model yazar", () => {
     expect(resolvePlanModel(c)).toEqual(resolvePlanModel(c));
   });
 
-  it("plan modeli, planı UYGULAYAN fazları etkilemez (kod yazan fazlar güçlü katmanda kalır)", () => {
-    const c = cfg("claude-fable-5", { strong: "claude-opus-5" });
-    expect(selectModelForTask("codegen", c.selected_models.model_tiers).modelId).toBe("claude-opus-5");
+  // Prompt 211: kod yazan fazlar artık dengeli katmanda (bilinçli değişiklik); bu testin kilitlediği şey aynen: plan modeli
+  // planı uygulayan fazların modelini değiştirmez.
+  it("plan modeli, planı UYGULAYAN fazları etkilemez (kod yazan fazlar kendi katmanında kalır)", () => {
+    const c = cfg("claude-fable-5", { strong: "claude-opus-5", balanced: "claude-sonnet-5" });
+    expect(selectModelForTask("codegen", c.selected_models.model_tiers).modelId).toBe("claude-sonnet-5");
+    expect(selectModelForTask("review", c.selected_models.model_tiers).modelId).toBe("claude-opus-5");
   });
 });

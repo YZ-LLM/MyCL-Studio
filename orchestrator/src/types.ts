@@ -516,16 +516,6 @@ export interface State {
    */
   phase_durations_recorded?: string;
   /**
-   * Prompt 153: Faz 3'ün faz başına model sınıfı + efor planı (yineleme kapsamlı; alt sınırlar uygulanmış). İlk sürümde yalnız
-   * Faz 8 ve 9'da uygulanır; öteki fazlar için gösterilir ve kaydedilir.
-   */
-  phase_model_plan?: {
-    iteration: number;
-    iteration_started_at?: number;
-    items: { phase: number; tier: "strong" | "balanced" | "cheap"; effort: "low" | "medium" | "high"; reason: string; adjusted?: string }[];
-    notes?: string[];
-  };
-  /**
    * v15.6: Faz 3 LLM önerisi — kullanıcı henüz onaylamadı. Faz 3 sonrası
    * scope-confirm askq emit edilir; kullanıcı "Önerilen seti onayla" derse
    * `needed_phases = needed_phases_proposed` set edilir + temizlenir.

@@ -263,10 +263,6 @@ export interface SelectedModelsEvent {
     effort?: string;
     /** Plan modunda planı yazan model (boş → varsayılan davranış). */
     plan_model?: string;
-    /** Prompt 153: Faz 3 faz planı — "auto" (varsayılan) ya da "fixed" (bugünkü seçim sabit). */
-    phase_plan_mode?: "auto" | "fixed";
-    /** Prompt 153: Faz 3'e verilen tercih. */
-    phase_plan_preference?: "speed" | "balance" | "quality";
     /** v15.8: rol-backend'leri — Modeller sekmesindeki seçiciler için. */
     backends?: AgentBackends;
     /** v15.13 (auto-model): iş-seviyesi model katmanları — fan-out rolleri için. */
@@ -621,9 +617,6 @@ export type OrchestratorCommand =
         effort?: string;
         /** Plan modunda planı yazan model. Boş string → AÇIK temizleme (varsayılana dön). */
         plan_model?: string;
-        /** Prompt 153: Faz 3 faz planı kipi ve tercihi. */
-        phase_plan_mode?: "auto" | "fixed";
-        phase_plan_preference?: "speed" | "balance" | "quality";
         /** v15.8: rol başına backend (api/cli) — modellerle birlikte kaydedilir. */
         backends?: Partial<AgentBackends>;
         /** v15.13 (auto-model): iş-seviyesi model katmanları — fan-out rolleri için. */

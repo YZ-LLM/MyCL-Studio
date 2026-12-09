@@ -233,21 +233,22 @@ export type TaskKind =
   | "verification";
 
 /**
- * İŞ → TIER alaka listesi (HATASIZ olmalı). PRENSİP "kaliteli hız" (YZLLM): kaliteden ödün VERMEDEN hızlı —
- * kaliteyi düşürecek hiçbir downgrade YOK. Bu yüzden HİÇBİR iş "cheap"(haiku)'ya düşmez (haiku kaliteyi riske atar);
- * en düşük = balanced (sonnet, tam-kalite + hızlı). Hız: paralellik + kalite-eşit yerde hızlı model + faz-atlama.
- * Kalite-kritik (kod/spec/inceleme/debug/tasarım) → strong (opus). Çeviri balanced (anlam kaybı olmamalı).
+ * İŞ TÜRÜ → SINIF tablosu (tek yer). Prompt 211 (Ümit'in kararı, 2026-12-09): sınıf işin türünden gelir. PLANLAYAN ve
+ * DENETLEYEN işler (niyet, tasarım, spec, inceleme, hata analizi) güçlü sınıfla; kodu YAZAN ve DÜZELTEN iş (kod üretimi)
+ * dengeli sınıfla koşar — işi yapan model işi denetlemesin. Yardımcı işler (sınıflandırma, çeviri, yönlendirme,
+ * doğrulama) dengeli kalır. Hiçbir iş "cheap" (haiku) sınıfa düşmez (kaliteyi riske atar). Efor bu tablodan değil iş
+ * türünden gelir (`selectEffortForTask`).
  */
 export const TASK_RELEVANCE: Record<TaskKind, { tier: ModelTier; reason: string }> = {
   classification: { tier: "balanced", reason: "sınıflandırma da yanlış olursa zarar → kaliteyi riske atma (haiku değil)" },
   translation: { tier: "balanced", reason: "çeviri → anlam kaybı olmamalı, dengeli model (ucuz değil)" },
   orchestration: { tier: "balanced", reason: "karar/yönlendirme → dengeli yeter" },
-  intent: { tier: "balanced", reason: "niyet/clarify → dengeli yeter" },
-  design: { tier: "strong", reason: "mimari tasarım → güçlü gerek" },
-  spec: { tier: "strong", reason: "mühendislik spec → güçlü gerek" },
-  codegen: { tier: "strong", reason: "kod üretimi → en güçlü gerek" },
-  review: { tier: "strong", reason: "kod/anlam incelemesi → güçlü gerek" },
-  debug: { tier: "strong", reason: "hata-ayıklama akıl yürütme → güçlü gerek" },
+  intent: { tier: "strong", reason: "niyeti anlamak işi planlar → güçlü sınıf" },
+  design: { tier: "strong", reason: "tasarım işi planlar → güçlü sınıf" },
+  spec: { tier: "strong", reason: "spec işi planlar → güçlü sınıf" },
+  codegen: { tier: "balanced", reason: "kodu yazan ve düzelten iş → dengeli sınıf (denetleyen güçlü sınıftan ayrı)" },
+  review: { tier: "strong", reason: "inceleme işi denetler → güçlü sınıf" },
+  debug: { tier: "strong", reason: "hata analizi işi denetler → güçlü sınıf" },
   verification: { tier: "balanced", reason: "doğrulama → dengeli yeter" },
 };
 
@@ -388,11 +389,13 @@ export function resetModelChoiceCache(): void {
 
 // ───────── Otomatik EFOR seçimi (YZLLM 2026-06-10: "efor seçimi de otomatik olsun; kolay işte max
 // gereksiz düşünüyor — ama en küçük hata bile istemiyorum") ─────────
-// Prensip "kaliteli hız"ın efor boyutu: KALİTE-kritik (strong tier) işler config eforunu AYNEN alır
-// (varsayılan max — tam düşünme, dokunulmaz). Hafif/sık işler (orkestrasyon/niyet/doğrulama/çeviri/
+// Prensip "kaliteli hız"ın efor boyutu: KALİTE-kritik iş türleri (tasarım, spec, hata analizi, kod üretimi, inceleme)
+// config eforunu alır (varsayılan max — tam düşünme). Hafif/sık işler (orkestrasyon/niyet/doğrulama/çeviri/
 // sınıflandırma) "high" TAVANINA çekilir — high Anthropic'in önerilen varsayılanıdır (kalite tabanı),
 // max bu kısa işlerde sadece gereksiz bekletir. Kullanıcının BİLİNÇLİ daha düşük seçimi (örn. medium)
 // asla yükseltilmez (ekonomi tercihi). Hiçbir iş low'a otomatik düşürülmez.
+// Prompt 211: efor kararı SINIFTAN ayrıldı, İŞ TÜRÜNE bağlı (sınıf tablosu değişti — niyet güçlü, kod üretimi dengeli —
+// ama her iş türünün eforu aynen kaldı; tek bilinen fark Faz 7: tasarımdan kod üretimine geçtiği için tavanı max → xhigh).
 
 export type EffortChoice = "low" | "medium" | "high" | "xhigh" | "max" | "ultracode";
 
@@ -409,31 +412,34 @@ function isEffortChoice(v: unknown): v is EffortChoice {
   return typeof v === "string" && v in EFFORT_RANK;
 }
 
-// ZAMAN-KAYBI PLANI (YZLLM 2026-07-07, "efor ayarını yap, canlıda izle"): strong-tier işlerde per-iş efor tavanı.
+/** Prompt 211: config eforunu alan (tam efor) iş türleri — sınıftan bağımsız. Ötekiler en çok `high`. */
+const FULL_EFFORT_TASKS: ReadonlySet<TaskKind> = new Set<TaskKind>(["design", "spec", "debug", "codegen", "review"]);
+
+// ZAMAN-KAYBI PLANI (YZLLM 2026-07-07, "efor ayarını yap, canlıda izle"): tam efor alan işlerde per-iş efor tavanı.
 // Kod üretimi (codegen) + inceleme (review) → xhigh: Claude Code'un kodlama/agentik iş için ÖNERDİĞİ varsayılan;
 // max nadiren ek değer katar ama belirgin daha yavaştır (en büyük gecikme kaynağı). Şartname (spec) + tasarım
 // (design) + hata ayıklama (debug) → tavan YOK → max korunur (düşünme derinliği bu işlerde kritik). Kalite sabit
 // kısıt: kullanıcı canlıda izler, bir işte gerileme görürse o iş max'a geri alınır.
-const STRONG_EFFORT_CEILING: Partial<Record<TaskKind, EffortChoice>> = {
+const FULL_EFFORT_CEILING: Partial<Record<TaskKind, EffortChoice>> = {
   codegen: "xhigh",
   review: "xhigh",
 };
 
 /**
- * İş tipine göre eforu otomatik seç. strong-tier → config eforu aynen (tam düşünme), AMA per-iş tavanı varsa min alınır
- * (codegen/review → xhigh). diğerleri → min(config, "high"). "kullanıcı ayarı kral": açık DÜŞÜK config seçimi asla
- * yükseltilmez (hep min alınır). SAF + deterministik.
+ * İş türüne göre eforu otomatik seç. Tam efor alan iş türü → config eforu aynen (tam düşünme), AMA per-iş tavanı varsa min
+ * alınır (codegen/review → xhigh). diğerleri → min(config, "high"). "kullanıcı ayarı kral": açık DÜŞÜK config seçimi asla
+ * yükseltilmez (hep min alınır). SAF + deterministik. Sınıf tablosuna (`TASK_RELEVANCE`) bakmaz (prompt 211).
  */
 export function selectEffortForTask(
   taskKind: TaskKind,
   configEffort: string | undefined,
 ): EffortChoice {
   const base: EffortChoice = isEffortChoice(configEffort) ? configEffort : "max";
-  if (TASK_RELEVANCE[taskKind].tier === "strong") {
+  if (FULL_EFFORT_TASKS.has(taskKind)) {
     // ultracode = kullanıcının BİLİNÇLİ en-derin seçimi (ayrı Claude Code modu) → tavanla EZME ("kullanıcı ayarı
     // kral"). Tavan yalnız VARSAYILAN max'ı codegen/review'de xhigh'e indirir.
     if (base === "ultracode") return base;
-    const ceiling = STRONG_EFFORT_CEILING[taskKind];
+    const ceiling = FULL_EFFORT_CEILING[taskKind];
     if (ceiling && EFFORT_RANK[base] > EFFORT_RANK[ceiling]) return ceiling;
     return base;
   }

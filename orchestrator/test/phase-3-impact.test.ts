@@ -262,10 +262,9 @@ describe("brif bölümü ve ileri besleme", () => {
     expect(md).toContain("E1 — **değiştirir** (istenmedi) [page:appointments]: fee shows as 50 TL — decimal format changes the text");
     expect(md).toContain("- Dolaylı etkilenen birimler: bağımlılar hesaplanamadı");
     expect(md).toContain("brif onayından sonra Faz 4'e geçmeden sana sorulacak");
+    // Prompt 211: faz planı kalktığı için briefToMarkdown'ın plan parametreleri (sabit kip, config) kaldırıldı.
     const brief = briefToMarkdown(
       { title: "t", summary: "s", tags: [], stakeholders: [], constraints: [], needed_optional_phases: [], needed_optional_phases_reason: "r" },
-      false,
-      undefined,
       undefined,
       imp,
     );

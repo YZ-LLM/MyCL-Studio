@@ -115,11 +115,8 @@ export interface SharedPhaseDuration {
   duration_ms: number;
   /** Kabul ölçütü sayısı (Faz 8 tahminini orantılamak için; biliniyorsa). */
   ac_count?: number;
-  /** Prompt 153: fazın kullandığı model sınıfı ve efor (Faz 3 planı uygulandıysa) — Faz 3 planı bu kayıttan öğrenir. */
-  tier?: "strong" | "balanced" | "cheap";
-  effort?: "low" | "medium" | "high";
-  /** Prompt 153: faz bu yinelemede düşüş olmadan ilk seferde geçti mi (`-fail` olayı yok). */
-  first_pass?: boolean;
+  // Prompt 211: Faz 3 planı için yazılan `tier`, `effort`, `first_pass` alanları kaldırıldı (okuyanı yalnız plandı). Eski
+  // satırlarda dururlarsa okunurken yok sayılır.
 }
 
 export type EstimateSource = "project" | "shared" | "baseline" | "skipped";
@@ -296,10 +293,6 @@ export function sharedRecordsForRun(input: {
   actual: ReadonlyMap<number, number>;
   acCount?: number;
   nowMs: number;
-  /** Prompt 153: plan uygulanan fazların sınıf + eforu (faz → değer). */
-  applied?: ReadonlyMap<number, { tier: "strong" | "balanced" | "cheap"; effort: "low" | "medium" | "high" }>;
-  /** Prompt 153: bu yinelemede `-fail` olayı yazılan fazlar (ilk seferde geçmedi). */
-  failedPhases?: ReadonlySet<number>;
 }): SharedPhaseDuration[] {
   if (input.verdict !== "PASS") return [];
   const kind = iterationKindOf(input.iteration);
@@ -307,7 +300,6 @@ export function sharedRecordsForRun(input: {
   for (const phase of ESTIMATE_PHASES) {
     const d = input.actual.get(phase);
     if (!d || d <= 0) continue;
-    const used = input.applied?.get(phase);
     out.push({
       ts: input.nowMs,
       stack: input.stack,
@@ -315,47 +307,9 @@ export function sharedRecordsForRun(input: {
       phase,
       duration_ms: d,
       ...(phase === 8 && input.acCount && input.acCount > 0 ? { ac_count: input.acCount } : {}),
-      ...(used ? { tier: used.tier, effort: used.effort } : {}),
-      ...(input.failedPhases ? { first_pass: !input.failedPhases.has(phase) } : {}),
     });
   }
   return out;
-}
-
-/** SAF (prompt 153): bu yinelemede `-fail` olayı yazılan fazlar (olay listesi zaten yineleme kapsamlı). */
-export function failedPhasesOf(events: ReadonlyArray<{ event: string; phase: number }>): Set<number> {
-  const out = new Set<number>();
-  for (const e of events) if (e.event.endsWith("-fail")) out.add(e.phase);
-  return out;
-}
-
-/**
- * SAF (prompt 153): Faz 3 planına girdi — aynı yığın (bilinmiyorsa hepsi) ve iş türü için plan uygulanmış kayıtların özeti:
- * faz · sınıf · efor başına koşu sayısı, ilk seferde geçme oranı, medyan süre. Kayıt yoksa boş dizi.
- */
-export function summarizeModelHistory(
-  shared: readonly SharedPhaseDuration[],
-  stack: string,
-  kind: IterationKind,
-): string[] {
-  const anyStack = stack === "unknown" || stack === "";
-  const groups = new Map<string, { phase: number; tier: string; effort: string; n: number; firstPass: number; ms: number[] }>();
-  for (const r of shared) {
-    if (!r.tier || !r.effort || r.kind !== kind || (!anyStack && r.stack !== stack)) continue;
-    const key = `${r.phase}|${r.tier}|${r.effort}`;
-    const g = groups.get(key) ?? { phase: r.phase, tier: r.tier, effort: r.effort, n: 0, firstPass: 0, ms: [] };
-    g.n++;
-    if (r.first_pass === true) g.firstPass++;
-    g.ms.push(r.duration_ms);
-    groups.set(key, g);
-  }
-  return [...groups.values()]
-    .sort((a, b) => a.phase - b.phase || b.n - a.n)
-    .map((g) => {
-      const sorted = [...g.ms].sort((a, b) => a - b);
-      const mid = sorted.length % 2 ? sorted[(sorted.length - 1) / 2]! : (sorted[sorted.length / 2 - 1]! + sorted[sorted.length / 2]!) / 2;
-      return `Phase ${g.phase} · ${g.tier} · ${g.effort}: ${g.n} run(s), first-pass ${g.firstPass}/${g.n}, median ${fmtMin(mid)} min`;
-    });
 }
 
 /** Ortak kaydın yolu (`~/.mycl/phase-durations.jsonl`). */

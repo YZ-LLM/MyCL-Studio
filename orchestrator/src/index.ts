@@ -244,16 +244,8 @@ import {
   renderComparisonTable,
   renderEstimateMessage,
   type PhaseEstimate,
-  failedPhasesOf,
   sharedRecordsForRun,
 } from "./cost-forecast.js";
-import {
-  appliedPlanEffort,
-  PLAN_APPLIED_PHASES,
-  planAppliedFromEvents,
-  planDomainOfPhase,
-  reviewerPlanNoteFor,
-} from "./escalation.js";
 import {
   AC_EVIDENCE_UNMEASURED_EVENT,
   acTestEvidence,
@@ -281,7 +273,6 @@ import {
   buildModelUpgradeAskq,
   discoverModelsViaWeb,
   isModelUpgradeAccepted,
-  lastDiscoveredModels,
   verifyModelCallable,
 } from "./model-discovery.js";
 import { ensureAgentSkills } from "./skills-setup.js";
@@ -2150,38 +2141,6 @@ async function emitPhaseEstimateAfterBrief(state: State): Promise<State> {
   return next;
 }
 
-/**
- * Prompt 153: Faz 3'ün faz planını sohbete yazar (süre tahmininin yanında). Uygulanan fazlar (ilk sürüm: 8, 9) ve "yalnız kayıt"
- * olanlar ayrı işaretlenir; ayar "sabit" ise plan yalnız gösterilir. Geçersiz satır notları da görünür.
- */
-function emitPhaseModelPlan(state: State, cfg: MyclConfig): void {
-  const plan = state.phase_model_plan;
-  if (!plan || plan.iteration !== (state.iteration_count ?? 1)) return;
-  const fixed = cfg.selected_models.phase_plan_mode === "fixed";
-  const tierTr: Record<string, string> = { strong: "güçlü", balanced: "dengeli", cheap: "ucuz" };
-  const effortTr: Record<string, string> = { low: "düşük", medium: "orta", high: "yüksek" };
-  const rows = plan.items.map((i) => {
-    const applied = PLAN_APPLIED_PHASES.has(i.phase) && !fixed;
-    // Prompt 158: gösterilen efor = uygulanan efor. Plan eforu kullanıcının efor ayarını aşamaz; kısıldıysa ileti söyler.
-    const domain = planDomainOfPhase(i.phase);
-    const eff = applied && domain ? appliedPlanEffort(i, cfg, domain) : { effort: i.effort, capped: false };
-    const effortText = eff.capped
-      ? `${effortTr[i.effort]} → ${effortTr[eff.effort] ?? eff.effort} (Ayarlar'daki efor sınırı)`
-      : effortTr[i.effort];
-    return (
-      `• Faz ${i.phase}: ${tierTr[i.tier]} · ${effortText}${applied ? " (uygulanır)" : ""}` +
-      (i.adjusted ? ` — ${i.adjusted}` : "") +
-      // Prompt 160: Faz 9 denetçisi kodu yazandan farklı — gösterilen = uygulanan ("Sabit" ayarda da).
-      (i.phase === 9 ? reviewerPlanNoteFor(state, cfg, plan.items, lastDiscoveredModels()) : "")
-    );
-  });
-  const notes = (plan.notes ?? []).map((n) => `⚠️ ${n}`);
-  const head = fixed
-    ? "🧠 Faz model planı (ayarlarda sabit seçim açık — plan yalnız gösteriliyor):"
-    : "🧠 Faz model planı (sınıf · efor; ilk sürümde yalnız Faz 8 ve 9'da uygulanır):";
-  emitChatMessage("system", [head, ...(rows.length > 0 ? rows : ["• (plan yok — bütün fazlar bugünkü seçimle)"]), ...notes].join("\n"));
-}
-
 /** Prompt 149: Faz 4 spec onayında Faz 8 tahmini kabul ölçütü sayısıyla orantılanır (yalnız ortak kayıtta ölçüt sayısı varsa). */
 async function adjustPhase8EstimateAfterSpec(state: State): Promise<State> {
   const est = currentPhaseEstimate(state);
@@ -2242,10 +2201,6 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
       const audit = eventsSince(await readAuditLog(state.project_root), state.iteration_started_at ?? 0);
       emitChatMessage("system", renderComparisonTable(comparePhaseDurations(est.items, actual, audit)));
     }
-    // Prompt 153: plan uygulanan fazların sınıf + eforu ve "ilk seferde geçti mi" kayda girer (Faz 3 planı buradan öğrenir).
-    const iterEvents = eventsSince(await readAuditLog(state.project_root), state.iteration_started_at ?? 0);
-    // İnceleme bulgusu: kayıt planı değil fazın gerçekten kullandığı sınıf + eforu (fazın yazdığı olaydan) taşır.
-    const applied = planAppliedFromEvents(iterEvents);
     const records = sharedRecordsForRun({
       verdict,
       stack: state.stack ?? "unknown",
@@ -2253,8 +2208,6 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
       actual,
       acCount: await specAcceptanceCriteriaCount(state),
       nowMs: Date.now(),
-      applied,
-      failedPhases: failedPhasesOf(iterEvents),
     });
     await appendSharedPhaseDurations(records);
   } catch (e) {
@@ -4785,8 +4738,6 @@ async function handleReadSelectedModels(): Promise<void> {
       // v15.13: auto-model katmanları + tasarım fan-out flag'leri — Settings seçicileri için.
       model_tiers: sel?.model_tiers,
       plan_model: sel?.plan_model,
-      phase_plan_mode: sel?.phase_plan_mode ?? "auto",
-      phase_plan_preference: sel?.phase_plan_preference ?? "balance",
       design_workflow: flags.design_workflow ?? "off",
       agent_teams_optin: flags.agent_teams_optin ?? false,
       cache_ttl: flags.cache_ttl ?? "5m",
@@ -10495,7 +10446,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi onaylandı.");
         state = await emitPhaseEstimateAfterBrief(state); // prompt 149: faz başına süre tahmini (kayıtlardan)
         runtime.state = state;
-        emitPhaseModelPlan(state, cfg); // prompt 153: faz başına model sınıfı + efor planı (tahminin yanında)
         // v15.6: LLM önerisi kullanıcıya doğrulatılır. needed_phases_proposed
         // brief.md'de zaten gösterildi (LLM pitch'inde de bahsedildi). Burada
         // explicit scope askq emit et — kullanıcı override edebilir veya

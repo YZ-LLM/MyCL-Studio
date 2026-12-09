@@ -21,6 +21,7 @@ import { createCodegenBackend } from "./codegen/backend.js";
 import type { CodegenOutcome } from "./base/codegen-controller.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
+import { selectModelForTask } from "./model-catalog.js";
 import { tryDevServerChain } from "./dev-server-launcher.js";
 import { isProcessAliveSync, managedAppUrl, noteManagedApp } from "./process-utils.js";
 import { clearHistory } from "./history.js";
@@ -646,7 +647,8 @@ export async function verifyFeatureHandler(
   const specAbs = join(state.project_root, specRel);
 
   const toolCtx: ToolContext = { project_root: state.project_root };
-  const modelId = config.selected_models.main;
+  // Prompt 211: gerçek uygulama doğrulaması kodu DENETLER → inceleme iş türü (güçlü sınıf); kodu yazan dengeli modelden ayrı.
+  const modelId = selectModelForTask("review", config.selected_models.model_tiers).modelId;
   const apiKey = config.api_keys.main;
 
   // 5. Test üretimi (ilk deneme) — fresh history
@@ -1040,7 +1042,8 @@ export async function verifyIntentAgainstApp(
   const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);
   const toolCtx: ToolContext = { project_root: state.project_root };
-  const modelId = config.selected_models.main;
+  // Prompt 211: gerçek uygulama doğrulaması kodu DENETLER → inceleme iş türü (güçlü sınıf); kodu yazan dengeli modelden ayrı.
+  const modelId = selectModelForTask("review", config.selected_models.model_tiers).modelId;
   const apiKey = config.api_keys.main;
   const sysPrompt = buildBugGateSystemPrompt(intentEn, slug, snapshot, authConfigured, deps.context ?? {}, layout);
 

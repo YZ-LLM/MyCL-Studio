@@ -3,14 +3,7 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-10" yazıyordu).
 // Phase9Controller → Phase 9 = Risk review.
 
-import {
-  escalatedModelEffort,
-  PLAN_APPLIED_EVENT,
-  planAppliedDetail,
-  lastPhase8Writer,
-  resolveRiskReviewer,
-  reviewerChoiceLine,
-} from "./escalation.js";
+import { escalatedModelEffort, lastPhase8Writer, resolveRiskReviewer, reviewerChoiceLine } from "./escalation.js";
 import { lastDiscoveredModels } from "./model-discovery.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, readAuditLog } from "./audit.js";
@@ -387,14 +380,12 @@ export class Phase9Controller {
     }
 
     let escMe = escalatedModelEffort(this.state, this.config, "risk-review");
-    let reviewerSwapped = false;
     // Prompt 160 (Ümit'in isteği): denetçi kodu yazan Faz 8 modelinden farklı olsun. Yalnız bu yinelemede Faz 8 kod yazdıysa
     // (atlanmadıysa) uygulanır; bulucu ve çürütücü dalgaları bu modelle koşar, efor aynen. Seçim görünür + denetim kaydında.
     const p8 = await phase8WroteCodeThisIteration(this.state);
     if (p8.wrote) {
       const r = resolveRiskReviewer(this.state, this.config, lastDiscoveredModels(), p8.writerId);
       escMe = r.reviewer;
-      reviewerSwapped = r.reason !== "unchanged";
       const line = reviewerChoiceLine(r);
       if (line) emitChatMessage("system", line);
       await appendAudit(this.state.project_root, {
@@ -403,20 +394,6 @@ export class Phase9Controller {
         event: "phase-9-reviewer-model",
         caller: "mycl-orchestrator",
         detail: `writer=${r.writerId} reviewer=${r.reviewer.modelId} reason=${r.reason}`,
-      });
-    }
-    // Prompt 153: Faz 3 planı uygulandıysa görünür (model + efor).
-    if (escMe.planned && escMe.planTier) {
-      emitChatMessage(
-        "system",
-        `🧠 Risk incelemesi: **${escMe.modelLabel}** · efor ${escMe.effort} (Faz 3 planı${reviewerSwapped ? "; denetçi kodu yazandan farklı seçildi" : ""})`,
-      );
-      await appendAudit(this.state.project_root, {
-        ts: Date.now(),
-        phase: 9,
-        event: PLAN_APPLIED_EVENT,
-        caller: "mycl-orchestrator",
-        detail: planAppliedDetail(escMe.planTier, escMe.effort),
       });
     }
 

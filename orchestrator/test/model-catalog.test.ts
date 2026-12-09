@@ -48,21 +48,24 @@ describe("TASK_RELEVANCE (her iş tipi eşli + doğru)", () => {
   it("KRİTİK: çeviri 'cheap' DEĞİL (anlam kaybı olmamalı)", () => {
     expect(TASK_RELEVANCE.translation.tier).not.toBe("cheap");
   });
-  it("ağır işler (codegen/spec/review/debug) → strong", () => {
-    for (const k of ["codegen", "spec", "review", "debug"] as const) {
+  // Prompt 211 (bilinçli davranış değişikliği): eski test kod üretimini de strong kilitliyordu. Sınıf artık işin türünden:
+  // planlayan ve denetleyen işler strong, kodu yazan ve düzelten iş (codegen) balanced.
+  it("planlayan ve denetleyen işler (intent/design/spec/review/debug) → strong; kod üretimi → balanced", () => {
+    for (const k of ["intent", "design", "spec", "review", "debug"] as const) {
       expect(TASK_RELEVANCE[k].tier).toBe("strong");
     }
+    expect(TASK_RELEVANCE.codegen.tier).toBe("balanced");
   });
 });
 
 describe("selectModelForTask", () => {
   it("config tier modeli geçerliyse onu seçer", () => {
-    const c = selectModelForTask("codegen", { strong: "claude-opus-4-7" });
+    const c = selectModelForTask("review", { strong: "claude-opus-4-7" });
     expect(c.modelId).toBe("claude-opus-4-7");
     expect(c.tier).toBe("strong");
   });
   it("config tier yoksa katalog varsayılanı (strong → opus)", () => {
-    const c = selectModelForTask("codegen", undefined);
+    const c = selectModelForTask("review", undefined);
     expect(findModel(c.modelId)?.tier).toBe("strong");
   });
   // YZLLM 2026-08-04 — BİLİNÇLİ DAVRANIŞ DEĞİŞİKLİĞİ. Eski test "katalogda olmayan model katalog
@@ -71,21 +74,22 @@ describe("selectModelForTask", () => {
   // VERMEDEN Opus 4.8'e çeviriyordu — yani ayar hiç uygulanmıyordu. Artık kullanıcının modeli aynen
   // kullanılır; "katalogda yok" bilgisi fromCatalog ile taşınır ve görünür uyarıya dönüşür (KATI #4).
   it("config'te KATALOG DIŞI model → sessizce DEĞİŞTİRİLMEZ, aynen kullanılır", () => {
-    const c = selectModelForTask("codegen", { strong: "claude-gelecek-9" });
+    const c = selectModelForTask("review", { strong: "claude-gelecek-9" });
     expect(c.modelId).toBe("claude-gelecek-9");
     expect(c.tier).toBe("strong");
   });
 
-  it("YZLLM'in gerçek ayarı: strong=claude-opus-5 → kod yazan fazlar Opus 5 koşar", () => {
+  // Prompt 211: kod üretimi artık balanced → döngüde güçlü sınıfta kalan niyet var (kilitlenen şey aynen: ayar sessizce değişmez).
+  it("YZLLM'in gerçek ayarı: strong=claude-opus-5 → güçlü sınıftaki işler Opus 5 koşar", () => {
     // Canlı arıza buydu: bu ayar sessizce claude-opus-4-8'e çevriliyordu.
-    for (const k of ["codegen", "spec", "review", "debug", "design"] as const) {
+    for (const k of ["intent", "spec", "review", "debug", "design"] as const) {
       expect(selectModelForTask(k, { strong: "claude-opus-5" }).modelId, k).toBe("claude-opus-5");
     }
   });
 
   it("katalog dışı model fromCatalog=false ile işaretlenir (uyarı bu bayrağa dayanır)", () => {
-    expect(selectModelForTask("codegen", { strong: "uydurma-model-xyz" }).fromCatalog).toBe(false);
-    expect(selectModelForTask("codegen", undefined).fromCatalog).toBe(true);
+    expect(selectModelForTask("review", { strong: "uydurma-model-xyz" }).fromCatalog).toBe(false);
+    expect(selectModelForTask("review", undefined).fromCatalog).toBe(true);
   });
 
   it("modelForTier de aynı kuralı uygular (iki çözücü ayrışmasın)", () => {
@@ -119,7 +123,7 @@ describe("computeTiersFromModels (keşif ÖNERİSİ — kullanıcı ayarını EZ
   it("KRİTİK: keşif config'i EZMEZ — selectModelForTask KULLANICI config'ini kullanır (YZLLM: ayarlar dikkate alınmalı)", () => {
     // Eski bug: canlı keşif config'i geçiyordu ("ayarlar dikkate alınmıyor"). Artık saf — yalnız hesaplar; öneri için.
     computeTiersFromModels([{ id: "claude-opus-4-9", display_name: "Opus 4.9" }]);
-    const c = selectModelForTask("codegen", { strong: "claude-opus-4-8" });
+    const c = selectModelForTask("review", { strong: "claude-opus-4-8" });
     expect(c.modelId).toBe("claude-opus-4-8"); // KULLANICI config'i kazanır, keşif değil
   });
 
@@ -130,7 +134,7 @@ describe("computeTiersFromModels (keşif ÖNERİSİ — kullanıcı ayarını EZ
     expect(t.strong).toBe("claude-mythos-1");
     expect(t.newFamilies).toContain("claude-mythos-1");
     // selectModelForTask config/katalog kullanır — mythos otomatik DEĞİL (askq ile sorulur):
-    expect(selectModelForTask("codegen", undefined).modelId).not.toBe("claude-mythos-1");
+    expect(selectModelForTask("review", undefined).modelId).not.toBe("claude-mythos-1");
   });
 
   it("yeni aile + tier YOK → atanmaz (körlemesine değil)", () => {
@@ -164,7 +168,7 @@ describe("katalog sırası (ayarsız kullanıcının varsayılanı)", () => {
   it("Fable 5 katalogda VAR ama strong varsayılanı DEĞİL (maliyet: bilinçli seçimle gelir)", () => {
     expect(findModel("claude-fable-5")?.tier).toBe("strong");
     expect(firstOf("strong")).not.toBe("claude-fable-5");
-    expect(selectModelForTask("codegen", undefined).modelId).not.toBe("claude-fable-5");
+    expect(selectModelForTask("review", undefined).modelId).not.toBe("claude-fable-5");
   });
 
   it("canlı keşif Fable'ı kendiliğinden strong yapamaz — 'fable' bilinen aile değil", () => {
@@ -183,7 +187,7 @@ describe("katalog sırası (ayarsız kullanıcının varsayılanı)", () => {
     expect(t.strong).toBe("claude-fable-5");
     expect(t.newFamilies).toContain("claude-fable-5"); // → kullanıcıya SORULUR (askq + verifyModelCallable)
     // Kritik olan: öneri config'i EZMEZ. Ayarı olan kullanıcı etkilenmez.
-    expect(selectModelForTask("codegen", { strong: "claude-opus-5" }).modelId).toBe("claude-opus-5");
+    expect(selectModelForTask("review", { strong: "claude-opus-5" }).modelId).toBe("claude-opus-5");
   });
 });
 

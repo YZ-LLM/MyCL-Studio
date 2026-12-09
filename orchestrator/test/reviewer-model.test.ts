@@ -12,7 +12,6 @@ import {
   modelFamily,
   resolveRiskReviewer,
   reviewerChoiceLine,
-  reviewerPlanNote,
   reviewerPool,
   type PoolModel,
 } from "../src/escalation.js";
@@ -61,24 +60,34 @@ describe("havuz ve çözüm", () => {
     expect(pool.filter((p) => p.id === "claude-opus-4-8").length).toBe(1);
     expect(pool[pool.length - 1]).toEqual({ id: "claude-mythos-1", tier: "strong" });
   });
-  it("varsayılanda yazar ve aday aynı güçlü model → başka aile seçilir; efor değişmez", () => {
+  // Prompt 211 (bilinçli davranış değişikliği): eski test "varsayılanda yazar ve aday aynı güçlü model → Fable" davranışını
+  // kilitliyordu. Kodu yazan iş artık dengeli sınıfta; varsayılanda denetçi zaten farklı (Faz 9 Fable'a geçmez).
+  it("varsayılanda yazar dengeli, aday güçlü → denetçi zaten farklı, değişmez; efor değişmez", () => {
     const st = {} as State;
     const c = cfg();
     const r = resolveRiskReviewer(st, c);
     expect(r.writerId).toBe(escalatedModelEffort(st, c, "tdd-codegen").modelId);
     expect(r.reviewer.modelId).not.toBe(r.writerId);
+    expect(r.reason).toBe("unchanged");
+    expect(r.reviewer.modelId).not.toBe("claude-fable-5");
+    expect(r.reviewer.effort).toBe(escalatedModelEffort(st, c, "risk-review").effort);
+  });
+  it("iki sınıfa aynı model seçilirse kural bugünkü gibi başka aileye geçer; efor değişmez", () => {
+    const st = {} as State;
+    const c = cfg({ strong: "claude-opus-5", balanced: "claude-opus-5" });
+    const r = resolveRiskReviewer(st, c);
+    expect(r.writerId).toBe("claude-opus-5");
+    expect(r.reviewer.modelId).not.toBe("claude-opus-5");
     expect(r.reason).toBe("other-family");
     expect(r.reviewer.effort).toBe(escalatedModelEffort(st, c, "risk-review").effort);
   });
-  it("görünür satırlar ve plan notu", () => {
+  it("görünür satırlar", () => {
     const base = { writerId: "claude-opus-5", reviewer: { modelLabel: "Fable 5" } };
     expect(reviewerChoiceLine({ ...base, reason: "unchanged" })).toBeNull();
     expect(reviewerChoiceLine({ ...base, reason: "other-family" })).toBe(
       "🔎 Faz 9 denetçisi: Fable 5 — kodu yazan modelden (Opus 5) farklı olsun diye seçildi (başka aile).",
     );
     expect(reviewerChoiceLine({ ...base, reason: "none-available" })).toContain("farklı bir model bulunamadı, aynı modelle denetleniyor");
-    expect(reviewerPlanNote({ ...base, reason: "other-model" })).toBe(" — denetçi: Fable 5 (kodu yazandan farklı)");
-    expect(reviewerPlanNote({ ...base, reason: "unchanged" })).toBe("");
   });
 });
 
@@ -94,16 +103,17 @@ describe("yazar Faz 8'in gerçekten kullandığı model (düzeltme kipi dahil)",
     ).toBe("claude-opus-5");
     expect(lastPhase8Writer([])).toBeUndefined();
   });
-  it("yazar verilirse plan çözümü yerine o kullanılır (düzeltme kipi planı yok sayar)", () => {
+  // Prompt 211: Faz 3 planı kalktı; durumdaki eski plan yok sayılır, yazar yine olaydan ya da tablodan gelir.
+  it("yazar verilirse (Faz 8'in olayı) tablo çözümü yerine o kullanılır; eski plan yok sayılır", () => {
     const c = { selected_models: { model_tiers: {} }, claude_code_flags: { effort: "max" } } as unknown as MyclConfig;
     const st = {
       iteration_count: 1,
       iteration_started_at: 5,
-      phase_model_plan: { iteration: 1, iteration_started_at: 5, items: [{ phase: 8, tier: "balanced", effort: "medium", reason: "" }] },
+      phase_model_plan: { iteration: 1, iteration_started_at: 5, items: [{ phase: 8, tier: "strong", effort: "medium", reason: "" }] },
     } as unknown as State;
-    // plan Faz 8'i dengeli dese de düzeltme kipi Opus 5 ile yazdı → aday Opus 5 değiştirilir
+    // Faz 8 (ayar sonradan değişmiş olsa da) Opus 5 ile yazdı → aday Opus 5 değiştirilir
     expect(resolveRiskReviewer(st, c, [], "claude-opus-5").reason).toBe("other-family");
-    expect(resolveRiskReviewer(st, c).reason).toBe("unchanged"); // olay yoksa plan çözümü (Sonnet 5) ≠ aday (Opus 5)
+    expect(resolveRiskReviewer(st, c).reason).toBe("unchanged"); // olay yoksa tablo çözümü (dengeli) ≠ aday (güçlü); plan yok sayıldı
     const p8 = src("../src/phase-8.ts");
     expect(p8.indexOf("event: PHASE8_WRITER_EVENT,")).toBeGreaterThan(0);
     expect(p8).toContain("detail: `model=${me.modelId}`,");
@@ -117,10 +127,12 @@ describe("kablolama", () => {
     expect(p9).toContain("const r = resolveRiskReviewer(this.state, this.config, lastDiscoveredModels(), p8.writerId);");
     expect(p9).toContain('event: "phase-9-reviewer-model",');
     expect(p9).toContain("detail: `writer=${r.writerId} reviewer=${r.reviewer.modelId} reason=${r.reason}`,");
-    expect(p9.indexOf("escMe = r.reviewer;")).toBeLessThan(p9.indexOf("planAppliedDetail(escMe.planTier, escMe.effort)"));
+    // Prompt 211: plan olayı kalktı; denetçi modeli risk incelemesinin kullandığı değişkene yazılır.
+    expect(p9.indexOf("escMe = r.reviewer;")).toBeGreaterThan(p9.indexOf('let escMe = escalatedModelEffort(this.state, this.config, "risk-review");'));
+    expect(p9).not.toContain("planAppliedDetail");
   });
-  it("plan iletisi ve brif Faz 9 için uygulanacak denetçiyi gösterir", () => {
-    expect(src("../src/index.ts")).toContain("(i.phase === 9 ? reviewerPlanNoteFor(state, cfg, plan.items, lastDiscoveredModels()) : \"\")");
-    expect(src("../src/phase-3.ts")).toContain("(i.phase === 9 && config && state ? reviewerPlanNoteFor(state, config, plan.items, lastDiscoveredModels()) : \"\")");
+  it("plan iletisi ve brif kalktı (prompt 211): Faz 9 denetçisi yalnız Faz 9 başlarken gösterilir", () => {
+    expect(src("../src/index.ts")).not.toContain("reviewerPlanNoteFor");
+    expect(src("../src/phase-3.ts")).not.toContain("reviewerPlanNoteFor");
   });
 });

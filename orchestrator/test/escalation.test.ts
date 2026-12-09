@@ -13,22 +13,20 @@ function makeConfig(tiers?: Partial<Record<string, string>>, effort?: string): M
 const state = {} as State;
 
 describe("escalatedModelEffort (YZLLM 2026-06-16: merdiven kaldırıldı → model+efor İŞ-TÜRÜNE göre)", () => {
-  it("kalite-kritik domain (spec/codegen/db-design) → strong tier modeli", () => {
-    const cfg = makeConfig({ strong: "claude-opus-4-8" }, "high");
+  // Prompt 211 (bilinçli davranış değişikliği): sınıf işin türünden gelir. Eski iki test "kod yazan fazlar (Faz 5, 7, 8)
+  // strong" ve "Faz 1 balanced" davranışını kilitliyordu; Ümit'in kararıyla kodu yazan fazlar dengeli, Faz 1 güçlü oldu.
+  it("planlayan ve denetleyen domain (spec/risk-review/intent) → strong; kodu yazan domain (Faz 5, 7, 8) → balanced", () => {
+    const cfg = makeConfig({ strong: "claude-opus-4-8", balanced: "claude-sonnet-4-6" }, "high");
     expect(escalatedModelEffort(state, cfg, "spec").modelId).toBe("claude-opus-4-8");
-    expect(escalatedModelEffort(state, cfg, "tdd-codegen").modelId).toBe("claude-opus-4-8");
-    expect(escalatedModelEffort(state, cfg, "ui-codegen").modelId).toBe("claude-opus-4-8");
-    expect(escalatedModelEffort(state, cfg, "db-design").modelId).toBe("claude-opus-4-8");
     expect(escalatedModelEffort(state, cfg, "risk-review").modelId).toBe("claude-opus-4-8");
+    expect(escalatedModelEffort(state, cfg, "intent").modelId).toBe("claude-opus-4-8");
+    expect(escalatedModelEffort(state, cfg, "tdd-codegen").modelId).toBe("claude-sonnet-4-6");
+    expect(escalatedModelEffort(state, cfg, "ui-codegen").modelId).toBe("claude-sonnet-4-6");
+    expect(escalatedModelEffort(state, cfg, "db-design").modelId).toBe("claude-sonnet-4-6");
   });
 
-  it("hafif domain (intent) → balanced tier modeli (kalite-kritik değil)", () => {
-    const cfg = makeConfig({ balanced: "claude-sonnet-4-6", strong: "claude-opus-4-8" }, "high");
-    expect(escalatedModelEffort(state, cfg, "intent").modelId).toBe("claude-sonnet-4-6");
-  });
-
-  it("bilinmeyen domain → codegen (strong; güvenli taraf, kaliteyi riske atmaz)", () => {
-    const cfg = makeConfig({ strong: "claude-opus-4-8" }, "high");
+  it("bilinmeyen domain → strong (inceleme iş türü; güvenli taraf, kaliteyi riske atmaz)", () => {
+    const cfg = makeConfig({ strong: "claude-opus-4-8", balanced: "claude-sonnet-4-6" }, "high");
     expect(escalatedModelEffort(state, cfg, "bilinmeyen-xyz").modelId).toBe("claude-opus-4-8");
   });
 

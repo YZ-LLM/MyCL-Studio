@@ -39,6 +39,7 @@ import { appliedPrototypeReader } from "./prototype-cache.js";
 import { isStubGateCommand } from "./base/mechanical-runner.js";
 import { requestedChangesContextForAgent } from "./phase-3.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
+import { selectModelForTask } from "./model-catalog.js";
 
 /** Düzeltmenin sonucu: koştu mu + ajanın düzenlediği dosyalar (code-edit kayıtlarıyla aynı kaynak). */
 export interface GateAutofixResult {
@@ -1661,8 +1662,8 @@ export async function runGateAutofix(
       state,
       config,
       systemPrompt: extraRules.length > 0 ? `${base}\n\n${extraRules.join("\n")}` : base,
-      // Odaklı düzeltme — kullanıcının ana modeli yeter (kaliteli hız; trivial iş için strong-opus gereksiz).
-      modelId: config.selected_models.main,
+      // Prompt 211: odaklı düzeltme kodu DÜZELTEN iştir → kod üretimi iş türü (dengeli sınıf), hangi faz çağırırsa çağırsın.
+      modelId: selectModelForTask("codegen", config.selected_models.model_tiers).modelId,
       apiKey: config.api_keys.main,
       initialUserMessage: "Fix the reported gate errors now, minimally. Then stop.",
       tools: TOOLS_CODEGEN as unknown as ToolDef[],

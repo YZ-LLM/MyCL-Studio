@@ -17,6 +17,7 @@ import { appendAudit } from "./audit.js";
 import { emitChatMessage, emitClaudeStream } from "./ipc.js";
 import { log } from "./logger.js";
 import type { MyclConfig } from "./config.js";
+import { selectModelForTask } from "./model-catalog.js";
 import type { State } from "./types.js";
 
 export interface AdversarialResult {
@@ -257,7 +258,8 @@ export async function runAdversarialTester(
     r = await runClaudeCli({
       systemPrompt: adversarialSystemPrompt(changed !== undefined),
       userMessage: adversarialUserMessage(spec, suiteCmd, changed),
-      modelId: config.selected_models.main,
+      // Prompt 211: düşman testi kodu DENETLER → inceleme iş türü (güçlü sınıf); kodu yazan dengeli modelden ayrı.
+      modelId: selectModelForTask("review", config.selected_models.model_tiers).modelId,
       cwd: state.project_root,
       allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
       disallowedTools: [...SUBAGENT_SPAWN_TOOLS], // test'i KENDİ yazar/koşar; alt-ajan doğurmasın (kaçış + 200+sn donma)
