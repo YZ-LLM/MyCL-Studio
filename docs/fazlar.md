@@ -53,7 +53,7 @@ MyCL üç temel ajan rolüyle çalışır. Her rolün arka ucu (API ya da abonel
 | Rol | Ne yapar | Modeli |
 |---|---|---|
 | Orkestratör | Her kullanıcı mesajını yorumlar ve tek bir karar verir: sohbet etmek, netleştirme sorusu sormak, bir fazı çalıştırmak, yeni iş başlatmak, açık bir soruyu cevaplamak, işi iptal etmek gibi. Karar vermeden önce proje dosyalarını okuyabilir. Emin olamazsa "anlayamadım" der, iş yapmaz. | Her zaman güçlü katman (`strong`); efor bu işte en çok `high` |
-| Çevirmen (translator) | Yalnız Türkçe kip kapalıyken çalışır ([Türkçe kip](modeller-ve-sure.md#arka-uçlar-ve-modeller)). Kullanıcının Türkçe metnini İngilizceye, modelin İngilizce çıktısını Türkçeye çevirir. Boş metni modele göndermez. Kod haritasından yerleştirme yapılırken bağlama değerlerini seçen küçük araçsız çağrı da bu modelle koşar. | Sabit `claude-haiku-4-5`, değiştirilemez |
+| Çevirmen (translator) | Yalnız Türkçe kip kapalıyken çalışır ([Türkçe kip](modeller-ve-sure.md#arka-uçlar-ve-modeller)). Kullanıcının Türkçe metnini İngilizceye, modelin İngilizce çıktısını Türkçeye çevirir. Boş metni modele göndermez. Kod haritasından yerleştirme yapılırken bağlama değerlerini seçen küçük araçsız çağrı da bu modelle koşar. | `balanced` katmanın modeli; ayrı seçilemez |
 | Ana ajan (main) | Fazların asıl işini yapar: spec, kod, test, inceleme. Yalnız İngilizce yazar. | Fazın iş türüne göre seçilen katman |
 
 Bunlara ek olarak, ana ajanın işini bağımsız bir gözle denetleyen inceleme rolleri vardır:

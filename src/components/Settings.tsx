@@ -397,8 +397,8 @@ export function Settings({
                 yoksa MyCL'in yerleşik model kataloğu gösterilir.
               </p>
               <div>
-                {/* YZLLM 2026-06-11: Translator modeli SABİT — değiştirilemez. Çeviri mekanik bir iş;
-                    hızlı/ucuz model yeterli (teknik token'lar verbatim geçer). Backend (API/Abonelik) seçilebilir. */}
+                {/* YZLLM 2026-06-11: Translator modeli değiştirilemez. Prompt 214: dengeli sınıfın modeli (iş tablosunun
+                    çeviri satırı; teknik token'lar verbatim geçer). Backend (API/Abonelik) seçilebilir. */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <span style={{ fontSize: 11, color: "var(--fg-dim)", textTransform: "uppercase", letterSpacing: "0.08em" }}>
                     Translator Modeli
@@ -413,9 +413,9 @@ export function Settings({
                       opacity: 0.7,
                       fontFamily: "var(--font-mono)",
                     }}
-                    title="Çeviri mekanik bir iştir; hızlı/ucuz model yeterli. Değiştirilemez."
+                    title="Çeviri dengeli sınıfın modeliyle yapılır. Değiştirilemez."
                   >
-                    🔒 Sabit — hızlı çeviri modeli (otomatik, değiştirilemez)
+                    🔒 Sabit — dengeli sınıfın modeli (otomatik, değiştirilemez)
                   </div>
                 </div>
               </div>
@@ -531,7 +531,8 @@ export function Settings({
                 >
                   İş-seviyesi modelleri (boş = main)
                 </p>
-                {(["strong", "balanced", "cheap"] as const).map((tier) => (
+                {/* Prompt 214: iş sınıfı yalnız strong ve balanced (MyCL hiçbir işi düşük modelle koşturmaz). */}
+                {(["strong", "balanced"] as const).map((tier) => (
                   <div key={tier} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
                     <span style={{ fontSize: 11, width: 72, color: "var(--fg-dim)" }}>{tier}</span>
                     <select
@@ -548,23 +549,21 @@ export function Settings({
                         ))}
                       </optgroup>
                     </select>
-                    {/* Prompt 213: sınıf başına efor — yalnız strong ve balanced (cheap sınıfa bağlı iş yok). */}
-                    {tier !== "cheap" && (
-                      <select
-                        value={tierEffortSel[tier] ?? ""}
-                        onChange={(e) => setTierEffort(tier, e.target.value)}
-                        style={{ width: 110 }}
-                        title={`${tier} sınıfının modeliyle koşan işlerin eforu`}
-                        data-testid={`settings-tier-effort-${tier}`}
-                      >
-                        <option value="">(genel efor)</option>
-                        {(["low", "medium", "high", "xhigh", "max"] as const).map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {lvl}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    {/* Prompt 213: sınıf başına efor. */}
+                    <select
+                      value={tierEffortSel[tier] ?? ""}
+                      onChange={(e) => setTierEffort(tier, e.target.value)}
+                      style={{ width: 110 }}
+                      title={`${tier} sınıfının modeliyle koşan işlerin eforu`}
+                      data-testid={`settings-tier-effort-${tier}`}
+                    >
+                      <option value="">(genel efor)</option>
+                      {(["low", "medium", "high", "xhigh", "max"] as const).map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 ))}
                 <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "2px 0 0" }}>

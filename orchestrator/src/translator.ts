@@ -1,8 +1,8 @@
-// translator — Anthropic SDK direct API. SABİT hızlı/ucuz katman
-// (claude-haiku-4-5), kullanıcı model ayarı yok sayılır.
+// translator — Anthropic SDK direct API. Model dengeli sınıftan (iş tablosunun çeviri satırı); kullanıcı ayrı seçemez,
+// kayıtlı çevirmen ayarı yok sayılır (prompt 214: sabit düşük sınıf modeli kaldırıldı).
 //
 // Spec §5.1:
-// - Model: claude-haiku-4-5 (TRANSLATOR_MODEL, cheap tier sabiti)
+// - Model: selectModelForTask("translation", model_tiers) — dengeli sınıfın modeli
 // - System prompt: strict translator, output only translation (no markers)
 // - API key: config.api_keys.translator (translator için ayrı key)
 // - Retry: 5x exponential backoff. 529 Overloaded için daha uzun base (3s);
@@ -12,7 +12,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveLlmClient } from "./claude-api.js";
-import { TRANSLATOR_MODEL } from "./model-catalog.js";
+import { selectModelForTask } from "./model-catalog.js";
 import type { MyclConfig } from "./config.js";
 import { backendForRole, isAutoMode, cliMissingRemedy, isTurkishMode } from "./config.js";
 import { API_LABEL, CLI_LABEL } from "./cli-rate-limit.js";
@@ -294,17 +294,18 @@ export async function translate(
     return { text, model: "", attempts: 0, elapsed_ms: 0 };
   }
   const startTs = Date.now();
+  // Prompt 214: çevirmen modeli iş tablosunun çeviri satırından (dengeli sınıf); kayıtlı çevirmen ayarı yok sayılır.
+  const translatorModel = selectModelForTask("translation", config.selected_models?.model_tiers).modelId;
   // YZLLM 2026-06-13: BOŞ girdi koruması — boş/whitespace metni modele GÖNDERME. Aksi halde Haiku
   // `<text_to_translate></text_to_translate>` görünce çeviri yerine "Çevrilecek metin boş. Lütfen ... yazınız."
   // kılavuz-cevabı üretir → bu metin askq sorusu olarak kullanıcıya GÖRÜNÜR (gerçek trace, Faz 9 boş soru).
   // Çevrilecek şey yoksa olduğu gibi dön — model çağrısı yok, token yok, yanlış-cevap yok.
   if (text.trim() === "") {
-    return { text, model: TRANSLATOR_MODEL, attempts: 0, elapsed_ms: 0 };
+    return { text, model: translatorModel, attempts: 0, elapsed_ms: 0 };
   }
-  // SABİT hızlı model (YZLLM 2026-06-11): config.selected_models.translator YOK SAYILIR — translator hep hızlı/ucuz
-  // tier'da, kullanıcı değiştiremez. Çeviri mekanik; hız önemli; teknik token'lar verbatim geçer (system prompt).
-  // (api.model = TRANSLATOR_MODEL, api.client = translator key).
-  const api = resolveLlmClient(config, "translator", config.api_keys.translator, TRANSLATOR_MODEL, {
+  // Kullanıcı çevirmen modelini ayrı seçemez (YZLLM 2026-06-11); teknik token'lar verbatim geçer (system prompt).
+  // (api.model = translatorModel, api.client = translator key).
+  const api = resolveLlmClient(config, "translator", config.api_keys.translator, translatorModel, {
     timeoutMs: 60_000,
   });
   const model = api.model;

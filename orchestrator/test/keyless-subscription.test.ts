@@ -20,7 +20,7 @@ import {
   type MyclConfig,
 } from "../src/config.js";
 import { noteCliRateLimitError, resetCliRateLimitState, cliCurrentlyLimited } from "../src/cli-rate-limit.js";
-import { TRANSLATOR_MODEL } from "../src/model-catalog.js";
+import { selectModelForTask } from "../src/model-catalog.js";
 
 const KEY_ENV = [
   "ANTHROPIC_API_KEY",
@@ -117,8 +117,8 @@ describe("anahtarsız çalışma — yapılandırma yükleme", () => {
     expect(backendForRole(c, "main")).toBe("cli");
     expect(backendForRole(c, "translator")).toBe("cli");
     expect(backendForRole(c, "orchestrator")).toBe("cli");
-    // Çevirmen modeli sabittir ve arayüzde seçilemez → kayıtlı değilse sabit model.
-    expect(c.selected_models.translator).toBe(TRANSLATOR_MODEL);
+    // Çevirmen modeli arayüzde seçilemez → çalışma anında dengeli sınıfın modeli (prompt 214; eskiden sabit düşük sınıf modeli).
+    expect(c.selected_models.translator).toBe(selectModelForTask("translation", undefined).modelId);
     expect(c.selected_models.main).toBe("claude-opus-5");
   });
 
@@ -128,7 +128,8 @@ describe("anahtarsız çalışma — yapılandırma yükleme", () => {
     const c = await loadConfig();
     expect(c.api_keys.translator).toBe("sk-t");
     expect(c.api_keys.main).toBe("sk-m");
-    expect(c.selected_models.translator).toBe("t");
+    // Prompt 214 (bilinçli davranış değişikliği): kayıtlı çevirmen değeri ("t") okunmaz; alan dengeli sınıfın modelidir.
+    expect(c.selected_models.translator).toBe(selectModelForTask("translation", undefined).modelId);
     expect(hasApiKeys(c)).toBe(true);
   });
 

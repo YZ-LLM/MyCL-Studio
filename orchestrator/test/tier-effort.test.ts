@@ -28,8 +28,8 @@ import { codeText, oneLine } from "./helpers/source-text.js";
 
 const STRONG = "claude-opus-4-8";
 const BALANCED = "claude-sonnet-4-6";
-const CHEAP = "claude-haiku-4-5";
-const TIERS = { strong: STRONG, balanced: BALANCED, cheap: CHEAP };
+const CHEAP = "claude-haiku-4-5"; // hiçbir iş sınıfında olmayan model (prompt 214: düşük sınıf ayarı yok)
+const TIERS = { strong: STRONG, balanced: BALANCED };
 // Not: açık `undefined` varsayılan parametreyi devreye sokar — katmansız durum için `{}` verilir.
 const cfg = (
   effort: string | undefined,
@@ -276,7 +276,7 @@ describe("(f) kaydetme ve okuma", () => {
     expect(mergeTierEffort({ strong: "high" }, { strong: "ultracode", balanced: "bogus" })).toEqual({ strong: "high" });
     expect(mergeTierEffort(undefined, { strong: "ultracode" })).toBeUndefined();
     expect(mergeTierEffort({ strong: "high" }, {})).toEqual({ strong: "high" });
-    expect(mergeTierEffort(undefined, { cheap: "low" } as Record<string, unknown>)).toBeUndefined();
+    expect(mergeTierEffort(undefined, { cheap: "low" } as Record<string, unknown>)).toBeUndefined(); // düşük sınıf anahtarı yok sayılır
   });
 
   describe("ayar dosyası", () => {

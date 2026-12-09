@@ -35,7 +35,11 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { translate } from "../src/translator.js";
-import { TRANSLATOR_MODEL } from "../src/model-catalog.js";
+import { selectModelForTask } from "../src/model-catalog.js";
+
+// Prompt 214 (bilinçli davranış değişikliği): çevirmen sabit düşük sınıf modeli yerine iş tablosunun çeviri satırından çözülen
+// modeli (dengeli sınıf) kullanır; config'teki çevirmen alanı ("claude-sonnet-4-6") yine yok sayılır.
+const TRANSLATION_MODEL = selectModelForTask("translation", undefined).modelId;
 
 function makeConfig(translatorBackend: AgentBackend): MyclConfig {
   return {
@@ -76,12 +80,12 @@ describe("translate — backend yönlendirme", () => {
     const res = await translate(makeConfig("cli"), "Hello world", "en-to-tr");
 
     expect(res.text).toBe("Merhaba dünya");
-    expect(res.model).toBe(TRANSLATOR_MODEL); // SABİT model (config.selected_models.translator yok sayılır)
+    expect(res.model).toBe(TRANSLATION_MODEL); // dengeli sınıfın modeli (config.selected_models.translator yok sayılır)
     expect(runClaudeCliMock).toHaveBeenCalledTimes(1);
     expect(sdkCreateMock).not.toHaveBeenCalled();
 
     const opts = runClaudeCliMock.mock.calls[0][0];
-    expect(opts.modelId).toBe(TRANSLATOR_MODEL); // SABİT model
+    expect(opts.modelId).toBe(TRANSLATION_MODEL); // dengeli sınıfın modeli
     expect(opts.userMessage).toContain("Hello world");
     expect(opts.userMessage).toContain("<text_to_translate>");
     expect(typeof opts.systemPrompt).toBe("string");
@@ -171,5 +175,22 @@ describe("translate — backend yönlendirme", () => {
     // Her retry CLI'ı bir kez dener → SDK'ya sessizce kaçmaz.
     expect(sdkCreateMock).not.toHaveBeenCalled();
     expect(runClaudeCliMock.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+// Prompt 214 (Ümit'in kararı): çevirmen dengeli sınıfın modeliyle koşar; kayıtlı çevirmen değeri (eski dosyalarda düşük sınıf
+// modeli) hiçbir çağrının modelini belirlemez.
+describe("translate — model dengeli sınıftan (prompt 214)", () => {
+  it("dengeli sınıf seçiliyse o modelle koşar; kayıtlı claude-haiku-4-5 okunmaz", async () => {
+    runClaudeCliMock.mockResolvedValue({ ok: true, text: "Merhaba", toolUses: [], turns: 1 });
+    const cfg = makeConfig("cli");
+    cfg.selected_models = {
+      ...cfg.selected_models,
+      translator: "claude-haiku-4-5",
+      model_tiers: { balanced: "claude-sonnet-4-6" },
+    };
+    const res = await translate(cfg, "Hello", "en-to-tr");
+    expect(res.model).toBe("claude-sonnet-4-6");
+    expect(runClaudeCliMock.mock.calls[0][0].modelId).toBe("claude-sonnet-4-6");
   });
 });

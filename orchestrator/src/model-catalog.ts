@@ -7,8 +7,12 @@
 // Alaka (TASK_RELEVANCE) task→TIER eşler; tier→model kullanıcının config.model_tiers'ından çözülür → kullanıcı
 // tercihine saygı + iş-bazlı zekâ. Hız kaldıracı: basit işe fast, ağır işe strong.
 
-// Tier adları config.model_tiers + WorkTier (config.ts) ile AYNI olmalı: cheap/balanced/strong.
+// Model SINIFLANDIRMASI üç değerlidir (cheap/balanced/strong): katalog girdileri, keşif ve Faz 9 denetçisinin alt sınırı bunu
+// kullanır. İŞ sınıfı (`WorkTier`) iki değerlidir: prompt 214 (Ümit'in kararı, 2026-12-09: "düşük model kullanmasın mycl. dengeli ve
+// güçlü yeter") — MyCL kendiliğinden hiçbir işi düşük sınıf modelle koşturmaz; `config.model_tiers` yalnız bu ikisini taşır.
 export type ModelTier = "cheap" | "balanced" | "strong";
+/** İş sınıfı: iş tablosu, alt ajan rolleri ve `model_tiers` yalnız bunları kullanır (derleyici düşük sınıf isteyen çağrıyı reddeder). */
+export type WorkTier = "strong" | "balanced";
 
 export interface ModelInfo {
   id: string;
@@ -161,7 +165,7 @@ export function auditConfiguredModels(sel: {
   main?: string;
   orchestrator?: string;
   plan_model?: string;
-  model_tiers?: Partial<Record<ModelTier, string>>;
+  model_tiers?: Partial<Record<WorkTier, string>>;
 }): UnknownConfiguredModel[] {
   const slots: Array<{ role: string; id?: string }> = [
     { role: "ana model", id: sel.main },
@@ -169,7 +173,6 @@ export function auditConfiguredModels(sel: {
     { role: "plan modeli", id: sel.plan_model },
     { role: "güçlü katman", id: sel.model_tiers?.strong },
     { role: "dengeli katman", id: sel.model_tiers?.balanced },
-    { role: "ucuz katman", id: sel.model_tiers?.cheap },
   ];
   const out: UnknownConfiguredModel[] = [];
   for (const s of slots) {
@@ -236,10 +239,10 @@ export type TaskKind =
  * İŞ TÜRÜ → SINIF tablosu (tek yer). Prompt 211 (Ümit'in kararı, 2026-12-09): sınıf işin türünden gelir. PLANLAYAN ve
  * DENETLEYEN işler (niyet, tasarım, spec, inceleme, hata analizi) güçlü sınıfla; kodu YAZAN ve DÜZELTEN iş (kod üretimi)
  * dengeli sınıfla koşar — işi yapan model işi denetlemesin. Yardımcı işler (sınıflandırma, çeviri, yönlendirme,
- * doğrulama) dengeli kalır. Hiçbir iş "cheap" (haiku) sınıfa düşmez (kaliteyi riske atar). Efor bu tablodan değil iş
- * türünden gelir (`selectEffortForTask`).
+ * doğrulama) dengeli kalır. Tablo yalnız iş sınıfı alır (`WorkTier`): hiçbir iş düşük sınıfa düşmez (prompt 214). Efor bu
+ * tablodan değil iş türünden gelir (`selectEffortForTask`).
  */
-export const TASK_RELEVANCE: Record<TaskKind, { tier: ModelTier; reason: string }> = {
+export const TASK_RELEVANCE: Record<TaskKind, { tier: WorkTier; reason: string }> = {
   classification: { tier: "balanced", reason: "sınıflandırma da yanlış olursa zarar → kaliteyi riske atma (haiku değil)" },
   translation: { tier: "balanced", reason: "çeviri → anlam kaybı olmamalı, dengeli model (ucuz değil)" },
   orchestration: { tier: "balanced", reason: "karar/yönlendirme → dengeli yeter" },
@@ -252,26 +255,19 @@ export const TASK_RELEVANCE: Record<TaskKind, { tier: ModelTier; reason: string 
   verification: { tier: "balanced", reason: "doğrulama → dengeli yeter" },
 };
 
-/** Bir tier'ı varsayılan Claude modeline çözer (config tier'ı yoksa fallback). */
-function defaultModelForTier(tier: ModelTier): ModelInfo {
+/** Bir iş sınıfını varsayılan Claude modeline çözer (config tier'ı yoksa fallback). */
+function defaultModelForTier(tier: WorkTier): ModelInfo {
   const m = MODEL_CATALOG.find((x) => x.tier === tier);
   // Katalog her zaman her tier'dan en az bir model içerir (test bunu garanti eder).
   return m ?? MODEL_CATALOG[0];
 }
 
-/**
- * Translator modeli — SABİT, kullanıcı DEĞİŞTİREMEZ (YZLLM 2026-06-11: "translator için model seçme kısmını sabit
- * yap, değiştirilemesin"). Çeviri mekanik bir iş (akıl yürütme değil) → hızlı/ucuz tier yeter; teknik token'lar
- * zaten verbatim geçer. config.selected_models.translator YOK SAYILIR; her zaman bu kullanılır.
- */
-// AÇIK SABİT (YZLLM 2026-08-04): eskiden `defaultModelForTier("cheap").id` ile türetiliyordu, yani
-// katalog SIRASINA kırılgan biçimde bağlıydı — cheap tier'ın başına bir gün yeni bir model eklenirse
-// çevirmen kimsenin haberi olmadan değişirdi. Çevirmen "sabit, kullanıcı değiştiremez" olduğuna göre
-// kaynağı da sabit olmalı. Değişmezlik testi katalogda var olduğunu + tier'ını doğrular.
-export const TRANSLATOR_MODEL = "claude-haiku-4-5";
+// Prompt 214: çevirmenin sabit düşük sınıf modeli kaldırıldı. Çevirmen modeli iş tablosunun çeviri satırından çözülür
+// (`selectModelForTask("translation", …)`, dengeli sınıf); kullanıcı yine ayrı seçemez (2026-06-11 kararı sürer).
 
 // ───────── CANLI keşif (YZLLM: "açılışta güncel modelleri çek + otomatik tier'la; yeni sürümü 1-2 yukarı taşı") ─────────
-// Anthropic Models API'sinden (API key ile) gelen GÜNCEL modeller → en yeni opus=strong, sonnet=balanced, haiku=cheap.
+// Anthropic Models API'sinden (API key ile) gelen GÜNCEL modeller → en yeni opus=strong, sonnet=balanced (haiku=cheap yalnız
+// sınıflandırmadır; sonuçta dönmez, prompt 214).
 // Yeni sürüm (opus-4-9) çıkınca strong otomatik ona taşınır. API key yoksa (subscription-only) bu boş kalır →
 // selectModelForTask config/statik-katalog'a düşer (güvenli). API DESTEĞİ: keşif API key ile çalışır.
 
@@ -297,7 +293,7 @@ function knownFamilyTier(id: string): ModelTier | undefined {
  */
 export function computeTiersFromModels(
   modelsBestFirst: Array<{ id: string; display_name: string; tier?: ModelTier }>,
-): { strong?: string; balanced?: string; cheap?: string; newFamilies: string[] } {
+): { strong?: string; balanced?: string; newFamilies: string[] } {
   const result: Partial<Record<ModelTier, TierModel>> = {};
   const newFamilies: string[] = [];
   for (const m of modelsBestFirst) {
@@ -312,7 +308,6 @@ export function computeTiersFromModels(
   return {
     strong: result.strong?.id,
     balanced: result.balanced?.id,
-    cheap: result.cheap?.id,
     newFamilies,
   };
 }
@@ -320,7 +315,7 @@ export function computeTiersFromModels(
 export interface ModelChoice {
   modelId: string;
   label: string;
-  tier: ModelTier;
+  tier: WorkTier;
   reason: string;
   /** false → model MyCL kataloğunda yok (kullanıcı ayarı aynen kullanılıyor). Çağıran uyarabilir. */
   fromCatalog: boolean;
@@ -332,7 +327,7 @@ export interface ModelChoice {
  */
 export function selectModelForTask(
   taskKind: TaskKind,
-  tierModels?: Partial<Record<ModelTier, string>>,
+  tierModels?: Partial<Record<WorkTier, string>>,
 ): ModelChoice {
   const rel = TASK_RELEVANCE[taskKind];
   // Öncelik: KULLANICI config tier'ı > statik katalog varsayılanı. (YZLLM 2026-06-11: "ayarlar dikkate alınmıyor;
@@ -356,9 +351,9 @@ export function selectModelForTask(
  * bunu kullanır. taskKind'den bağımsız — saf tier→model.
  */
 export function modelForTier(
-  tier: ModelTier,
-  tierModels?: Partial<Record<ModelTier, string>>,
-): { id: string; label: string; tier: ModelTier; fromCatalog: boolean } {
+  tier: WorkTier,
+  tierModels?: Partial<Record<WorkTier, string>>,
+): { id: string; label: string; tier: WorkTier; fromCatalog: boolean } {
   const fromConfig = tierModels?.[tier];
   // selectModelForTask ile AYNI kural: katalog dışı config modeli sessizce değiştirilmez (YZLLM 2026-08-04).
   const resolved = fromConfig ? describeModel(fromConfig, tier) : defaultModelForTier(tier);

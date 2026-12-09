@@ -247,11 +247,11 @@ export interface AgentBackends {
   main: AgentBackend;
 }
 
-/** v15.13 (auto-model): iş-seviyesi model katmanları. Fan-out rolleri bunlara otomatik dağıtılır. */
+/** v15.13 (auto-model): iş-seviyesi model katmanları. Fan-out rolleri bunlara otomatik dağıtılır.
+ *  Prompt 214: yalnız güçlü ve dengeli (düşük sınıf kaldırıldı; MyCL hiçbir işi düşük modelle koşturmaz). */
 export interface ModelTiers {
   strong?: string;
   balanced?: string;
-  cheap?: string;
 }
 /** v15.13: Faz 5 çok-ajanlı tasarım fan-out kapsamı. */
 export type DesignWorkflowMode = "off" | "create-only" | "always";

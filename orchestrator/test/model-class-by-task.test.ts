@@ -22,7 +22,7 @@ import { codeText, oneLine } from "./helpers/source-text.js";
 
 const STRONG = "claude-strong-test";
 const BALANCED = "claude-balanced-test";
-const TIERS = { strong: STRONG, balanced: BALANCED, cheap: "claude-cheap-test" };
+const TIERS = { strong: STRONG, balanced: BALANCED }; // prompt 214: iş sınıfı yalnız güçlü ve dengeli
 const cfg = (effort: string | undefined = "max", tiers: Record<string, string> | undefined = TIERS): MyclConfig =>
   ({ selected_models: { model_tiers: tiers }, claude_code_flags: { effort } }) as unknown as MyclConfig;
 const st = {} as State;

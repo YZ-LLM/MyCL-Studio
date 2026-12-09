@@ -5,7 +5,7 @@
 //   - ~/.mycl/config.json  — kullanıcı tercihleri (selected_models, timeouts)
 //
 // Hardcoded model alias yok. Kullanıcı Settings ekranından iki model id seçer:
-//   - selected_models.translator: çeviri için (Phase 1 askq da kullanır)
+//   - selected_models.translator: çalışma anında dengeli sınıfın modeliyle doldurulur; kayıtlı değer okunmaz (prompt 214)
 //   - selected_models.main: production/codegen fazları için
 //
 // API key arama sırası (her key için bağımsız):
@@ -19,7 +19,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { cliCurrentlyLimited, resolveAuto } from "./cli-rate-limit.js";
 import { globalConfigDir } from "./paths.js";
-import { modelForTier, TRANSLATOR_MODEL } from "./model-catalog.js";
+import { modelForTier, selectModelForTask, type WorkTier } from "./model-catalog.js";
 
 export interface ClaudeCodeFlags {
   /**
@@ -104,14 +104,16 @@ export interface ApiKeys {
 }
 
 export interface SelectedModels {
-  /** Translator + Phase 1 (qa, askq) için Anthropic model id'si. */
+  /**
+   * Çevirmen modeli. Prompt 214: ÇALIŞMA ANINDA `resolveSelectedModels` doldurur — iş tablosunun çeviri satırından çözülen
+   * model (dengeli sınıf). Ayar dosyasındaki kayıtlı değer hiçbir çağrının modelini belirlemez; kullanıcı ayrı seçemez.
+   */
   translator: string;
   /** Phase 4/9 (production, codegen) için Anthropic model id'si. */
   main: string;
   /**
-   * Relevance engine için model id'si. Opsiyonel — set edilmezse translator
-   * model fallback. Önerilen: Haiku 4.5 (cost/perf optimum: chunk scoring
-   * light task, Sonnet/Opus overkill).
+   * Relevance engine için model id'si. Opsiyonel — set edilmezse iş tablosunun sınıflandırma satırından çözülen model
+   * (dengeli sınıf; prompt 214, `relevanceModelId`). Çevirmen alanına düşmez.
    */
   relevance?: string;
   /**
@@ -149,8 +151,9 @@ export interface SelectedModels {
    * verifier → strong; ux/security/data/hypothesis → balanced). Tam model id'leri kullanıcı
    * Settings'te seçer → MyCL hardcoded SÜRÜM koymaz, dağıtımı otomatik yapar. Çözüm önceliği:
    * subagent_models[role] (açık override) > model_tiers[rolün tier'ı] > main.
+   * Prompt 214: yalnız güçlü ve dengeli sınıf (`WorkTier`). Eski dosyadaki `cheap` hata vermez, okunmaz; kaydedilince düşer.
    */
-  model_tiers?: { strong?: string; balanced?: string; cheap?: string };
+  model_tiers?: Partial<Record<WorkTier, string>>;
   // Prompt 211: Faz 3 faz planının iki ayarı (`phase_plan_mode`, `phase_plan_preference`) kaldırıldı. Eski config.json'da
   // dururlarsa `resolveSelectedModels` izin listesinde olmadıkları için runtime'a ulaşmaz, hata da vermez.
 }
@@ -443,16 +446,14 @@ export function relevanceApiKey(keys: ApiKeys): string {
 }
 
 /**
- * Relevance model id — opsiyonel relevance ayarlanmadıysa **main** model
- * fallback. Caller'lar (relevance engine) bu helper'ı kullanır. Yeni
- * `selected_models.relevance` set ederse onun değeri devreye girer (override).
+ * Relevance model id — `selected_models.relevance` doluysa o, değilse iş tablosunun sınıflandırma satırından çözülen model
+ * (dengeli sınıf). Caller'lar (ilgi motoru, proje haritası puanlaması, hafıza tekrar ayıklaması) bu helper'ı kullanır.
  */
 export function relevanceModelId(models: SelectedModels): string {
-  // ZAMAN-KAYBI (YZLLM 2026-07-07, canlı trace kanıtı): relevance/dedup UCUZ bir sınıflandırma işi (chunk'ları
-  // "alakalı mı" diye 0-10 puanla). Eskiden `?? main`e düşüyordu → `relevance` set değilse ana model (Opus 4.8) ile
-  // koşup Faz 1 önsözünde ~27s yakıyordu. classifier.ts yorumu + TASK_RELEVANCE (classification → balanced) daha
-  // ucuz model der. Artık `translator`a düş (dengeli/ucuz tier, Sonnet) → aynı iş çok daha hızlı, kalite tier'ı doğru.
-  return models.relevance ?? models.translator ?? models.main;
+  // ZAMAN-KAYBI (YZLLM 2026-07-07): ilgi puanlaması bir sınıflandırma işi; ana modele (Opus) düşmesi Faz 1 önsözünde ~27s yakıyordu.
+  // Prompt 214 (Ümit'in kararı: "düşük model kullanmasın mycl"): çevirmen alanı yedeği kaldırıldı — o alan bütün ayar dosyalarında
+  // düşük sınıf modeli taşıyordu. Model artık iş tablosundan (classification → dengeli) çözülür.
+  return models.relevance ?? selectModelForTask("classification", models.model_tiers).modelId;
 }
 
 /**
@@ -475,8 +476,11 @@ export function orchestratorModelId(models: SelectedModels): string {
   return modelForTier("strong", models.model_tiers).id;
 }
 
-/** Prompt 213: sınıf eforu verilebilen sınıflar (düşük sınıfa bağlı iş yok) ve seçenekleri (`ultracode` sınıf eforu değildir). */
-export type EffortTier = "strong" | "balanced";
+/**
+ * Prompt 213: sınıf eforu verilebilen sınıflar ve seçenekleri (`ultracode` sınıf eforu değildir). Prompt 214: iki değerli sınıf
+ * tipinin tek tanımı iş sınıfıdır (`WorkTier`, model-catalog.ts); bu ad aynı tipi gösterir.
+ */
+export type EffortTier = WorkTier;
 export type TierEffort = "low" | "medium" | "high" | "xhigh" | "max";
 const TIER_EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
 export function isTierEffort(v: unknown): v is TierEffort {
@@ -548,8 +552,7 @@ export type SubagentRole =
 
 /** v15.13 (auto-model): rolün İŞ-SEVİYESİ → model katmanı. Derin akıl yürütme / sentez /
  *  eleme(verifier) = strong; geniş-ama-sığ perspektif / araştırma(hypothesis) = balanced.
- *  (cheap şu an atanmıyor ama desen hazır — ileride sınıflandırma/özet gibi hafif işler için.) */
-export type WorkTier = "strong" | "balanced" | "cheap";
+ *  Prompt 214: iş sınıfı yalnız güçlü ve dengeli (`WorkTier`, model-catalog.ts); düşük sınıf kaldırıldı. */
 const ROLE_TIER: Record<SubagentRole, WorkTier> = {
   architect: "strong",
   synthesizer: "strong",
@@ -567,7 +570,7 @@ const ROLE_TIER: Record<SubagentRole, WorkTier> = {
  *   2) model_tiers[ROLE_TIER[role]] — iş-seviyesine göre OTOMATİK; MyCL rolü tier'a dağıtır,
  *      tam model id kullanıcının Settings'te seçtiği değer (hardcoded sürüm YOK).
  *   3) main — hiçbiri yoksa güvenli fallback (mevcut davranış birebir korunur).
- * Kullanıcı 3 katman modelini BİR kez seçer; MyCL her rolü işine göre otomatik atar.
+ * Kullanıcı 2 katman modelini BİR kez seçer; MyCL her rolü işine göre otomatik atar.
  */
 export function subagentModelId(models: SelectedModels, role: SubagentRole): string {
   const explicit = models.subagent_models?.[role];
@@ -588,7 +591,7 @@ export function subagentModelId(models: SelectedModels, role: SubagentRole): str
  */
 export function resolveSelectedModels(file: ConfigFile): SelectedModels {
   const sel = file.selected_models;
-  // Çevirmen modeli sabittir ve arayüzde seçilemez (kilitli gösterilir) → kayıtlı değilse sabit model kullanılır.
+  // Çevirmen modeli arayüzde seçilemez (kilitli gösterilir); çalışma anında dengeli sınıfın modeliyle doldurulur (prompt 214).
   // Kullanıcının seçmesi gereken tek model ana modeldir.
   if (!sel || !sel.main) {
     throw new ModelSelectionMissingError(
@@ -597,14 +600,24 @@ export function resolveSelectedModels(file: ConfigFile): SelectedModels {
   }
   // Relevance + Orchestrator opsiyonel — Settings UI bu alanları opsiyonel
   // gösterir; yoksa runtime'da main fallback uygulanır (helper'lar üzerinden).
+  const modelTiers = sel.model_tiers ? workTiersOnly(sel.model_tiers) : undefined;
   return {
-    translator: sel.translator || TRANSLATOR_MODEL,
+    // Prompt 214: kayıtlı çevirmen değeri (eski dosyalarda düşük sınıf modeli) okunmaz — iş tablosunun çeviri satırı.
+    translator: selectModelForTask("translation", modelTiers).modelId,
     main: sel.main,
     ...(sel.relevance ? { relevance: sel.relevance } : {}),
     ...(sel.orchestrator ? { orchestrator: sel.orchestrator } : {}),
     ...(sel.plan_model ? { plan_model: sel.plan_model } : {}),
     ...(sel.subagent_models ? { subagent_models: sel.subagent_models } : {}),
-    ...(sel.model_tiers ? { model_tiers: sel.model_tiers } : {}),
+    ...(modelTiers ? { model_tiers: modelTiers } : {}),
+  };
+}
+
+/** Prompt 214: `model_tiers` yalnız güçlü ve dengeli sınıfı taşır; eski dosyadaki `cheap` okunmaz ve kaydedilince düşer. */
+function workTiersOnly(t: Partial<Record<WorkTier, string>>): Partial<Record<WorkTier, string>> {
+  return {
+    ...(t.strong !== undefined ? { strong: t.strong } : {}),
+    ...(t.balanced !== undefined ? { balanced: t.balanced } : {}),
   };
 }
 
@@ -820,6 +833,8 @@ export async function persistSelectedModels(
   // sözü bunu zorunlu kılıyor. Silme yalnız çağıranın AÇIKÇA istediği alanlarda olur — eksik payload
   // hâlâ hiçbir şeyi silmez (o korumanın kendisi bozulmuyor).
   for (const k of opts?.clear ?? []) delete merged[k];
+  // Prompt 214: kaydedilen `model_tiers` yalnız güçlü ve dengeli sınıfı taşır (eski dosyadaki `cheap` de burada düşer).
+  if (merged.model_tiers) merged.model_tiers = workTiersOnly(merged.model_tiers);
   const next: ConfigFile = { ...existing, selected_models: merged };
   const raw = JSON.stringify(next, null, 2) + "\n";
   await fs.writeFile(configPath(), raw, { encoding: "utf-8", mode: 0o600 });

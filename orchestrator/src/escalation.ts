@@ -111,7 +111,8 @@ export function reviewerPool(
     out.push({ id, tier: tier ?? describeModel(id).tier });
   };
   const tiers = config.selected_models?.model_tiers ?? {};
-  for (const t of ["strong", "balanced", "cheap"] as const) add(tiers[t], t);
+  // Prompt 214: sınıf ayarı yalnız güçlü ve dengeli; katalogdan gelen düşük modeli alt sınır (`REVIEWER_TIER_FLOOR`) eler.
+  for (const t of ["strong", "balanced"] as const) add(tiers[t], t);
   for (const m of MODEL_CATALOG) add(m.id, m.tier);
   for (const d of discovered) add(d.id, d.tier);
   return out;

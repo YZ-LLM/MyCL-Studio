@@ -5,7 +5,6 @@ import {
   selectModelForTask,
   findModel,
   computeTiersFromModels,
-  TRANSLATOR_MODEL,
   selectEffortForTask,
   modelChoiceLineIfChanged,
   resetModelChoiceCache,
@@ -22,10 +21,12 @@ describe("MODEL_CATALOG (hatasız liste)", () => {
     const ids = MODEL_CATALOG.map((m) => m.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
-  it("her tier'dan en az bir model var (fallback güvenli)", () => {
-    for (const tier of ["cheap", "balanced", "strong"] as const) {
+  // Prompt 214: iş sınıfı yalnız güçlü ve dengeli; düşük sınıf katalogda yalnız SINIFLANDIRMA için kalır (Haiku 4.5 girdisi aynen).
+  it("her iş sınıfından en az bir model var (fallback güvenli); Haiku 4.5 katalogda düşük sınıf olarak kalır", () => {
+    for (const tier of ["balanced", "strong"] as const) {
       expect(MODEL_CATALOG.some((m) => m.tier === tier)).toBe(true);
     }
+    expect(findModel("claude-haiku-4-5")?.tier).toBe("cheap");
   });
   it("findModel id ile bulur", () => {
     expect(findModel("claude-opus-4-8")?.tier).toBe("strong");
@@ -41,7 +42,7 @@ describe("TASK_RELEVANCE (her iş tipi eşli + doğru)", () => {
   it("her TaskKind'in geçerli tier+reason'ı var", () => {
     for (const k of kinds) {
       expect(TASK_RELEVANCE[k]).toBeDefined();
-      expect(["cheap", "balanced", "strong"]).toContain(TASK_RELEVANCE[k].tier);
+      expect(["balanced", "strong"]).toContain(TASK_RELEVANCE[k].tier); // prompt 214: iş sınıfı iki değerli
       expect(TASK_RELEVANCE[k].reason.length).toBeGreaterThan(0);
     }
   });
@@ -108,7 +109,9 @@ describe("selectModelForTask", () => {
 });
 
 describe("computeTiersFromModels (keşif ÖNERİSİ — kullanıcı ayarını EZMEZ, saf)", () => {
-  it("EN YENİ sürümü tier'lara atar (opus→strong, sonnet→balanced, haiku→cheap)", () => {
+  // Prompt 214 (bilinçli davranış değişikliği): eski test sonuçta `cheap` alanını da kilitliyordu. Düşük sınıf ayarı kalktı; haiku
+  // yine düşük sınıf diye SINIFLANDIRILIR ama sonuçta dönmez (tek kullanan yalnız `strong`a bakıyordu).
+  it("EN YENİ sürümü iş sınıflarına atar (opus→strong, sonnet→balanced); haiku sonuçta dönmez", () => {
     const t = computeTiersFromModels([
       { id: "claude-opus-4-9", display_name: "Opus 4.9" }, // newest-first
       { id: "claude-opus-4-8", display_name: "Opus 4.8" },
@@ -117,7 +120,7 @@ describe("computeTiersFromModels (keşif ÖNERİSİ — kullanıcı ayarını EZ
     ]);
     expect(t.strong).toBe("claude-opus-4-9");
     expect(t.balanced).toBe("claude-sonnet-4-7");
-    expect(t.cheap).toBe("claude-haiku-4-6");
+    expect(Object.keys(t).sort()).toEqual(["balanced", "newFamilies", "strong"]);
   });
 
   it("KRİTİK: keşif config'i EZMEZ — selectModelForTask KULLANICI config'ini kullanır (YZLLM: ayarlar dikkate alınmalı)", () => {
@@ -143,26 +146,26 @@ describe("computeTiersFromModels (keşif ÖNERİSİ — kullanıcı ayarını EZ
   });
 });
 
-describe("TRANSLATOR_MODEL (YZLLM: sabit hızlı çeviri modeli — değiştirilemez)", () => {
-  it("cheap (hızlı/ucuz) tier'dan geçerli bir model", () => {
-    expect(TRANSLATOR_MODEL).toBeTruthy();
-    expect(findModel(TRANSLATOR_MODEL)?.tier).toBe("cheap");
-  });
-  // Eskiden defaultModelForTier("cheap") ile türetiliyordu → katalog sırasına kırılgan bağ.
-  it("açık sabit: katalog sırası değişse bile çevirmen kendiliğinden değişmez", () => {
-    expect(TRANSLATOR_MODEL).toBe("claude-haiku-4-5");
+// Prompt 214 (bilinçli davranış değişikliği): eski bölüm sabit düşük sınıf çevirmen modelini (`claude-haiku-4-5`) kilitliyordu.
+// Sabit kalktı; çevirmen iş tablosunun çeviri satırından (dengeli sınıf) çözülür. Ayrıntılı testler: no-cheap-tier.test.ts.
+describe("çevirmen modeli (prompt 214: dengeli sınıfın modeli; kullanıcı ayrı seçemez)", () => {
+  it("çeviri satırı dengeli; sınıf seçiliyse o model, değilse katalogdaki dengeli varsayılan", () => {
+    expect(TASK_RELEVANCE.translation.tier).toBe("balanced");
+    expect(selectModelForTask("translation", undefined).modelId).toBe(modelForTier("balanced", undefined).id);
+    expect(findModel(selectModelForTask("translation", undefined).modelId)?.tier).toBe("balanced");
+    expect(selectModelForTask("translation", { balanced: "claude-sonnet-4-6" }).modelId).toBe("claude-sonnet-4-6");
   });
 });
 
 // Katalog SIRASI = "hiç ayar yapmamış kullanıcının varsayılanı". Bilinçli değişimde tek düzeltme noktası burası.
 describe("katalog sırası (ayarsız kullanıcının varsayılanı)", () => {
-  const firstOf = (tier: "cheap" | "balanced" | "strong") =>
+  const firstOf = (tier: "balanced" | "strong") =>
     MODEL_CATALOG.find((m) => m.tier === tier)?.id;
 
-  it("strong → Opus 5, balanced → Sonnet 5, cheap → Haiku 4.5", () => {
+  // Prompt 214: düşük sınıf hiçbir işin varsayılanı değil (eski satır `cheap → Haiku 4.5` sırasını kilitliyordu).
+  it("strong → Opus 5, balanced → Sonnet 5", () => {
     expect(firstOf("strong")).toBe("claude-opus-5");
     expect(firstOf("balanced")).toBe("claude-sonnet-5");
-    expect(firstOf("cheap")).toBe("claude-haiku-4-5");
   });
 
   it("Fable 5 katalogda VAR ama strong varsayılanı DEĞİL (maliyet: bilinçli seçimle gelir)", () => {
@@ -318,10 +321,17 @@ describe("auditConfiguredModels — katalog dışı ayarları yüzeye çıkarır
   it("katalog dışı olanları rol adıyla döner", () => {
     const out = auditConfiguredModels({
       main: "claude-opus-4-8",
-      model_tiers: { strong: "sahte-model-1", cheap: "sahte-model-2" },
+      model_tiers: { strong: "sahte-model-1", balanced: "sahte-model-2" },
     });
     expect(out.map((o) => o.id).sort()).toEqual(["sahte-model-1", "sahte-model-2"]);
     expect(out.find((o) => o.id === "sahte-model-1")?.role).toBe("güçlü katman");
+    expect(out.find((o) => o.id === "sahte-model-2")?.role).toBe("dengeli katman");
+  });
+
+  // Prompt 214 (bilinçli davranış değişikliği): eski testte düşük sınıf ayarı da "ucuz katman" diye denetleniyordu. Ayar kalktı;
+  // eski dosyada kalan `cheap` alanı ne okunur ne denetlenir.
+  it("eski dosyadaki düşük sınıf alanı denetlenmez (ayar yok)", () => {
+    expect(auditConfiguredModels({ main: "claude-opus-4-8", model_tiers: { cheap: "sahte-model-3" } } as never)).toEqual([]);
   });
 
   it("aynı model birden çok slotta → tek satır (uyarı tekrarlanmasın)", () => {

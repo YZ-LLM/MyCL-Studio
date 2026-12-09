@@ -228,8 +228,8 @@ import {
   computeTiersFromModels,
   modelChoiceLineIfChanged,
   MODEL_CATALOG,
-  TRANSLATOR_MODEL,
   resetModelChoiceCache,
+  selectModelForTask,
 } from "./model-catalog.js";
 import {
   adjustPhase8ForAcceptanceCriteria,
@@ -4518,8 +4518,8 @@ async function handleSaveSelectedModels(
   },
 ): Promise<void> {
   log.info("orchestrator", "save_selected_models", payload);
-  // Çevirmen modeli sabittir ve arayüzde seçilemez → gelmediyse sabit model yazılır. Zorunlu olan ana modeldir.
-  if (payload && !payload.translator) payload = { ...payload, translator: TRANSLATOR_MODEL };
+  // Çevirmen modeli arayüzde seçilemez ve kayıtlı değeri hiçbir çağrının modelini belirlemez (prompt 214: çalışma anında dengeli
+  // sınıfın modeli) → kaydetme ona sabit yazmaz. Zorunlu olan ana modeldir.
   if (!payload || !payload.main) {
     emitError("Ayarlar kaydedilemedi: ana model gerekli", null);
     return;
@@ -4750,7 +4750,9 @@ async function handleReadSelectedModels(): Promise<void> {
     // mevcut değeri göstersin (migration uygulanmış halde).
     const backends = await readAgentBackends();
     emit("selected_models", {
-      selected: sel ?? null,
+      // Prompt 214: çevirmen alanı kayıtlı değer değil, çalışma anındaki model (dengeli sınıf); çevirmen panelinin model etiketi
+      // dosyada kalan eski değeri (çoğu dosyada `claude-haiku-4-5`) göstermesin. Kaydetmedeki sabit yazımının yerine geçer.
+      selected: sel ? { ...sel, translator: selectModelForTask("translation", sel.model_tiers).modelId } : null,
       effort: flags.effort ?? "max",
       // Prompt 213: sınıf başına efor (yalnız seçili sınıflar) — Ayarlar'daki sınıf efor kutuları için.
       tier_effort: flags.effort_by_tier ?? {},
