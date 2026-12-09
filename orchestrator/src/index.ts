@@ -279,7 +279,7 @@ import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
 import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, runRequestIntegrityGuard, type GateAutofixResult } from "./gate-autofix.js";
-import { courtGateStep, courtTimeoutText, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
+import { courtGateStep, courtTimeoutText, failPhaseCourtStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
 import { runPhaseContributionReport } from "./phase-contribution.js";
@@ -2848,15 +2848,25 @@ async function failPhase(
   // force-pass YOK: suppress/escalate (fix gereksiz/riskli/false-positive) → otomatik fix YERİNE İNSANA yönlendir
   // (autoResolve=false; mevcut askq makinesi devralır). proceed → normal oto-çözüm. Flag KAPALIYSA atlanır
   // (davranış değişmez, sıfır risk). Yalnız oto-çözüm GERÇEKTEN denenecekken konuşur (gereksiz mahkeme yok).
+  // Prompt 212 (Ümit'in onayıyla): kesin ölçünün kırmızısını bir model hükmü yeşile çevirmez; önce düzeltilir, yeniden ölçülür.
+  // Kanıt taşıyan fazda kapı döngüsünden hüküm gelmediyse mahkeme burada toplanmaz, akış doğrudan hata analizine gider;
+  // düzeltmeler tükenince aşağıdaki döngü mahkemesi bugünkü gibi toplanır. (103 denemede bu fazlarda düzeltmeden önce
+  // toplanan 28 turun hiçbiri yolu değiştirmedi.) Karar saf işlevde: `failPhaseCourtStep`.
   let mahkemeDiverted = false;
-  if (autoResolve && runtime.config.features.inspector_enabled) {
+  const courtStep = failPhaseCourtStep({
+    proofBearing: PROOF_BEARING_PHASES.has(n),
+    gateLoopRuling: ctrl?.priorGateRuling !== undefined,
+    autoResolve,
+    inspectorEnabled: runtime.config.features.inspector_enabled === true,
+  });
+  if (courtStep !== "none") {
     try {
       // 4c (çift-inceleme dedup): gate-loop bu bulguyu ZATEN escalate olarak inceleyip mechHolder'a taşıdıysa
       // (outcome DEĞİŞMEDİ) → yeniden inceleme (tam Sonnet agentik pass + Bash repro) REDUNDANT → #1'in hükmünü
       // reuse et. Aksi (proceed→reOutcome yeni hata / inceleme koşmadı) normal incele + dersi kaydet (reuse'da #1
       // zaten kaydetti → çift-kayıt yok). Reuse yalnız escalate → fail-closed (autofix'e değil insana/rapora doğru).
       let ruling: MahkemeRuling;
-      if (ctrl?.priorGateRuling) {
+      if (courtStep === "reuse" && ctrl?.priorGateRuling) {
         ruling = { convened: true, ...ctrl.priorGateRuling }; // prompt 192: providerUnavailable ve timedOutMs de geri gelir
         log.info("orchestrator", "4c: gate-loop mahkeme hükmü reuse edildi (çift-inceleme atlandı)", { phase: n, action: ruling.action });
       } else {
@@ -2922,6 +2932,7 @@ async function failPhase(
       } else if (ruling.action !== "escalate") {
         _inspectorUnavailableChain = 0; // müfettiş konuştu (agree/suppress/flag) → sağlayıcı zinciri kırıldı
       }
+      // Prompt 212: kanıt taşıyan fazda buraya yalnız kapı döngüsünün hükmü yeniden kullanılınca gelinir (Faz 14, 15, 16).
       const proofGateEscalate = ruling.action === "escalate" && PROOF_BEARING_PHASES.has(n);
       if (proofGateEscalate) {
         await appendAuditModule(runtime.state.project_root, {

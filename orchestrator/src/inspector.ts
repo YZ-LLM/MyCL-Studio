@@ -802,6 +802,26 @@ export function courtGateStep(p: {
 }
 
 /**
+ * Faz düşüşünde (`failPhase`) düzeltmeden önceki mahkeme adımı (prompt 212). Saf karar:
+ *  - otomatik çözüm denenmeyecek ya da müfettiş kapalı → "none" (bugünkü gibi toplanmaz).
+ *  - kapı döngüsünden hüküm geldi → "reuse" (aynı bulgu yeniden incelenmez; bugünkü gibi).
+ *  - kanıt taşıyan faz, kapı döngüsü hükmü yok → "none": kesin ölçünün kırmızısını bir model hükmü yeşile çevirmez; önce
+ *    düzeltilir, yeniden ölçülür. Akış doğrudan hata analizine gider; mahkeme düzeltmeler tükenince (döngü mahkemesi) toplanır.
+ *  - öteki fazlar → "new" (yeni tur; bugünkü gibi).
+ */
+export type FailPhaseCourtStep = "new" | "reuse" | "none";
+export function failPhaseCourtStep(p: {
+  proofBearing: boolean;
+  gateLoopRuling: boolean;
+  autoResolve: boolean;
+  inspectorEnabled: boolean;
+}): FailPhaseCourtStep {
+  if (!p.autoResolve || !p.inspectorEnabled) return "none";
+  if (p.gateLoopRuling) return "reuse";
+  return p.proofBearing ? "none" : "new";
+}
+
+/**
  * Mahkeme hükmü: CheckpointResult → bağlayıcı eylem. GÜVENLİ eşleme (kullanıcı: "mahkeme şart",
  * orkestratör kutsal): SUPPRESS yalnız TAM-TARTIŞMA sonrası orkestratör-teslim (en güçlü false-positive
  * sinyali — iki bilim insanı da kanıtla hemfikir). Tek-geçiş "flag" (tartışmasız) → ASLA suppress,
