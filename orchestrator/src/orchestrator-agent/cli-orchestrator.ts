@@ -58,6 +58,8 @@ export class CliOrchestratorError extends Error {
 /**
  * CLI modu için karar çıktı talimatı — `decide_action` tool'u YOK; karar JSON
  * bloğu olarak istenir. parseAgentDecision ile AYNI alan semantiği.
+ * Prompt 216 (deneme 207, 208): `thinking` yalnız kararın kısa özetini ister (hangi yönde ve neden), sürecin
+ * dökümünü değil; bu bölümün tek başına güvenlik süzgecine takıldığı ölçüldü. API şeması (decision.ts) aynı metni taşır.
  */
 const DECISION_OUTPUT_INSTRUCTION = `
 
@@ -69,9 +71,8 @@ Bu modda \`decide_action\` TOOL'U YOKTUR. Araştırmanı (Read/Grep/Bash/Glob) b
 **SON çıktın** olarak kararını TEK bir \`\`\`json ... \`\`\` bloğu içinde ver — \`decide_action\`
 ile AYNI semantik alanlar:
 
-- \`thinking\` (ZORUNLU): ÖNCE düşün — adım adım muhakemen (Türkçe): hangi sinyalleri gördün (state, önceki iş,
-  kullanıcı niyeti), hangi seçenekleri tarttın, neden bu action'a vardın? \`reason\` kısa gerekçedir; \`thinking\`
-  düşünme SÜRECİDİR. Kullanıcı bunu "Düşünceler" panelinde görür → her zaman DOLDUR.
+- \`thinking\` (ZORUNLU): kararının kısa özeti (Türkçe, en çok üç cümle): kararı hangi yönde verdin ve neden.
+  Kullanıcı bunu "Düşünceler" panelinde görür → her zaman DOLDUR.
 - \`action\` (ZORUNLU): "chat" | "ask_clarify" | "run_phase" | "approve_ui" | "revise_ui" |
   "cancel_pipeline" | "resume_pipeline" | "debug_triage" | "develop_new_or_iter" |
   "set_optional_phases" | "answer_askq" | "verify_feature" | "save_memory_proposal" |

@@ -78,7 +78,8 @@ export interface AgentDecision {
   action: AgentAction;
   /** Türkçe 1-2 cümle gerekçe — kullanıcıya gösterilebilir. */
   reason: string;
-  /** Adım adım muhakeme (Düşünceler panelinde gösterilir). reason=kısa gerekçe, thinking=süreç. */
+  /** Kararın kısa özeti: hangi yönde ve neden (prompt 216; sürecin dökümü istenmez). Karar olayıyla
+   *  `.mycl/traces/agents.jsonl` izine yazılır. */
   thinking?: string;
   /** Sadece action="run_phase" için: hedef faz. */
   target_phase?: PhaseId;
@@ -170,7 +171,7 @@ export function parseAgentDecision(input: unknown): AgentDecision {
     action: action as AgentAction,
     reason,
   };
-  // Düşünme süreci (opsiyonel) — Düşünceler panelinde gösterilir.
+  // Kararın kısa özeti (opsiyonel; boşsa alan hiç konmaz).
   if (typeof obj.thinking === "string" && obj.thinking.length > 0) {
     decision.thinking = obj.thinking;
   }
@@ -330,9 +331,8 @@ export const DECIDE_ACTION_TOOL_SCHEMA = {
     thinking: {
       type: "string",
       description:
-        "ÖNCE düşün, sonra karar ver. Bu kararı verirken ADIM ADIM muhakemen (Türkçe): hangi sinyalleri gördün " +
-        "(state, önceki iş, kullanıcı niyeti), hangi seçenekleri tarttın, neden bu action'a vardın? 'reason' kısa " +
-        "gerekçedir; 'thinking' düşünme SÜRECİDİR. Kullanıcı bunu 'Düşünceler' panelinde görür → her zaman DOLDUR.",
+        "Kararının kısa özeti (Türkçe, en çok üç cümle): kararı hangi yönde verdin ve neden. " +
+        "Kullanıcı bunu 'Düşünceler' panelinde görür → her zaman DOLDUR.",
     },
     action: {
       type: "string",
