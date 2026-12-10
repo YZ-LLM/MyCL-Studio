@@ -13,6 +13,7 @@ import { PHASE_TRANSITIONS } from "../src/phase-registry.js";
 import { buildPipelineEndLines } from "../src/pipeline-end-summary.js";
 import { TRIAL_SKIP_PHASE_9_ENV, TRIAL_SKIP_PHASE_9_REASON, trialSkipsPhase9 } from "../src/resume-decision.js";
 import type { AuditEvent } from "../src/types.js";
+import { codeText, oneLine } from "./helpers/source-text.js";
 
 const ev = (phase: number, event: string, detail?: string): AuditEvent =>
   ({ ts: 1, phase, event, caller: "mycl-orchestrator", ...(detail !== undefined ? { detail } : {}) }) as AuditEvent;
@@ -175,11 +176,12 @@ describe("bağlantı: Faz 9'u başlatan bütün yollar anahtara bakar (sözdizim
       if (fn === "runPhaseOnce") expect(enclosingCase(guard!)).toBe(enclosingCase(n)); // aynı `case 9`
     }
 
-    // Akış döngüsü: Faz 9 dalı ve spec okuması anahtardan SONRA; atlama tek kapıdan, cur = 9 → PHASE_TRANSITIONS → Faz 10.
+    // Akış döngüsü: Faz 9 dalı ve spec okuması anahtardan SONRA; atlama tek kapıdan, cur = next (9) → PHASE_TRANSITIONS → Faz 10.
+    // `cur = 9 as PhaseId` yazımı bilerek yok: o yazım düzeltmeden sonra Faz 10'a dönüş noktalarını sayar (late-fix-recheck testi).
     const loopGuard = checks.find((c) => enclosingFn(c) === "advanceToNextPhaseInner")!;
     const loopIf = enclosingIf(loopGuard)!;
     expect(flat(loopIf.expression)).toBe("next === 9 && trialSkipsPhase9(process.env)");
-    expect(flat(loopIf.thenStatement)).toBe("{ await skipPhase9ForTrial(state); cur = 9 as PhaseId; continue; }");
+    expect(oneLine(codeText(loopIf.thenStatement.getText(sf)))).toBe("{ await skipPhase9ForTrial(state); cur = next; continue; }");
     const inner = fns.get("advanceToNextPhaseInner")!;
     const innerText = inner.getText(sf);
     const specRead = innerText.indexOf("const spec = getSpec(next);");

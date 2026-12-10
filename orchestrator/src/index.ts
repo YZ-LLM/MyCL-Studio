@@ -10382,7 +10382,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // "ana geçişte yapıldı" diye atlamaz; buraya yeniden gelir ve yine görünür atlar.
     if (next === 9 && trialSkipsPhase9(process.env)) {
       await skipPhase9ForTrial(state);
-      cur = 9 as PhaseId;
+      cur = next; // kapsam atlamasıyla aynı kalıp (Faz 10'a dönüş noktası değil; PHASE_TRANSITIONS[9] = 10)
       continue;
     }
 
