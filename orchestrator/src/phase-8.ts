@@ -79,7 +79,7 @@ import { modelChoiceLineIfChanged } from "./model-catalog.js";
 import { log } from "./logger.js";
 import { substitute } from "./template-engine.js";
 import type { ToolDef } from "./claude-api.js";
-import { resetLastTechDebtFindings, updateLastTechDebtFindings } from "./tech-debt-scanner.js";
+import { commentStartsBefore, resetLastTechDebtFindings, updateLastTechDebtFindings } from "./tech-debt-scanner.js";
 import {
   formatGateDebtFinding,
   readAcceptedTechDebtKeys,
@@ -877,6 +877,45 @@ export function selectAdversarialScratch(
   const had = new Set(before);
   const wanted = new Set(attempted);
   return after.filter((f) => !had.has(f) && wanted.has(f) && !f.split("/").some((s) => DENY_SEGMENTS.has(s)));
+}
+
+/**
+ * Prompt 218 C: MyCL'in kayıt klasörü (`.mycl/`) bir yol dizesinin parçası olarak — satır başında, tırnaktan ya da yol ayracından
+ * hemen sonra; ardından yol ayracı ya da tırnak. Boşluktan sonra gelen `.mycl` (açıklama metni, test adı) sayılmaz. Tırnaklar
+ * karakter koduyla yazıldı (\x22 \x27 \x60): kaynak metni yardımcısı (`codeText`) düzenli ifade içindeki tırnağı dize başlangıcı
+ * sanıp dosyanın gerisini yanlış okuyordu.
+ */
+const MYCL_RECORD_REF_RE = /(?:^|[\x22\x27\x60/\\])\.mycl(?=[\\/\x22\x27\x60])/g;
+
+/**
+ * SAF (prompt 218 C; deneme 218): metin MyCL'in kendi kayıtlarına (`.mycl/` altı: karar notları, spec, denetim kaydı) giden bir
+ * yol içeriyor mu. Ajanlar oraya yazamaz ve MyCL o dosyaları kendisi yeniden yazar; onları okuyan test hiç düzeltilemez (deneme
+ * 218'de düşman testi karar notunu okudu, akış Faz 14'te kilitlendi). Projenin öteki yolları (`docs/`, `devs/`) sayılmaz.
+ */
+export function readsMyclRecords(text: string): boolean {
+  for (const line of text.split("\n")) {
+    if (/^\s*[*;%]/.test(line)) continue; // satır başı yorum (blok yorum gövdesi; `;` ve `%` yorumlu diller)
+    // Yorumda geçen yol okuma değildir (ajan "AC6 `.mycl/` kaydıyla ilgili, test edilmedi" diye not düşebilir); yorum kuralı
+    // teknik borç taramasıyla aynı (`commentStartsBefore`).
+    for (const m of line.matchAll(MYCL_RECORD_REF_RE)) {
+      if (!commentStartsBefore(line.slice(0, m.index))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Prompt 218 C: düşman testi ajanının yazdığı (`Write`/`Edit`), diskte duran ve MyCL'in kayıtlarını okuyan proje dosyaları (köke
+ * göreli). Dışlama kümesindeki yollar (`.mycl` dahil) hiç sayılmaz: reddedilen bir `.mycl` yazma denemesi aday olmaz.
+ */
+export async function adversarialMyclReaders(projectRoot: string, written: readonly string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const rel of adversarialProjectFiles(written, projectRoot)) {
+    if (rel.split("/").some((s) => DENY_SEGMENTS.has(s))) continue;
+    const text = await readFile(join(projectRoot, rel), "utf-8").catch(() => null);
+    if (text !== null && readsMyclRecords(text)) out.push(rel);
+  }
+  return out;
 }
 
 /**
@@ -4143,7 +4182,12 @@ export class Phase8Controller {
       });
       // Takım koşusundan (prompt 68) ÖNCE: ajanın bıraktığı test dışı karalama dosyaları kaldırılır, takım temiz projeyi ölçer.
       // Ajan koşup yarıda kalsa da (ran:false) bıraktığı dosyalar temizlenir.
-      await this.removeAdversarialScratch(filesBefore, attemptedRemovals(adv.bashCommands ?? [], this.state.project_root));
+      // Prompt 218 C: MyCL'in kayıtlarını (`.mycl/`) okuyan yeni test dosyası da geçersiz test sayılıp aynı adımda kaldırılır.
+      await this.removeAdversarialScratch(
+        filesBefore,
+        attemptedRemovals(adv.bashCommands ?? [], this.state.project_root),
+        await adversarialMyclReaders(this.state.project_root, adv.writtenFiles ?? []),
+      );
       await this.recordProbeTrace(
         adv.ran ? "adversarial-test-ran" : "adversarial-test-not-run",
         adv.ran ? "bagimsiz dusman testi kostu" : adv.note,
@@ -4167,17 +4211,37 @@ export class Phase8Controller {
    * Prompt 74: düşman testi ajanının projeye bıraktığı ve kendisinin silmeye çalıştığı YENİ dosyaları kaldır (karar saf
    * `adversarialScratchStep`'te). Yalnız normal dosya ve proje içi gerçek yol; her kaldırma denetim kaydına ve sohbete düşer.
    * Kaldırılamayan ya da güvenli bulunmayan durum görünür yazılır (sessiz atlama yok); Faz 8 kapısını düşürmez.
+   *
+   * Prompt 218 C: ajanın yazdığı ve MyCL'in kayıtlarını (`.mycl/`) okuyan dosyalar geçersiz testtir (ajanlar oraya yazamaz, test
+   * hiç düzeltilemez). Aynı güvenlik kuralıyla (yalnız ajandan önce OLMAYAN dosya) kaldırılır; önceden var olan ya da temizliği
+   * güvensiz olan görünür uyarıyla kalır. Okuyucu yoksa adım bugünküyle aynı.
    */
-  private async removeAdversarialScratch(filesBefore: string[] | null, attempted: string[]): Promise<void> {
+  private async removeAdversarialScratch(
+    filesBefore: string[] | null,
+    attempted: string[],
+    myclReaders: readonly string[] = [],
+  ): Promise<void> {
     const root = this.state.project_root;
-    if (attempted.length === 0) return; // ajan proje dosyası silmeye çalışmadı → temizlenecek karalama beyanı yok
-    const step = adversarialScratchStep(filesBefore, await listProjectFilesStrict(root), attempted);
-    if (step.kind === "none") return;
+    // ajan proje dosyası silmeye çalışmadı ve `.mycl/` okuyan dosya yazmadı → temizlenecek bir şey yok
+    if (attempted.length === 0 && myclReaders.length === 0) return;
+    const readers = new Set(myclReaders);
+    const step = adversarialScratchStep(filesBefore, await listProjectFilesStrict(root), [...attempted, ...myclReaders]);
     const audit = (event: string, detail: string) =>
       appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail: detail.slice(0, 300) }).catch(
         (e: unknown) => log.warn("phase-8", "karalama temizliği izi yazılamadı", e),
       );
+    const kept = myclReaders.filter((f) => step.kind !== "remove" || !step.files.includes(f));
+    if (kept.length > 0) {
+      await audit("adversarial-invalid-test-kept", kept.join(", "));
+      emitChatMessage(
+        "system",
+        `⚠️ Düşman testinin yazdığı şu dosyalar MyCL'in kendi kayıtlarını (.mycl/) okuyor ama kaldırılmadı (ajandan önce vardı ya da temizlik güvenli değil): ${kept.join(", ")}. ` +
+          "Ajanlar .mycl/ klasörüne yazamadığı için bu testler düzeltilemez; Faz 9 ya da sen ele alın.",
+      );
+    }
+    if (step.kind === "none") return;
     if (step.kind === "skip") {
+      if (attempted.length === 0) return; // karalama beyanı yok; kalan okuyucular yukarıda görünür yazıldı
       await audit("adversarial-scratch-skipped", step.reason);
       emitChatMessage("system", `⚠️ Düşman testi karalama temizliği yapılmadı (${step.reason}) — ajanın silmeye çalıştığı dosyalar projede kalmış olabilir.`);
       return;
@@ -4197,15 +4261,24 @@ export class Phase8Controller {
         }
         await rm(abs);
         removed.push(rel);
-        await audit("adversarial-scratch-removed", rel);
+        await audit(readers.has(rel) ? "adversarial-invalid-test-removed" : "adversarial-scratch-removed", rel);
       } catch (e) {
         failed.push(`${rel} (${(e as { code?: string }).code ?? "hata"})`);
       }
     }
-    if (removed.length > 0) {
+    const removedScratch = removed.filter((f) => !readers.has(f));
+    const removedReaders = removed.filter((f) => readers.has(f));
+    if (removedScratch.length > 0) {
       emitChatMessage(
         "system",
-        `🧹 Düşman testi ajanı projeye ${removed.length} karalama dosyası bırakmıştı (kendisi silmeye çalıştı, rm yasak); ajandan önce yoktular, kaldırdım: ${removed.join(", ")}.`,
+        `🧹 Düşman testi ajanı projeye ${removedScratch.length} karalama dosyası bırakmıştı (kendisi silmeye çalıştı, rm yasak); ajandan önce yoktular, kaldırdım: ${removedScratch.join(", ")}.`,
+      );
+    }
+    if (removedReaders.length > 0) {
+      emitChatMessage(
+        "system",
+        `🧹 Düşman testi ajanının yazdığı ${removedReaders.length} test dosyası MyCL'in kendi kayıtlarını (.mycl/) okuyordu: ${removedReaders.join(", ")}. ` +
+          "Ajanlar .mycl/ klasörüne yazamadığı için bu test hiç düzeltilemez; geçersiz test sayıp dosyayı kaldırdım (içindeki öteki düşman testleri de gitti).",
       );
     }
     if (failed.length > 0) {
@@ -4374,8 +4447,9 @@ export class Phase8Controller {
         const path = String(input.file_path ?? input.path ?? "");
         this.checkConsentViolation(path, audits);
         audits.push({ event: "code-edit", detail: path });
-        // Teknik borç taraması burada DEĞİL, kapı anında (2026-11-28): CLI kipinde bu gözlemci araç koşmadan
-        // çağrılır, diskten okumak düzenlemeden ÖNCEKİ içeriği verirdi. `code-edit` kaydı kapının tarama kapsamıdır.
+        // Teknik borç taraması burada DEĞİL, kapı anında (2026-11-28): CLI kipinde bu gözlemci eskiden araç koşmadan
+        // çağrılıyordu (prompt 218 D'den beri yazma araçlarında aracın sonucuyla); kapı anındaki tarama dosyanın son hâlini
+        // okur. `code-edit` kaydı kapının tarama kapsamıdır.
         // Mevcut bir `.feature`'ı Edit ile güncelleme de BDD görünürlük izi bırakır
         // (Write dalıyla simetri — sinyal sessizce kaybolmasın). GATE DEĞİL.
         if (isFeatureFile(path)) audits.push({ event: "bdd-scenario-write", detail: path });

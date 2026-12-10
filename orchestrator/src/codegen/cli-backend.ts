@@ -368,12 +368,17 @@ export class CliCodegenBackend implements CodegenBackend {
   private child: ChildProcess | null = null;
   private aborted = false;
   private lastTextTail = ""; // 529 imzası assistant-text'te (stderr'de değil); run-başı sıfırlanır, fail-reason'da kullanılır
-  /** Overlay kancası enjekte edildiyse dolu — yazma kanıtı kuyruğu YALNIZ o zaman devreye girer. */
+  /**
+   * Overlay kancası enjekte edildi mi. Açıkken yazma kanıtı `result` olayındaki engel kümesine kadar bekler; kapalıyken (prompt
+   * 218 D) aracın kendi sonucuyla (`user` olayındaki `tool_result`) gözlemciye verilir.
+   */
   private overlayActive = false;
-  /** Engel bilgisi gelene kadar bekletilen yazma kanıtları (bkz. filterDeniedWriteEvidence). */
+  /** Sonucu gelene kadar bekletilen yazma kanıtları (bkz. filterDeniedWriteEvidence, settleWriteEvidence). */
   private pendingWriteEvidence: Array<{
     id: string;
     name: string;
+    /** Prompt 218 D: overlay açıkken aracın kendi sonucu (`tool_result.is_error`); sonuç gelmediyse yok. */
+    isError?: boolean;
     input: Record<string, unknown>;
   }> = [];
   private deniedToolUseIds = new Set<string>();
@@ -384,7 +389,8 @@ export class CliCodegenBackend implements CodegenBackend {
    * Boşaltma İŞİ (dolu ise beklenir). NEDEN: kanıt olayları normalde stream anında yazılıyordu,
    * yani fazın audit okumasından çok önce diske iniyordu. Kuyruğa alınca bu pay kayboluyor —
    * `finish` bu sözü BEKLER, yoksa Faz 5 "hiç ui-file-write yok" diye YANLIŞ kırmızıya düşebilirdi.
-   * Overlay kapalıyken kuyruk hiç dolmaz → bu alan null kalır → çözümleme bugünkü gibi SENKRON.
+   * Bu koşuda hiç yazma ya da engel yoksa alan null kalır → çözümleme bugünkü gibi SENKRON (prompt 218 D'den beri yazma
+   * kanıtı overlay kapalıyken de araç sonucuyla bu zincire girer).
    */
   private evidenceFlushPromise: Promise<void> | null = null;
   /** Prompt 196: bu koşunun girdi ve düşünce iz yazıcısı (run başında kurulur). */
@@ -404,14 +410,49 @@ export class CliCodegenBackend implements CodegenBackend {
     const items = filterDeniedWriteEvidence(this.pendingWriteEvidence, this.deniedToolUseIds);
     this.pendingWriteEvidence = [];
     if (!observer || items.length === 0) return;
-    this.evidenceFlushPromise = Promise.all(
-      items.map((q) =>
-        observer({
-          tool_use: { name: q.name, input: q.input },
-          result: { is_error: false },
-        }).catch((err) => log.warn("cli-backend", "observer threw", err)),
+    this.chainEvidence(
+      Promise.all(
+        items.map((q) =>
+          observer({
+            tool_use: { name: q.name, input: q.input },
+            result: { is_error: q.isError === true },
+          }).catch((err) => log.warn("cli-backend", "observer threw", err)),
+        ),
       ),
-    ).then(() => undefined);
+    );
+  }
+
+  /**
+   * Prompt 218 D (deneme 218): yazma kanıtı aracın kendi sonucuyla belirlenir. Eskiden overlay kapalıyken gözlemci tool_use
+   * anında `is_error:false` ile çağrılıyordu; kum havuzunun reddettiği `.mycl/` düzenlemesi de `code-edit` kaydı yazıyor, dosya
+   * değişmediği halde kayıt "düzenlendi" diyordu. Overlay kapalıyken kanıt sonuç gelince GERÇEK `is_error` ile verilir; açıkken
+   * engel kümesi `result` olayında belli olduğu için kanıt yine orada süzülür, araç sonucu yalnız not edilir (hata veren yazma
+   * orada `is_error:true` ile verilir). Gözlemciler `is_error`'da kanıt yazmaz.
+   */
+  private settleWriteEvidence(toolUseId: string, isError: boolean): void {
+    const observer = this.opts.observer;
+    const i = this.pendingWriteEvidence.findIndex((q) => q.id !== "" && q.id === toolUseId);
+    if (!observer || i < 0) return;
+    if (this.overlayActive) {
+      const pending = this.pendingWriteEvidence[i];
+      if (pending) pending.isError = isError;
+      return;
+    }
+    const [q] = this.pendingWriteEvidence.splice(i, 1);
+    this.chainEvidence(
+      observer({ tool_use: { name: q.name, input: q.input }, result: { is_error: isError } }).catch((err) =>
+        log.warn("cli-backend", "observer threw", err),
+      ),
+    );
+  }
+
+  /** Kanıt yazımını `finish`in beklediği zincire ekler (önceki iş ezilmez). */
+  private chainEvidence(p: Promise<unknown>): void {
+    const prior = this.evidenceFlushPromise;
+    this.evidenceFlushPromise = Promise.all([prior ?? Promise.resolve(), p]).then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   abort(): void {
@@ -551,7 +592,7 @@ export class CliCodegenBackend implements CodegenBackend {
         // "phase-8-aborted" yolu korunur). this.aborted senkron set edildiğinden burada güvenle kontrol edilir.
         const final =
           this.aborted && outcome.kind !== "aborted" ? { kind: "aborted" as const, turns: numTurns } : outcome;
-        // Kuyruğa alınmış kanıt varsa (yalnız overlay açıkken olur) diske inmesini BEKLE; yoksa
+        // Kuyruğa alınmış ya da araç sonucuyla verilmiş kanıt varsa diske inmesini BEKLE; yoksa
         // çözümleme bugünkü gibi tam senkron kalır (davranış regresyonu yok).
         const pendingEvidence = this.evidenceFlushPromise;
         if (pendingEvidence) void pendingEvidence.then(() => resolve(final), () => resolve(final));
@@ -734,14 +775,15 @@ export class CliCodegenBackend implements CodegenBackend {
           const input = (b.input as Record<string, unknown>) ?? {};
           if (typeof b.id === "string" && b.id) this.toolUsesById.set(b.id, { name, input });
           emitClaudeStream({ sub: "tool_use", tool_name: name, tool_input: input });
-          // Observer köprüsü — Phase 5 "ui-file-write" audit'i bu sayede çalışır. Gözlemci araç sonucunu BEKLEMEDEN
-          // tool_use anında çağrılır (is_error=false varsayılır); araç sonucu ayrıca `user` olayında gelir ve yalnız
+          // Observer köprüsü — Phase 5 "ui-file-write" audit'i bu sayede çalışır. Yazma DIŞI araçlarda gözlemci araç sonucunu
+          // BEKLEMEDEN tool_use anında çağrılır (is_error=false varsayılır); araç sonucu ayrıca `user` olayında gelir ve
           // `onToolResult` geri çağırmasına verilir (prompt 56 — eski "stream-json tool_result taşımaz" varsayımı yanlıştı).
           if (this.opts.observer) {
-            if (this.overlayActive && isWriteTool(name)) {
-              // Overlay açıkken YAZMA kanıtı hemen üretilmez: bu çağrının kanca tarafından
-              // engellenip engellenmediği ancak `result` olayında (permission_denials) belli
-              // olur. Kuyruğa al, engel kümesi bilindikten sonra süz (sahte yeşil fix).
+            if (isWriteTool(name)) {
+              // YAZMA kanıtı hemen üretilmez. Overlay açıkken bu çağrının kanca tarafından engellenip
+              // engellenmediği `result` olayında (permission_denials) belli olur: kuyruğa al, engel kümesi
+              // bilindikten sonra süz (sahte yeşil fix). Overlay kapalıyken (prompt 218 D) aracın kendi
+              // sonucu gelince gerçek is_error ile verilir (settleWriteEvidence).
               this.pendingWriteEvidence.push({ id: String(b.id ?? ""), name, input });
             } else {
               void this.opts
@@ -758,12 +800,11 @@ export class CliCodegenBackend implements CodegenBackend {
     if (type === "user") {
       // 2026-11-29 (prompt 56): araç sonuçları `user` olayında `message.content[]` içinde `tool_result` blokları olarak
       // gelir (Claude Code 2.1.332, MyCL bayraklarıyla ölçüldü). Aynı koşudaki `tool_use` ile eşlenir; eşleşmeyen yok sayılır.
-      if (this.opts.onToolResult) {
-        for (const r of toolResultsFromUserEvent(ev)) {
-          const use = this.toolUsesById.get(r.tool_use_id);
-          if (!use) continue;
-          this.opts.onToolResult({ name: use.name, input: use.input, isError: r.isError, text: r.text });
-        }
+      for (const r of toolResultsFromUserEvent(ev)) {
+        const use = this.toolUsesById.get(r.tool_use_id);
+        if (!use) continue;
+        this.settleWriteEvidence(r.tool_use_id, r.isError); // prompt 218 D: yazma kanıtı aracın kendi sonucuyla
+        this.opts.onToolResult?.({ name: use.name, input: use.input, isError: r.isError, text: r.text });
       }
       return;
     }
@@ -779,13 +820,17 @@ export class CliCodegenBackend implements CodegenBackend {
       // atıf ARACIN TÜRÜNE göre ayrılıyor; engel bilgisi kaybolmuyor, yalnız doğru adla yazılıyor.
       const denials = parsePermissionDenials(ev);
       let overlayDenials = 0;
+      const sandboxWriteDenials: string[] = [];
       const denialWrites: Array<Promise<unknown>> = [];
       for (const d of denials) {
         // Kanıt süzgeci TÜM engelleri kapsar (engellenen çağrı, hangi mekanizma engellerse
         // engellesin, "yazdı" kanıtı sayılmamalı) — bu ayrım yalnız DENETİM ADINI etkiler.
         if (d.tool_use_id) this.deniedToolUseIds.add(d.tool_use_id);
-        const fromOverlay = isWriteTool(d.tool_name);
+        // Prompt 218 D: overlay kapalıyken reddedilen yazma (kum havuzu: `.mycl/`, `.git/` …) overlay'e mal edilmez;
+        // `tool-permission-denied` olarak, hedef yoluyla yazılır ve sohbette görünür (deneme 218: "İterasyon gate'i engelledi").
+        const fromOverlay = this.overlayActive && isWriteTool(d.tool_name);
         if (fromOverlay) overlayDenials++;
+        else if (isWriteTool(d.tool_name)) sandboxWriteDenials.push(d.target);
         denialWrites.push(
           appendAudit(this.opts.state.project_root, {
             ts: Date.now(),
@@ -800,6 +845,13 @@ export class CliCodegenBackend implements CodegenBackend {
         emitChatMessage(
           "system",
           `🛡️ İterasyon gate'i ${overlayDenials} yazma girişimini engelledi — ajan farklı bir yol denemek zorunda kaldı.`,
+        );
+      }
+      if (sandboxWriteDenials.length > 0) {
+        const shown = [...new Set(sandboxWriteDenials.map((t) => t.slice(-80)))].slice(0, 3).join(", ");
+        emitChatMessage(
+          "system",
+          `🛡️ Ajanın ${sandboxWriteDenials.length} yazma girişimi reddedildi, dosya değişmedi (ajanlara kapalı yol): ${shown}.`,
         );
       }
       // Engel kümesi artık kesin → bekleyen yazma kanıtlarını süzüp gözlemciye ver.

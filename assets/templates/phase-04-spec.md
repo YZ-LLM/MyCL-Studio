@@ -152,6 +152,12 @@ Before calling write_spec, confirm with evidence, not gut feel:
 
 - ONE write_spec call per turn (you may call request_spec_approval after).
 - AC must be **testable** — no vague "should work well".
+- No AC may check MyCL's own records under `.mycl/` (decision notes in
+  `.mycl/decisions/`, spec, brief, features, audit): no agent can write there and
+  MyCL refreshes its decision notes itself at the end of the flow, so such an AC
+  can never pass. When the request supersedes a recorded decision, do NOT make
+  the decision-note update an AC — at most note in Out of scope that MyCL
+  refreshes the decision note after the change.
 - Out of scope must be explicit — anything not listed becomes implementation
   obligation in later phases.
 - No code yet. No file paths. No library recommendations.

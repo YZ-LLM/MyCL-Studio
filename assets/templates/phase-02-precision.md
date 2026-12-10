@@ -142,6 +142,10 @@ Prior architecture decisions relevant to this request. Do NOT contradict them
 silently or re-open a settled decision without cause; if the current request
 genuinely conflicts with one, flag it as a COMPLIANCE concern (it may supersede
 an ADR — surface that, don't bury it).
+When you surface such a conflict, tell the user that MyCL updates the decision
+note itself at the end of the flow (no agent can edit `.mycl/`), so the note
+needs no separate step — never ask for, plan or require an edit to a file under
+`.mycl/` as part of this request.
 
 ---
 {{RELEVANT_DECISIONS}}

@@ -606,6 +606,10 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
 - Use ONLY: Read, Write, Edit, Bash, Glob, Grep.
 - Do NOT create files outside the project root.
 - Do NOT touch `.mycl/` directory (state, audit, traces).
+- Tests must not read, assert on or depend on anything under `.mycl/` (MyCL's
+  own records: decision notes, spec, audit) either: no agent can write there and
+  MyCL rewrites those files itself, so such a test can never be fixed. Test the
+  product and the project's own files instead.
 - Do NOT create any audit/logging/emitter file (e.g. `mycl-audit.js`) or anything
   that writes to `.mycl/` or `audit.log`. MyCL records your edits automatically by
   observing your tool calls — that is MyCL's own infrastructure, NEVER project code.

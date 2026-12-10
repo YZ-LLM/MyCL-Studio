@@ -53,13 +53,20 @@ const TODO_REASON = "todo/fixme/hack/xxx/wip marker";
 export function isTodoCommentLine(line: string): boolean {
   if (/^\s*[*;%]/.test(line) && new RegExp(TODO_MARKER_RE.source).test(line.replace(/^\s*[*;%]+/, ""))) return true;
   for (const m of line.matchAll(TODO_MARKER_RE)) {
-    const prefix = line.slice(0, m.index);
-    // `#` ve `--` yalnız satır başında ya da boşluktan sonra (`this.#alan`, `"#fff"`, `i--` yorum değil); `//` önünde `:`
-    // olmamalı (`http://…` adres) — inceleme bulgusu, temkinli seçim.
-    if (/(^|[^:])\/\/|\/\*|<!--|(^|\s)#|(^|\s)--/.test(prefix)) return true;
-    if (/[;%]\s*$/.test(prefix)) return true;
+    if (commentStartsBefore(line.slice(0, m.index))) return true;
   }
   return false;
+}
+
+/**
+ * SAF: satırda bir konumdan önceki metin (`prefix`) bir yorum başlatıcısı taşıyor mu — `isTodoCommentLine`'ın satır içi kuralı,
+ * prompt 218 C'de `.mycl/` yolunun yorumda mı kodda mı geçtiğine bakmak için ortak işleve çıkarıldı (kural aynı).
+ */
+export function commentStartsBefore(prefix: string): boolean {
+  // `#` ve `--` yalnız satır başında ya da boşluktan sonra (`this.#alan`, `"#fff"`, `i--` yorum değil); `//` önünde `:`
+  // olmamalı (`http://…` adres) — inceleme bulgusu, temkinli seçim.
+  if (/(^|[^:])\/\/|\/\*|<!--|(^|\s)#|(^|\s)--/.test(prefix)) return true;
+  return /[;%]\s*$/.test(prefix);
 }
 
 /**

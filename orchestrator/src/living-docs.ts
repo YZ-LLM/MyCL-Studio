@@ -120,9 +120,13 @@ export function buildLivingDocsPrompt(opts: {
     : "No UI → set `help_pages` to [].";
   // ADR (mimari karar kayıtları): yalnız GERÇEK mimari kararları yakala — uydurma/jenerik
   // ("X seçildi çünkü iyi") YASAK (mahkeme: içeriksiz ADR tiyatrodur). Mevcut kararlar verilir
-  // ki ajan ÇELİŞMESİN / gereksiz yeniden-karar vermesin; değişen kararı status:superseded ile güncelle.
+  // ki ajan ÇELİŞMESİN / gereksiz yeniden-karar vermesin.
+  // Prompt 218 (deneme 218): değişen karar eskiden "aynı slug + status:superseded + not" ile yeniden yazılıyordu; aynı slug
+  // dosyanın üzerine yazdığı için yürürlükteki kural "superseded" görünüyor ya da eski kural (7-15 hane) karar metninde
+  // kalıyordu. Artık değişen karar aynı slug ve "accepted" ile ŞİMDİKİ koda göre yeniden yazılır; karar metni yalnız
+  // geçerli kuralı söyler, eskisi en çok bağlamda ya da seçeneklerde geçmiş olarak geçer.
   const adrInstruction =
-    "Also produce **adr_decisions** — a JSON array of the project's REAL architecture decisions (auth strategy, data store choice, state management, API style, key security trade-offs, framework/library picks with lasting impact). Each: {slug (stable kebab-case id), title, status (accepted|proposed|superseded|deprecated), context (why the decision was needed), options (alternatives considered), decision (what was chosen), consequences (trade-offs)}. ONLY record decisions actually evidenced in the code/spec — do NOT invent or pad. If a previously-recorded decision changed, re-emit it with the SAME slug and status:superseded + a note. If there are no genuine architecture decisions, set adr_decisions to []. Prose in English (agent-facing, like features.md). The EXISTING decisions are provided below — keep them consistent, do NOT contradict silently.";
+    "Also produce **adr_decisions** — a JSON array of the project's REAL architecture decisions (auth strategy, data store choice, state management, API style, key security trade-offs, framework/library picks with lasting impact). Each: {slug (stable kebab-case id), title, status (accepted|proposed|superseded|deprecated), context (why the decision was needed), options (alternatives considered), decision (what was chosen), consequences (trade-offs)}. ONLY record decisions actually evidenced in the code/spec — do NOT invent or pad. If THIS iteration changed a recorded decision (e.g. a rule, limit or format), re-emit it with the SAME slug and status accepted, rewritten to the CURRENT code: its decision states ONLY the current rule; the replaced rule may appear only as history in context or options (e.g. \"Previously: …\"). Use status superseded only for a decision that is no longer in force at all. If there are no genuine architecture decisions, set adr_decisions to []. Prose in English (agent-facing, like features.md). The EXISTING decisions are provided below — keep them consistent, do NOT contradict silently.";
   return substitute(opts.tmpl, {
     INTENT_SUMMARY: opts.intentSummary || "(no intent recorded)",
     EXISTING_FEATURES: opts.existingFeatures,

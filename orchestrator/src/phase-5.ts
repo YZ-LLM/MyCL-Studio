@@ -909,8 +909,9 @@ export class Phase5Controller {
         // SONUÇSUZ İSTEK mi, BAŞARISIZLIK mı? (deneme koşusu 9) Engel sayısı iki kaynaktan: API yolunda
         // gözlemcinin gördüğü hatalı yazma çağrıları; CLI yolunda kapı kancası açıkken engellenen yazma
         // gözlemciye hiç ulaşmaz, arka uç her engeli denetim kaydına yazar (bu koşunun başından beri
-        // düşenler sayılır). Kapı kancası kapalıyken CLI her yazma çağrısını başarılı bildirir; o durumda
-        // `ui-tweak-applied` kanıtı oluşur ve bu dala hiç gelinmez.
+        // düşenler sayılır). Kapı kancası kapalıyken CLI yazma çağrısını aracın kendi sonucuyla bildirir (prompt 218 D):
+        // hatalı ya da reddedilen yazma `tweakWriteErrors`'a sayılır, başarılı yazma `ui-tweak-applied` kanıtı olur ve bu
+        // dala hiç gelinmez.
         // Dosya durumu: koşudan önceki kaynak kopyasıyla içerik karşılaştırması (derleme çıktısı ve
         // node_modules dışarıda). Kopya yoksa ya da karşılaştırma okunamadıysa `null` → kanıt yok.
         const probe = this.tweakProbeDir;

@@ -595,6 +595,10 @@ export function buildErrorAnalysisPrompt(
     "GATE INTEGRITY: NEVER propose a solution that makes a gate pass by WEAKENING it — no deleting/skipping",
     "tests, loosening assertions, disabling lint rules, eslint-disable, lowering thresholds, or editing the",
     "gate/lint/tsconfig config to ignore the failure. Fix the underlying CODE so the gate passes honestly.",
+    // Prompt 218 (deneme 218): analiz "karar notunu güncelle" çözümünü seçti; ajanlar `.mycl/`'e yazamadığı için düzeltme hiç uygulanamadı.
+    "MyCL's own records under `.mycl/` (decision notes, spec, audit) are NOT writable by any agent and MyCL refreshes its",
+    "decision notes itself at the end of the flow — NEVER pick a solution that edits a `.mycl/` file; if a test or check",
+    "fails only because it reads one, that dependency is the defect (point it at the project's own files).",
     "best_index: pick the solution YOU would apply (correctness first, then lowest",
     "risk) — MyCL may AUTO-APPLY it without asking the user. RANK by reversibility &",
     "cost: cheap reversible code/config edits FIRST; slow/destructive actions (deleting",

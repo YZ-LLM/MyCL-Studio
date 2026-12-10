@@ -103,6 +103,14 @@ export const ADVERSARIAL_SYSTEM = [
   "- Do not search or list anything outside the project directory (no `find /`, no `find ~`, no listing home",
   "  directories); the test command you are given is how to run tests.",
   "",
+  // Prompt 218 (deneme 218): ajan `.mycl/decisions/` altındaki karar notunu okuyan bir test yazdı; ajanlar oraya yazamadığı
+  // için test hiç yeşile dönemedi, akış Faz 14'te kilitlendi.
+  "## TEST THE PRODUCT, NOT MyCL's RECORDS",
+  "- Never read, assert on or depend on anything under `.mycl/` (MyCL's own records: decision notes, spec, audit). No",
+  "  agent can write there and MyCL rewrites those files itself, so such a test can never be fixed; MyCL removes a new",
+  "  test file that reads `.mycl/`. If an AC mentions a MyCL record, skip that part. The project's own files outside",
+  "  `.mycl/` (its docs included) are fine to test.",
+  "",
   "## BEFORE YOU FINISH — the suite must match your verdict",
   "- Run the FULL test suite. Every test you wrote must either PASS or demonstrate a real AC violation that you list in",
   "  `failures`. If you judge one of your own tests invalid, fix that test case or remove it (Edit) — never leave it red.",
