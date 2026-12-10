@@ -34,6 +34,7 @@ import {
   SUBAGENT_FAMILY_TOOLS,
   SUBAGENT_SPAWN_TOOLS,
   ZERO_TOOLS_DISALLOWED,
+  allowedToolsArgs,
   launchToolNames,
   tierUltracodeAllowed,
   toolLaunchArgs,
@@ -195,7 +196,8 @@ describe("başlatıcıların argv'si — tek kaynaktan", () => {
       expect(count(args, "--strict-mcp-config"), tag).toBe(1);
       expect(args, tag).not.toContain("--mcp-config");
       expect(denyList(args), tag).toEqual(codegenDisallowedTools(tag));
-      expect(valueAfter(args, "--allowedTools"), tag).toBe("Read"); // oto onay listesi eskisi gibi
+      // Prompt 223 BİLİNÇLİ DEĞİŞİKLİK: oto onay listesi aynı adlar ve sırayla TEK değerde (eskiden ilk değer "Read" idi).
+      expect(valueAfter(args, "--allowedTools"), tag).toBe("Read,Edit,Write,Bash,Grep,Glob");
       expect(valueAfter(args, "--append-system-prompt"), tag).toBe("s"); // sunucu kapalıyken ipucu yok
     }
   });
@@ -239,5 +241,96 @@ describe("kablolama: üç başlatıcı bayrağı yalnız tool-policy.toolLaunchA
     const policy = src("../src/tool-policy.ts");
     expect(policy).toContain('"--tools"');
     expect(policy).toContain('"--strict-mcp-config"');
+  });
+});
+
+// Prompt 223: oto onay listesi (`--allowedTools`) TEK değerde virgülle. Belgedeki değişiklik günlüğü (2.1.333): birden çok
+// değerle verilen bazı listelerde başlatma durur, liste tek değere konmalı (örnek `--allowedTools "Read,Edit,Write"`).
+// Kurulu 2.1.332 de tek değeri ayrıştırır (yardım: "Comma or space-separated list"). Ret listesinin yazımı değişmez.
+describe("allowedToolsArgs — oto onay listesi tek değerde (prompt 223)", () => {
+  it("boş ya da tanımsız liste: bayrak yok (eskisi gibi)", () => {
+    expect(allowedToolsArgs(undefined)).toEqual([]);
+    expect(allowedToolsArgs([])).toEqual([]);
+  });
+
+  it("dolu liste: adlar aynı sırayla, tek değerde virgülle", () => {
+    expect(allowedToolsArgs(["Read"])).toEqual(["--allowedTools", "Read"]);
+    expect(allowedToolsArgs(["Read", "Grep", "Glob", "Bash"])).toEqual(["--allowedTools", "Read,Grep,Glob,Bash"]);
+    expect(allowedToolsArgs(["WebSearch", "WebFetch"])).toEqual(["--allowedTools", "WebSearch,WebFetch"]);
+    expect(allowedToolsArgs(["Glob", "Read"])).toEqual(["--allowedTools", "Glob,Read"]); // sıra korunur
+    expect(allowedToolsArgs(["mcp__cognee__recall"])).toEqual(["--allowedTools", "mcp__cognee__recall"]);
+  });
+
+  it("yalın ad olmayan girdi görünür hatayla durur (sessizce bozuk liste çıkmaz)", () => {
+    for (const bad of ["Bash(git log *)", "Bash(rm *)", "Read,Edit", "Read Edit", "Read\tEdit", "", "  "]) {
+      expect(() => allowedToolsArgs(["Read", bad]), JSON.stringify(bad)).toThrow(/--allowedTools yalnız yalın araç adı alır/);
+    }
+    expect(() => allowedToolsArgs(["Bash(git log *)"])).toThrow('"Bash(git log *)"');
+  });
+
+  it("cli-run ve cli-session: bayrak bir kez, ardından tek değer, sonra `--` ile başlayan öğe; öteki bayraklar aynı", () => {
+    const allowed = ["Read", "Grep", "Glob", "Bash"];
+    const run = buildCliRunArgs(
+      { ...runBase, disallowedTools: READ_ONLY_DISALLOWED_TOOLS, allowedTools: allowed } as unknown as CliRunOpts,
+      null,
+    );
+    const ses = buildCliSessionArgs(
+      { ...sessionBase, disallowedTools: READ_ONLY_DISALLOWED_TOOLS, allowedTools: allowed } as unknown as CliSessionTurnOpts,
+      null,
+    );
+    for (const args of [run, ses]) {
+      const i = args.indexOf("--allowedTools");
+      expect(count(args, "--allowedTools")).toBe(1);
+      expect(args[i + 1]).toBe("Read,Grep,Glob,Bash");
+      expect(args[i + 2]!.startsWith("--")).toBe(true);
+      expect(denyList(args)).toEqual(withDangerousBashDeny(READ_ONLY_DISALLOWED_TOOLS));
+      expect(valueAfter(args, "--tools")).toBe(launchToolNames(READ_ONLY_DISALLOWED_TOOLS).join(","));
+      expect(count(args, "--strict-mcp-config")).toBe(1);
+    }
+  });
+
+  it("cli-run ve cli-session: boş ya da tanımsız listede bayrak yok", () => {
+    for (const allowedTools of [undefined, []]) {
+      const run = buildCliRunArgs(
+        { ...runBase, disallowedTools: PURE_REASONING_DISALLOWED_TOOLS, allowedTools } as unknown as CliRunOpts,
+        null,
+      );
+      const ses = buildCliSessionArgs(
+        { ...sessionBase, disallowedTools: PURE_REASONING_DISALLOWED_TOOLS, allowedTools } as unknown as CliSessionTurnOpts,
+        null,
+      );
+      expect(run).not.toContain("--allowedTools");
+      expect(ses).not.toContain("--allowedTools");
+    }
+  });
+
+  it("kod yazan ajan: oto onay listesi aynı adlar ve sırayla tek değerde, ardından ret listesi", () => {
+    mcp.cbm = null;
+    mcp.cognee = null;
+    const args = codegenArgs("phase-5");
+    const i = args.indexOf("--allowedTools");
+    expect(count(args, "--allowedTools")).toBe(1);
+    expect(args[i + 1]).toBe("Read,Edit,Write,Bash,Grep,Glob");
+    expect(args[i + 2]).toBe("--disallowedTools");
+  });
+
+  it("kablolama: üç başlatıcı bayrağı yalnız allowedToolsArgs'tan alır; klasör koruması listeyi dizi olarak alır", () => {
+    const src = (rel: string) => oneLine(codeText(readFileSync(new URL(rel, import.meta.url), "utf-8")));
+    const run = src("../src/cli-run.ts");
+    const ses = src("../src/cli-session.ts");
+    const cg = src("../src/codegen/cli-backend.ts");
+    expect(run).toContain("args.push(...allowedToolsArgs(opts.allowedTools));");
+    expect(ses).toContain("args.push(...allowedToolsArgs(opts.allowedTools));");
+    expect(cg).toContain("...allowedToolsArgs(ALLOWED_TOOLS),");
+    for (const [file, text] of [
+      ["cli-run", run],
+      ["cli-session", ses],
+      ["cli-backend", cg],
+    ] as const) {
+      expect(text, file).not.toContain('"--allowedTools"');
+    }
+    expect(src("../src/tool-policy.ts")).toContain('"--allowedTools"');
+    expect(ses).toContain("shouldFolderGuard({ allowedTools: opts.allowedTools })");
+    expect(run).toContain("shouldFolderGuard(opts)");
   });
 });

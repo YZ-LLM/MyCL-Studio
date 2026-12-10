@@ -31,6 +31,7 @@ import { log } from "./logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "./agent-trace.js";
 import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
+  allowedToolsArgs,
   cliUltracodeAndEffort,
   effectiveDisallowedTools,
   isZeroToolPolicy,
@@ -192,11 +193,10 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
   if (opts.advisorModel) {
     args.push("--advisor", opts.advisorModel);
   }
-  // SPREAD (kod-analiz): `--allowedTools <tools...>` variadic — her tool AYRI argv olmalı.
-  // `join(" ")` boşluk içeren desenleri (örn. `Bash(rm *)`) bozuyordu; cli-session zaten spread.
-  if (opts.allowedTools && opts.allowedTools.length > 0) {
-    args.push("--allowedTools", ...opts.allowedTools);
-  }
+  // Prompt 223: oto onay listesi TEK değerde virgülle (2.1.333'ten beri birden çok değerle verilen bazı listeler başlatmayı
+  // durduruyor); boş ya da tanımsız listede bayrak yok; yalın ad olmayan girdi görünür hatayla durur (eskiden `join(" ")`
+  // boşluklu desenleri bozuyordu). Üç başlatıcı da tool-policy.allowedToolsArgs'tan alır.
+  args.push(...allowedToolsArgs(opts.allowedTools));
   // bypassPermissions ile: tehlikeli-Bash baseline'ı HER ZAMAN ekle (rm/sudo/git-push/chmod/
   // publish deny — mode'dan önce değerlendirilir → bloklu kalır). READ_ONLY fazları Bash'i
   // rm-deny'siz açıyordu; baseline o boşluğu kapatır. Bkz tool-policy.withDangerousBashDeny.

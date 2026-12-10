@@ -34,6 +34,7 @@ import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "./agent-trace.js";
 import {
+  allowedToolsArgs,
   cliUltracodeAndEffort,
   effectiveDisallowedTools,
   policyAllowsBash,
@@ -149,9 +150,8 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
     opts.cwd,
   );
   // NOT: --no-session-persistence KOYMA — --resume oturumun diskte olmasını gerektirir.
-  if (opts.allowedTools && opts.allowedTools.length > 0) {
-    args.push("--allowedTools", ...opts.allowedTools);
-  }
+  // Prompt 223: oto onay listesi TEK değerde virgülle; boş ya da tanımsız listede bayrak yok (cli-run.ts ile aynı kaynak).
+  args.push(...allowedToolsArgs(opts.allowedTools));
   // bypassPermissions ile birlikte: tehlikeli-Bash baseline'ı HER ZAMAN ekle (deny kuralı
   // mode'dan önce → rm/sudo/git-push/chmod/publish bloklu kalır; salt-okunur fazlarda zaten
   // Bash tümden yasaksa zararsız-fazlalık). Bkz tool-policy.DANGEROUS_BASH_DENY.

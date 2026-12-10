@@ -204,6 +204,32 @@ export function toolLaunchArgs(disallowed: string[] | undefined): string[] {
 }
 
 /**
+ * SAF (prompt 223): oto onay listesinin (`--allowedTools`) `claude` sürecine bayrak argümanları. Üç başlatıcı da (cli-run,
+ * cli-session, codegen/cli-backend) bayrağı yalnız buradan alır.
+ *   • Boş ya da tanımsız liste → `[]`: bayrak eklenmez (eskisi gibi).
+ *   • Dolu liste → `["--allowedTools", "Read,Grep,Glob,Bash"]`: adlar aynı sırayla, TEK değerde virgülle. Belgedeki
+ *     değişiklik günlüğü (2.1.333): birden çok değerle verilen bazı listelerde başlatma durur, liste tek değere konmalı
+ *     (örnek `--allowedTools "Read,Edit,Write"`; hangi listeler, yazmıyor). Kurulu 2.1.332 de tek değeri kabul eder: yardım
+ *     çıktısı "Comma or space-separated list", ayrıştırıcısı değeri parantez dışındaki virgül ve boşluklardan böler.
+ * Yalın ad olmayan girdi (boş, virgül, boşluk ya da parantez içeren) görünür hatayla durur: tek değerde virgül ve boşluk
+ * listeyi böler, sessizce bozuk liste çıkmasın. Bugün hiçbir çağrı desen (`Bash(git log *)`) vermiyor; eklenirse tek değerli
+ * yazımın onu taşıyıp taşımadığı o gün belgeden doğrulanır. `--disallowedTools` yazımı BİLEREK değişmedi: asıl engel odur,
+ * içinde boşluklu desenler var (`Bash(rm *)`) ve sürüm notu onun için aynı şeyi söylemiyor.
+ */
+export function allowedToolsArgs(allowed: readonly string[] | undefined): string[] {
+  if (!allowed || allowed.length === 0) return [];
+  const bad = allowed.filter((t) => t.trim() === "" || /[\s,()]/.test(t));
+  if (bad.length > 0) {
+    throw new Error(
+      `--allowedTools yalnız yalın araç adı alır (virgül, boşluk ya da parantez yok); geçersiz girdi: ${bad
+        .map((t) => JSON.stringify(t))
+        .join(", ")}`,
+    );
+  }
+  return ["--allowedTools", allowed.join(",")];
+}
+
+/**
  * SAF: çağrının istemini veren bayrak. Sıfır araç politikasında `--system-prompt` (Claude Code'un ajan
  * istemi YERİNE), öteki politikalarda `--append-system-prompt` (ajan isteminin sonuna; eskisiyle aynı).
  *

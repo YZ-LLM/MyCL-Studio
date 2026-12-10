@@ -92,6 +92,7 @@ import { CLI_THINKING_DISPLAY_ARGS, modelCallLog, type ModelCallLog } from "../a
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
 import {
+  allowedToolsArgs,
   cliUltracodeAndEffort,
   PROCESS_KILL_DENY,
   tierUltracodeAllowed,
@@ -928,10 +929,9 @@ export class CliCodegenBackend implements CodegenBackend {
       // zaten kök-dışını engelliyor. Bkz claude-code-guide doğrulaması.
       "--permission-mode",
       "bypassPermissions",
-      // SPREAD (kod-analiz): `<tools...>` variadic — her tool ayrı argv; join(" ") boşluklu
-      // desenleri (Bash(rm *)) bozuyordu. cli-run/cli-session ile tek konvansiyon.
-      "--allowedTools",
-      ...ALLOWED_TOOLS,
+      // Prompt 223: oto onay listesi TEK değerde virgülle (2.1.333'ten beri birden çok değerli bazı listeler başlatmayı
+      // durduruyor); cli-run ve cli-session ile aynı kaynak: tool-policy.allowedToolsArgs. Ret listesi yazımı aynen.
+      ...allowedToolsArgs(ALLOWED_TOOLS),
       "--disallowedTools",
       ...codegenDisallowedTools(opts.tag),
       // Prompt 222: sunulan yerleşik araçlar izin listesinden (`--tools` taban eksi ret listesi: altı araç, web araçları,
