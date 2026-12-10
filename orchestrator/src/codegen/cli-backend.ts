@@ -91,7 +91,13 @@ import { log } from "../logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog, type ModelCallLog } from "../agent-trace.js";
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
-import { cliUltracodeAndEffort, PROCESS_KILL_DENY, tierUltracodeAllowed, withDangerousBashDeny } from "../tool-policy.js";
+import {
+  cliUltracodeAndEffort,
+  PROCESS_KILL_DENY,
+  tierUltracodeAllowed,
+  toolLaunchArgs,
+  withDangerousBashDeny,
+} from "../tool-policy.js";
 import { extractTokenUsage } from "../cli-json.js";
 
 /** Tehlikeli bash → CLI --disallowedTools (tek kaynak: tool-policy.DANGEROUS_BASH_DENY).
@@ -307,6 +313,8 @@ const COGNEE_HINT =
  * BİRLEŞTİRİR. KRİTİK (mahkeme 2026-07-13): (1) hint'ler AYRI `--append-system-prompt` OLMAZ — bu bayrak Claude Code'da
  * son-kazanır (overwrite) → faz talimatını EZERDİ; TEK değere katılır. (2) Çoklu MCP config TEK `--mcp-config` altında
  * VARIADIC verilir (İKİ ayrı `--mcp-config` bayrağı da son-kazanır tuzağına düşebilir). servers boş → değişmez.
+ * Prompt 222: `--strict-mcp-config` artık burada DEĞİL; her durumda tool-policy.toolLaunchArgs'tan gelir (sunucu açık da
+ * kapalı da). Burada kalsaydı sunucu açıkken bayrak iki kez yazılırdı.
  */
 export function applyMcpServerArgs(
   systemPrompt: string,
@@ -315,7 +323,7 @@ export function applyMcpServerArgs(
   if (servers.length === 0) return { systemPrompt, mcpArgs: [] };
   return {
     systemPrompt: `${systemPrompt}\n\n${servers.map((s) => s.hint).join("\n\n")}`,
-    mcpArgs: ["--mcp-config", ...servers.map((s) => s.configPath), "--strict-mcp-config"],
+    mcpArgs: ["--mcp-config", ...servers.map((s) => s.configPath)],
   };
 }
 
@@ -926,6 +934,10 @@ export class CliCodegenBackend implements CodegenBackend {
       ...ALLOWED_TOOLS,
       "--disallowedTools",
       ...codegenDisallowedTools(opts.tag),
+      // Prompt 222: sunulan yerleşik araçlar izin listesinden (`--tools` taban eksi ret listesi: altı araç, web araçları,
+      // alt ajan ailesi) ve yalnız açıkça verilen MCP sunucuları (`--strict-mcp-config`, MyCL'in sunucusu kapalıyken de).
+      // cli-run ve cli-session ile aynı kaynak: tool-policy.toolLaunchArgs.
+      ...toolLaunchArgs(codegenDisallowedTools(opts.tag)),
       "--add-dir",
       opts.state.project_root,
       "--no-session-persistence",
@@ -939,9 +951,9 @@ export class CliCodegenBackend implements CodegenBackend {
     if (skillsDir) {
       args.push("--plugin-dir", skillsDir);
     }
-    // codebase-memory-mcp opt-in (YZLLM 2026-07-13): flag AÇIK + binary kurulu ise MCP server'ını --mcp-config +
-    // --strict-mcp-config ile bağla (deterministik: yalnız MyCL'in config'i; --plugin-dir gibi kullanıcının global
-    // MCP'sine bağımlı DEĞİL). Prompt ipucu YUKARIDA systemPrompt'a birleştirildi (ikinci --append-system-prompt faz
+    // codebase-memory-mcp opt-in (YZLLM 2026-07-13): flag AÇIK + binary kurulu ise MCP server'ını --mcp-config ile bağla
+    // (deterministik: yalnız MyCL'in config'i; `--strict-mcp-config` prompt 222'den beri her durumda yukarıda
+    // toolLaunchArgs'tan gelir, kullanıcının global MCP'sine bağımlı DEĞİL). Prompt ipucu YUKARIDA systemPrompt'a birleştirildi (ikinci --append-system-prompt faz
     // talimatını ezerdi — mahkeme CRITICAL). null → eklenmez (grep fallback; KATI #4 görünür uyarı ensure'da verildi).
     args.push(...cbm.mcpArgs);
     // Prompt 219 (D): ultracode ve efor bayrağı üç çalıştırıcıyla aynı kaynaktan. Sınıf ultracode'u kod yazan ajana VERİLMEZ

@@ -39,7 +39,7 @@ import {
   policyAllowsBash,
   systemPromptFlag,
   tierUltracodeAllowed,
-  zeroToolLaunchArgs,
+  toolLaunchArgs,
   zeroToolLaunchEnv,
 } from "./tool-policy.js";
 import { beginAgentProcessRun } from "./dev-server-launcher.js";
@@ -157,8 +157,8 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
   // Bash tümden yasaksa zararsız-fazlalık). Bkz tool-policy.DANGEROUS_BASH_DENY.
   // Politika verilmediyse (undefined) tur ARAÇSIZ sayılır — tam yetkiyle koşamaz (cli-run.ts ile aynı).
   args.push("--disallowedTools", ...effectiveDisallowedTools(opts.disallowedTools));
-  // Sıfır araç politikası → hiç yerleşik araç ve MCP sunucusu yok (cli-run.ts ile aynı; öteki politikalarda boş).
-  args.push(...zeroToolLaunchArgs(opts.disallowedTools));
+  // Prompt 222: izin listesi (`--tools`) ve yalnız açıkça verilen MCP sunucuları (cli-run.ts ile aynı kaynak).
+  args.push(...toolLaunchArgs(opts.disallowedTools));
   if (opts.maxBudgetUsd !== undefined) {
     args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   }

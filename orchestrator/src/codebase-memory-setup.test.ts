@@ -39,11 +39,15 @@ describe("applyMcpServerArgs — hint MERGE + TEK --mcp-config (mahkeme CRITICAL
     expect(r.mcpArgs).toEqual([]);
   });
 
-  it("tek server: hint faz-prompt'una KATILIR (faz talimatı KORUNUR) + mcpArgs tek --mcp-config+--strict", () => {
+  // Prompt 222: `--strict-mcp-config` artık yardımcıdan değil, her durumda tool-policy.toolLaunchArgs'tan gelir (sunucu
+  // kapalıyken de). Yardımcı yalnız `--mcp-config` yollarını verir; kod yazan ajanın argv'sinde bayrak yine TEK kez geçer
+  // (test/tool-launch-args.test.ts).
+  it("tek server: hint faz-prompt'una KATILIR (faz talimatı KORUNUR) + mcpArgs tek --mcp-config", () => {
     const r = applyMcpServerArgs("PHASE_RULES", [{ configPath: "/p/cbm.json", hint: "HINT_CBM" }]);
     expect(r.systemPrompt).toContain("PHASE_RULES");
     expect(r.systemPrompt).toContain("HINT_CBM");
-    expect(r.mcpArgs).toEqual(["--mcp-config", "/p/cbm.json", "--strict-mcp-config"]);
+    expect(r.mcpArgs).toEqual(["--mcp-config", "/p/cbm.json"]);
+    expect(r.mcpArgs).not.toContain("--strict-mcp-config");
   });
 
   it("İKİ server (codebase-memory+cognee): HER İKİ config TEK --mcp-config altında (variadic, çift-bayrak YOK) + iki hint", () => {
@@ -53,7 +57,7 @@ describe("applyMcpServerArgs — hint MERGE + TEK --mcp-config (mahkeme CRITICAL
     ]);
     expect(r.systemPrompt).toContain("HINT_CBM");
     expect(r.systemPrompt).toContain("HINT_COGNEE");
-    expect(r.mcpArgs).toEqual(["--mcp-config", "/p/cbm.json", "/p/cognee.json", "--strict-mcp-config"]);
+    expect(r.mcpArgs).toEqual(["--mcp-config", "/p/cbm.json", "/p/cognee.json"]);
     expect(r.mcpArgs.filter((a) => a === "--mcp-config")).toHaveLength(1); // TEK bayrak (son-kazanır tuzağı yok)
   });
 

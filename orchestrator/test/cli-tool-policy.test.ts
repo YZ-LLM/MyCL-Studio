@@ -18,6 +18,7 @@ import {
   PURE_REASONING_DISALLOWED_TOOLS,
   READ_ONLY_DISALLOWED_TOOLS,
   ZERO_TOOLS_DISALLOWED,
+  launchToolNames,
   withDangerousBashDeny,
   zeroToolLaunchEnv,
 } from "../src/tool-policy.js";
@@ -104,7 +105,8 @@ describe("buildCliSessionArgs — araç politikası", () => {
 // CANLI KANIT (ekransız deneme koşuları 9, 10, 11; 2026-11-27): sıfır araç ret listesiyle koşan ilgililik
 // sınıflandırıcısı `ListAgents`, `ToolSearch`, `SendMessage` çağırdı; bunlar ret listesinde yoktu. Sıfır araç
 // politikalı çağrı artık `--tools ""` (hiç yerleşik araç yok) ve `--strict-mcp-config` (hiç MCP sunucusu yok)
-// ile başlar. Öteki politikaların komut satırı değişmez.
+// ile başlar. Prompt 222 (deneme 230: Faz 1 ajanı `ListAgents` çağırdı): öteki politikalar da izin listesi alır
+// (`--tools <taban eksi ret listesi>` + `--strict-mcp-config`); ayrıntılı iddialar test/tool-launch-args.test.ts'te.
 describe("sıfır araç politikası — izin listesi de boş", () => {
   /** argv'de `--tools` ve hemen ardından boş değer var mı? */
   function hasEmptyTools(args: string[]): boolean {
@@ -132,7 +134,9 @@ describe("sıfır araç politikası — izin listesi de boş", () => {
     expect(args).toContain("--strict-mcp-config");
   });
 
-  it("REGRESYON: öteki politikaların komut satırında bu bayraklar YOK (argv eskisiyle aynı)", () => {
+  // Prompt 222 BİLİNÇLİ DEĞİŞİKLİK: eski iddia "öteki politikalarda bu bayraklar YOK" idi. Artık her politika izin listesi
+  // alır; ret listesi eskisiyle birebir aynı kalır (ikinci kat).
+  it("öteki politikalar da izin listesi alır; ret listesi eskisiyle birebir aynı", () => {
     for (const policy of [
       READ_ONLY_DISALLOWED_TOOLS,
       PURE_REASONING_DISALLOWED_TOOLS,
@@ -143,8 +147,9 @@ describe("sıfır araç politikası — izin listesi de boş", () => {
       const run = buildCliRunArgs({ ...runBase, disallowedTools: policy }, null);
       const ses = buildCliSessionArgs({ ...sessionBase, disallowedTools: policy }, null);
       for (const args of [run, ses]) {
-        expect(args).not.toContain("--tools");
-        expect(args).not.toContain("--strict-mcp-config");
+        expect(args[args.indexOf("--tools") + 1]).toBe(launchToolNames(policy).join(","));
+        expect(hasEmptyTools(args)).toBe(false);
+        expect(args.filter((a) => a === "--strict-mcp-config")).toHaveLength(1);
         expect(denyList(args)).toEqual(withDangerousBashDeny(policy));
       }
     }

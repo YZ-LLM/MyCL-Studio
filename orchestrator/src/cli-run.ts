@@ -37,7 +37,7 @@ import {
   policyAllowsBash,
   systemPromptFlag,
   tierUltracodeAllowed,
-  zeroToolLaunchArgs,
+  toolLaunchArgs,
   zeroToolLaunchEnv,
 } from "./tool-policy.js";
 
@@ -54,8 +54,8 @@ export interface CliRunOpts {
    * altında tek gerçek engel budur (bkz. tool-policy.ts). Her çağrı politikasını açıkça yazar; girdisi
    * zaten prompt'ta olan çağrı `ZERO_TOOLS_DISALLOWED` verir. Tipin göremediği bir yoldan `undefined`
    * gelirse çağrı tam yetkiyle DEĞİL araçsız koşar (tool-policy.effectiveDisallowedTools).
-   * Sıfır araç politikasında asıl engel `--tools ""` + `--strict-mcp-config`'tir (tool-policy.zeroToolLaunchArgs);
-   * ret listesi orada ikinci kattır.
+   * Asıl engel izin listesidir: `--tools <taban eksi ret listesi>` (sıfır araçta `""`) + `--strict-mcp-config`
+   * (tool-policy.toolLaunchArgs, prompt 222); ret listesi ikinci kattır.
    */
   disallowedTools: string[];
   /** Genel efor "ultracode" → yalnız --settings (eski yol); diğerleri → --effort. Tek kaynak: tool-policy.cliUltracodeAndEffort. */
@@ -202,9 +202,9 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
   // rm-deny'siz açıyordu; baseline o boşluğu kapatır. Bkz tool-policy.withDangerousBashDeny.
   // Politika verilmediyse (undefined) çağrı ARAÇSIZ sayılır — tam yetkiyle koşamaz.
   args.push("--disallowedTools", ...effectiveDisallowedTools(opts.disallowedTools));
-  // Sıfır araç politikası → hiç yerleşik araç ve hiç MCP sunucusu yok (ret listesi ikinci kat). Öteki
-  // politikalarda boş dizi: argv birebir eski.
-  args.push(...zeroToolLaunchArgs(opts.disallowedTools));
+  // Prompt 222: sunulan yerleşik araçlar izin listesinden (`--tools`, sıfır araçta `""`) ve yalnız açıkça verilen MCP
+  // sunucuları (`--strict-mcp-config`); ret listesi ikinci kat. Üç başlatıcı da tool-policy.toolLaunchArgs'tan alır.
+  args.push(...toolLaunchArgs(opts.disallowedTools));
   if (opts.maxBudgetUsd !== undefined) {
     args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   }

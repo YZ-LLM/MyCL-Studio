@@ -16,8 +16,9 @@ import { managedAppUrl } from "./process-utils.js";
 //
 // Bu yüzden her salt-okunur/saf faz, gerektirmediği tehlikeli araçları AÇIKÇA deny-list'e koymalı.
 // İSTİSNA (2026-11-27): sıfır araç politikasında ret listesi eksik kalıyordu (listede olmayan yerleşik araçlar
-// ve MCP araçları açıktı); orada asıl engel izin listesidir: `--tools ""` + `--strict-mcp-config`
-// (bkz. zeroToolLaunchArgs). Ret listesi ikinci kat olarak kalır.
+// ve MCP araçları açıktı); orada asıl engel izin listesidir: `--tools ""` + `--strict-mcp-config`.
+// Prompt 222: aynı izin listesi her politikaya genişledi (`--tools <taban eksi ret listesi>` + `--strict-mcp-config`,
+// bkz. toolLaunchArgs). Ret listesi ikinci kat olarak kalır.
 // Kullanım: yalnız spread (`[...SABIT]`) — bu paylaşılan dizilere in-place `.push()` YAPMA.
 
 /** Alt-ajan doğuran araçlar — salt-okunur/saf fazlarda ASLA gerekmez; kaçış + donma vektörü. */
@@ -133,18 +134,73 @@ export function isZeroToolPolicy(disallowed: string[] | undefined): boolean {
 }
 
 /**
- * SAF: sıfır araç politikalı çağrının `claude` sürecine EK bayrakları; öteki politikalarda boş.
+ * Prompt 222: MyCL'in başlattığı ajanlara sunulan yerleşik araçların TEK tabanı. İzin listesidir: ajan yalnız bu
+ * listeden, politikasının ret listesinde adı geçmeyenleri görür (`launchToolNames`). CLI'a yarın eklenen bir araç
+ * burada olmadığı için kendiliğinden açılmaz.
+ *   • Read, Write, Edit, Bash, Grep, Glob: ajanların kullandığı altı araç (112 projenin izindeki çağrıların hepsi
+ *     bunlar ve aşağıdaki başıboş çağrılar).
+ *   • WebFetch, WebSearch: MyCL'in kendi talimatı adıyla kullandırır (model keşfi, `model-discovery.ts`).
+ *   • Agent, Workflow, Skill: alt ajan ailesi (`SUBAGENT_FAMILY_TOOLS`). Ultracode işi Workflow ve Agent ile kurar,
+ *     iş akışı yazım rehberini Skill ile yükler; kod yazan ajana `--plugin-dir` ile bağlanan beceriler de Skill ile koşar.
+ * Ad biçimi kurulu CLI'ın (2.1.332) yardım çıktısı, kendi kodu ve belgesiyle doğrulandı. Eski ad `Task` bilerek YOK:
+ * belgedeki değişiklik günlüğüne göre 2.1.333–2.1.336 sürümleri `--tools` içinde eski adı görünce başlatmayı durduruyordu.
+ * Kapanan ve bir MyCL talimatının dayanmadığı araçlar (oturumlar arası araçlar, araç arama, görev listesi, bulgu raporu,
+ * zamanlayıcı, defter düzenleme…) bu listeye EKLENMEZ.
+ */
+export const LAUNCH_BASE_TOOLS: readonly string[] = [
+  "Read",
+  "Write",
+  "Edit",
+  "Bash",
+  "Grep",
+  "Glob",
+  "WebFetch",
+  "WebSearch",
+  "Agent",
+  "Workflow",
+  "Skill",
+];
+
+/**
+ * Prompt 222: alt ajan doğurabilen yerleşik araçlar. Ret listesinde `SUBAGENT_SPAWN_TOOLS` (Agent ya da Task) geçen
+ * politika üçünü birden kaybeder: iş akışı alt ajan yönetir, çatallanan beceri alt ajanda koşar. Ret listesine yeni ad
+ * YAZILMAZ: CLI'ın tanımadığı bir ret adı bir zamanlar bütün salt okunur çağrıları çökertmişti (bkz. `WRITE_TOOLS`).
+ */
+export const SUBAGENT_FAMILY_TOOLS: readonly string[] = ["Agent", "Workflow", "Skill"];
+
+/**
+ * SAF (prompt 222): politikanın sunulan yerleşik araçları = taban eksi uygulanan ret listesinde ADIYLA geçenler; alt ajanı
+ * yasaklayan politikada alt ajan ailesi de düşer. Kapsamlı ret kuralı (`Bash(rm *)`) aracı kapatmaz, yalnız o deseni
+ * reddeder; bu yüzden yalnız tam adlar çıkarılır. Sıfır araç politikası boş liste alır.
+ */
+export function launchToolNames(disallowed: string[] | undefined): string[] {
+  const deny = effectiveDisallowedTools(disallowed);
+  const forbidsSubagents = SUBAGENT_SPAWN_TOOLS.some((t) => deny.includes(t));
+  return LAUNCH_BASE_TOOLS.filter((t) => !deny.includes(t) && !(forbidsSubagents && SUBAGENT_FAMILY_TOOLS.includes(t)));
+}
+
+/**
+ * SAF: her politikanın `claude` sürecine EK araç bayrakları. Üç başlatıcı da (cli-run, cli-session, codegen/cli-backend)
+ * bayrağı yalnız buradan alır.
  *
  * CANLI KANIT (ekransız deneme koşuları 9, 10, 11; 2026-11-27): ilgililik sınıflandırıcısı sıfır araç ret
  * listesiyle koştuğu hâlde `ListAgents`, `ToolSearch`, `SendMessage` araçlarını çağırdı. Ret listesi yalnız
  * adını bildiği yerleşik araçları kapatır; CLI'ın sunduğu öteki yerleşik araçlar ve kullanıcının kendi MCP
- * sunucularının araçları (`mcp__…`) açık kalıyordu (`bypassPermissions`).
- *   • `--tools ""`: hiçbir yerleşik araç sunulmaz (izin listesi; ret listesi gibi eksik kalamaz).
- *   • `--strict-mcp-config`: `--mcp-config` verilmediği için hiçbir MCP sunucusu yüklenmez.
- * Ret listesi ikinci kat olarak kalır. Çağıranlar bu bayrakları YAZMAZ; başlatıcılar politikadan türetir.
+ * sunucularının araçları (`mcp__…`) açık kalıyordu (`bypassPermissions`). Prompt 222 (deneme 230 ve 112 projenin izi):
+ * aynı açık öteki politikalarda da vardı (Faz 1 ajanı `ListAgents` çağırdı; `ToolSearch` 56, `ReportFindings` 52 kez).
+ *   • `--tools`: sıfır araç politikasında `""` (hiçbir yerleşik araç; eskisiyle birebir aynı), öteki politikalarda
+ *     `launchToolNames` TEK değerde virgülle (belgedeki biçim; 2.1.333'ten beri birden çok değere bölünmüş liste
+ *     başlatmayı durdurabiliyor).
+ *   • `--strict-mcp-config`: yalnız `--mcp-config` ile verilen sunucular yüklenir. Kullanıcının `.mcp.json`,
+ *     `~/.claude.json`, eklenti sunucuları ve claude.ai bağlayıcıları yüklenmez (kurulu CLI'ın kodu: "MCP servers are
+ *     restricted to explicitly passed config"). MyCL'in kendi sunucuları (codebase memory, cognee) `--mcp-config` ile
+ *     gelir ve görünür kalır; araç arama listede olmadığı için belgeye göre araçları baştan yüklenir.
+ * Danışman aracı (`--advisor`) API'nin koştuğu sunucu aracıdır, `--tools` ona dokunmaz (belge). Ret listesi ikinci kat
+ * olarak kalır. Çağıranlar bu bayrakları YAZMAZ; başlatıcılar politikadan türetir.
  */
-export function zeroToolLaunchArgs(disallowed: string[] | undefined): string[] {
-  return isZeroToolPolicy(disallowed) ? ["--tools", "", "--strict-mcp-config"] : [];
+export function toolLaunchArgs(disallowed: string[] | undefined): string[] {
+  if (isZeroToolPolicy(disallowed)) return ["--tools", "", "--strict-mcp-config"];
+  return ["--tools", launchToolNames(disallowed).join(","), "--strict-mcp-config"];
 }
 
 /**

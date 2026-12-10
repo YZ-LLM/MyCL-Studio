@@ -23,7 +23,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Her model çağrısının girdisini ve modelin düşüncelerini `.mycl/trace.log` günlüğüne yazar. Sağdaki **📜 Kayıtlar** düğmesi bütün kayıtları zaman sırasıyla gösterir ve içlerinde arar; seçtiğin metne sağ tıklayıp yazdığın fikir Enter ile sohbete gider, koşan işi durdurmaz.
 - Varsayılan olarak modellerle doğrudan Türkçe konuşur; arada çevirmen yoktur (Ayarlar → Özellikler → "Türkçe" kapatılırsa modeller İngilizce çalışır ve çevirmen devreye girer).
 
-Baştan bilinmesi gerekenler: macOS ve Linux'ta çalışır, Windows desteklenmez. 19 stack profili vardır ama destek en derin Node ailesindedir. MyCL'in kendi koşturduğu test, lint ve derleme komutları kum havuzu dışında, senin kullanıcı yetkilerinle çalışır ([güvenlik sınırları](docs/guvenlik.md)). MyCL'in ajanları kişisel `~/.claude/CLAUDE.md` kurallarını okumaz; proje içindeki `CLAUDE.md` okunur.
+Baştan bilinmesi gerekenler: macOS ve Linux'ta çalışır, Windows desteklenmez. 19 stack profili vardır ama destek en derin Node ailesindedir. MyCL'in kendi koşturduğu test, lint ve derleme komutları kum havuzu dışında, senin kullanıcı yetkilerinle çalışır ([güvenlik sınırları](docs/guvenlik.md)). MyCL'in ajanları kişisel `~/.claude/CLAUDE.md` kurallarını okumaz; proje içindeki `CLAUDE.md` okunur. Kendi MCP sunucuların ve claude.ai bağlayıcıların da MyCL'in ajanlarına yüklenmez; her ajan yalnız rolünün gerektirdiği yerleşik araçları görür.
 
 ## Kurulum ve ilk çalıştırma
 
