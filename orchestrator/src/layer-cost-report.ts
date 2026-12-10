@@ -177,14 +177,17 @@ function groupSpan(trace: AgentTraceRecord[], groupSub: string): number | null {
  * kalıcı değil + faz-paylaşımlı → yanıltıcı). Token faz düzeyinde aggregatePhaseCosts ile ayrı sunulur.
  */
 export function aggregateLayerCosts(events: AuditEvent[], trace: AgentTraceRecord[]): LayerCostRow[] {
-  const eventSet = new Set(events.map((e) => e.event));
+  // Prompt 217: atlama damgası (`phase-N-complete`, ayrıntı `via=skipped …`) katmanın koştuğunu göstermez — deneme anahtarıyla
+  // atlanan Faz 9 "temiz geçti" diye sayılmasın ("koşmadı / uygulanmadı" olur).
+  const counted = events.filter((e) => !String(e.detail ?? "").startsWith("via=skipped"));
+  const eventSet = new Set(counted.map((e) => e.event));
   const rows: LayerCostRow[] = [];
   for (const L of LAYER_INVENTORY) {
     const ran =
       L.events.some((ev) => eventSet.has(ev)) ||
       (L.group ? trace.some((t) => t.agent_group?.includes(L.group!)) : false);
 
-    const matched = events.filter((e) => L.events.includes(e.event));
+    const matched = counted.filter((e) => L.events.includes(e.event));
     const findings = matched.filter((e) => L.findingEvents.includes(e.event));
     let caught: string;
     if (!ran) {

@@ -113,6 +113,13 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
       );
     }
   }
+  // Prompt 217: hükümle aynı kaynak — Faz 9 deneme anahtarıyla atlandı; başka dal özeti kazansa da bu satır görünür.
+  if (verdict?.riskReviewSkipped) {
+    uyarilar.push(
+      `Faz 9 risk incelemesi deneme anahtarıyla atlandı (${verdict.riskReviewSkipped}) — inceleme ve düzeltme dağıtımı yapılmadı, ` +
+        "Faz 8'in Faz 9'a bıraktığı bulgular da incelenmedi.",
+    );
+  }
   // Prompt 200: hükümle aynı kaynak (`postReviewStatus`) — Faz 9'dan sonraki düzeltmelerin farkı incelenmedi.
   if (verdict?.postReviewGap) {
     uyarilar.push(`Faz 9'dan sonra yapılan düzeltmeler risk incelemesinden geçmedi (${verdict.postReviewGap}).`);

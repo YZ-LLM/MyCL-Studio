@@ -157,6 +157,9 @@ import {
   taskBelongsToOtherProject,
   phaseOutOfScope,
   phaseScopeDecision,
+  trialSkipsPhase9,
+  TRIAL_SKIP_PHASE_9_ENV,
+  TRIAL_SKIP_PHASE_9_REASON,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
 import { decideTaskCompletion, e2eSetupRecheckStep, lateFixRecheckStep } from "./task-completion.js";
@@ -2067,6 +2070,11 @@ async function estimateSkipSet(state: State): Promise<Set<number>> {
       continue;
     }
     if (p === 5 && state.skip_ui_phases === true) {
+      skip.add(p);
+      continue;
+    }
+    // Prompt 217: deneme anahtarı açıkken akış Faz 9'u atlar → tahminde de 0 ve "Atlanacak" satırında (akışın kendi kararı).
+    if (p === 9 && trialSkipsPhase9(process.env)) {
       skip.add(p);
       continue;
     }
@@ -9579,6 +9587,23 @@ async function recordRiskReviewBaseFor(state: State, rounds?: number): Promise<S
 }
 
 /**
+ * Prompt 217: deneme anahtarı (`TRIAL_SKIP_PHASE_9_ENV`) açıkken Faz 9'un yerine geçen görünür atlama. Damga tek kapıdan:
+ * `phase-9-skipped` (ayrıntı `TRIAL_SKIP_PHASE_9_REASON`) ve `phase-9-complete` (`via=skipped …` → tamamlanma "atlandı"
+ * sınıfında, "temiz" değil). Kayıt yazılamazsa hata yukarı çıkar (sessiz atlama yok). İnceleme, karar, düzeltme dağıtımı ve
+ * inceleme tabanı YOK: akış sonu odaklı incelemesi koşmaz, hüküm `riskReviewSkipped` ile KISMİ.
+ */
+async function skipPhase9ForTrial(state: State): Promise<void> {
+  await stampPhaseCompletion(state, 9 as PhaseId, { kind: "skipped", reason: TRIAL_SKIP_PHASE_9_REASON });
+  emitChatMessage(
+    "system",
+    `⏭ Faz 9 (risk incelemesi) atlandı — ${TRIAL_SKIP_PHASE_9_ENV}=1 deneme anahtarı açık, yalnız deneme içindir. ` +
+      "İnceleme yapılmadı, düzeltme dağıtılmadı; Faz 8'in Faz 9'a bıraktığı bulgu ya da test güçlendirmesi varsa o da yapılmadı. " +
+      "Akış sonu hükmü KISMİ olacak. Faz 10'dan devam ediyorum.",
+  );
+  log.info("orchestrator", "phase 9 skipped (trial switch)", { env: TRIAL_SKIP_PHASE_9_ENV });
+}
+
+/**
  * Prompt 200: akış sonu hükmünden önce Faz 9'dan sonraki düzeltmelerin farkı. Risk incelemesinin gördüğü ağaç ile şimdiki ağaç
  * karşılaştırılır (yazma olaylarına güvenilmez); fark yalnız ürün dosyalarıdır (Faz 9'un taradığı sınıf). Fark boşsa inceleme
  * koşmaz (`none`, süre eklenmez). Varsa VAR OLAN Faz 9 incelemesi farkla daraltılmış kapsamla koşar; "düzelt" kararları bugünkü
@@ -9626,6 +9651,16 @@ async function runPostReviewCheck(stateIn: State, cfg: MyclConfig): Promise<"con
       `${POST_REVIEW_MAX_ROUNDS} odaklı inceleme turu doldu, son düzeltmelerin farkı incelenmedi`,
       `⚠️ Faz 9'dan sonra yapılan düzeltmeler ${POST_REVIEW_MAX_ROUNDS} odaklı inceleme turundan sonra yine ürün dosyalarını değiştirdi ` +
         `(${shown}). Bu son fark incelenmedi; ne yapılacağı senin kararın — hüküm KISMİ.`,
+      diff,
+    );
+  }
+  // Prompt 217: deneme anahtarı açıkken odaklı inceleme de koşmaz (Faz 9 denetleyicisi kurulmaz) → fark incelenmeden kalır,
+  // görünür neden, hüküm KISMİ. Taban ancak Faz 9 bu istekte anahtar kapalıyken koştuysa vardır (anahtarla yeniden açılış).
+  if (trialSkipsPhase9(process.env)) {
+    return unreviewed(
+      `${TRIAL_SKIP_PHASE_9_ENV}=1 deneme anahtarı açık, odaklı risk incelemesi koşmadı`,
+      `⚠️ Faz 9'dan sonra yapılan düzeltmeler ${files.length} ürün dosyasını değiştirdi (${shown}) ama ${TRIAL_SKIP_PHASE_9_ENV}=1 ` +
+        "deneme anahtarı açık — odaklı risk incelemesi koşmadı, fark incelenmeden kaldı, hüküm KISMİ olacak.",
       diff,
     );
   }
@@ -10339,6 +10374,15 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       emitChatMessage("system", `Faz ${next} atlandı — bu iterasyonda gerekli değil.`);
       log.info("orchestrator", "phase skipped by scope", { phase: next });
       cur = next;
+      continue;
+    }
+    // Prompt 217 (deneme süresi): süreç deneme anahtarıyla başlatıldıysa Faz 9 bu süreçte koşmaz — denetleyici kurulmaz, bütçe
+    // dilimi açılmaz. Görünür kayıt ve ileti; akış Faz 10'dan sürer, hüküm KISMİ. Açılıştaki sürdürme (`resumeInterruptedPhase`
+    // → `advanceToNextPhase(8)`) ve düzeltme dönüşü de bu döngüden geçer. Damga `via=skipped` → düzeltme dönüşü bu fazı
+    // "ana geçişte yapıldı" diye atlamaz; buraya yeniden gelir ve yine görünür atlar.
+    if (next === 9 && trialSkipsPhase9(process.env)) {
+      await skipPhase9ForTrial(state);
+      cur = 9 as PhaseId;
       continue;
     }
 
@@ -14211,6 +14255,12 @@ async function runPhaseOnce(
       break;
     }
     case 9: {
+      // Prompt 217: deneme anahtarı açıkken tek faz yolunda da Faz 9 koşmaz (akış döngüsüyle aynı görünür atlama).
+      if (trialSkipsPhase9(process.env)) {
+        await skipPhase9ForTrial(state);
+        result = "skipped";
+        break;
+      }
       const p = new Phase9Controller({ state, config: cfg, spec });
       runtime.controller = p;
       try {

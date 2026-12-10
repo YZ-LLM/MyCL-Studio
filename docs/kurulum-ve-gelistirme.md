@@ -81,6 +81,8 @@ CI ([.github/workflows/check.yml](../.github/workflows/check.yml)) `main`'e her 
 
 Testler `orchestrator/` altındaki `*.test.ts` dosyalarıdır, çoğu [orchestrator/test/](../orchestrator/test/) içindedir. Tek başına: `npm --prefix orchestrator test`. [e2e/](../e2e/) betikleri (`npm run e2e:smoke`, `e2e:tour`, `e2e:faz11`) arayüzü `orchestrator/node_modules` içindeki Playwright ve Chromium ile tarayıcıda sürer; CI'da çalışmaz, elle çalıştırılır. `smoke` hiçbir faz çalıştırmaz ve model ücreti doğurmaz; `tour` ve `faz11` küçük bir model ücreti doğurabilir.
 
+**Deneme anahtarı `MYCL_TRIAL_SKIP_PHASE_9`.** Yalnız deneme içindir, inceleme yapılmaz. MyCL süreci bu ortam değişkeni `1` iken başlatılırsa Faz 9 (risk incelemesi) o süreçte koşmaz: akış Faz 9'a gelince denetim kaydına `phase-9-skipped` (neden `trial_switch MYCL_TRIAL_SKIP_PHASE_9=1`) ve sohbete bir ileti yazar, Faz 10'dan sürer. Risk kararları, düzeltme dağıtımı ve Faz 9'dan sonraki odaklı inceleme de koşmaz; Faz 3'ün süre tahmini Faz 9'u atlanacak sayar. Akış sonu hükmü KISMİ olur ve nedeni hükümde ve akış özetinde yazar, incelemesiz geçiş tam geçiş sayılmaz. Değişken yoksa ya da `1` dışında bir değerdeyse davranış aynıdır; Ayarlar'da ve arayüzde karşılığı yoktur.
+
 Bu depoda çalışan yapay zeka ajanlarının uyduğu kurallar [CLAUDE.md](../CLAUDE.md) dosyasındadır.
 
 ## Proje düzeni

@@ -8,6 +8,7 @@
 import type { AuditEvent } from "./types.js";
 import type { RealAppGateOutcome } from "./verify-feature.js";
 import { isNonUiProjectType, PROJECT_AGE_SKIP_PREFIX } from "./mechanical-skip-signal.js";
+import { TRIAL_SKIP_PHASE_9_REASON } from "./resume-decision.js";
 
 export type Verdict = "PASS" | "PARTIAL" | "FAIL";
 
@@ -62,6 +63,12 @@ export interface HarnessVerdict {
    * PASS yerine PARTIAL. Yoksa alan yok (Faz 9 bu yinelemede koşmadı, fark boştu ya da odaklı inceleme koştu).
    */
   postReviewGap?: string;
+  /**
+   * Prompt 217: Faz 9 (risk incelemesi) deneme anahtarıyla atlandı (`phase-9-skipped`, ayrıntı `TRIAL_SKIP_PHASE_9_REASON` ile
+   * başlar; değer o ayrıntı). Doluysa PASS yerine PARTIAL: incelemesiz geçiş tam geçişle karışmaz. Başka nedenli Faz 9 atlaması
+   * bu alanı açmaz (bugünkü davranış).
+   */
+  riskReviewSkipped?: string;
   /** Süreç çıkış kodu: 0=PASS, 2=PARTIAL, 1=FAIL. */
   exitCode: 0 | 1 | 2;
   summary: string;
@@ -596,6 +603,10 @@ export function computeVerdict(
   // Prompt 200: Faz 9'dan sonra yapılan düzeltmeler odaklı risk incelemesinden geçmediyse PASS olamaz.
   const postReview = postReviewStatus(events);
   const postReviewGap = postReview.kind === "unreviewed" || postReview.kind === "pending" ? postReview.reason : undefined;
+  // Prompt 217: Faz 9 deneme anahtarıyla atlandıysa risk incelemesi hiç yapılmadı → PASS olamaz (ayrı ve doğru adla).
+  const riskReviewSkipped = events.find(
+    (e) => e.event === "phase-9-skipped" && String(e.detail ?? "").startsWith(TRIAL_SKIP_PHASE_9_REASON),
+  )?.detail;
 
   let verdict: Verdict;
   let exitCode: 0 | 1 | 2;
@@ -655,6 +666,14 @@ export function computeVerdict(
     verdict = "PARTIAL";
     exitCode = 2;
     summary = `Pipeline tamamlandı ve gate'ler yeşil AMA isteğin kendisi çalışan uygulamada sınanmadı: ${opts.verificationGaps.join(" ")}`;
+  } else if (riskReviewSkipped !== undefined) {
+    // Son KISMİ dalı: özet deneme nedenini yalnız başka neden yoksa söyler (anahtar olmasa koşu PASS olurdu); başka nedenler
+    // varsa özet onları söyler, deneme uyarısı akış özetinde ayrıca görünür.
+    verdict = "PARTIAL";
+    exitCode = 2;
+    summary =
+      "Pipeline tamamlandı ve gate'ler patlamadı AMA Faz 9 risk incelemesi deneme anahtarıyla atlandı " +
+      `(${riskReviewSkipped}) — inceleme yapılmadı, sonuç tam geçiş sayılmaz.`;
   } else {
     verdict = "PASS";
     exitCode = 0;
@@ -673,6 +692,7 @@ export function computeVerdict(
     blockedTools,
     integrationMissing,
     ...(postReviewGap !== undefined ? { postReviewGap } : {}),
+    ...(riskReviewSkipped !== undefined ? { riskReviewSkipped } : {}),
     exitCode,
     summary,
   };

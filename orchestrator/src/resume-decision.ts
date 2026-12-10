@@ -438,3 +438,18 @@ export function phaseScopeDecision(p: {
   if (p.phaseId === 7 && p.hasDatabase === true && p.schemaPresent === false) return "forced";
   return "skip";
 }
+
+/**
+ * Prompt 217 (Ümit, 2026-12-10: "faz 9 u atla sen koşarken"): deneme koşularını kısaltan süreç anahtarı. MyCL süreci bu
+ * ortam değişkeni "1" iken başlatıldıysa Faz 9 (risk incelemesi) o süreçte koşmaz — YALNIZ deneme içindir, inceleme
+ * yapılmaz. Ayarlar, arayüz, IPC ve orkestratör kararı bunu bilmez; kapsam kuralı (`phaseOutOfScope`, yalnız 5 ve 7) aynen.
+ * Atlama görünür kayıt (`phase-9-skipped`, ayrıntı `TRIAL_SKIP_PHASE_9_REASON`) ve iletiyle yazılır; hüküm KISMİ olur.
+ */
+export const TRIAL_SKIP_PHASE_9_ENV = "MYCL_TRIAL_SKIP_PHASE_9";
+/** Atlama kaydının nedeni: `phase-9-skipped` ayrıntısı bununla başlar, hüküm (`riskReviewSkipped`) bu önekle tanır. */
+export const TRIAL_SKIP_PHASE_9_REASON = `trial_switch ${TRIAL_SKIP_PHASE_9_ENV}=1`;
+
+/** SAF (prompt 217): deneme anahtarı açık mı. Yalnız tam "1" açar; yok, boş, "0", "true" kapalı (bugünkü davranış). */
+export function trialSkipsPhase9(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[TRIAL_SKIP_PHASE_9_ENV] === "1";
+}

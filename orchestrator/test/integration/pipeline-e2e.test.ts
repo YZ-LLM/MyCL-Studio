@@ -14,7 +14,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 
 // --- mock'lar (vitest hoist eder) ---
 const runTurnMock = vi.fn();
@@ -131,6 +131,7 @@ import { recordTokenUsage } from "../../src/ipc.js";
 import { computeVerdict, POST_REVIEW_CHECK_EVENT, RISK_REVIEW_BASE_EVENT } from "../../src/harness-verdict.js";
 import { OPT_ACCEPT_CONTINUE, OPT_QUEUE, OPT_REANALYZE } from "../../src/error-analysis.js";
 import { appendTask, readTasks } from "../../src/task-queue/store.js";
+import { TRIAL_SKIP_PHASE_9_ENV, TRIAL_SKIP_PHASE_9_REASON } from "../../src/resume-decision.js";
 import type { MyclConfig } from "../../src/config.js";
 import type { AuditEvent } from "../../src/types.js";
 
@@ -386,6 +387,11 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     expect(hasIn(events, `phase-6-skipped-by-scope`), "Faz 6 scope-skip EDİLMEMELİ (zorunlu)").toBe(false);
     expect(hasComplete(events, 6), "Faz 6 koşmalı (zorunlu, onay simüle edildi)").toBe(true);
     expect(hasIn(events, `phase-8-skipped-by-scope`), "Faz 8 scope-skip EDİLMEMELİ (zorunlu)").toBe(false);
+    // Prompt 217 (b): deneme anahtarı kapalıyken Faz 9 bugünkü gibi koşar (denetleyici kuruldu, atlama kaydı yok, hüküm alanı yok).
+    expect(process.env[TRIAL_SKIP_PHASE_9_ENV], "bu senaryoda deneme anahtarı kapalı olmalı").toBeUndefined();
+    expect(hasIn(events, "phase-9-tech-debt-scan"), "Faz 9 koştu").toBe(true);
+    expect(hasIn(events, "phase-9-skipped"), "Faz 9 atlanmadı").toBe(false);
+    expect(computeVerdict(events).riskReviewSkipped).toBeUndefined();
     const decisions = await readDecisions(projectRoot);
     expect(decisions.length).toBeGreaterThanOrEqual(2);
     expect(decisions.some((d) => d.phase === 4)).toBe(true);
@@ -440,6 +446,48 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     // 7 scope ile atlandı. Faz 6 ZORUNLU (YZLLM 2026-06-15) → atlanmaz, koşar.
     expect(hasIn(events, `phase-7-skipped-by-scope`), `phase-7-skipped-by-scope`).toBe(true);
     expect(hasIn(events, `phase-6-skipped-by-scope`), "Faz 6 zorunlu — atlanmamalı").toBe(false);
+  }, 65_000);
+
+  // Prompt 217: süreç deneme anahtarıyla başlatıldıysa Faz 9 bu süreçte koşmaz — denetleyici kurulmaz, görünür kayıt ve ileti,
+  // akış Faz 10'dan sürer, hüküm KISMİ (incelemesiz geçiş tam geçişle karışmaz). Anahtar kapalıyken omurga senaryosu ölçer.
+  it("prompt 217: MYCL_TRIAL_SKIP_PHASE_9=1 → Faz 9 kurulmaz, atlama kaydı ve ileti, akış Faz 10'dan sürer", async () => {
+    const before = process.env[TRIAL_SKIP_PHASE_9_ENV];
+    process.env[TRIAL_SKIP_PHASE_9_ENV] = "1";
+    try {
+      neededForTest = [];
+      const events = await driveFromPhase1();
+      for (let n = 2; n <= 17; n++) {
+        expect(hasComplete(events, n), `phase-${n}-complete bekleniyor`).toBe(true);
+      }
+      // Atlama tek kapıdan: phase-9-skipped (neden) + phase-9-complete (via=skipped → "atlandı" sınıfı, "temiz" değil).
+      const skipped = events.filter((e) => e.event === "phase-9-skipped");
+      expect(skipped.length).toBeGreaterThanOrEqual(1);
+      expect(skipped.every((e) => e.detail === TRIAL_SKIP_PHASE_9_REASON)).toBe(true);
+      const completes = events.filter((e) => e.event === "phase-9-complete");
+      expect(completes.length).toBeGreaterThanOrEqual(1);
+      expect(completes.every((e) => e.detail === `via=skipped reason=${TRIAL_SKIP_PHASE_9_REASON}`)).toBe(true);
+      // Faz 9 denetleyicisi kurulmadı: ilk kaydı (teknik borç taraması), kararlar, inceleme tabanı ve risk turu yok.
+      expect(hasIn(events, "phase-9-tech-debt-scan")).toBe(false);
+      expect(hasIn(events, "risk-decision")).toBe(false);
+      expect(hasIn(events, RISK_REVIEW_BASE_EVENT)).toBe(false);
+      expect(hasIn(events, POST_REVIEW_CHECK_EVENT)).toBe(false);
+      const riskTurns = runTurnMock.mock.calls.filter((c) =>
+        ((c[2] as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).some((t) => t.name === "complete_risk_review"),
+      );
+      expect(riskTurns).toHaveLength(0);
+      // Akış atlamadan sonra Faz 10'dan sürdü.
+      expect(events.some((e) => e.phase === 10 && e.ts >= skipped[0]!.ts), "atlamadan sonra Faz 10").toBe(true);
+      // Görünür ileti (sohbet geçmişine de yazılır).
+      const history = await readFile(join(projectRoot, ".mycl", "history.log"), "utf-8");
+      expect(history).toContain(`${TRIAL_SKIP_PHASE_9_ENV}=1 deneme anahtarı açık`);
+      // Hüküm: incelemesiz geçiş tam geçiş değil.
+      const v = computeVerdict(events);
+      expect(v.riskReviewSkipped).toBe(TRIAL_SKIP_PHASE_9_REASON);
+      expect(v.verdict).toBe("PARTIAL");
+    } finally {
+      if (before === undefined) delete process.env[TRIAL_SKIP_PHASE_9_ENV];
+      else process.env[TRIAL_SKIP_PHASE_9_ENV] = before;
+    }
   }, 65_000);
 
   // F1 (2026-06-04): faz-fail → analiz → karar askq'ı wiring'i. Saf option/parse
