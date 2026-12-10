@@ -6,7 +6,7 @@
 // görmüyordu. Bu testler o sahte damgayı imkânsız kılar.
 
 import { describe, expect, it } from "vitest";
-import { decideTaskCompletion, filterAgentAuthored, NON_EVIDENCE_EVENTS } from "../src/task-completion.js";
+import { decideTaskCompletion, filterAgentAuthored, needsFileStateEvidence, NON_EVIDENCE_EVENTS } from "../src/task-completion.js";
 import { WRITE_EVENTS } from "../src/fix/scope.js";
 
 const base = {
@@ -211,5 +211,75 @@ describe("decideTaskCompletion — mercek doğrulama işi (prompt 124)", () => {
     expect(decideTaskCompletion({ ...base, deliverableExists: false, events: iter5, dedupKey: LENS_KEY }).verdict).toBe("requeue");
     const r1 = decideTaskCompletion({ ...base, auditReadable: false, events: iter5, dedupKey: LENS_KEY });
     expect(r1.verdict === "done" && r1.evidence.kind).toBe("window-unknown");
+  });
+});
+
+// Prompt 220 (deneme 228): kod yazan ajan dosyaları kabukla yazdı (Bash 22, Write 0); yazma olayı olmadığı için biten iş "hiçbir
+// dosya değişmedi" diye kuyruğa döndü ve Faz 1'den yeniden koştu. Çağıran artık istek tabanından beri değişen proje dosyalarını
+// (MyCL'in kendi çıktıları elenmiş) `agentAuthoredFiles` olarak verir.
+describe("decideTaskCompletion — dosya durumu kanıtı (prompt 220)", () => {
+  const p17 = [ev("living-docs-update"), ev("guide-shots-generated"), ev("phase-17-complete")];
+  const shellWritten = ["tests/conftest.py", "tests/helpers.py", "app/db.py", "features/shipment_tracking.feature"];
+
+  it("yazma olayı yok, ajan dosyası var → tamamlandı, kanıt dosya durumu, görünür not (sayı, örnek, kabuk)", () => {
+    const d = decideTaskCompletion({ ...base, events: p17, agentAuthoredFiles: shellWritten });
+    expect(d).toEqual({
+      verdict: "done",
+      evidence: { kind: "file-state", files: shellWritten },
+      note:
+        "ℹ️ Bu turda 4 proje dosyası değişti (tests/conftest.py, tests/helpers.py, app/db.py (+1)) ama hiçbir dosya yazma " +
+        "kaydı yok — dosyalar dosya araçlarıyla değil kabuk komutuyla yazılmış görünüyor. İş, dosya durumundan doğrulanarak tamamlandı.",
+    });
+  });
+
+  it("yalnız MyCL'in kendi dosyaları değişmiş → süzgeçten boş çıkar, R4 aynen: kuyruğa döner", () => {
+    const own = filterAgentAuthored([
+      ".mycl/audit.log",
+      "devs/2026-12-10/spec.md",
+      "docs/kullanim-kilavuzu.md",
+      "docs/guide-shots/tr/anasayfa.png",
+      "public/docs/help-pages.json",
+      "README.md",
+      "CHANGELOG.md",
+    ]);
+    expect(own).toEqual([]);
+    const d = decideTaskCompletion({ ...base, events: p17, agentAuthoredFiles: own });
+    expect(d.verdict).toBe("requeue");
+    if (d.verdict === "requeue") expect(d.reason).toBe("bu iterasyonda hiçbir dosya değişmedi ve 'değişiklik gerekmedi' kanıtı da yok");
+  });
+
+  it("deneme 227: dosya kanıtı 'değişiklik gerekmedi' kanıtından ÖNCE gelir (altı dosya değiştiren iş yanlış türle bitmez)", () => {
+    const six = ["src/a.js", "src/b.js", "src/c.js", "tests/unit/a.test.js", "tests/unit/b.test.js", "tests/unit/c.test.js"];
+    const d = decideTaskCompletion({ ...base, events: [ev("realapp-verify-pass"), ev("phase-17-complete")], agentAuthoredFiles: six });
+    expect(d.verdict === "done" && d.evidence.kind).toBe("file-state");
+    // dosya kanıtı yoksa bugünkü gibi "değişiklik gerekmedi"
+    const n = decideTaskCompletion({ ...base, events: [ev("realapp-verify-pass")], agentAuthoredFiles: [] });
+    expect(n.verdict === "done" && n.evidence.kind).toBe("no-change-needed");
+  });
+
+  it("kural 14: yazma olayı olan işte ölçüm istenmez ve karar dosya listesinden bağımsız, birebir aynı", () => {
+    const events = [ev("tdd-prod-write", "/p/app/db.py"), ev("phase-17-complete")];
+    expect(needsFileStateEvidence({ ...base, events })).toBe(false);
+    const a = decideTaskCompletion({ ...base, events });
+    const b = decideTaskCompletion({ ...base, events, agentAuthoredFiles: shellWritten });
+    expect(a).toEqual({ verdict: "done", evidence: { kind: "code-write", events: ["tdd-prod-write"] } });
+    expect(b).toEqual(a);
+    // paralel kümenin birleştirme olayı da yazma kanıtı (bugünkü gibi)
+    expect(needsFileStateEvidence({ ...base, events: [ev("parallel-module-integrated", "src/m.ts")] })).toBe(false);
+  });
+
+  it("kural 14: R0 (boş proje) ve R1 (pencere bilinmiyor) önce gelir; ölçüm istenmez, dosya listesi kararı değiştirmez", () => {
+    expect(needsFileStateEvidence({ ...base, deliverableExists: false, events: p17 })).toBe(false);
+    expect(needsFileStateEvidence({ ...base, auditReadable: false, events: p17 })).toBe(false);
+    expect(needsFileStateEvidence({ ...base, iterationWindowKnown: false, events: p17 })).toBe(false);
+    expect(decideTaskCompletion({ ...base, deliverableExists: false, events: p17, agentAuthoredFiles: shellWritten }).verdict).toBe("requeue");
+    const r1 = decideTaskCompletion({ ...base, iterationWindowKnown: false, events: p17, agentAuthoredFiles: shellWritten });
+    expect(r1.verdict === "done" && r1.evidence.kind).toBe("window-unknown");
+    // yalnız MyCL'in akış sonu olayları varken ölçüm istenir
+    expect(needsFileStateEvidence({ ...base, events: p17 })).toBe(true);
+  });
+
+  it("taban yoksa (dosya listesi verilmez) bugünkü yol: R4 kuyruğa döndürür", () => {
+    expect(decideTaskCompletion({ ...base, events: p17 }).verdict).toBe("requeue");
   });
 });

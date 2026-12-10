@@ -38,6 +38,8 @@ export interface CompletionAuditEvent {
  */
 export type CompletionEvidence =
   | { kind: "code-write"; events: string[] }
+  /** Prompt 220: yazma olayı yok ama bu isteğin tabanından beri ajan kaynaklı proje dosyaları değişti (kabukla yazılmış). */
+  | { kind: "file-state"; files: string[] }
   | { kind: "no-change-needed"; signal: string }
   | { kind: "verification-no-change" }
   | { kind: "window-unknown" }
@@ -52,7 +54,11 @@ export interface CompletionInput {
   iterationWindowKnown: boolean;
   /** hasDeliverable(projectRoot) — proje boş mu (bugünkü boş build kilidi). */
   deliverableExists: boolean;
-  /** Ajan kaynaklı olduğu doğrulanmış değişen dosyalar (MyCL'in kendi çıktıları elenmiş). */
+  /**
+   * Ajan kaynaklı değişen dosyalar (MyCL'in kendi çıktıları elenmiş). Prompt 220: çağıran, yazma olayı yoksa bu isteğin
+   * tabanından beri eklenen ve değişen proje dosyalarını var olan ölçümle (`changedSinceIterationBase` + `filterAgentAuthored`)
+   * verir; taban yoksa vermez (bugünkü yol).
+   */
   agentAuthoredFiles?: readonly string[];
   /** Dosyaya yazan audit olaylarının adları (fix/scope.ts WRITE_EVENTS). */
   writeEvents: ReadonlySet<string>;
@@ -104,6 +110,22 @@ export const NON_EVIDENCE_EVENTS: ReadonlySet<string> = new Set([
   "runtime-error-recorded",
 ]);
 
+/** R2'nin olay kanıtı: penceredeki dosya yazma olayları (MyCL'in kendi akış sonu olayları hariç), tekilleştirilmiş. */
+function writeEvidenceEvents(inp: Pick<CompletionInput, "events" | "writeEvents">): string[] {
+  const writes = inp.events
+    .map((e) => e.event ?? "")
+    .filter((ev) => inp.writeEvents.has(ev) && !NON_EVIDENCE_EVENTS.has(ev));
+  return [...new Set(writes)];
+}
+
+/**
+ * SAF (prompt 220): karar dosya durumu kanıtına ulaşacak mı — proje dolu, pencere biliniyor ve penceredeki yazma olayı yok.
+ * Çağıran ölçümü yalnız o zaman yapar; yazma olayı olan işte ölçüm de not da olmaz (karar birebir aynı).
+ */
+export function needsFileStateEvidence(inp: Omit<CompletionInput, "agentAuthoredFiles">): boolean {
+  return inp.deliverableExists && inp.auditReadable && inp.iterationWindowKnown && writeEvidenceEvents(inp).length === 0;
+}
+
 /** SAF: iş "Tamamlandı" damgalanabilir mi? Karar sırası deterministik. */
 export function decideTaskCompletion(inp: CompletionInput): CompletionDecision {
   // R0 — BUGÜNKÜ davranış birebir: proje boş → sahte tamamlanma kilidi (mesaj metni de korunur).
@@ -124,14 +146,23 @@ export function decideTaskCompletion(inp: CompletionInput): CompletionDecision {
     };
   }
   // R2 — gerçek dosya kanıtı (codegen yazma olayları veya ajan kaynaklı değişen dosya).
-  const writes = inp.events
-    .map((e) => e.event ?? "")
-    .filter((ev) => inp.writeEvents.has(ev) && !NON_EVIDENCE_EVENTS.has(ev));
+  const writes = writeEvidenceEvents(inp);
   if (writes.length > 0) {
-    return { verdict: "done", evidence: { kind: "code-write", events: [...new Set(writes)] } };
+    return { verdict: "done", evidence: { kind: "code-write", events: writes } };
   }
-  if ((inp.agentAuthoredFiles?.length ?? 0) > 0) {
-    return { verdict: "done", evidence: { kind: "code-write", events: [] } };
+  // Prompt 220 (deneme 228): kod yazan ajan dosyaları kabukla yazınca (heredoc, `sed -i`, betik) yazma olayı düşmüyor; dosya
+  // durumu kanıtı R3'ten ÖNCE gelir (227'de altı dosya değiştiren iş "değişiklik gerekmedi" kanıtıyla bitmişti). Kör nokta
+  // görünür kalır (kural 4): not sohbete, çağıran denetim kaydına yazar.
+  const files = inp.agentAuthoredFiles ?? [];
+  if (files.length > 0) {
+    const shown = files.slice(0, 3).join(", ") + (files.length > 3 ? ` (+${files.length - 3})` : "");
+    return {
+      verdict: "done",
+      evidence: { kind: "file-state", files: [...files] },
+      note:
+        `ℹ️ Bu turda ${files.length} proje dosyası değişti (${shown}) ama hiçbir dosya yazma kaydı yok — dosyalar dosya ` +
+        "araçlarıyla değil kabuk komutuyla yazılmış görünüyor. İş, dosya durumundan doğrulanarak tamamlandı.",
+    };
   }
   // R3 — "değişiklik gerekmedi" POZİTİF kanıtı.
   for (const e of inp.events) {

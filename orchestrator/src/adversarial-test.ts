@@ -12,7 +12,7 @@ import { bashCommandTrace, runClaudeCli } from "./cli-run.js";
 import { readSpecForGate } from "./phase-artifacts.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
 import { backendForRole } from "./config.js";
-import { VERIFY_BEFORE_CLAIM } from "./agent-language.js";
+import { FILE_TOOLS_RULE, VERIFY_BEFORE_CLAIM } from "./agent-language.js";
 import { appendAudit } from "./audit.js";
 import { emitChatMessage, emitClaudeStream } from "./ipc.js";
 import { log } from "./logger.js";
@@ -118,7 +118,9 @@ export const ADVERSARIAL_SYSTEM = [
   "",
   'After running, emit EXACTLY ONE JSON object as the LAST thing: {"broke":true|false,"failures":["<AC ref + what concretely broke>"]}.',
   "If everything holds under adversarial testing, broke=false, failures=[]. Keep tests valid and runnable.",
-  "",
+  // Prompt 220: test dosyaları da dosya araçlarıyla yazılır (yazılan dosya listesi ve `.mycl` okuyan test temizliği Write/Edit
+  // çağrılarından okunur; kabukla yazılan test bunlara görünmez).
+  FILE_TOOLS_RULE,
   VERIFY_BEFORE_CLAIM,
 ].join("\n");
 

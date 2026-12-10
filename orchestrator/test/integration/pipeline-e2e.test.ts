@@ -14,7 +14,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 
 // --- mock'lar (vitest hoist eder) ---
 const runTurnMock = vi.fn();
@@ -124,7 +125,9 @@ import {
   __setCurrentTaskForTest,
   __reconcileForTest,
   __settleBackgroundForTest,
+  __onTaskMaybeCompleteForTest,
 } from "../../src/index.js";
+import { recordIterationBase } from "../../src/git.js";
 import { loadOrInit, save as saveState } from "../../src/state.js";
 import { appendAudit, readAuditLog, readDecisions, readCosts } from "../../src/audit.js";
 import { recordTokenUsage } from "../../src/ipc.js";
@@ -365,6 +368,85 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
       __setCurrentTaskForTest(null, null);
       await rm(oldRoot, { recursive: true, force: true }).catch(() => {});
     }
+  });
+
+  // Prompt 220 (deneme 228): kod yazan ajan dosyaları kabukla yazınca yazma olayı düşmüyor, biten iş "hiçbir dosya değişmedi"
+  // diye kuyruğa dönüp Faz 1'den yeniden koşuyordu. Çağıran yer artık istek tabanından beri değişen proje dosyalarını var olan
+  // ölçümle alır (MyCL'in kendi çıktıları elenir). Geçici git deposu; dosyalar araçsız (fs) yazılır, hiçbir yazma olayı yok.
+  describe("prompt 220: iş damgası dosya durumundan", () => {
+    const cfg220 = {
+      selected_models: { translator: "m", main: "m", orchestrator: "m", relevance: "m" },
+      api_keys: { translator: "k", main: "k", orchestrator: "k", relevance: "k" },
+      claude_code_flags: { betas: [], effort: "high" },
+      agent_backends: { orchestrator: "api", translator: "api", main: "api" },
+      features: { claude_code_cli_enabled: false },
+    } as unknown as MyclConfig;
+    const endOfFlow = async () => {
+      // MyCL'in kendi akış sonu olayları (kanıt sayılmaz) ve akışın bittiği
+      await appendAudit(projectRoot, { ts: Date.now(), phase: 17, event: "living-docs-update", caller: "mycl-orchestrator" });
+      await appendAudit(projectRoot, { ts: Date.now(), phase: 17, event: "phase-17-complete", caller: "mycl-orchestrator" });
+    };
+    async function setup220(): Promise<void> {
+      const g = (...a: string[]) =>
+        spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { cwd: projectRoot, encoding: "utf-8" });
+      expect(g("init", "-q").status).toBe(0);
+      g("add", "-A");
+      expect(g("commit", "-q", "-m", "baseline").status).toBe(0);
+      const startedAt = Date.now() - 60_000;
+      // Pencere tam: isteğin başından önceki bir kayıt (gerçek akışta önceki olaylar vardır).
+      await appendAudit(projectRoot, { ts: startedAt - 10, phase: 0, event: "work-piece-start", caller: "mycl-orchestrator", detail: "t220" });
+      const base = await recordIterationBase(projectRoot, startedAt);
+      expect(base.ok).toBe(true);
+      if (!base.ok) return;
+      const state = await loadOrInit(projectRoot);
+      state.current_phase = 17;
+      state.iteration_started_at = startedAt;
+      state.iteration_base_ref = base.ref;
+      state.iteration_base_ts = startedAt;
+      await saveState(state);
+      await appendTask(projectRoot, { id: "t220", ts: startedAt, text: "kargo takibi", status: "running" });
+      __initRuntimeForTest(state, cfg220);
+      __setCurrentTaskForTest("t220", projectRoot);
+    }
+
+    it("tabandan sonra dosya aracı kullanılmadan eklenen kaynak dosyası → iş tamamlanır; kör nokta denetim kaydında görünür", async () => {
+      await setup220();
+      try {
+        await mkdir(join(projectRoot, "app"), { recursive: true });
+        await writeFile(join(projectRoot, "app", "db.py"), "def connect():\n    return None\n");
+        await writeFile(join(projectRoot, "README.md"), "# belge tazeleme\n"); // belge: kanıt sayılmaz
+        await endOfFlow();
+        await __onTaskMaybeCompleteForTest(projectRoot);
+        expect((await readTasks(projectRoot)).find((t) => t.id === "t220")?.status).toBe("done");
+        const audit = await readAuditLog(projectRoot);
+        expect(audit.some((e) => e.event === "task-completion-refused")).toBe(false);
+        expect(audit.find((e) => e.event === "task-completion-file-evidence")?.detail).toBe("files=1 yazma_kaydi=0 | app/db.py");
+      } finally {
+        __setCurrentTaskForTest(null, null);
+      }
+    }, 20_000); // birkaç git çağrısı; yüklü CI'da varsayılan 5 sn dar kalabilir
+
+    it("kural 14: yalnız MyCL'in kendi çıktıları değişmişse iş bugünkü gibi kuyruğa döner (R4)", async () => {
+      await setup220();
+      try {
+        await mkdir(join(projectRoot, "devs", "2026-12-10"), { recursive: true });
+        await writeFile(join(projectRoot, "devs", "2026-12-10", "spec.md"), "# spec\n");
+        await mkdir(join(projectRoot, "docs", "guide-shots"), { recursive: true });
+        await writeFile(join(projectRoot, "docs", "guide-shots", "home.png"), "png");
+        await writeFile(join(projectRoot, "docs", "help-pages.json"), "{}\n");
+        await writeFile(join(projectRoot, "README.md"), "# belge tazeleme\n");
+        await endOfFlow();
+        await __onTaskMaybeCompleteForTest(projectRoot);
+        expect((await readTasks(projectRoot)).find((t) => t.id === "t220")?.status).toBe("pending");
+        const audit = await readAuditLog(projectRoot);
+        expect(audit.find((e) => e.event === "task-completion-refused")?.detail).toBe(
+          "bu iterasyonda hiçbir dosya değişmedi ve 'değişiklik gerekmedi' kanıtı da yok",
+        );
+        expect(audit.some((e) => e.event === "task-completion-file-evidence")).toBe(false);
+      } finally {
+        __setCurrentTaskForTest(null, null);
+      }
+    }, 20_000); // birkaç git çağrısı; yüklü CI'da varsayılan 5 sn dar kalabilir
   });
 
   it("spine: 2→17 tam geçiş, 5/6/7 scope-skip (Faz 8 ZORUNLU), decisions + cost yazıldı", async () => {

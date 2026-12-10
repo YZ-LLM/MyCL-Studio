@@ -118,6 +118,31 @@ itself technical debt and is forbidden. When unsure whether something is require
 `;
 
 /**
+ * Prompt 220 (deneme 228): dosya yazan ajanın proje dosyalarını dosya araçlarıyla yazması. 228'de TDD ajanı bütün dosyaları
+ * kabukla yazdı (heredoc, `sed -i`, betik; Bash 22, Write 0): MyCL'in yazma kayıtları, kapı kapsamı ve tamamlanma kanıtı
+ * ajanın Write/Edit çağrılarından okunduğu için iş "hiçbir dosya değişmedi" sayıldı. Kaynağında önlem: kod yazan bütün ajanlara
+ * (`createCodegenBackend`; Faz 5, Faz 8, kapı onarımı, gerçek uygulama düzeltmesi, paralel modül) ve düşman testi yazarına
+ * eklenir. Stack bağımsız (kural 1): araç adı ya da komut sabitlenmez; kabuk komut çalıştırmak için serbest kalır.
+ */
+export const FILE_TOOLS_RULE = [
+  "",
+  "",
+  "---",
+  "",
+  "## FILE WRITES — use the file tools, never the shell",
+  "- Create and change source and test files (and any other project file you write yourself) ONLY with the file tools:",
+  "  Write for a new file, Edit for a change.",
+  "- Do NOT write a project file from the shell: no `>` or `>>` redirection, no heredoc (`cat > file <<EOF`), no `tee`,",
+  "  no in-place edit (`sed -i` and the like), and no inline script that writes a project file (an interpreter fed a",
+  "  heredoc or inline code that opens the file for writing).",
+  "- The shell is for RUNNING commands: tests, builds, dependency installs, linters and formatters, code generators and",
+  "  scaffolding tools are fine — the files those tools write themselves are expected.",
+  "- Why: MyCL checks your work through your Write and Edit calls (which files the quality gates scan, whether the task",
+  "  is done). A file written from the shell is invisible to those checks.",
+  "",
+].join("\n");
+
+/**
  * VERIFY-BEFORE-YOU-CLAIM — anti-false-positive disiplini (YZLLM 2026-06-12). Teşhis/karar/bulgu üreten ajanlara
  * (orkestratör, debug/hata-analizi, verify-up, denetim, risk) enjekte edilir. Amaç: bir hipotezi GERÇEK sanıp
  * üzerine iş yapmasın (yanlış kök-neden → yanlış fix; iyi işi 'yetersiz' sanma; uydurma risk). İngilizce (ana ajanlar).

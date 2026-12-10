@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-import { computeVerdict, featureVerificationGaps } from "./dist/harness-verdict.js";
+import { computeVerdict, eventsSince, featureVerificationGaps } from "./dist/harness-verdict.js";
 import { assessPhase16Verification } from "./dist/playwright-setup.js";
 import { pickHarnessAnswer } from "./harness-answer.mjs";
 
@@ -131,13 +131,20 @@ const events = await readAudit();
 // Yedek hesap (pipeline_end gelmediyse): uygulamanın kullandığı AYNI boşluk kuralıyla (featureVerificationGaps).
 const v16 = await assessPhase16Verification(projectDir).catch(() => undefined);
 // Prompt 110: arayüzsüz türde eksik entegrasyon testi kuralı proje türünü ister (uygulamayla aynı girdi: durum dosyası).
+// Prompt 220 E: hüküm ayrıntısı ürünle aynı pencereden — yalnız süren istek (`iteration_started_at`); sürdürülen projede
+// önceki isteğin düşüşü bu isteğin hükmüne karışmasın. Başlangıç okunamazsa bütün kayıt (bugünkü yol, görünür satır).
 let projectType;
+let iterationStartedAt = 0;
 try {
-  projectType = JSON.parse(await readFile(join(projectDir, ".mycl", "state.json"), "utf-8")).project_type;
+  const st = JSON.parse(await readFile(join(projectDir, ".mycl", "state.json"), "utf-8"));
+  projectType = st.project_type;
+  iterationStartedAt = Number(st.iteration_started_at ?? 0) || 0;
 } catch (e) {
   console.error(`[harness] state.json okunamadı — proje türü yok, entegrasyon testi kuralı uygulanmadı: ${e?.message ?? e}`);
 }
-const local = computeVerdict(events, { verificationGaps: featureVerificationGaps(events, v16), projectType });
+if (iterationStartedAt <= 0) console.error("[harness] istek başlangıcı (iteration_started_at) yok — hüküm bütün kayıttan hesaplandı");
+const iterEvents = eventsSince(events, iterationStartedAt);
+const local = computeVerdict(iterEvents, { verificationGaps: featureVerificationGaps(iterEvents, v16), projectType });
 const EXIT = { PASS: 0, PARTIAL: 2, FAIL: 1 };
 const verdict = pipelineEnd
   ? { ...local, verdict: pipelineEnd.verdict, exitCode: EXIT[pipelineEnd.verdict] ?? 1, source: "pipeline_end" }

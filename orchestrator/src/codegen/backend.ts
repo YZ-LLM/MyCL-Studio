@@ -18,7 +18,7 @@ import {
   type CodegenRunOpts,
 } from "../base/codegen-controller.js";
 import { CliCodegenBackend, isClaudeAvailable } from "./cli-backend.js";
-import { mainAgentLanguageRule, OVER_ENGINEERING_CONTROL_RULE } from "../agent-language.js";
+import { FILE_TOOLS_RULE, mainAgentLanguageRule, OVER_ENGINEERING_CONTROL_RULE } from "../agent-language.js";
 import { isTurkishMode } from "../config.js";
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
@@ -65,10 +65,16 @@ export function createCodegenBackend(opts: CodegenRunOpts): CodegenBackend {
   // v15.11: main ajan yalnız İngilizce yazar (genel kural, CLI+SDK). Çevirmen hariç.
   // v15.14: Over Engineering Kontrolü açıksa gereksiz-mühendislik eleme talimatını da ekle.
   const overEng = opts.config?.features?.over_engineering_control === true;
+  // Prompt 220: dosya yazabilen ajana (araç listesi verilmemiş ya da Write/Edit içeriyor) "proje dosyasını dosya araçlarıyla
+  // yaz" kuralı. Yazma aracı olmayan araştırma ajanı (Faz 0 kök neden) kuralı almaz.
+  const writes = !opts.allowed_tool_names || opts.allowed_tool_names.some((t) => t === "Write" || t === "Edit");
   opts = {
     ...opts,
     systemPrompt:
-      opts.systemPrompt + mainAgentLanguageRule(isTurkishMode(opts.config)) + (overEng ? OVER_ENGINEERING_CONTROL_RULE : ""),
+      opts.systemPrompt +
+      mainAgentLanguageRule(isTurkishMode(opts.config)) +
+      (overEng ? OVER_ENGINEERING_CONTROL_RULE : "") +
+      (writes ? FILE_TOOLS_RULE : ""),
   };
   const eligible = CLI_ELIGIBLE_TAGS.has(opts.tag);
   // Auto Mode: simetrik çift-yön. CLI-uygun faz + claude varsa CLI↔SDK kesintisiz;

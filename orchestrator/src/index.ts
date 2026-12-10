@@ -164,7 +164,7 @@ import {
   TRIAL_SKIP_PHASE_9_REASON,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion, e2eSetupRecheckStep, lateFixRecheckStep } from "./task-completion.js";
+import { decideTaskCompletion, e2eSetupRecheckStep, filterAgentAuthored, lateFixRecheckStep, needsFileStateEvidence } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   askqWaitTotalMs,
@@ -485,6 +485,7 @@ import { MechanicalRunnerBase, collectToolGaps, extrasCoverMainDimension, isNotA
 import {
   computeChangedScope,
   noteIterationBaseMissing,
+  resolveWorkBase,
   shouldComputeScope,
   SCOPED_SKIP_PHASES,
 } from "./fix/scope.js";
@@ -775,6 +776,10 @@ export function __setCurrentTaskForTest(taskId: string | null, taskRoot: string 
 }
 export async function __reconcileForTest(): Promise<void> {
   await reconcileAndDrainTasks();
+}
+/** TEST-ONLY seam (prompt 220): akış sonu iş damgası kararını çağıran yeri doğrudan koş (dosya durumu kanıtı uçtan uca). */
+export async function __onTaskMaybeCompleteForTest(projectRoot: string): Promise<void> {
+  await onTaskMaybeComplete(projectRoot);
 }
 /**
  * TEST-ONLY seam (prompt 70): senaryo bitince arka planda süren iş (akış sonunun açtığı kuyruk işi, uzlaştırma) BİTSİN —
@@ -8302,6 +8307,33 @@ async function onBatchMaybeComplete(projectRoot: string): Promise<void> {
   }
 }
 
+/**
+ * Prompt 220 (deneme 228): bu isteğin tabanından beri eklenen ve değişen proje dosyaları, MyCL'in kendi çıktıları elenmiş —
+ * tamamlanma kararının dosya durumu kanıtı. Ölçüm VAR OLAN yol (`changedSinceIterationBase`: `.mycl`, `error_folder`, ortam ve
+ * derleme çıktısı zaten dışarıda), süzgeç VAR OLAN `filterAgentAuthored` (belge tazeleme, kılavuz, `devs/`; prototip önbelleği
+ * proje dışında). Taban isteğin başıdır: düzeltme checkpoint'i bu soruyu ("bu istekte iş yapıldı mı") daraltmaz. Taban yoksa ya
+ * da ölçüm düşerse undefined (bugünkü yol) ve görünür not (`noteIterationBaseMissing`, istek başına bir kez).
+ */
+async function iterationAgentAuthoredFiles(state: State): Promise<string[] | undefined> {
+  const note = (reason: string) => noteIterationBaseMissing(state.project_root, state.iteration_started_at, reason);
+  try {
+    const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
+    if (base.kind !== "iteration") {
+      await note(base.kind === "head" ? base.reason : "istek tabanı seçilemedi");
+      return undefined;
+    }
+    const r = await changedSinceIterationBase(state.project_root, base.ref);
+    if (!r.ok) {
+      await note(r.reason);
+      return undefined;
+    }
+    return filterAgentAuthored(r.files);
+  } catch (e) {
+    await note(`dosya durumu ölçülemedi: ${String(e).slice(0, 120)}`).catch(() => {});
+    return undefined;
+  }
+}
+
 async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
   let doneId = runtime.currentTaskId;
   // YZLLM 2026-07-02 ("iş yeşil bitti ama 'Düştü' kaldı"): işin ilk koşusu dönüp reconcile onu 'dropped'
@@ -8345,14 +8377,19 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
   }
   // Prompt 124: mercek doğrulama işi kuralı için işin tekrar anahtarı (okunamazsa undefined → bugünkü kurallar).
   const dedupKey = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === doneId)?.dedup_key;
-  const completion = decideTaskCompletion({
+  const completionInput = {
     events: iterEvents,
     auditReadable,
     iterationWindowKnown: windowComplete,
     deliverableExists,
     writeEvents: WRITE_EVENTS,
     ...(dedupKey ? { dedupKey } : {}),
-  });
+  };
+  // Prompt 220 (deneme 228): yazma olayı yoksa dosya durumu kanıtı ölçülür (yazma olayı olan işte ölçüm de not da yok).
+  const st = runtime.state;
+  const agentAuthoredFiles =
+    st && st.project_root === projectRoot && needsFileStateEvidence(completionInput) ? await iterationAgentAuthoredFiles(st) : undefined;
+  const completion = decideTaskCompletion({ ...completionInput, ...(agentAuthoredFiles ? { agentAuthoredFiles } : {}) });
   if (completion.verdict === "requeue") {
     await returnTaskToPending(projectRoot, doneId, completion.reason);
     await appendAuditModule(projectRoot, {
@@ -8365,6 +8402,17 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
     await emitQueueChangedFor(projectRoot);
     emitChatMessage("system", completion.userMessage);
     return;
+  }
+  if (completion.evidence.kind === "file-state") {
+    // Prompt 220 B (kural 4): kanıt dosya durumundan geldi, yazma kaydı yok — kör nokta denetim kaydında da görünür.
+    const files = completion.evidence.files;
+    await appendAuditModule(projectRoot, {
+      ts: Date.now(),
+      phase: (runtime.state?.current_phase ?? 17) as PhaseId,
+      event: "task-completion-file-evidence",
+      caller: "mycl-orchestrator",
+      detail: `files=${files.length} yazma_kaydi=0 | ${files.slice(0, 8).join(", ")}${files.length > 8 ? ` (+${files.length - 8})` : ""}`.slice(0, 400),
+    }).catch((e) => log.warn("orchestrator", "task-completion-file-evidence yazılamadı", e));
   }
   if (completion.note) emitChatMessage("system", completion.note);
   await patchTask(projectRoot, doneId, { status: "done", completed_at: Date.now() });
