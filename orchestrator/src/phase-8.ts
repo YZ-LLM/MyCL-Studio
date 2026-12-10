@@ -88,11 +88,12 @@ import {
   type GateTechDebtScan,
 } from "./phase-9-tech-debt.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
-import { computeChangedScope, resolveWorkBase, workChangedFiles } from "./fix/scope.js";
+import { computeChangedScope, requestChangedFiles, resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
 import { readdir } from "node:fs/promises";
 import {
+  fixChangedFiles,
   fixHeld,
   installAfterFixIfNeeded,
   integrityFailTag,
@@ -1130,7 +1131,7 @@ export type TestOnlyTurnOutcome = { held: true; snapshot?: FixSnapshot } | { hel
  */
 export async function runTestOnlyTurn(t: TestOnlyTurnSpec, d: TestOnlyTurnDeps): Promise<TestOnlyTurnOutcome> {
   const fix = await d.autofix(t.gateLabel, t.request);
-  const inst = fix.ran ? await d.install(fix.editedFiles) : null;
+  const inst = fix.ran ? await d.install(fixChangedFiles(fix)) : null; // prompt 221: Edit kaydı ∪ dosya durumu
   if (!fixHeld(fix, inst) || d.aborted()) {
     // İnceleme bulgusu: tutmayan turun (yarıda kalan, kurulumu düşen ya da durdurulan) düzenlemeleri MyCL'in koşmadığı kodla
     // kapıya ulaşmasın → yedekten geri alınır (takım tur öncesi yeşil hâline döner). Gevşetme reddi zaten kendini geri aldı.
@@ -1549,6 +1550,37 @@ export function postAdversarialFailures(code: number, output: string): Set<strin
   if (code === 0) return null;
   const f = parseFailures(output);
   return f.size > 0 ? f : null;
+}
+
+/** Prompt 221: düşman testi çağrısında dosya durumundan bulunan test dosyalarının denetim olayı (ayrıntı: sayı ve ilk yollar). */
+export const ADVERSARIAL_FILE_STATE_EVENT = "adversarial-file-state-tests";
+
+/**
+ * SAF (prompt 221): düşman testi çağrısında projede beliren test dosyaları — çağrıdan sonraki listede olup önceki listede olmayan,
+ * `isTestPath` ile test sayılan ve ajanın `Write`/`Edit` listesinde olmayanlar (köke göreli, sıralı). Kabukla yazılan test (heredoc,
+ * `cat >`) araç listesine düşmez; listeler karalama temizliğinin ölçüsüdür (`listProjectFilesStrict`, bağımlılık ve çıktı klasörleri
+ * dışarıda). Çağrıda içeriği değişen eski dosya bu ölçüde görünmez.
+ */
+export function adversarialFileStateTests(
+  before: readonly string[],
+  after: readonly string[],
+  written: readonly string[],
+  projectRoot: string,
+): string[] {
+  const had = new Set(before);
+  const seen = new Set(adversarialProjectFiles(written, projectRoot));
+  return [...new Set(after)].filter((f) => !had.has(f) && !seen.has(f) && isTestPath(f)).sort();
+}
+
+/** Prompt 221: Faz 8 borç taramasına dosya durumundan eklenen üretim dosyalarının denetim olayı (ayrıntı: sayı ve ilk yollar). */
+export const TECH_DEBT_FILE_STATE_EVENT = "tdd-tech-debt-file-state";
+
+/**
+ * SAF (prompt 221): bu istekte değişen dosyalardan Faz 8 borç taramasına girecek olanlar — çalışan üretim kodu (`isRuntimeProdFile`:
+ * kaynak uzantılı, test değil, kök derleme ya da test ayarı değil) ve test çıktısı ya da bağımlılık klasöründe olmayan.
+ */
+export function gateDebtFileStateExtras(files: readonly string[]): string[] {
+  return [...new Set(files)].filter((f) => isRuntimeProdFile(f) && !f.split("/").some((s) => DENY_SEGMENTS.has(s)));
 }
 
 /** Prompt 189 A2: düşman testinden hemen sonraki takım koşusunun kaydı (yinelemenin denetim kaydında; Faz 9 dağıtımı okur). */
@@ -2494,7 +2526,7 @@ export class Phase8Controller {
       },
     });
     this.appFixBackend = null;
-    const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fix.editedFiles) : null;
+    const inst = fix.ran ? await installAfterFixIfNeeded(this.state, fixChangedFiles(fix)) : null;
     if (!fixHeld(fix, inst) || this.userAborted) {
       const why =
         inst?.kind === "failed"
@@ -3302,9 +3334,12 @@ export class Phase8Controller {
         touched.push(e.detail);
       }
     }
+    // Prompt 221 (deneme 227-228): kapsam olay listesi ∪ bu istekte değişen üretim dosyaları (dosya durumu). Kabuk komutuyla yazılan
+    // dosya yazma olayı bırakmaz; iki denemede olay yoktu, tarama boş listeyi taradı ve borç sıfır göründü.
+    const fromFileState = await this.debtScopeFromFileState(touched);
     const debtScan = await scanGateTechDebt(
       this.state.project_root,
-      touched,
+      [...touched, ...fromFileState],
       await readAcceptedTechDebtKeys(this.state.project_root, "phase-8"),
     );
     await this.auditGateTechDebt(debtScan);
@@ -4176,10 +4211,12 @@ export class Phase8Controller {
       // "yeşil" hüküm ayakta kalır. ran:false → GÖRÜNÜR + audit (KATI#4). ran:true kendi görünür çıktısını verir.
       // Prompt 74: ajandan ÖNCE proje dosya listesi (karalama temizliği "önce yoktu" kararını buna göre verir).
       const filesBefore = await listProjectFilesStrict(this.state.project_root);
+      // Prompt 221: çağrı sırasında projede beliren test dosyaları (karalama temizliğinin ölçüsü) yazma araçlarının listesine eklenir
+      // (`withFileStateTests`); `.mycl` okuyan dosya ayıklaması ve kırmızı test kaydı kabukla yazılan testi de görür.
       const adv = await runAdversarialTester(this.state, this.config, suiteCmd).catch((e: unknown): AdversarialResult => {
         log.warn("phase-8", "adversarial tester failed", e);
         return { ran: false, note: `hata: ${String(e).slice(0, 120)}` };
-      });
+      }).then((r) => this.withFileStateTests(r, filesBefore));
       // Takım koşusundan (prompt 68) ÖNCE: ajanın bıraktığı test dışı karalama dosyaları kaldırılır, takım temiz projeyi ölçer.
       // Ajan koşup yarıda kalsa da (ran:false) bıraktığı dosyalar temizlenir.
       // Prompt 218 C: MyCL'in kayıtlarını (`.mycl/`) okuyan yeni test dosyası da geçersiz test sayılıp aynı adımda kaldırılır.
@@ -4205,6 +4242,33 @@ export class Phase8Controller {
       await this.recordProbeTrace("adversarial-test-not-run", "kullanici bayragi kapali (hizli mod)");
       emitChatMessage("system", "⏭️ Düşman testi kapalı (hızlı mod) — atlandı (anchor + mutasyon-probu yine koşuyor).");
     }
+  }
+
+  /**
+   * Prompt 221: düşman testi çağrısından önceki ve sonraki proje dosya listesi (karalama temizliğinin ölçüsü) → çağrı sırasında
+   * eklenen ve `Write`/`Edit` listesinde olmayan test dosyaları (`adversarialFileStateTests`) sonuca eklenir; bulunursa denetim
+   * kaydına tek satır. Liste alınamazsa görünür not, sonuç bugünkü gibi (yalnız yazma araçlarının listesi).
+   */
+  private async withFileStateTests(adv: AdversarialResult, filesBefore: string[] | null): Promise<AdversarialResult> {
+    const root = this.state.project_root;
+    const after = await listProjectFilesStrict(root);
+    if (filesBefore === null || after === null) {
+      emitChatMessage(
+        "system",
+        "ℹ️ Düşman testi sırasında eklenen test dosyaları dosya durumundan ölçülemedi (proje dosya listesi alınamadı) — yalnız yazma araçlarının listesi kullanılıyor.",
+      );
+      return adv;
+    }
+    const extra = adversarialFileStateTests(filesBefore, after, adv.writtenFiles ?? [], root);
+    if (extra.length === 0) return adv;
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: 8,
+      event: ADVERSARIAL_FILE_STATE_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `files=${extra.length} yazma_araci=${(adv.writtenFiles ?? []).length} | ${extra.slice(0, 8).join(", ")}${extra.length > 8 ? ` (+${extra.length - 8})` : ""}`.slice(0, 300),
+    }).catch((e: unknown) => log.warn("phase-8", "düşman testi dosya durumu izi yazılamadı", e));
+    return { ...adv, writtenFiles: [...(adv.writtenFiles ?? []), ...extra] };
   }
 
   /**
@@ -4489,6 +4553,30 @@ export class Phase8Controller {
    * her bulgu → `tdd-tech-debt-detected` (detay: `yol:satır [kural] `metin``). Depo bu taramayla BAŞTAN dolar —
    * kalıcı kabul yalnız bu kapının gördüğü bulguları yazar.
    */
+  /**
+   * Prompt 221: borç taramasına dosya durumundan eklenecek üretim dosyaları — bu istekte (istek tabanından beri) eklenen ya da
+   * değişen, çalışan üretim kodu (`isRuntimeProdFile`: kök derleme ve test ayarı hariç; MyCL'in yazdığı ayarlar iş sayılmaz) ve
+   * Faz 8 yazma olaylarında olmayanlar. Bulunursa denetim kaydına tek satır (sessiz düzeltme yok). Taban yoksa ya da okunamazsa boş
+   * liste: tarama bugünkü olay listesiyle koşar, neden görünür yazılır (`requestChangedFiles`, istek başına bir kez).
+   */
+  private async debtScopeFromFileState(touched: readonly string[]): Promise<string[]> {
+    const root = this.state.project_root;
+    const files = await requestChangedFiles(this.state);
+    if (files === null) return [];
+    const seen = new Set(touched.map((p) => (isAbsolute(p) ? p : join(root, p))));
+    const extra = gateDebtFileStateExtras(files).filter((f) => !seen.has(join(root, f)));
+    if (extra.length > 0) {
+      await appendAudit(root, {
+        ts: Date.now(),
+        phase: 8,
+        event: TECH_DEBT_FILE_STATE_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `files=${extra.length} faz8_yazma_kaydi=${touched.length} | ${extra.slice(0, 8).join(", ")}${extra.length > 8 ? ` (+${extra.length - 8})` : ""}`.slice(0, 300),
+      }).catch((e: unknown) => log.warn("phase-8", "borç taraması dosya durumu izi yazılamadı", e));
+    }
+    return extra;
+  }
+
   private async auditGateTechDebt(scan: GateTechDebtScan): Promise<void> {
     const root = this.state.project_root;
     resetLastTechDebtFindings(root);

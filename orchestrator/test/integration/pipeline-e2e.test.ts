@@ -447,6 +447,35 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
         __setCurrentTaskForTest(null, null);
       }
     }, 20_000); // birkaç git çağrısı; yüklü CI'da varsayılan 5 sn dar kalabilir
+
+    // Prompt 221: MyCL'in projeye tek seferlik yazdıkları (Playwright ayarı ve E2E klasörü, imzalı duman testi başka bir test
+    // klasöründe, E2E bağımlılığı ve kilit dosyası, kapı ayarı, vite eki, .gitignore satırı, CSP meta etiketi) ajanın işi sayılmaz.
+    it("prompt 221: yalnız MyCL'in kurulum yazımları değişmişse iş kuyruğa döner (var olan projede R4 delinmez)", async () => {
+      await setup220();
+      try {
+        await writeFile(join(projectRoot, "playwright.config.ts"), "// MyCL scaffold v16.1\nexport default {};\n");
+        await mkdir(join(projectRoot, "mycl-e2e"), { recursive: true });
+        await writeFile(join(projectRoot, "mycl-e2e", "smoke.e2e.ts"), "// MyCL scaffold v16.1\nexport {};\n");
+        await mkdir(join(projectRoot, "tests"), { recursive: true });
+        await writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.1\nexport {};\n");
+        await writeFile(join(projectRoot, "package.json"), '{ "devDependencies": { "@playwright/test": "1" } }\n');
+        await writeFile(join(projectRoot, "package-lock.json"), "{}\n");
+        await writeFile(join(projectRoot, ".ts-prunerc.json"), "{}\n");
+        await writeFile(join(projectRoot, "vite.config.ts"), "export default {};\n");
+        await writeFile(join(projectRoot, ".gitignore"), "test-results/\n");
+        await writeFile(join(projectRoot, "index.html"), '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">\n');
+        await endOfFlow();
+        await __onTaskMaybeCompleteForTest(projectRoot);
+        expect((await readTasks(projectRoot)).find((t) => t.id === "t220")?.status).toBe("pending");
+        const audit = await readAuditLog(projectRoot);
+        expect(audit.find((e) => e.event === "task-completion-refused")?.detail).toBe(
+          "bu iterasyonda hiçbir dosya değişmedi ve 'değişiklik gerekmedi' kanıtı da yok",
+        );
+        expect(audit.some((e) => e.event === "task-completion-file-evidence")).toBe(false);
+      } finally {
+        __setCurrentTaskForTest(null, null);
+      }
+    }, 20_000); // birkaç git çağrısı; yüklü CI'da varsayılan 5 sn dar kalabilir
   });
 
   it("spine: 2→17 tam geçiş, 5/6/7 scope-skip (Faz 8 ZORUNLU), decisions + cost yazıldı", async () => {

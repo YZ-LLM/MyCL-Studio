@@ -6,7 +6,7 @@
 // görmüyordu. Bu testler o sahte damgayı imkânsız kılar.
 
 import { describe, expect, it } from "vitest";
-import { decideTaskCompletion, filterAgentAuthored, needsFileStateEvidence, NON_EVIDENCE_EVENTS } from "../src/task-completion.js";
+import { decideTaskCompletion, fileStateEvidenceFiles, filterAgentAuthored, needsFileStateEvidence, NON_EVIDENCE_EVENTS } from "../src/task-completion.js";
 import { WRITE_EVENTS } from "../src/fix/scope.js";
 
 const base = {
@@ -281,5 +281,35 @@ describe("decideTaskCompletion — dosya durumu kanıtı (prompt 220)", () => {
 
   it("taban yoksa (dosya listesi verilmez) bugünkü yol: R4 kuyruğa döndürür", () => {
     expect(decideTaskCompletion({ ...base, events: p17 }).verdict).toBe("requeue");
+  });
+});
+
+describe("fileStateEvidenceFiles — MyCL'in tek seferlik yazımları kanıt değil (prompt 221)", () => {
+  it("kaynak kapsamı: ajanın kaynak ve test dosyası kalır; kurulum, ayar, bildirim, kilit, şablon ve E2E klasörü elenir", () => {
+    expect(
+      fileStateEvidenceFiles([
+        "app/db.py",
+        "src/App.tsx",
+        "tests/test_db.py",
+        "playwright.config.ts",
+        "vite.config.ts",
+        "eslint.config.js",
+        ".ts-prunerc.json",
+        "mycl-e2e/smoke.e2e.ts",
+        "mycl-e2e/auth.setup.ts",
+        "package.json",
+        "package-lock.json",
+        ".gitignore",
+        "index.html",
+        "src/styles.css",
+        "playwright-report/trace/viewer.js",
+        "test-results/run/x.js",
+        "devs/2026-12-10/notes.ts",
+        "README.md",
+      ]),
+    ).toEqual(["app/db.py", "src/App.tsx", "tests/test_db.py"]);
+  });
+  it("iç içe yapılandırma (kök dışı) ve iç içe mycl-e2e adı olmayan klasör ajanın işi sayılır", () => {
+    expect(fileStateEvidenceFiles(["src/app/app.config.ts", "web/mycl-e2e-notes.ts"])).toEqual(["src/app/app.config.ts", "web/mycl-e2e-notes.ts"]);
   });
 });

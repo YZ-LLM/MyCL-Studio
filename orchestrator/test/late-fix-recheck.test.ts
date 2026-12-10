@@ -45,7 +45,7 @@ describe("lateFixRecheckStep — geç düzeltme ürün dosyasına dokununca önc
 
 describe("kablolama", () => {
   it("iki kabul noktası (genel kapı içi düzeltme ve Faz 13 güvenlik düzeltmesi) dönüşü Faz 10'dan başlatır", () => {
-    expect(src).toContain("const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);");
+    expect(src).toContain("const late = await lateFixRecheck(state, next, courtFix ? fixChangedFiles(courtFix) : []);");
     expect(src).toContain("const late13 = await lateFixRecheck(state, 13, [...sec13Edited]);");
     // Prompt 183/184: üçüncü dönüş noktası Faz 16 hazırlığının bildirim değişikliği (geç düzeltme damgasından bağımsız; döngü koşusunun yerel bayrağı).
     // Prompt 200: dördüncü dönüş noktası akış sonundaki odaklı risk incelemesinin düzeltmeleri (`runPostReviewCheck` → "fixed").
@@ -68,7 +68,7 @@ describe("kablolama", () => {
   });
   it("davranış regresyonu: dönüş kararı gerileme koruması YEŞİLKEN verilir (kırmızıyken bugünkü yol önce gelir)", () => {
     const i = src.indexOf("const rg = await runRegressionGuard(state, cfg, next, rgBase);");
-    const late = src.indexOf("const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);");
+    const late = src.indexOf("const late = await lateFixRecheck(state, next, courtFix ? fixChangedFiles(courtFix) : []);");
     const rgFail = src.indexOf("if (rg.ran && rg.pass === false) {", i);
     expect(i).toBeGreaterThan(0);
     expect(rgFail).toBeGreaterThan(i);

@@ -164,7 +164,7 @@ import {
   TRIAL_SKIP_PHASE_9_REASON,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion, e2eSetupRecheckStep, filterAgentAuthored, lateFixRecheckStep, needsFileStateEvidence } from "./task-completion.js";
+import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   askqWaitTotalMs,
@@ -284,7 +284,7 @@ import {
 import { ensureAgentSkills } from "./skills-setup.js";
 import { ensureCodebaseMemoryMcp } from "./codebase-memory-setup.js";
 import { ensureCognee } from "./cognee-setup.js";
-import { fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, runRequestIntegrityGuard, type GateAutofixResult } from "./gate-autofix.js";
+import { fixChangedFiles, fixHeld, installAfterFixIfNeeded, runGateAutofix, runOldTestGuard, runRequestIntegrityGuard, type GateAutofixResult } from "./gate-autofix.js";
 import { courtGateStep, courtTimeoutText, failPhaseCourtStep, inspectGateFinding, mahkemeRuling, inspectClarify, recordMahkemeLesson, INSPECTOR_MODEL_DEFAULT, type MahkemeAction, type MahkemeRuling } from "./inspector.js";
 import { Phase0Controller } from "./phase-0.js";
 import { snapshotPrototype } from "./prototype-cache.js";
@@ -485,7 +485,7 @@ import { MechanicalRunnerBase, collectToolGaps, extrasCoverMainDimension, isNotA
 import {
   computeChangedScope,
   noteIterationBaseMissing,
-  resolveWorkBase,
+  requestChangedFiles,
   shouldComputeScope,
   SCOPED_SKIP_PHASES,
 } from "./fix/scope.js";
@@ -498,6 +498,7 @@ import {
   configManagesServer,
   ensurePlaywrightScaffold,
   readPlaywrightConfig,
+  isMyclScaffoldContent,
 } from "./playwright-setup.js";
 import {
   phase16RanThisIteration,
@@ -8311,30 +8312,23 @@ async function onBatchMaybeComplete(projectRoot: string): Promise<void> {
 }
 
 /**
- * Prompt 220 (deneme 228): bu isteğin tabanından beri eklenen ve değişen proje dosyaları, MyCL'in kendi çıktıları elenmiş —
- * tamamlanma kararının dosya durumu kanıtı. Ölçüm VAR OLAN yol (`changedSinceIterationBase`: `.mycl`, `error_folder`, ortam ve
- * derleme çıktısı zaten dışarıda), süzgeç VAR OLAN `filterAgentAuthored` (belge tazeleme, kılavuz, `devs/`; prototip önbelleği
- * proje dışında). Taban isteğin başıdır: düzeltme checkpoint'i bu soruyu ("bu istekte iş yapıldı mı") daraltmaz. Taban yoksa ya
- * da ölçüm düşerse undefined (bugünkü yol) ve görünür not (`noteIterationBaseMissing`, istek başına bir kez).
+ * Prompt 220 (deneme 228) + 221: bu isteğin tabanından beri eklenen ve değişen proje dosyaları, MyCL'in kendi yazdıkları elenmiş —
+ * tamamlanma kararının dosya durumu kanıtı. Ölçüm VAR OLAN yol (`requestChangedFiles`: istek tabanı; `.mycl`, `error_folder`, ortam
+ * ve derleme çıktısı zaten dışarıda). Süzgeç `fileStateEvidenceFiles`: belge tazeleme, kılavuz ve `devs/` (prompt 220) ile MyCL'in
+ * projeye tek seferlik yazdıkları (prompt 221: Playwright ayarı, E2E bağımlılığı ve kilit dosyası, kapı ayarları, vite eki,
+ * `.gitignore`, CSP etiketi — kaynak kapsamı dışı ya da kök ayarı) elenir; MyCL'in imzalı iskelesi (duman testi başka bir test
+ * klasörüne yazılabilir) içerikten elenir. Taban yoksa ya da ölçüm düşerse undefined (bugünkü yol) ve görünür not (istek başına bir kez).
  */
 async function iterationAgentAuthoredFiles(state: State): Promise<string[] | undefined> {
-  const note = (reason: string) => noteIterationBaseMissing(state.project_root, state.iteration_started_at, reason);
-  try {
-    const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
-    if (base.kind !== "iteration") {
-      await note(base.kind === "head" ? base.reason : "istek tabanı seçilemedi");
-      return undefined;
-    }
-    const r = await changedSinceIterationBase(state.project_root, base.ref);
-    if (!r.ok) {
-      await note(r.reason);
-      return undefined;
-    }
-    return filterAgentAuthored(r.files);
-  } catch (e) {
-    await note(`dosya durumu ölçülemedi: ${String(e).slice(0, 120)}`).catch(() => {});
-    return undefined;
+  const files = await requestChangedFiles(state);
+  if (files === null) return undefined;
+  const out: string[] = [];
+  for (const f of fileStateEvidenceFiles(files)) {
+    const text = await fsReadFile(pathJoin(state.project_root, f), "utf-8").catch(() => null);
+    if (text !== null && isMyclScaffoldContent(text)) continue;
+    out.push(f);
   }
+  return out;
 }
 
 async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
@@ -11340,9 +11334,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           for (;;) {
             const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
             sec13Attempts++;
-            for (const f of fix13.editedFiles) sec13Edited.add(f);
+            for (const f of fixChangedFiles(fix13)) sec13Edited.add(f); // prompt 221: Edit kaydı ∪ dosya durumu
             // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
-            const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fix13.editedFiles) : null;
+            const inst13 = fix13.ran ? await installAfterFixIfNeeded(state, fixChangedFiles(fix13)) : null;
             if (inst13?.kind === "failed") {
               outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst13.cmd} — ${inst13.reason}]` };
             }
@@ -11712,7 +11706,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             courtGuided ? { courtEscalated: true } : {},
           );
           // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (prompt 38); düşerse düzeltme tutmamış sayılır.
-          const inst = fix.ran ? await installAfterFixIfNeeded(state, fix.editedFiles) : null;
+          const inst = fix.ran ? await installAfterFixIfNeeded(state, fixChangedFiles(fix)) : null;
           if (inst?.kind === "failed") {
             outcome = { ...outcome, stderr: `${outcome.stderr}\n[post-fix install failed: ${inst.cmd} — ${inst.reason}]` };
           }
@@ -11736,7 +11730,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               // Deneme manifesti değiştirip kurulum koştuysa yedek bağımlılık klasörünü geri getirmez → geri dönen
               // manifestle yeniden kur (düşerse görünür not; bugünkü yol yine de sürer).
               if (courtFixInstalled) {
-                const reinst = await installAfterFixIfNeeded(state, courtFix.editedFiles);
+                const reinst = await installAfterFixIfNeeded(state, fixChangedFiles(courtFix));
                 if (reinst?.kind === "failed") {
                   emitChatMessage(
                     "system",
@@ -11827,9 +11821,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
                 await reportCourtFix(false, "gerileme koruması testleri kırmızı buldu");
               } else {
                 await reportCourtFix(true, "gate-pass");
-                await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);
+                await restartAppAfterInPhaseFix(state, next, courtFix ? fixChangedFiles(courtFix) : [], gateFixInstallFailed);
                 // Prompt 133: geç düzeltme ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşar (bir kez).
-                const late = await lateFixRecheck(state, next, courtFix?.editedFiles ?? []);
+                const late = await lateFixRecheck(state, next, courtFix ? fixChangedFiles(courtFix) : []);
                 if (late.kind === "recheck") {
                   state = late.state;
                   cur = 9 as PhaseId; // PHASE_TRANSITIONS[9] = 10 → Faz 10'dan bu faza kesin kapılar yeniden
@@ -11848,7 +11842,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               }
             } else {
               await reportCourtFix(true, "gate-pass");
-              await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);
+              await restartAppAfterInPhaseFix(state, next, courtFix ? fixChangedFiles(courtFix) : [], gateFixInstallFailed);
               cur = next;
               continue;
             }

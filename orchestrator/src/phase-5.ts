@@ -9,6 +9,7 @@
 
 import { agentFileListSection } from "./structure-plan.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
+import { existsSync } from "node:fs";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { exec } from "node:child_process";
@@ -30,7 +31,7 @@ import { cspFixHints, scanCspViolations, ensureCspMeta } from "./csp-compliance.
 import { runVisualDesignAgent } from "./visual-design-agent.js";
 import { runDesignFanout, negotiateConflicts } from "./design-fanout.js";
 import { designPanelDecision, designSynthesizedInCurrentIteration } from "./design-panel-gate.js";
-import { changedFilesVsSnapshot, copySourceTree, snapshotAttemptStart, disarmRollback } from "./fix-snapshot.js";
+import { changedFilesVsSnapshot, copySourceTree, snapshotAttemptStart, disarmRollback, type FixSnapshot } from "./fix-snapshot.js";
 import { escalatedModelEffort } from "./escalation.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
@@ -63,6 +64,7 @@ import {
 } from "./service-provision.js";
 import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
 import {
+  changedFilesSinceFixSnapshot,
   CHECK_CONFIG_FIX_GUIDANCE,
   integrityFailTag,
   integrityHeadline,
@@ -74,7 +76,9 @@ import {
 } from "./gate-autofix.js";
 import { clearHistory } from "./history.js";
 import { loadProfile, resolveCommand } from "./profile-loader.js";
-import { applyPrototype, surfacePrototypeModuleSearch } from "./prototype-cache.js";
+import { applyPrototype, DENY_SEGMENTS, surfacePrototypeModuleSearch } from "./prototype-cache.js";
+import { filterAgentAuthored } from "./task-completion.js";
+import { inNonSourceDir } from "./file-classify.js";
 import { replaceActiveWatcher } from "./runtime-error-watcher.js";
 import { ensureViteRuntimeInjection, viteSourceEditAllowed } from "./vite-runtime-injector.js";
 import { log } from "./logger.js";
@@ -253,6 +257,19 @@ export function classifyEmptyTweak(input: {
     : "fail";
 }
 
+/** Prompt 221: Faz 5'te yazma kaydı yokken dosya durumundan bulunan değişikliklerin denetim olayı (ayrıntı: sayı ve ilk yollar). */
+export const PHASE5_FILE_STATE_EVENT = "phase-5-file-state-writes";
+
+/**
+ * SAF (prompt 221): faz başı yedeğine göre değişen dosyalardan ajanın işi sayılanlar — MyCL'in kendi çıktıları (`filterAgentAuthored`:
+ * `.mycl`, `devs/`, kılavuz, belge ve görsel), bağımlılık, derleme ve test çıktısı klasörleri hariç (köke göreli, tekil).
+ */
+export function phase5FileStateChanges(changed: readonly string[]): string[] {
+  return [...new Set(filterAgentAuthored(changed))].filter(
+    (f) => !inNonSourceDir(f) && !f.split("/").some((seg) => DENY_SEGMENTS.has(seg)),
+  );
+}
+
 /**
  * SAF (prompt 187, deneme 159): normal kipte ajan koşusu bittikten sonraki karar. Zorunlu dosya (package.json) denetimi
  * "değişiklik gerekmedi" kararından ÖNCE gelir. Deneme 159'da ajan onay isteyip hiçbir araç çağırmadan bitti; eski sırada önce
@@ -324,6 +341,8 @@ export class Phase5Controller {
   private tweakWriteErrors = 0;
   /** Kullanıcı rötuşundan ÖNCE alınan kaynak kopyası (yoksa null); koşu bitince silinir. */
   private tweakProbeDir: string | null = null;
+  /** Prompt 221: normal kipte faz başı yedeği ("değişiklik gerekmedi" kararında dosya durumunun tabanı). */
+  private phaseStartSnap: FixSnapshot | undefined;
   /** Kod haritası (2026-11-27): bu koşu harita kapsamında mı (rötuş dışı) ve ajanın metni. */
   private codeMapEligible = false;
   private agentText = "";
@@ -482,6 +501,24 @@ export class Phase5Controller {
       caller: "mycl-orchestrator",
       detail: `${gate} ${resolved ? "resolved" : "unresolved"}`,
     }).catch(() => {});
+  }
+
+  /**
+   * Prompt 221: faz başı yedeğine göre bu koşuda eklenen ya da değişen proje dosyaları (`changedFilesSinceFixSnapshot`: git yedeğinde
+   * referanstan beri, kopya yedeğinde içerik karşılaştırması — ince ayar kipinin ölçüsüyle aynı). MyCL'in kendi çıktıları ve silinen
+   * dosyalar (haritadan yerleşip kaldırılanlar) sayılmaz (`phase5FileStateChanges`). Yedek yoksa ya da okunamazsa görünür not ve null.
+   */
+  private async filesChangedSincePhaseStart(): Promise<string[] | null> {
+    const root = this.state.project_root;
+    const changed = await changedFilesSinceFixSnapshot(root, this.phaseStartSnap);
+    if (changed === null) {
+      emitChatMessage(
+        "system",
+        "ℹ️ Faz 5: bu fazda değişen dosyalar ölçülemedi (faz başı yedeği yok ya da okunamadı) — \"değişiklik gerekmedi\" kararı yalnız yazma kaydından verildi.",
+      );
+      return null;
+    }
+    return phase5FileStateChanges(changed).filter((f) => existsSync(join(root, f)));
   }
 
   /**
@@ -767,7 +804,8 @@ export class Phase5Controller {
     // ajan ne silerse silsin geri alınabilir (git checkpoint / git yoksa ~/.mycl/backups).
     // 2026-11-27 (koşu 22, Faz 8'deki aynı kök): faz başı yedeği geri alma NOKTASI KURMAZ — sonraki bir düzeltmenin
     // geri alma hedefi olup arayüz kodunu silmesin. Yalnız elle dönüş için (snapshotAttemptStart).
-    if (!isTweakMode) await snapshotAttemptStart(this.state.project_root, Date.now());
+    // Prompt 221: yedek "değişiklik gerekmedi" kararında dosya durumunun tabanıdır (yazma kaydı yokken bu fazda ne değişti).
+    if (!isTweakMode) this.phaseStartSnap = await snapshotAttemptStart(this.state.project_root, Date.now());
     // Tasarım paneli/müzakere bittiyse banner'ı codegen'e geri al (staleness yok — her adım kendi etiketi).
     emitPhaseRunning(isTweakMode ? "UI rötuşu yazılıyor" : "UI kodu yazılıyor");
     // KULLANICI RÖTUŞU: koşu yazma kanıtı bırakmadan biterse "hiçbir kaynak dosya değişmedi" hükmü dosya
@@ -1004,24 +1042,42 @@ export class Phase5Controller {
         return "fail";
       }
       if (after.kind === "no_change_needed") {
-        // YZLLM 2026-06-15 (re-test8 bulgusu): Ajan DOĞAL bitti (outcome="done" — fail/abort yukarıda
-        // yakalandı) ama hiç dosya yazmadı → kod spec'i ZATEN karşılıyor, DEĞİŞİKLİK GEREKMEDİ (örn.
-        // önceki iterasyon çözmüş; YouTube binding gibi). Önceden bu "hata" sayılıp SONSUZ retry/loop
-        // yaratıyordu ("no ui-file-write" → fail → yeniden Faz 5 → aynı sonuç). Doğru davranış:
-        // zaten-karşılanıyor → fazı TEMİZ tamamla (no-op). Ajan gerçekten üretemediyse de downstream
-        // (Faz 6 görsel-inceleme + Faz 8 testler + 10-17 gate'ler) yakalar → fail-safe. return YOK:
-        // dev-server-start + phase-5-complete'e DÜŞ (zorunlu dosya yukarıda denetlendi).
-        emitChatMessage(
-          "system",
-          "✅ Faz 5: Kod spec'i ZATEN karşılıyor görünüyor — değişiklik gerekmedi (ajan inceledi, yazacak yeni bir şey bulmadı). Faz temiz geçiliyor; Faz 6'da UI'yi yine de inceleyeceksin.",
-        );
-        await appendAudit(this.state.project_root, {
-          ts: Date.now(),
-          phase: 5,
-          event: "phase-5-no-change-needed",
-          caller: "mycl-orchestrator",
-          detail: "codegen doğal bitti + hiç write yok → kod zaten spec'i karşılıyor",
-        });
+        // Prompt 221 (deneme 228): yazma kaydı yok ama faz başı yedeğine göre proje dosyaları değiştiyse (kabuk komutuyla yazılmış)
+        // "değişiklik gerekmedi" denmez; faz bugünkü yazma yolundan sürer (aşağıdaki kapılar ve sunucu aynen). Ölçülemezse bugünkü karar.
+        const shellWritten = await this.filesChangedSincePhaseStart();
+        if (shellWritten !== null && shellWritten.length > 0) {
+          const head = shellWritten.slice(0, 5).join(", ") + (shellWritten.length > 5 ? ` (+${shellWritten.length - 5})` : "");
+          emitChatMessage(
+            "system",
+            `ℹ️ Faz 5: dosya araçlarıyla yazma kaydı yok ama bu fazda ${shellWritten.length} proje dosyası değişti (${head}) — dosyalar kabuk komutuyla yazılmış görünüyor. "Değişiklik gerekmedi" denmedi; faz yazma yolundan sürüyor.`,
+          );
+          await appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 5,
+            event: PHASE5_FILE_STATE_EVENT,
+            caller: "mycl-orchestrator",
+            detail: `files=${shellWritten.length} ui_file_write=0 | ${shellWritten.slice(0, 8).join(", ")}${shellWritten.length > 8 ? ` (+${shellWritten.length - 8})` : ""}`.slice(0, 300),
+          }).catch((e: unknown) => log.warn("phase-5", "dosya durumu izi yazılamadı", e));
+        } else {
+          // YZLLM 2026-06-15 (re-test8 bulgusu): Ajan DOĞAL bitti (outcome="done" — fail/abort yukarıda
+          // yakalandı) ama hiç dosya yazmadı → kod spec'i ZATEN karşılıyor, DEĞİŞİKLİK GEREKMEDİ (örn.
+          // önceki iterasyon çözmüş; YouTube binding gibi). Önceden bu "hata" sayılıp SONSUZ retry/loop
+          // yaratıyordu ("no ui-file-write" → fail → yeniden Faz 5 → aynı sonuç). Doğru davranış:
+          // zaten-karşılanıyor → fazı TEMİZ tamamla (no-op). Ajan gerçekten üretemediyse de downstream
+          // (Faz 6 görsel-inceleme + Faz 8 testler + 10-17 gate'ler) yakalar → fail-safe. return YOK:
+          // dev-server-start + phase-5-complete'e DÜŞ (zorunlu dosya yukarıda denetlendi).
+          emitChatMessage(
+            "system",
+            "✅ Faz 5: Kod spec'i ZATEN karşılıyor görünüyor — değişiklik gerekmedi (ajan inceledi, yazacak yeni bir şey bulmadı). Faz temiz geçiliyor; Faz 6'da UI'yi yine de inceleyeceksin.",
+          );
+          await appendAudit(this.state.project_root, {
+            ts: Date.now(),
+            phase: 5,
+            event: "phase-5-no-change-needed",
+            caller: "mycl-orchestrator",
+            detail: "codegen doğal bitti + hiç write yok → kod zaten spec'i karşılıyor",
+          });
+        }
       }
 
       // NOT: `phase-5-complete` audit'i dev server READY olduktan sonra yazılır

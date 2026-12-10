@@ -39,7 +39,8 @@ describe("çağrı yerleri kararı kullanır", () => {
   });
   it("Faz 13 düzeltmesi ve kapı düzeltmesinin geçiş yolları yeniden başlatır", () => {
     expect(src).toContain("await restartAppAfterInPhaseFix(state, 13, [...sec13Edited], false);");
-    const gate = "await restartAppAfterInPhaseFix(state, next, courtFix?.editedFiles ?? [], gateFixInstallFailed);";
+    // Prompt 221: karar Edit kaydı ∪ dosya durumu listesiyle (`fixChangedFiles`).
+    const gate = "await restartAppAfterInPhaseFix(state, next, courtFix ? fixChangedFiles(courtFix) : [], gateFixInstallFailed);";
     expect(src.split(gate).length - 1).toBe(2);
   });
 });

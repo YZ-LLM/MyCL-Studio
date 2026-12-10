@@ -20,7 +20,8 @@
 import { allBlindspotLensTasks } from "./task-queue/system-task.js";
 import { lastOutcomeByPhase } from "./harness-verdict.js";
 import type { AuditEvent } from "./types.js";
-import { isTestPath } from "./file-classify.js";
+import { hasSourceExt, isBuildConfigFile, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
+import { DENY_SEGMENTS } from "./prototype-cache.js";
 import { isAbsolute, relative } from "node:path";
 
 /** Audit olayının bu modül için gereken alanları (harness-verdict ile aynı gevşek şekil). */
@@ -232,6 +233,21 @@ export function filterAgentAuthored(files: readonly string[]): string[] {
     out.push(f);
   }
   return out;
+}
+
+/**
+ * SAF (prompt 221): dosya durumu kanıtına (prompt 220) giren dosyalar — `filterAgentAuthored` ve yalnız kaynak kapsamı: kaynak
+ * uzantılı, kök derleme ya da test ayarı değil (`isBuildConfigFile`), MyCL'in E2E klasöründe ya da test çıktısı klasöründe değil.
+ * MyCL'in projeye tek seferlik yazdıkları (Playwright ayarı ve E2E klasörü, E2E bağımlılığı ve kilit dosyası, kapı ayarları, vite
+ * eki, `.gitignore` satırları, CSP meta etiketi) böylece ajanın işi sayılmaz; yoksa var olan projede R4 delinir. Kaynak dosyası
+ * olmayan değişiklik (yalnız stil, şablon, ayar) dosya durumundan kanıt olmaz: tamamlanma bugünkü olay kanıtına kalır.
+ */
+export function fileStateEvidenceFiles(files: readonly string[]): string[] {
+  return filterAgentAuthored(files).filter((f) => {
+    const p = f.replace(/\\/g, "/");
+    const segs = p.split("/");
+    return hasSourceExt(p) && !isBuildConfigFile(p) && !segs.includes(MYCL_E2E_DIR) && !segs.some((s) => DENY_SEGMENTS.has(s));
+  });
 }
 
 /**

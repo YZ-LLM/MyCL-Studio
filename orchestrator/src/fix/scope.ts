@@ -195,6 +195,29 @@ export async function noteIterationBaseMissing(projectRoot: string, iterationTs:
 }
 
 /**
+ * Prompt 221: bu istekte (istek tabanından beri) eklenen ya da değişen dosyalar, dosya durumundan. Düzeltme checkpoint'i bu sorunun
+ * tabanı değildir ("bu istekte ne değişti"). Taban yoksa ya da okunamazsa görünür not (`noteIterationBaseMissing`, istek başına bir
+ * kez) ve `null`: çağıran bugünkü yoluna (yazma olaylarına) döner. Prompt 220'nin tamamlanma kanıtı ve Faz 8 borç taraması kullanır.
+ */
+export async function requestChangedFiles(
+  state: Pick<State, "project_root" | "fix_checkpoint_ref" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
+): Promise<string[] | null> {
+  let reason: string;
+  try {
+    const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
+    if (base.kind === "iteration") {
+      const r = await changedSinceIterationBase(state.project_root, base.ref);
+      if (r.ok) return r.files;
+      reason = r.reason;
+    } else reason = base.kind === "head" ? base.reason : "istek tabanı seçilemedi";
+  } catch (e) {
+    reason = `dosya durumu ölçülemedi: ${String(e).slice(0, 120)}`;
+  }
+  await noteIterationBaseMissing(state.project_root, state.iteration_started_at, reason).catch(() => {});
+  return null;
+}
+
+/**
  * Prompt 165: bu işte eklenen/değişen dosyalar (silinenler hariç) ve — istek tabanında — eklenen/değişen satırlar. Taban
  * `resolveWorkBase` sırasıyla; istek tabanı okunamazsa görünür not + HEAD yolu. `lines` yalnız istek tabanında dolu (öteki
  * yollarda çağıran `getChangedLineNumbers` kullanır).

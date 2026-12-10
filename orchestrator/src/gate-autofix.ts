@@ -24,7 +24,7 @@ import {
 } from "./behavior-consent-gate.js";
 import { appendBehaviorConsent } from "./behavior-consent.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
-import { inNonSourceDir, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
+import { hasSourceExt, inNonSourceDir, isBuildConfigFile, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
 import { appendAudit, readAuditLog } from "./audit.js";
 import type { MyclConfig } from "./config.js";
 import type { AuditEvent, PhaseId, State } from "./types.js";
@@ -35,7 +35,7 @@ import { managedAppInstruction } from "./tool-policy.js";
 import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
-import { appliedPrototypeReader } from "./prototype-cache.js";
+import { appliedPrototypeReader, DENY_SEGMENTS } from "./prototype-cache.js";
 import { isStubGateCommand } from "./base/mechanical-runner.js";
 import { requestedChangesContextForAgent } from "./phase-3.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
@@ -65,6 +65,70 @@ export interface GateAutofixResult {
   configRestored?: boolean;
   /** Prompt 146: fazın süre bütçesi aşıldığı için düzeltme BAŞLATILMADI (`ran` false; kapı düşmüş kalır, failPhase dürüst düşürür). */
   budgetExceeded?: boolean;
+  /**
+   * Prompt 221: kabul edilen düzeltmenin yedeğe göre değiştirdiği ve Edit kaydında olmayan dosyalar (`fixFileStateExtras`: Write ya da
+   * kabuk komutuyla yazılan kaynak dosyası, kök ayarı, bağımlılık bildirimi). Kurulum, uygulamayı yeniden başlatma ve geç düzeltme
+   * kararları `fixChangedFiles` ile ikisinin birleşimini okur.
+   */
+  fileStateFiles?: string[];
+}
+
+/** Prompt 221: kurulum, yeniden başlatma ve geç düzeltme kararlarının listesi — Edit kaydı ∪ dosya durumu (bütünlük denetimi gibi). */
+export function fixChangedFiles(fix: Pick<GateAutofixResult, "editedFiles" | "fileStateFiles">): string[] {
+  return fix.fileStateFiles?.length ? [...fix.editedFiles, ...fix.fileStateFiles] : fix.editedFiles;
+}
+
+/** Prompt 221: düzeltmede dosya durumundan bulunan dosyaların denetim olayı (ayrıntı: faz, sayı ve ilk yollar). */
+export const GATE_AUTOFIX_FILE_STATE_EVENT = "gate-autofix-file-state";
+
+/**
+ * SAF (prompt 221): yedeğe göre değişen dosyalardan Edit kaydında olmayan ve kararlara giren (köke göreli, sıralı). Kaynak uzantılı
+ * dosya, kök derleme ya da test ayarı (`isBuildConfigFile`) ve profilin bağımlılık bildirim dosyası girer; düzelticinin koştuğu
+ * testlerin bıraktıkları (veritabanı dosyası, önbellek, rapor, derleme çıktısı) girmez: kapsam dışı klasörler ve öteki uzantılar
+ * sayılmaz. Böylece yalnız Edit kullanan düzeltmede kararlar bugünküyle aynı kalır.
+ */
+export function fixFileStateExtras(
+  projectRoot: string,
+  editedFiles: readonly string[],
+  changed: readonly string[],
+  manifestFiles: readonly string[],
+): string[] {
+  const norm = (f: string) => (isAbsolute(f) ? relative(projectRoot, f) : f).replace(/^\.\//, "");
+  const seen = new Set(editedFiles.map(norm));
+  const out = new Set<string>();
+  for (const raw of changed) {
+    const f = norm(raw);
+    if (!f || f.startsWith("..") || seen.has(f)) continue;
+    if (isExcludedScopePath(f) || f.split("/").some((seg) => DENY_SEGMENTS.has(seg))) continue;
+    if (hasSourceExt(f) || isBuildConfigFile(f) || fixTouchedManifest(projectRoot, [f], manifestFiles)) out.add(f);
+  }
+  return [...out].sort();
+}
+
+/**
+ * Prompt 221: kabul edilen düzeltmenin dosya durumundan bulunan dosyaları (`fixFileStateExtras`); bulunursa denetim kaydına tek satır.
+ * Yedeğe göre liste hesaplanamazsa boş: kararlar bugünkü Edit listesiyle verilir (bütünlük denetimi aynı eksikliği görünür yazar).
+ */
+async function fixFileStateFiles(
+  state: State,
+  phaseId: PhaseId,
+  editedFiles: readonly string[],
+  snapshot: FixSnapshot | undefined,
+): Promise<string[]> {
+  const changed = await changedFilesSinceFixSnapshot(state.project_root, snapshot);
+  if (!changed || changed.length === 0) return [];
+  const profile = state.stack ? await loadProfile(state.stack).catch(() => null) : null;
+  const extras = fixFileStateExtras(state.project_root, editedFiles, changed, profile?.manifest_files ?? []);
+  if (extras.length > 0) {
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: phaseId,
+      event: GATE_AUTOFIX_FILE_STATE_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `files=${extras.length} edit_kaydi=${editedFiles.length} | ${extras.slice(0, 8).join(", ")}${extras.length > 8 ? ` (+${extras.length - 8})` : ""}`.slice(0, 300),
+    }).catch((e: unknown) => log.warn("gate-autofix", "dosya durumu izi yazılamadı", e));
+  }
+  return extras;
 }
 
 // ───────── Test düzeneğini gevşeten düzeltme (prompt 145) ─────────
@@ -1836,7 +1900,9 @@ export async function runGateAutofix(
     // Prompt 176 B: kabul edilen düzeltmenin düzenlediği ölçü ayarları görünür yazılır (dosya başına bir satır ve bir olay).
     const accepted = async (ran: boolean): Promise<GateAutofixResult> => {
       await reportCheckConfigEdits(state.project_root, phaseId, check);
-      return { ran, editedFiles: [...editedFiles], ...(snapshot ? { snapshot } : {}) };
+      // Prompt 221: kurulum, yeniden başlatma ve geç düzeltme kararları için dosya durumu (kapı yeniden koşmadan önce ölçülür).
+      const fileStateFiles = await fixFileStateFiles(state, phaseId, [...editedFiles], snapshot);
+      return { ran, editedFiles: [...editedFiles], ...(fileStateFiles.length > 0 ? { fileStateFiles } : {}), ...(snapshot ? { snapshot } : {}) };
     };
     if (loosenedOf(check).length > 0) return await refuseLoosening(loosenedOf(check));
     let viol = retryableOf(check);
