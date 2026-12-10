@@ -777,9 +777,12 @@ export function __setCurrentTaskForTest(taskId: string | null, taskRoot: string 
 export async function __reconcileForTest(): Promise<void> {
   await reconcileAndDrainTasks();
 }
-/** TEST-ONLY seam (prompt 220): akış sonu iş damgası kararını çağıran yeri doğrudan koş (dosya durumu kanıtı uçtan uca). */
-export async function __onTaskMaybeCompleteForTest(projectRoot: string): Promise<void> {
-  await onTaskMaybeComplete(projectRoot);
+/**
+ * TEST-ONLY seam (prompt 220): akış sonu iş damgası kararını çağıran yeri doğrudan koş (dosya durumu kanıtı uçtan uca).
+ * Ürün çağrısı değildir; `boot-finish-completed-task` testi ürün akışındaki tek çağrıyı sayar, bu yüzden kapı `return` ile döner.
+ */
+export function __onTaskMaybeCompleteForTest(projectRoot: string): Promise<void> {
+  return onTaskMaybeComplete(projectRoot);
 }
 /**
  * TEST-ONLY seam (prompt 70): senaryo bitince arka planda süren iş (akış sonunun açtığı kuyruk işi, uzlaştırma) BİTSİN —
