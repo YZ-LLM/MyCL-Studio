@@ -19,7 +19,7 @@ import { runClaudeCliSession, type CliSessionTurnOpts } from "../cli-session.js"
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
 import { isClaudeAvailable } from "../codegen/cli-backend.js";
-import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy } from "../config.js";
+import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy, tierUltracodeForModel } from "../config.js";
 import { emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
 import { log } from "../logger.js";
 import { withReadOnlyProject } from "../tool-policy.js";
@@ -106,6 +106,9 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
         allowedTools: ["Read", "Grep", "Glob", "Bash"],
         disallowedTools: ["Write", "Edit", "NotebookEdit"],
         effort,
+        // Prompt 219: modelin sınıf ultracode anahtarı. Bugün ultracode'u GERÇEKTEN alan tek çağrı türü bu (tool-policy.
+        // tierUltracodeAllowed): oturum süreç kapanana kadar bekler ve onay bloğu metnin SON bloğundan okunur (extractKindBlock).
+        tierUltracode: tierUltracodeForModel(opts.config, opts.modelId),
         // İTERASYON GATE'LERİ (Faz C): onay fazları (3/4/7) bugün yazma aracı almıyor, ama kanca
         // sözleşmesi faz ayrımı yapmaz — burada erken bağlanması iki işe yarar: ileride bir onay
         // fazına yazma açılırsa gate KENDİLİĞİNDEN geçerli olur, ve kancalar bu claude sürümünde

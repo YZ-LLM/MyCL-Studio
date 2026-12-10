@@ -20,6 +20,8 @@ import {
   readAgentBackends,
   readClaudeCodeFlags,
   mergeTierEffort,
+  mergeTierUltracode,
+  tierUltracodeNotice,
   readFeatures,
   readSelectedModels,
   orchestratorModelId,
@@ -3234,6 +3236,24 @@ function emitUnknownModelWarning(sel: SelectedModels): void {
   if (once) emitChatMessage("system", once);
 }
 
+/** Prompt 219: ✅ iletisindeki ultracode satırı — iki sınıfın kaydedilen hali. */
+function tierUltracodeSummary(config: MyclConfig): string {
+  const byTier = config.claude_code_flags.ultracode_by_tier;
+  const on = (t: "strong" | "balanced") => (byTier?.[t] === true ? "açık" : "kapalı");
+  return `güçlü: ${on("strong")} · dengeli: ${on("balanced")}`;
+}
+
+/**
+ * Prompt 219 (D, KATI #4): sınıf ultracode'u açıksa hangi çağrı türüne verildiğini ve hangilerine neden verilmediğini sohbete
+ * yazar. Çağrı başına DEĞİL: aynı satır proje açılışı başına bir kez, ayar değişince yeniden (`modelChoiceLineIfChanged`).
+ */
+function emitTierUltracodeNotice(config: MyclConfig): void {
+  const line = tierUltracodeNotice(config);
+  if (!line) return;
+  const once = modelChoiceLineIfChanged("tier-ultracode", line);
+  if (once) emitChatMessage("system", once);
+}
+
 /** Config'i yüklemeyi dener, durumu UI'a yollar. */
 async function emitConfigStatus(): Promise<boolean> {
   try {
@@ -3244,6 +3264,7 @@ async function emitConfigStatus(): Promise<boolean> {
     });
     emitUnknownModelWarning(runtime.config.selected_models);
     emitKeylessBackendNotice(runtime.config);
+    emitTierUltracodeNotice(runtime.config);
     setHasApiChannel(() => (runtime.config ? hasApiKeys(runtime.config) : true));
     emit("config_status", { ready: true });
     return true;
@@ -3495,6 +3516,7 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
       // (mahkeme bulgusu; yorumdaki "proje başına bir kez" iddiası bu dal olmadan doğru değildi).
       // resetModelChoiceCache her açılışta temizlendiği için satır proje başına en fazla bir kez çıkar.
       if (runtime.config) emitUnknownModelWarning(runtime.config.selected_models);
+      if (runtime.config) emitTierUltracodeNotice(runtime.config); // prompt 219: aynı kural, proje başına bir kez
     }
     // Onboarding (yabancı projeyi entegre et — "Proje Aç"): klasörü loadOrInit'ten ÖNCE sınıflandır.
     // loadOrInit `.mycl/state.json` yazınca sınıf "mycl"e döner → foreign tespiti kaçardı (mahkeme Mercek-A/B/C).
@@ -4523,6 +4545,8 @@ async function handleSaveSelectedModels(
     cache_ttl?: ClaudeCodeFlags["cache_ttl"];
     /** Prompt 213: sınıf başına efor (güçlü, dengeli); boş metin o sınıfı temizler, geçersiz değer yazılmaz. */
     tier_effort?: Partial<Record<"strong" | "balanced", string>>;
+    /** Prompt 219: sınıf başına ultracode anahtarı (güçlü, dengeli); true açar, false kapatır, başka değer yazılmaz. */
+    tier_ultracode?: Partial<Record<"strong" | "balanced", boolean>>;
   },
 ): Promise<void> {
   log.info("orchestrator", "save_selected_models", payload);
@@ -4537,7 +4561,10 @@ async function handleSaveSelectedModels(
     // gerisi (translator/main/orchestrator/model_tiers) selected_models'e gider.
     // Eski arayüzden `multi_agent_selection` gelirse ayıklanır ve yok sayılır (Çoklu Ajan Seçimi kaldırıldı, 2026-11-28).
     const { effort, backends, design_workflow, agent_teams_optin, cache_ttl, tier_effort, ...rest } = payload;
-    const { multi_agent_selection: _droppedMultiAgent, ...sel } = rest as typeof rest & { multi_agent_selection?: unknown };
+    // Prompt 219: sınıf ultracode anahtarı da modellerden ayrılır (selected_models'e yazılmaz).
+    const { multi_agent_selection: _droppedMultiAgent, tier_ultracode, ...sel } = rest as typeof rest & {
+      multi_agent_selection?: unknown;
+    };
     void _droppedMultiAgent;
     // "Plan Modeli" seçicisinde "— varsayılan —" seçilirse boş string gelir. Alan-bazlı merge boş değeri
     // "koru" saydığı için bu AÇIK temizleme olmadan alan bir kez set edildikten sonra geri alınamazdı —
@@ -4563,6 +4590,10 @@ async function handleSaveSelectedModels(
     // Prompt 213: sınıf başına efor — yalnız geçerli değer yazılır, boş metin o sınıfı temizler (saf kural: mergeTierEffort).
     if (tier_effort && typeof tier_effort === "object") {
       flagsPatch.effort_by_tier = mergeTierEffort((await readClaudeCodeFlags()).effort_by_tier, tier_effort);
+    }
+    // Prompt 219: sınıf başına ultracode anahtarı — yalnız true/false yazılır (saf kural: mergeTierUltracode).
+    if (tier_ultracode && typeof tier_ultracode === "object") {
+      flagsPatch.ultracode_by_tier = mergeTierUltracode((await readClaudeCodeFlags()).ultracode_by_tier, tier_ultracode);
     }
     if (Object.keys(flagsPatch).length > 0) {
       const { persistClaudeCodeFlags } = await import("./config.js");
@@ -4599,7 +4630,9 @@ async function handleSaveSelectedModels(
         `✅ Ayarlar uygulandı — yeniden başlatma GEREKMEZ. Bir sonraki iş şu ayarla koşar:\n` +
           `• Backend → main: ${label(b?.main)}, translator: ${label(b?.translator)}, orkestratör: ${label(b?.orchestrator)}\n` +
           `• Model → main: ${fresh.selected_models.main}` +
-          `${flagsPatch.effort ? ` · efor: ${flagsPatch.effort}` : ""}`,
+          `${flagsPatch.effort ? ` · efor: ${flagsPatch.effort}` : ""}` +
+          // Prompt 219: sınıf ultracode anahtarının kaydedilen hali (yalnız istek bu alanı taşıdıysa).
+          `${tier_ultracode && typeof tier_ultracode === "object" ? `\n• Ultracode (abonelik) → ${tierUltracodeSummary(fresh)}` : ""}`,
       );
       // Katalog DIŞI model seçildiyse GERÇEKTEN çağrılabilir mi dene (YZLLM 2026-08-04). Ayar ne olursa
       // olsun KAYDEDİLDİ (kullanıcı ayarı kral) — bu yalnız erken uyarı: model yanlış yazıldıysa kullanıcı
@@ -4764,6 +4797,8 @@ async function handleReadSelectedModels(): Promise<void> {
       effort: flags.effort ?? "max",
       // Prompt 213: sınıf başına efor (yalnız seçili sınıflar) — Ayarlar'daki sınıf efor kutuları için.
       tier_effort: flags.effort_by_tier ?? {},
+      // Prompt 219: sınıf başına ultracode anahtarı (yalnız açık sınıflar) — Ayarlar'daki sınıf ultracode kutuları için.
+      tier_ultracode: flags.ultracode_by_tier ?? {},
       backends,
       // v15.13: auto-model katmanları + tasarım fan-out flag'leri — Settings seçicileri için.
       model_tiers: sel?.model_tiers,

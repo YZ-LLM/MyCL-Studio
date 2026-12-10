@@ -20,7 +20,7 @@ import { selectEffortForTask } from "../model-catalog.js";
 import { autoBackendPair } from "../cli-rate-limit.js";
 import { isApiAccountError } from "../claude-api.js";
 import { isClaudeAvailable } from "../codegen/cli-backend.js";
-import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy } from "../config.js";
+import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy, tierUltracodeForModel } from "../config.js";
 import { appendHistory } from "../history-loader.js";
 import { recordClarify } from "../clarify-log.js";
 import { localizeOptionLabels, t } from "../i18n.js";
@@ -253,6 +253,8 @@ export class CliQaAskqBackend implements QaAskqBackend {
         allowedTools: ["Read", "Grep", "Glob"],
         disallowedTools: PURE_REASONING_DISALLOWED_TOOLS,
         effort,
+        // Prompt 219: anahtar verilir, karar çalıştırıcıda — bu politika alt ajanı yasakladığı için ultracode EKLENMEZ.
+        tierUltracode: tierUltracodeForModel(opts.config, opts.modelId),
         // İTERASYON GATE'LERİ (Faz C): bkz. production-schema-cli-backend — kanca sözleşmesi
         // faz ayrımı yapmaz; erken bağlanması kancaların yüklenmediğini kod yazılmadan yakalar.
         gateOverlayPhase: opts.state.current_phase,

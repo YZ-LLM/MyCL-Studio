@@ -29,7 +29,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { mainAgentLanguageReminder } from "../agent-language.js";
-import { effortBaseForModel, isTurkishMode } from "../config.js";
+import { effortBaseForModel, isTurkishMode, tierUltracodeForModel } from "../config.js";
 import { guardSandboxOrWarn, sandboxSettingsArgs, needsLocalBinding } from "../agent-sandbox.js";
 import { isWriteTool } from "../gate-overlay/decide.js";
 import {
@@ -91,7 +91,7 @@ import { log } from "../logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog, type ModelCallLog } from "../agent-trace.js";
 import { globalConfigDir } from "../paths.js";
 import { dedupePathValue, safeEnv, PYTHON_NO_BYTECODE_ENV } from "../safe-env.js";
-import { PROCESS_KILL_DENY, withDangerousBashDeny } from "../tool-policy.js";
+import { cliUltracodeAndEffort, PROCESS_KILL_DENY, tierUltracodeAllowed, withDangerousBashDeny } from "../tool-policy.js";
 import { extractTokenUsage } from "../cli-json.js";
 
 /** Tehlikeli bash → CLI --disallowedTools (tek kaynak: tool-policy.DANGEROUS_BASH_DENY).
@@ -944,13 +944,20 @@ export class CliCodegenBackend implements CodegenBackend {
     // MCP'sine bağımlı DEĞİL). Prompt ipucu YUKARIDA systemPrompt'a birleştirildi (ikinci --append-system-prompt faz
     // talimatını ezerdi — mahkeme CRITICAL). null → eklenmez (grep fallback; KATI #4 görünür uyarı ensure'da verildi).
     args.push(...cbm.mcpArgs);
+    // Prompt 219 (D): ultracode ve efor bayrağı üç çalıştırıcıyla aynı kaynaktan. Sınıf ultracode'u kod yazan ajana VERİLMEZ
+    // (tierUltracodeAllowed("codegen") → hayır): yazma kanıtı ve ret kayıtları ajanın akıştaki kendi araç olaylarından okunur,
+    // iş akışı ajanlarının olayları akışa düşmez. Genel efor "ultracode" eski yol, aynen.
+    const uc = cliUltracodeAndEffort(
+      effort,
+      tierUltracodeForModel(opts.config, opts.modelId) && tierUltracodeAllowed("codegen", codegenDisallowedTools(opts.tag)),
+    );
     // v15.11 GÜVENLİK: --settings ile sandbox (+ ultracode) — ajanı proje-root'a hapset.
     // YEREL PORT (2026-07-30): yalnız gerçekten sunucu/tarayıcı testi koşan codegen fazlarına
     // (needsLocalBinding açık listesi) — diğer etiketlerde ayar eski haliyle birebir aynı.
     args.push(
       ...sandboxSettingsArgs(
         opts.state.project_root,
-        effort === "ultracode",
+        uc.ultracode,
         { localBinding: needsLocalBinding(opts.tag) },
         // GATE OVERLAY (Faz C): kancalar yalnız bu iterasyonda tool_deny seçimi VARSA eklenir;
         // yoksa `hooks` anahtarı hiç yazılmaz → argv birebir eski.
@@ -959,9 +966,7 @@ export class CliCodegenBackend implements CodegenBackend {
     );
     // Prompt 197: düşünce özeti iz kaydı için istenir (yalnız görünürlük; üç çalıştırıcı aynı kaynaktan).
     args.push(...CLI_THINKING_DISPLAY_ARGS);
-    if (effort && effort !== "ultracode") {
-      args.push("--effort", effort);
-    }
+    args.push(...uc.effortArgs);
     return args;
   }
 }

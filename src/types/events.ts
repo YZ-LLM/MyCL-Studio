@@ -263,6 +263,14 @@ export interface TierEffortMap {
   strong?: string;
   balanced?: string;
 }
+/**
+ * Prompt 219: sınıf başına ultracode anahtarı — yalnız güçlü ve dengeli sınıf, varsayılan kapalı, yalnız abonelik (CLI).
+ * Okurken yalnız açık sınıflar gelir; kaydederken false o sınıfı kapatır.
+ */
+export interface TierUltracodeMap {
+  strong?: boolean;
+  balanced?: boolean;
+}
 
 export interface SelectedModelsEvent {
   kind: "selected_models";
@@ -277,6 +285,8 @@ export interface SelectedModelsEvent {
     model_tiers?: ModelTiers;
     /** Prompt 213: sınıf başına efor (yalnız seçili sınıflar). */
     tier_effort?: TierEffortMap;
+    /** Prompt 219: sınıf başına ultracode anahtarı (yalnız açık sınıflar). */
+    tier_ultracode?: TierUltracodeMap;
     /** v15.13: çok-ajanlı tasarım fan-out kapsamı. */
     design_workflow?: DesignWorkflowMode;
     /** v15.13: çatışma → gerçek Agent Teams müzakeresi opt-in. */
@@ -633,6 +643,8 @@ export type OrchestratorCommand =
         model_tiers?: ModelTiers;
         /** Prompt 213: sınıf başına efor. Boş metin o sınıfı temizler; geçersiz değer yazılmaz. */
         tier_effort?: TierEffortMap;
+        /** Prompt 219: sınıf başına ultracode anahtarı. false o sınıfı kapatır. */
+        tier_ultracode?: TierUltracodeMap;
         /** v15.13: çok-ajanlı tasarım fan-out kapsamı. */
         design_workflow?: DesignWorkflowMode;
         /** v15.13: çatışma → gerçek Agent Teams müzakeresi opt-in. */

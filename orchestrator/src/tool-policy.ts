@@ -239,3 +239,42 @@ export function withReadOnlyProject(
   const text = opts.enforced === false ? READ_ONLY_PROJECT_INSTRUCTION_UNENFORCED : READ_ONLY_PROJECT_INSTRUCTION;
   return `${systemPrompt}\n\n${text}\n\n${managedAppInstruction(managedAppUrl(), { ownServerAllowed: opts.ownServerAllowed })}`;
 }
+
+/**
+ * Prompt 219: CLI çağrısının ultracode ayarı ve efor bayrağı — üç çalıştırıcının (tek atış `cli-run.ts`, oturum `cli-session.ts`,
+ * kod yazan arka uç `codegen/cli-backend.ts`) TEK kaynağı. Genel efor `ultracode` (eski yol, aynen): ultracode `--settings`
+ * içinde, `--effort` YOK. Öteki eforlarda `--effort <düzey>` bugünkü gibi verilir; sınıf ultracode'u bu çağrıya verildiyse
+ * (`tierUltracode`) yanına `--settings` içinde ultracode eklenir ve efor bayrağı korunur (Claude Code belgesi: ultracode ayarı
+ * eforu değiştirmez; yalnız `--effort ultracode` bayrağı eforu xhigh yapar).
+ */
+export function cliUltracodeAndEffort(
+  effort: string | undefined,
+  tierUltracode: boolean,
+): { ultracode: boolean; effortArgs: string[] } {
+  if (effort === "ultracode") return { ultracode: true, effortArgs: [] };
+  return { ultracode: tierUltracode, effortArgs: effort ? ["--effort", effort] : [] };
+}
+
+/** Prompt 219 (D): CLI çağrısını kuran çalıştırıcı. */
+export type CliRunnerKind = "single-shot" | "session" | "codegen";
+
+/**
+ * Prompt 219 (D, "kapılar kör olmasın"): sınıf ultracode'u bu çağrıya verilebilir mi. Ultracode açıkken ajan işi arka planda
+ * koşan bir iş akışına (Workflow aracı ve onun alt ajanları) devredebilir; kapı o işi göremiyorsa ultracode VERİLMEZ:
+ *  - kod yazan arka uç: yazma kanıtı (`code-edit`, `tdd-*-write`, `ui-file-write`) ve ret kayıtları ajanın akıştaki KENDİ araç
+ *    olaylarından okunur. Claude Code belgesine göre akışa yalnız Agent aracıyla ve çatallanan beceriyle başlayan alt ajanların
+ *    olayları düşer; iş akışı ajanları o listede yok → kapı yazılanı göremezdi.
+ *  - tek atışlık çağrı: çağrı ilk sonuç olayında biter ve süreç grubu `RESULT_GRACE_MS` sonra kapanır (prompt 51). Belgeye
+ *    göre `-p` koşusu arka plandaki iş akışını ilk sonuçtan SONRA bekler ve ek bir tur atar → iş akışı yarıda kesilir, kapı
+ *    iş akışı bitmeden yazılmış cevabı ölçerdi.
+ *  - araç politikası alt ajanı yasaklayan çağrı (Agent ya da Task ret listesinde: salt okunur, saf akıl yürütme ve araçsız
+ *    politikalar, politika verilmeyen çağrı dahil): o çağrı türü alt ajansız tanımlıdır (bu dosyanın başı); ultracode'un işi
+ *    alt ajan yönetmektir.
+ * Kalan: süreç kapanana kadar bekleyen oturum çalıştırıcısı + alt ajana izin veren politika — bugün yalnız Faz 3 (brief),
+ * Faz 4 (spec) ve Faz 7 (veritabanı tasarımı) ajanı (`base/production-schema-cli-backend.ts`); çıktısı metnin son bloğundan okunur.
+ */
+export function tierUltracodeAllowed(runner: CliRunnerKind, disallowed: string[] | undefined): boolean {
+  if (runner !== "session") return false;
+  const deny = effectiveDisallowedTools(disallowed);
+  return !SUBAGENT_SPAWN_TOOLS.some((t) => deny.includes(t));
+}

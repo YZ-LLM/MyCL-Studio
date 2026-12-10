@@ -26,10 +26,12 @@ export interface ClaudeCodeFlags {
    * Main model efor seviyesi (Claude Code CLI backend için). low/medium/high/
    * xhigh/max → CLI `--effort <value>`. "ultracode" AYRI bir Claude Code
    * ayarı (efor seviyesi değil): CLI'a `--effort` ile DEĞİL, `--settings
-   * '{"ultracode": true}'` ile geçer; xhigh + dynamic workflows orchestration
-   * yapar; SADECE Opus 4.7/4.8'de geçerli. (Anthropic SDK/API'de "effort"/
-   * "ultracode" YOK — bunlar Claude Code CLI kavramı.) Aşama 3 wiring bu
-   * ayrımı uygular.
+   * '{"ultracode": true}'` ile geçer ve o çağrıda `--effort` verilmez (eski yol, prompt 219'da aynen).
+   * Prompt 219 (Claude Code belgesi, model-config "Ultracode"): ultracode ayarı eforu DEĞİŞTİRMEZ — açıkken Claude esaslı
+   * işlerde dinamik iş akışı (Workflow aracı, alt ajanlar) planlar; eforu xhigh'a yalnız `--effort ultracode` bayrağı çeker,
+   * MyCL o bayrağı vermez → bu yolda çağrı Claude Code'un varsayılan eforuyla koşar. Koşul model adı değil: ultracode, iş akışları
+   * kapalıysa ya da model xhigh eforu desteklemiyorsa kullanılamaz; xhigh dışındaki eforla birlikte açık kalması Claude Code
+   * v2.1.284 ister. (Anthropic SDK/API'de "effort"/"ultracode" YOK — bunlar Claude Code CLI kavramı; API yolu `max` sayar.)
    */
   effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultracode";
   /**
@@ -38,6 +40,13 @@ export interface ClaudeCodeFlags {
    * kuralı (`selectEffortForTask`) tabanın üstüne aynen uygulanır. `ultracode` sınıf eforu değildir; geçersiz değer yok sayılır.
    */
   effort_by_tier?: Partial<Record<EffortTier, TierEffort>>;
+  /**
+   * Prompt 219 (Ümit'in isteği, 2026-12-10): sınıf başına ultracode anahtarı — yalnız güçlü ve dengeli sınıf, varsayılan kapalı,
+   * yalnız abonelik (CLI) arka ucu; API yolu bu alanı okumaz. Açıkken o sınıfın çözülen modeliyle koşan çağrı (`tierUltracodeForModel`)
+   * ultracode'a izin verilen türdeyse (`tool-policy.tierUltracodeAllowed`) `--settings` içine `ultracode: true` alır ve `--effort`
+   * bugünkü kuralla (sınıf eforu + iş türü kuralı) aynen verilir. Genel efor `ultracode`tan ayrıdır; o eski yol aynen kalır.
+   */
+  ultracode_by_tier?: Partial<Record<EffortTier, boolean>>;
   betas?: string[];
   /**
    * v15.11 GÜVENLİK: spawn edilen main-ajan `claude` alt-süreçlerinin dosya
@@ -509,6 +518,71 @@ export function effortBaseForModel(
     }
   }
   return config.claude_code_flags?.effort;
+}
+
+/**
+ * Prompt 219: çağrının modelinin sınıf ultracode anahtarı — tek kaynak. Sınıf, `effortBaseForModel` ile aynı eşleşmeyle bulunur
+ * (çağrının KULLANDIĞI model, güçlü önce): model güçlü sınıfın çözülen modeliyse ve güçlü anahtar açıksa evet; dengeli sınıfın
+ * çözülen modeliyse ve dengeli anahtar açıksa evet; öteki her durumda hayır (sınıf dışı model, alan yok, `true` dışı değer).
+ * Çağrının ultracode'u alıp almayacağına çalıştırıcı karar verir (`tool-policy.tierUltracodeAllowed`).
+ */
+export function tierUltracodeForModel(
+  config: {
+    claude_code_flags?: Pick<ClaudeCodeFlags, "ultracode_by_tier">;
+    selected_models?: Pick<SelectedModels, "model_tiers">;
+  },
+  modelId: string | undefined,
+): boolean {
+  const byTier = config?.claude_code_flags?.ultracode_by_tier;
+  if (!byTier || !modelId) return false;
+  for (const tier of ["strong", "balanced"] as const) {
+    if (byTier[tier] === true && modelForTier(tier, config.selected_models?.model_tiers).id === modelId) return true;
+  }
+  return false;
+}
+
+/**
+ * Prompt 219: Ayarlar'dan gelen sınıf ultracode anahtarı (`save_settings.tier_ultracode`) → yeni `ultracode_by_tier`. Yalnız güçlü
+ * ve dengeli: `true` açar, `false` kapatır (alan düşer), öteki her değer o sınıfı olduğu gibi bırakır. Hiç açık sınıf kalmazsa
+ * undefined (alan ayar dosyasından düşer).
+ */
+export function mergeTierUltracode(
+  current: ClaudeCodeFlags["ultracode_by_tier"],
+  patch: Partial<Record<EffortTier, unknown>> | undefined,
+): ClaudeCodeFlags["ultracode_by_tier"] {
+  const next: Partial<Record<EffortTier, boolean>> = {};
+  for (const tier of ["strong", "balanced"] as const) {
+    if (current?.[tier] === true) next[tier] = true;
+    const v = patch?.[tier];
+    if (v === true) next[tier] = true;
+    else if (v === false) delete next[tier];
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/**
+ * Prompt 219 (D): sınıf ultracode'u açıkken sohbete bir kez yazılan bildirim (çağrı başına değil; index.ts aynı satırı proje
+ * başına bir kez, değişince yeniden basar). Hangi çağrı türüne verildiğini ve hangilerine neden verilmediğini söyler. Hiçbir
+ * sınıf açık değilse null.
+ */
+export function tierUltracodeNotice(config: {
+  claude_code_flags?: Pick<ClaudeCodeFlags, "ultracode_by_tier">;
+  selected_models?: Pick<SelectedModels, "model_tiers">;
+}): string | null {
+  const byTier = config?.claude_code_flags?.ultracode_by_tier;
+  const on = (["strong", "balanced"] as const).filter((t) => byTier?.[t] === true);
+  if (on.length === 0) return null;
+  const label = { strong: "güçlü", balanced: "dengeli" } as const;
+  const which = on
+    .map((t) => `${label[t]} sınıf (${modelForTier(t, config.selected_models?.model_tiers).id})`)
+    .join(", ");
+  return (
+    `⚡ Ultracode açık: ${which}. Yalnız abonelik (claude) çağrılarında ve yalnız Faz 3 (brief), Faz 4 (spec) ve ` +
+    `Faz 7 (veritabanı tasarımı) ajanına veriliyor; efor aynen kalıyor. Kod yazan ajanlara verilmiyor: yazma kanıtı ajanın ` +
+    `kendi araç olaylarından okunuyor, iş akışı ajanlarının olayları akışa düşmüyor. Tek atışlık çağrılara da verilmiyor ` +
+    `(orkestratör, Faz 9 bulucuları, müfettiş, hata analizi gibi): çağrı ilk sonuçta kapanıyor, arka plandaki iş akışı ` +
+    `yarıda kalırdı. Alt ajanın yasak olduğu çağrılara (Faz 1, 2 ve 9 soruları, salt okunur incelemeler) da verilmiyor.`
+  );
 }
 
 /**

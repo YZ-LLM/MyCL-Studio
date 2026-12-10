@@ -16,6 +16,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 - Kodu yazan ajanı bir kum havuzunda çalıştırır ve test düzeneğini gevşeten düzeltmeleri reddeder. Var olan bir testin beklentisi değiştirilerek, bir kural kod içi işaretle susturularak ya da ölçü ayarı gevşetilerek kapı geçilemez; davranış değişecekse ya da güvenlik bulgusu yanlış alarmsa sorulur. Onaylanan spec sonradan değiştirilemez; değişirse onaylı hâli geri yazılır.
 - Arayüz kurduğunda uygulamayı açar ve Faz 6'da senin incelemeni bekler.
 - Her işin başında süre tahmini verir; iş bitince tahmini gerçekle karşılaştırır. Planlayan ve denetleyen işler güçlü, kodu yazan ve düzelten işler dengeli modelle koşar; kodu yazan model kendi işini denetlemez.
+- Ayarlar'da güçlü ve dengeli sınıfın her birine ayrı efor ve ayrı ultracode kutusu verilebilir. Ultracode yalnız abonelikte geçerlidir ve bugün yalnız Faz 3, 4 ve 7 ajanına verilir; öteki çağrılara neden verilmediğini MyCL sohbete bir kez yazar ([modeller ve süre](docs/modeller-ve-sure.md)).
 - Spec onaylanınca kod yazılmadan önce dosya planı çıkarılır ve iş sonunda plana uyum ölçülür.
 - Risk incelemesini (Faz 9) kodu yazan modelden farklı bir modele yaptırır; inceleme bu değişikliğin eski davranışı bozup bozmadığına da bakar. Faz 9'dan sonra yapılan düzeltmelerin farkı akış sonunda, sonuçtan önce yeniden bu incelemeden geçer; geçemezse sonuç "Tamamlandı" olmaz.
 - Ne yaptığını `.mycl/audit.log` denetim kaydına yazar; sonuç bu kayıttan hesaplanır.

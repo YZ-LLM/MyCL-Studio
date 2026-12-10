@@ -33,7 +33,15 @@ import { extractTokenUsage, type TokenUsage } from "./cli-json.js";
 import { recordTokenUsage } from "./ipc.js";
 import { log } from "./logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "./agent-trace.js";
-import { effectiveDisallowedTools, policyAllowsBash, systemPromptFlag, zeroToolLaunchArgs, zeroToolLaunchEnv } from "./tool-policy.js";
+import {
+  cliUltracodeAndEffort,
+  effectiveDisallowedTools,
+  policyAllowsBash,
+  systemPromptFlag,
+  tierUltracodeAllowed,
+  zeroToolLaunchArgs,
+  zeroToolLaunchEnv,
+} from "./tool-policy.js";
 import { beginAgentProcessRun } from "./dev-server-launcher.js";
 
 export interface CliSessionTurnOpts {
@@ -54,6 +62,13 @@ export interface CliSessionTurnOpts {
    *  `undefined` gelirse tur tam yetkiyle DEĞİL araçsız koşar (tool-policy.effectiveDisallowedTools). */
   disallowedTools: string[];
   effort?: string;
+  /**
+   * Prompt 219: çağrının modelinin sınıf ultracode anahtarı (`config.tierUltracodeForModel`). Açıksa ve çağrının araç politikası
+   * alt ajana izin veriyorsa (`tool-policy.tierUltracodeAllowed`) `--settings` içine ultracode eklenir, `--effort` korunur. Oturum
+   * çalıştırıcısı süreç kapanana kadar bekler → arka plandaki iş akışı biter ve son turun cevabı metne girer. Verilmezse ya da
+   * kapalıysa argv bugünküyle birebir aynı.
+   */
+  tierUltracode?: boolean;
   maxBudgetUsd?: number;
   /** IDLE-timeout: bu süre boyunca HİÇ çıktı gelmezse öldür (her olayda sıfırlanır). */
   timeoutMs?: number;
@@ -147,12 +162,17 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
   if (opts.maxBudgetUsd !== undefined) {
     args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   }
+  // Prompt 219: ultracode ve efor bayrağı üç çalıştırıcıyla aynı kaynaktan; sınıf ultracode'u yalnız alt ajana izin veren politikada.
+  const uc = cliUltracodeAndEffort(
+    opts.effort,
+    opts.tierUltracode === true && tierUltracodeAllowed("session", opts.disallowedTools),
+  );
   // v15.11 GÜVENLİK: --settings ile sandbox (+ ultracode) — ajanı opts.cwd'ye hapset.
   // overlay null → `hooks` anahtarı yazılmaz, argv birebir eski (SandboxCaps deseni).
   args.push(
     ...sandboxSettingsArgs(
       opts.cwd,
-      opts.effort === "ultracode",
+      uc.ultracode,
       // Salt okunur araç politikası → proje kabuk yazmasına da kapalı (prompt 40; ör. Faz 3/4/7 şema arka ucu).
       readOnlyCapsFor(opts.disallowedTools),
       sandboxOverlayArg(overlay),
@@ -160,9 +180,7 @@ export function buildCliSessionArgs(opts: CliSessionTurnOpts, overlay: OverlayIn
   );
   // Prompt 197: düşünce özeti iz kaydı için istenir (yalnız görünürlük; üç çalıştırıcı aynı kaynaktan).
   args.push(...CLI_THINKING_DISPLAY_ARGS);
-  if (opts.effort && opts.effort !== "ultracode") {
-    args.push("--effort", opts.effort);
-  }
+  args.push(...uc.effortArgs);
   return args;
 }
 

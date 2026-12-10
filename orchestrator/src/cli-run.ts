@@ -31,10 +31,12 @@ import { log } from "./logger.js";
 import { CLI_THINKING_DISPLAY_ARGS, modelCallLog } from "./agent-trace.js";
 import { beginAgentProcessRun, killProcessGroupCounted, killProcessTree } from "./dev-server-launcher.js";
 import {
+  cliUltracodeAndEffort,
   effectiveDisallowedTools,
   isZeroToolPolicy,
   policyAllowsBash,
   systemPromptFlag,
+  tierUltracodeAllowed,
   zeroToolLaunchArgs,
   zeroToolLaunchEnv,
 } from "./tool-policy.js";
@@ -56,8 +58,14 @@ export interface CliRunOpts {
    * ret listesi orada ikinci kattır.
    */
   disallowedTools: string[];
-  /** "ultracode" → --settings; diğerleri → --effort. */
+  /** Genel efor "ultracode" → yalnız --settings (eski yol); diğerleri → --effort. Tek kaynak: tool-policy.cliUltracodeAndEffort. */
   effort?: string;
+  /**
+   * Prompt 219: çağrının GERÇEKTEN koştuğu modelin sınıf ultracode anahtarı (`config.tierUltracodeForModel`; prompt 215'in dengeli
+   * modelle yinelemesi dahil). Tek atışlık çağrıya VERİLMEZ (`tool-policy.tierUltracodeAllowed`): çağrı ilk sonuçta kapanır,
+   * arka plandaki iş akışı yarıda kalırdı. Verilmezse ya da kapalıysa argv bugünküyle birebir aynı.
+   */
+  tierUltracode?: boolean;
   /** Advisor (YZLLM 2026-07-11): verilirse `--advisor <modelId>` — executor karar anlarında bu güçlü modele danışır.
    *  Çağıran `resolveAdvisorModel(config, modelId, role)` ile çözer (gate'ler orada; null → bayrak eklenmez). */
   advisorModel?: string;
@@ -200,13 +208,18 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
   if (opts.maxBudgetUsd !== undefined) {
     args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   }
+  // Prompt 219: ultracode ve efor bayrağı üç çalıştırıcıyla aynı kaynaktan; sınıf ultracode'u tek atışlık çağrıya verilmez.
+  const uc = cliUltracodeAndEffort(
+    opts.effort,
+    opts.tierUltracode === true && tierUltracodeAllowed("single-shot", opts.disallowedTools),
+  );
   // v15.11 GÜVENLİK: --settings ile sandbox (+ ultracode) — ajanı opts.cwd'ye hapset.
   // sandboxCaps verilmezse (rollerin çoğu) üretilen ayar eski davranışla BİREBİR aynı.
   // overlay null (salt-okunur roller) → `hooks` anahtarı da yazılmaz, argv birebir eski.
   args.push(
     ...sandboxSettingsArgs(
       opts.cwd,
-      opts.effort === "ultracode",
+      uc.ultracode,
       // Salt okunur araç politikası → proje kabuk yazmasına da kapalı (prompt 40; tek karar noktası readOnlyCapsFor).
       readOnlyCapsFor(opts.disallowedTools, opts.sandboxCaps),
       sandboxOverlayArg(overlay),
@@ -214,9 +227,7 @@ export function buildCliRunArgs(opts: CliRunOpts, overlay: OverlayInjection | nu
   );
   // Prompt 197: düşünce özeti iz kaydı için istenir (yalnız görünürlük; üç çalıştırıcı aynı kaynaktan).
   args.push(...CLI_THINKING_DISPLAY_ARGS);
-  if (opts.effort && opts.effort !== "ultracode") {
-    args.push("--effort", opts.effort);
-  }
+  args.push(...uc.effortArgs);
   return args;
 }
 

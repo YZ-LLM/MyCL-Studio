@@ -150,6 +150,29 @@ describe("CliOrchestratorBackend — güvenlik süzgeci reddinde dengeli sınıf
     expect(calls()[2]!.systemPrompt).toBe(calls()[1]!.systemPrompt); // sıkı uyarılı deneme aynen yinelendi
     expect(emitChatMessageMock).toHaveBeenCalledTimes(1);
   });
+
+  it("(g) prompt 219: dengeli modelle yineleme ultracode anahtarını da dengeli sınıftan alır (efor gibi)", async () => {
+    const cases: Array<[Record<string, boolean>, boolean[]]> = [
+      [{ strong: true }, [true, false]],
+      [{ balanced: true }, [false, true]],
+      [{}, [false, false]],
+    ];
+    for (const [byTier, want] of cases) {
+      runClaudeCliMock.mockReset();
+      runClaudeCliMock.mockResolvedValueOnce(fail(REFUSAL)).mockResolvedValueOnce(decided("dengeli cevap"));
+      const base = makeConfig({ strong: STRONG, balanced: BALANCED });
+      const config = {
+        ...base,
+        claude_code_flags: { ...base.claude_code_flags, ultracode_by_tier: byTier },
+      } as unknown as MyclConfig;
+      await new CliOrchestratorBackend(config, state).respond("selam");
+      const c = runClaudeCliMock.mock.calls.map((x) => x[0] as { modelId: string; effort: string; tierUltracode?: boolean });
+      expect(c.map((x) => x.modelId), JSON.stringify(byTier)).toEqual([STRONG, BALANCED]);
+      expect(c.map((x) => x.effort), JSON.stringify(byTier)).toEqual(["low", "medium"]);
+      // Anahtar modelden çözülür; tek atışlık çağrı olduğu için çalıştırıcı onu argv'ye koymaz (tier-ultracode.test.ts (d)).
+      expect(c.map((x) => x.tierUltracode === true), JSON.stringify(byTier)).toEqual(want);
+    }
+  });
 });
 
 const loadTs = async (): Promise<typeof import("typescript")> => {

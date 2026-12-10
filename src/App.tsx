@@ -23,6 +23,7 @@ import type {
   AgentEvent,
   ModelTiers,
   TierEffortMap,
+  TierUltracodeMap,
   DesignWorkflowMode,
   CostRecord,
   ModelInfo,
@@ -977,6 +978,7 @@ function App() {
   const [currentPlanModel, setCurrentPlanModel] = useState<string>("");
   /** Prompt 213: sınıf başına efor (güçlü, dengeli); boş = genel efor. */
   const [currentTierEffort, setCurrentTierEffort] = useState<TierEffortMap>({});
+  const [currentTierUltracode, setCurrentTierUltracode] = useState<TierUltracodeMap>({});
   const [currentDesignWorkflow, setCurrentDesignWorkflow] = useState<DesignWorkflowMode | undefined>(undefined);
   const [currentAgentTeamsOptIn, setCurrentAgentTeamsOptIn] = useState<boolean | undefined>(undefined);
   const [currentCacheTtl, setCurrentCacheTtl] = useState<"5m" | "1h" | undefined>(undefined);
@@ -1067,6 +1069,7 @@ function App() {
         if (ev.data.model_tiers) setCurrentModelTiers(ev.data.model_tiers);
         setCurrentPlanModel(ev.data.plan_model ?? "");
         setCurrentTierEffort(ev.data.tier_effort ?? {});
+        setCurrentTierUltracode(ev.data.tier_ultracode ?? {});
         if (ev.data.design_workflow) setCurrentDesignWorkflow(ev.data.design_workflow);
         if (typeof ev.data.agent_teams_optin === "boolean")
           setCurrentAgentTeamsOptIn(ev.data.agent_teams_optin);
@@ -1161,11 +1164,14 @@ function App() {
       planModel?: string;
       /** Prompt 213: sınıf başına efor; boş metin o sınıfı temizler. */
       tierEffort?: TierEffortMap;
+      /** Prompt 219: sınıf başına ultracode anahtarı; false o sınıfı kapatır. */
+      tierUltracode?: TierUltracodeMap;
     },
   ) => {
     setSavingModels(true);
     if (typeof opts?.planModel === "string") setCurrentPlanModel(opts.planModel);
     if (opts?.tierEffort) setCurrentTierEffort(opts.tierEffort);
+    if (opts?.tierUltracode) setCurrentTierUltracode(opts.tierUltracode);
     if (effort) setCurrentEffort(effort);
     if (backends) setCurrentBackends(backends);
     if (modelTiers) setCurrentModelTiers(modelTiers);
@@ -1188,6 +1194,8 @@ function App() {
         ...(typeof opts?.planModel === "string" ? { plan_model: opts.planModel } : {}),
         // Prompt 213: boş metin BİLEREK gönderilir — "(genel efor)" seçimi o sınıfın açık temizleme sinyalidir.
         ...(opts?.tierEffort ? { tier_effort: opts.tierEffort } : {}),
+        // Prompt 219: false BİLEREK gönderilir — kapalı kutu o sınıfın açık kapatma sinyalidir.
+        ...(opts?.tierUltracode ? { tier_ultracode: opts.tierUltracode } : {}),
       },
     });
     // config_status sonrası modal kapanır
@@ -1518,6 +1526,7 @@ function App() {
       currentModelTiers={currentModelTiers}
       currentPlanModel={currentPlanModel}
       currentTierEffort={currentTierEffort}
+      currentTierUltracode={currentTierUltracode}
       currentDesignWorkflow={currentDesignWorkflow}
       currentAgentTeamsOptIn={currentAgentTeamsOptIn}
       currentCacheTtl={currentCacheTtl}

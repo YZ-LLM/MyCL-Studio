@@ -3,7 +3,15 @@
 import { useEscapeToClose } from "../hooks/useDismissable";
 import { useEffect, useMemo, useState } from "react";
 import { t as i18nT } from "../i18n";
-import type { ModelInfo, AgentBackend, AgentBackends, ModelTiers, DesignWorkflowMode, TierEffortMap } from "../types/events";
+import type {
+  ModelInfo,
+  AgentBackend,
+  AgentBackends,
+  ModelTiers,
+  DesignWorkflowMode,
+  TierEffortMap,
+  TierUltracodeMap,
+} from "../types/events";
 import { isAutoUpdateOnBootEnabled } from "./UpdateButton";
 
 /**
@@ -66,6 +74,8 @@ interface Props {
       planModel?: string;
       /** Prompt 213: sınıf başına efor; boş metin o sınıfı temizler. */
       tierEffort?: TierEffortMap;
+      /** Prompt 219: sınıf başına ultracode anahtarı; false o sınıfı kapatır. */
+      tierUltracode?: TierUltracodeMap;
     },
   ) => void;
   /** v15.8: rol başına backend (api/cli) mevcut değerleri — seçiciler için. */
@@ -104,6 +114,8 @@ interface Props {
   currentPlanModel?: string;
   /** Prompt 213: mevcut sınıf başına efor (güçlü, dengeli; boş = genel efor). */
   currentTierEffort?: TierEffortMap;
+  /** Prompt 219: mevcut sınıf başına ultracode anahtarı (yalnız açık sınıflar). */
+  currentTierUltracode?: TierUltracodeMap;
   /** v15.13: mevcut çok-ajanlı tasarım fan-out kapsamı. */
   currentDesignWorkflow?: DesignWorkflowMode;
   /** v15.13: mevcut Agent Teams müzakere opt-in. */
@@ -204,6 +216,7 @@ export function Settings({
   currentModelTiers,
   currentPlanModel,
   currentTierEffort,
+  currentTierUltracode,
   currentBackends,
   currentDesignWorkflow,
   currentAgentTeamsOptIn,
@@ -240,6 +253,10 @@ export function Settings({
   const [tierEffortSel, setTierEffortSel] = useState<TierEffortMap>(currentTierEffort ?? {});
   const setTierEffort = (tier: keyof TierEffortMap, v: string) =>
     setTierEffortSel((prev) => ({ ...prev, [tier]: v || undefined }));
+  // Prompt 219: sınıf başına ultracode anahtarı (varsayılan kapalı).
+  const [tierUltracodeSel, setTierUltracodeSel] = useState<TierUltracodeMap>(currentTierUltracode ?? {});
+  const setTierUltracode = (tier: keyof TierUltracodeMap, on: boolean) =>
+    setTierUltracodeSel((prev) => ({ ...prev, [tier]: on || undefined }));
   // SABİT (YZLLM 2026-06-22): bu 2 ayar kullanıcı-değiştirilemez (config read-force ezer). Setter YOK +
   // interaktif kontroller UI'dan kaldırıldı; değer yalnız onSaveModels'a (no-op) geçer. Default'lar = sabit değer.
   const [designWorkflowSel] = useState<DesignWorkflowMode>(currentDesignWorkflow ?? "create-only");
@@ -300,6 +317,10 @@ export function Settings({
   useEffect(() => {
     setTierEffortSel(currentTierEffort ?? {});
   }, [currentTierEffort]);
+  // Prompt 219: aynı kural — olay gelmeden kaydedilen boş seçim kullanıcının açık anahtarını kapatmasın.
+  useEffect(() => {
+    setTierUltracodeSel(currentTierUltracode ?? {});
+  }, [currentTierUltracode]);
 
   // Çevirmen modeli sabittir (aşağıda kilitli gösterilir) ve kullanıcı seçemez → kayıt için yalnız ana model gerekir;
   // boş çevirmen alanını orkestratör sabit modelle doldurur.
@@ -508,7 +529,9 @@ export function Settings({
                 <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "4px 0 0" }}>
                   Sadece Main backend "Claude Code Aboneliği" seçiliyken etkili.
                   Yüksek efor = daha derin akıl yürütme, daha çok token.
-                  <strong> ultracode</strong> = xhigh + dinamik iş akışları; Opus 4.7/4.8 ve Claude 5 ailesi.
+                  <strong> ultracode</strong> = dinamik iş akışları; efor seviyesi değil, ayrı bir Claude Code ayarı.
+                  Burada seçilirse bütün abonelik çağrılarına gider ve efor bayrağı verilmez; modelin xhigh eforu
+                  desteklemesi gerekir. Sınıf başına ultracode için aşağıdaki kutuları kullan.
                   Aşağıda strong ya da balanced için efor seçilirse, o sınıfın modeliyle koşan işlerde bu efor
                   yerine o sınıfın eforu geçerli olur.
                 </p>
@@ -564,8 +587,25 @@ export function Settings({
                         </option>
                       ))}
                     </select>
+                    {/* Prompt 219: sınıf başına ultracode anahtarı (yalnız abonelik; efor aynen kalır). */}
+                    <label
+                      style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 3, color: "var(--fg-dim)" }}
+                      title={`${tier} sınıfının modeliyle koşan uygun abonelik çağrılarına ultracode; efor aynen kalır`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={tierUltracodeSel[tier] === true}
+                        onChange={(e) => setTierUltracode(tier, e.target.checked)}
+                        data-testid={`settings-tier-ultracode-${tier}`}
+                      />
+                      ultracode
+                    </label>
                   </div>
                 ))}
+                <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "2px 0 0" }}>
+                  ultracode kutusu yalnız abonelikte geçerlidir ve eforu değiştirmez. Bugün yalnız Faz 3, Faz 4 ve
+                  Faz 7 ajanına verilir; öteki çağrılara neden verilmediği sohbete bir kez yazılır.
+                </p>
                 <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "2px 0 0" }}>
                   Fan-out rolleri işe göre OTOMATİK dağıtılır: architect/synthesizer/verifier→strong,
                   ux/security/data→balanced.
@@ -643,6 +683,11 @@ export function Settings({
                       planModel: planModelSel,
                       // Boş metin BİLEREK gider: "(genel efor)" o sınıfı temizler.
                       tierEffort: { strong: tierEffortSel.strong ?? "", balanced: tierEffortSel.balanced ?? "" },
+                      // Prompt 219: false BİLEREK gider — boş kutu o sınıfın ultracode'unu kapatır.
+                      tierUltracode: {
+                        strong: tierUltracodeSel.strong === true,
+                        balanced: tierUltracodeSel.balanced === true,
+                      },
                     },
                   )
                 }
