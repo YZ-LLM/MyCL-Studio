@@ -418,10 +418,11 @@ describe("prompt 236: boş proje (stack bilinmiyor)", () => {
   });
 
   it("planda olmayan dosyanın ya da planda olmayan imzanın kullanımı reddedilir (sessiz geçme yok)", async () => {
+    const state = fresh({ requested_language: "python" });
     writeFileSync(rulesPath(), "kurallar\n");
     const bad = newPlan.replace('"signatures":["def balance(user: str) -> int"]}]', '"signatures":["def missing() -> int"]}]');
     const p = planFn(bad, newPlan);
-    expect((await runStructurePlanStep(fresh({ requested_language: "python" }), LOCAL, { call: p.fn }))?.structure_plan).toBeDefined();
+    expect((await runStructurePlanStep(state, LOCAL, { call: p.fn }))?.structure_plan).toBeDefined();
     expect(p.msgs).toHaveLength(2);
     expect(p.msgs[1]).toContain("wallet/app.py uses wallet/store.py");
   });
