@@ -126,6 +126,17 @@ export function slugifyFeature(text: string): string {
 }
 
 /**
+ * Prompt 230 (deneme 249): `verifyIntentAgainstApp`'in test adı — tek yer. Önek, istek damgası (verildiyse) ve niyet tek
+ * `slugifyFeature` çağrısından geçer; damga önekten hemen sonra gelir, 50 karakterlik kesmede kaybolmaz. Gerçek uygulama
+ * doğrulaması istek damgasını (`iteration_started_at`; eski test korumasının istek tabanı da ona bağlı) verir: iki isteğin özeti
+ * aynı sözlerle başlasa da ad farklı, aynı istekte (yeniden deneme, düzeltme turu, kesintiden sonra sürdürme) hep aynı. Damga
+ * verilmezse ad bugünkü gibi (Full Test).
+ */
+export function verifySpecSlug(prefix: string, intentEn: string, requestTs?: number): string {
+  return slugifyFeature(requestTs === undefined ? `${prefix} ${intentEn}` : `${prefix} ${requestTs} ${intentEn}`);
+}
+
+/**
  * Üretilen testte ağ-mock'lama (sahte cevap) var mı? Yanlış-yeşil önleme.
  * route.fulfill/abort = sahte response; page.route/context.route = intercept;
  * MSW/vi.mock/jest.mock = modül/sunucu mock. Herhangi biri → gerçek doğrulama
@@ -1005,6 +1016,7 @@ export async function runRealAppBugGate(
     authConfigured,
     context: { rootCause: marker.root_cause_tr, fixLabel: marker.fix_label },
     slugPrefix: "bug",
+    requestTs: state.iteration_started_at, // prompt 230: test adı istek başına benzersiz
   });
   return { result: core.result, statePatch: dev.statePatch };
 }
@@ -1026,6 +1038,8 @@ export async function verifyIntentAgainstApp(
     authConfigured?: boolean;
     context?: { rootCause?: string; fixLabel?: string };
     slugPrefix?: string;
+    /** Prompt 230: istek damgası; verilirse test adına girer (`verifySpecSlug`), verilmezse ad bugünkü gibi. */
+    requestTs?: number;
     signal?: AbortSignal;
   },
 ): Promise<{ result: RealAppGateOutcome }> {
@@ -1037,7 +1051,7 @@ export async function verifyIntentAgainstApp(
   const authConfigured =
     deps.authConfigured ??
     (await assessPhase16Verification(state.project_root)).authStatus === "configured";
-  const slug = slugifyFeature(`${deps.slugPrefix ?? "verify"} ${intentEn}`);
+  const slug = verifySpecSlug(deps.slugPrefix ?? "verify", intentEn, deps.requestTs);
   const layout = await resolveE2eLayout(state.project_root);
   const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);

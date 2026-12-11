@@ -428,3 +428,70 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
     expect(readSrc128(new URL("../src/playwright-setup.ts", import.meta.url), "utf-8")).not.toContain("--repeat-each");
   });
 });
+
+// Prompt 230 (deneme 249): iki isteğin özeti aynı 125 karakterle başladı; gerçek uygulama doğrulamasının ikinci testi birincinin
+// dosyasına yazıldı ve eski test koruması geçen işi KISMÎ bitirdi. Ad artık istek damgasını (`iteration_started_at`) taşır.
+import { codeText, oneLine } from "./helpers/source-text.js";
+import { e2eSpecPath, MYCL_E2E_LAYOUT } from "../src/playwright-setup.js";
+import { verifySpecSlug } from "../src/verify-feature.js";
+
+describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı istek başına benzersiz)", () => {
+  const WITHDRAW =
+    "Mevcut yerel e-cüzdan uygulamasına (3210 portu, SQLite, kimlik doğrulama yok, kullanıcı listeden seçilir, tutarlar tamsayı kuruş) para çekme özelliği ekleniyor.";
+  const TOPUP_CAP =
+    "Mevcut yerel e-cüzdan uygulamasına (3210 portu, SQLite, kimlik doğrulama yok, kullanıcı listeden seçilir, tutarlar tamsayı kuruş) para yüklemeye günlük sınır ekleniyor.";
+  const TS_A = 1765454765000;
+  const TS_B = 1765466939000;
+
+  it("damgasız ad deneme 249'daki çakışmayı üretir; damgalı ad aynı sözlerle başlayan iki istekte farklı yola gider", () => {
+    expect(verifySpecSlug("bug", WITHDRAW)).toBe("bug-mevcut-yerel-e-cuzdan-uygulamasina-3210-portu-");
+    expect(verifySpecSlug("bug", TOPUP_CAP)).toBe(verifySpecSlug("bug", WITHDRAW));
+    const a = e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A));
+    const b = e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", TOPUP_CAP, TS_B));
+    expect(a).toBe("mycl-e2e/bug-1765454765000-mevcut-yerel-e-cuzdan-uygulamasi.e2e.ts");
+    expect(b).toBe("mycl-e2e/bug-1765466939000-mevcut-yerel-e-cuzdan-uygulamasi.e2e.ts");
+    expect(a).not.toBe(b);
+  });
+
+  it("aynı istek damgası ve niyet her seferinde aynı yolu verir (yeniden deneme, düzeltme turu, sürdürme)", () => {
+    expect(e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A))).toBe(
+      e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A)),
+    );
+  });
+
+  it("ad güvenli karakterlerden oluşur, 50 karakteri aşmaz, damga kesmede kaybolmaz", () => {
+    const cases: Array<[string, number]> = [
+      [WITHDRAW, TS_A],
+      [TOPUP_CAP, TS_B],
+      ["!!!", TS_A],
+      ["Çok uzun özet ".repeat(30), Number.MAX_SAFE_INTEGER],
+    ];
+    for (const [intent, ts] of cases) {
+      const s = verifySpecSlug("bug", intent, ts);
+      expect(s).toMatch(/^[a-z0-9-]+$/);
+      expect(s.length).toBeLessThanOrEqual(50);
+      expect(s.startsWith(`bug-${ts}`)).toBe(true);
+    }
+  });
+
+  it("damga verilmezse ad bugünkü gibi (Full Test'in verify öneki aynen)", () => {
+    expect(verifySpecSlug("verify", WITHDRAW)).toBe(slugifyFeature(`verify ${WITHDRAW}`));
+  });
+
+  it("adı kullanan öteki yerler aynı yolu üretir: ajanın sistem istemi aynı ad, kaynakta ad tek yerde", () => {
+    const slug = verifySpecSlug("bug", TOPUP_CAP, TS_B);
+    expect(buildBugGateSystemPrompt(TOPUP_CAP, slug, "snap", false, {})).toContain(
+      `Write the test to EXACTLY this path: ${e2eSpecPath(MYCL_E2E_LAYOUT, slug)}`,
+    );
+    const vf = oneLine(codeText(readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8")));
+    // Çekirdekte tek ad: iş metni, sistem istemi, onarım turları ve kanıt dosyası bu `slug`tan.
+    expect(vf).toContain(
+      'const slug = verifySpecSlug(deps.slugPrefix ?? "verify", intentEn, deps.requestTs); const layout = await resolveE2eLayout(state.project_root); const specRel = e2eSpecPath(layout, slug);',
+    );
+    expect(vf.split("verifySpecSlug(").length - 1).toBe(2); // tanım + tek çağrı
+    expect(vf).toContain('slugPrefix: "bug", requestTs: state.iteration_started_at, });');
+    // Full Test çağrısı damga vermez (adı değişmez).
+    const idx = oneLine(codeText(readSrc128(new URL("../src/index.ts", import.meta.url), "utf-8")));
+    expect(idx).toContain('slugPrefix: "verify", signal: opts?.signal ?? ac.signal, });');
+  });
+});
