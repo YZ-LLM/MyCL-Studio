@@ -85,6 +85,9 @@ Don't review ad hoc. Sweep these seven axes; a risk in any one deserves a decisi
    *Denial of service* (attacker-triggerable unbounded work — no pagination/rate-limit, unindexed expensive query, unbounded upload);
    *Elevation of privilege* (lower-priv user reaches higher-priv action — missing/`!=`ownership authz, insecure direct object reference, role check only in UI).
 4. **Error & edge paths** — failure handling, empty/`null`/huge inputs, partial writes.
+   A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice
+   causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the
+   second one from being applied.
 5. **Performance & resources** — N+1 queries, unbounded loops, leaks, missing indexes.
 6. **Maintainability** — dead code, duplicated logic, unclear contracts (lighter weight).
 7. **Technical debt (THIS iteration's changes only)** — the deterministic scan below lists

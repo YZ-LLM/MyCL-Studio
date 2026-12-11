@@ -54,6 +54,19 @@ export interface DebateAxis {
 /** Prompt 173: "eski davranış bozuldu mu" merceğinin anahtarı (sert sinyal bulguları da bu eksenle gelir). */
 export const REGRESSION_AXIS = "regression";
 
+/**
+ * Prompt 227 (Ümit, 2026-12-11: "faz 9 u en kötü senaryolarla sınayalım. mycl in kalbi burası çünkü"): deneme 236 ve 238'de
+ * Faz 9 para gönderme işleminde aynı isteğin iki kez gelmesini (para iki kez gidiyordu) ne düzeltme ne not olarak yazdı; sekiz
+ * odak metninin hiçbiri yinelenen isteği adlandırmıyordu. Yeni mercek değil: var olan hata ve uç yollar merceğinin odağına
+ * eklenen tek cümle; API şablonu (`phase-09-risk.md`, 4. eksen) aynı cümleyi taşır. Zarar şartı bilerek dar: ikinci
+ * uygulamanın gerçek zararı yoksa bulgu yazılmaz (amaç her yazma ucuna koruma istemek değil). DEBATE_AXES'ten önce durmalı
+ * (dizi modül yüklenirken kurulur).
+ */
+export const DUPLICATE_REQUEST_FOCUS =
+  "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
+  "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
+  "second one from being applied.";
+
 /** phase-09-risk.md'nin eksenleri — her birine bir uzman bulucu. (YZLLM 2026-06-15: STRIDE eklendi → 7 eksen.) */
 export const DEBATE_AXES: DebateAxis[] = [
   { key: "correctness", wave: 1, label: "Correctness", focus: "Does the code actually satisfy EVERY acceptance criterion (not just run)? Unimplemented/partial ACs, wrong logic, off-by-one, broken edge cases." },
@@ -63,7 +76,7 @@ export const DEBATE_AXES: DebateAxis[] = [
   // iterasyonun saldırı yüzeyi + yalnız AZALTILMAMIŞ tehditleri bulgu yapar (akademik tam-model değil).
   // Dalga 2: Security bulucusunun bulgularını görür → onları tekrar etmez, yalnız sistematik STRIDE açığını arar.
   { key: "stride", wave: 2, label: "STRIDE threat model", focus: "Walk the 6 STRIDE categories for EACH changed endpoint / data flow / privilege boundary, name the concrete threat, and report ONLY the UNMITIGATED ones: Spoofing (faked identity — weak/missing authn, guessable tokens, no session validation); Tampering (modifiable data/requests — missing integrity/validation, mass-assignment, client-trusted fields); Repudiation (security-relevant actions not logged/auditable — no audit trail on create/delete/permission-change); Information disclosure (response/error/log leaks data the caller shouldn't see — IDOR, verbose stack traces, PII in logs, over-broad SELECT *); Denial of service (attacker-triggerable unbounded work — no pagination/rate-limit, expensive unindexed query, unbounded upload/loop); Elevation of privilege (lower-priv user reaches higher-priv action — missing/!=ownership authz check, insecure direct object reference, role check only in UI)." },
-  { key: "error-paths", wave: 2, label: "Error & edge paths", focus: "Failure handling, empty/null/huge/unicode inputs, partial writes/failures, swallowed errors, unhandled rejections, resource leaks." },
+  { key: "error-paths", wave: 2, label: "Error & edge paths", focus: "Failure handling, empty/null/huge/unicode inputs, partial writes/failures, swallowed errors, unhandled rejections, resource leaks. " + DUPLICATE_REQUEST_FOCUS },
   { key: "performance", wave: 1, label: "Performance & resources", focus: "N+1 queries, unbounded loops/allocations, missing indexes, memory/handle leaks, blocking I/O on hot paths." },
   { key: "maintainability", wave: 1, label: "Maintainability", focus: "Duplicated logic, dead code, unclear contracts, leaky/missing abstractions, over-complex flow, shotgun changes." },
   { key: "tech-debt", wave: 2, label: "Technical debt", focus: "TODO/FIXME/HACK markers, prod-mock, hardcoded credentials/config, empty catch, skipped/disabled tests, loosened assertions, lowered thresholds." },
