@@ -41,6 +41,7 @@ import {
   scopeAnswerOf,
   scopeAnswersSection,
   scopeAskOutcome,
+  scopeAskProblem,
   scopeQuestionRecords,
   type DebateFinding,
   type ScopeAsk,
@@ -120,15 +121,24 @@ const TOOL_COMPLETE: ToolDef = {
                 "'code' (Faz 8 backend/logic — the general case). Use 'none' for skip/rule. When unsure, use 'code'.",
             },
             // Prompt 224: çok ajanlı yoldaki çürütücü hükmüyle AYNI alanlar (kural metni şablonda: "ASK THE USER NOW?").
+            // Prompt 225: kapsam dışı notta karar ve iki gerekçe zorunlu; boş gerekçe bozuk sayılır (`parseScopeAsk`).
             ask_user: {
               type: "boolean",
               description:
-                "Only for an out-of-scope note (decision 'rule', detail starting with the out-of-scope prefix): true = MyCL " +
+                "REQUIRED for an out-of-scope note (decision 'rule', detail starting with the out-of-scope prefix): true = MyCL " +
                 "asks the user now whether to add the protection anyway (the run waits); false = only shown in the summary.",
             },
             ask_user_reason: {
               type: "string",
-              description: "ONE plain sentence for the user: what happens if the protection is not added.",
+              description:
+                "REQUIRED with ask_user, whichever way you decide: ONE plain sentence for the user — what is lost if the " +
+                "protection is not added. Empty on every other decision.",
+            },
+            ask_user_why: {
+              type: "string",
+              description:
+                "REQUIRED with ask_user, whichever way you decide: ONE sentence naming which of the four conditions decided " +
+                "ask or not, and how. An empty sentence makes the decision malformed (not asked, not added). Empty on every other decision.",
             },
             fix_phase_if_added: {
               type: "string",
@@ -725,18 +735,27 @@ export class Phase9Controller {
         continue;
       }
       const s = d.scope_ask;
-      const reason = s && (s.kind === "ask" || s.kind === "show") ? s.reason : "";
-      const base: ScopeQuestionRecord = { outcome, risk: d.risk.slice(0, 300), ...(reason ? { reason } : {}) };
+      // Prompt 225: geçerli karar iki gerekçeyi kayda taşır (eklenmezse ne kaybedilir; neden soruldu ya da sorulmadı).
+      const valid = outcome === "ask" || outcome === "show" || outcome === "never-ask";
+      const reason = valid && s && (s.kind === "ask" || s.kind === "show") ? s.reason : "";
+      const decisionWhy = valid && s && (s.kind === "ask" || s.kind === "show") ? s.decisionWhy : "";
+      const base: ScopeQuestionRecord = {
+        outcome,
+        risk: d.risk.slice(0, 300),
+        ...(reason ? { reason } : {}),
+        ...(decisionWhy ? { decision_why: decisionWhy } : {}),
+      };
       if (outcome !== "ask") {
         if (outcome === "never-ask") notAsked.push(d.risk.slice(0, 120));
-        if (s?.kind === "malformed") base.why = s.why;
-        if (outcome === "missing" || outcome === "malformed") invalid.push(`${d.risk.slice(0, 120)} (${s?.kind === "malformed" ? s.why : "alan yok"})`);
+        const problem = outcome === "malformed" ? scopeAskProblem(s) : null;
+        if (problem) base.why = problem;
+        if (outcome === "missing" || outcome === "malformed") invalid.push(`${d.risk.slice(0, 120)} (${problem ?? "alan yok"})`);
         await this.recordScopeQuestion(base);
         out.push(d);
         continue;
       }
       const fixPhase = s?.kind === "ask" && s.fixPhase ? s.fixPhase : "code";
-      const { sel, riskTr } = await this.askScopeQuestion(d, reason, fixPhase);
+      const { sel, riskTr } = await this.askScopeQuestion(d, reason, decisionWhy, fixPhase);
       const ans = scopeAnswerOf(sel);
       await this.recordScopeQuestion({
         ...base,
@@ -763,7 +782,7 @@ export class Phase9Controller {
     if (invalid.length > 0) {
       emitChatMessage(
         "system",
-        `⚠️ Risk incelemesi kapsam dışı ${invalid.length} bulguda "sana sorulsun mu" kararını vermedi ya da bozuk verdi; bu bulgular sorulmadı, korumalar eklenmedi.`,
+        `⚠️ Risk incelemesi kapsam dışı ${invalid.length} bulguda "sana sorulsun mu" kararını vermedi, bozuk verdi ya da gerekçesini yazmadı; bu bulgular sorulmadı, korumalar eklenmedi.`,
         { detail: invalid.join("\n") },
       );
     }
@@ -771,11 +790,18 @@ export class Phase9Controller {
   }
 
   /** Prompt 224: tek soru — sade metin soruda, ham teknik ayrıntı "Detay göster" alanında; önerilen seçenek YOK. */
-  private async askScopeQuestion(d: RiskDecision, reason: string, fixPhase: string): Promise<{ sel: string | null; riskTr: string }> {
+  private async askScopeQuestion(
+    d: RiskDecision,
+    reason: string,
+    decisionWhy: string,
+    fixPhase: string,
+  ): Promise<{ sel: string | null; riskTr: string }> {
     if (this.scopeAborted) return { sel: null, riskTr: d.risk };
     const [riskTr, reasonTr] = await Promise.all([trText(this.config, d.risk), trText(this.config, reason)]);
     emitChatMessage("system", `📌 Kapsam dışı bir koruma için kararını bekliyorum: ${riskTr}`, {
-      detail: `Risk: ${d.risk}\nAyrıntı: ${d.detail ?? "(yok)"}\nÇürütücünün gerekçesi: ${reason}\nEklenirse: ${fixPhase}`,
+      detail:
+        `Risk: ${d.risk}\nAyrıntı: ${d.detail ?? "(yok)"}\nÇürütücünün gerekçesi: ${reason}\n` +
+        `Neden soruldu: ${decisionWhy}\nEklenirse: ${fixPhase}`,
     });
     const id = `${SCOPE_ASKQ_ID_PREFIX}${randomUUID()}`;
     const sel = await new Promise<string | null>((resolve) => {

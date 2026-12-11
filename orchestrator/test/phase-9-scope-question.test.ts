@@ -54,6 +54,7 @@ import {
   scopeAnswerOf,
   scopeAnswersSection,
   scopeAskOutcome,
+  scopeAskProblem,
   scopeQuestionCounts,
   scopeQuestionRecords,
   validatorSystemPrompt,
@@ -93,14 +94,24 @@ beforeEach(() => {
 
 describe("çürütücü hükmünün yeni alanı (parseScopeAsk)", () => {
   it("var: sor (gerekçe ve faz), sor (fazsız), yalnız göster", () => {
-    expect(parseScopeAsk({ ask_user: true, ask_user_reason: " Money can be lost. ", fix_phase_if_added: "DB" })).toEqual({
+    expect(
+      parseScopeAsk({ ask_user: true, ask_user_reason: " Money can be lost. ", ask_user_why: " (1) money. ", fix_phase_if_added: "DB" }),
+    ).toEqual({
       kind: "ask",
       reason: "Money can be lost.",
+      decisionWhy: "(1) money.",
       fixPhase: "db",
     });
-    expect(parseScopeAsk({ ask_user: true, ask_user_reason: "Data loss.", fix_phase_if_added: "none" })).toEqual({ kind: "ask", reason: "Data loss." });
-    expect(parseScopeAsk({ ask_user: false, ask_user_reason: "Only hardening." })).toEqual({ kind: "show", reason: "Only hardening." });
-    expect(parseScopeAsk({ ask_user: false })).toEqual({ kind: "show", reason: "" });
+    expect(parseScopeAsk({ ask_user: true, ask_user_reason: "Data loss.", ask_user_why: "(1) data.", fix_phase_if_added: "none" })).toEqual({
+      kind: "ask",
+      reason: "Data loss.",
+      decisionWhy: "(1) data.",
+    });
+    expect(parseScopeAsk({ ask_user: false, ask_user_reason: "Only hardening.", ask_user_why: "(1) only hardening." })).toEqual({
+      kind: "show",
+      reason: "Only hardening.",
+      decisionWhy: "(1) only hardening.",
+    });
   });
   it("yok: hüküm yok ya da alan yok", () => {
     expect(parseScopeAsk(null)).toEqual({ kind: "missing" });
@@ -109,27 +120,39 @@ describe("çürütücü hükmünün yeni alanı (parseScopeAsk)", () => {
   it("bozuk: doğru ya da yanlış değil, ya da sor dendi ama gerekçe yok", () => {
     expect(parseScopeAsk({ ask_user: "true", ask_user_reason: "x" }).kind).toBe("malformed");
     expect(parseScopeAsk({ ask_user: null }).kind).toBe("malformed");
-    expect(parseScopeAsk({ ask_user: true, ask_user_reason: "  " })).toEqual({ kind: "malformed", why: "ask_user=true ama ask_user_reason boş" });
+    // Prompt 225: neden boş kalan iki gerekçe alanını da sayar (eskiden "ask_user=true ama ask_user_reason boş").
+    expect(parseScopeAsk({ ask_user: true, ask_user_reason: "  " })).toEqual({
+      kind: "malformed",
+      why:
+        "ask_user=true ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ask_user_reason (eklenmezse ne kaybedilir), " +
+        "ask_user_why (neden sordu ya da sormadı)",
+    });
   });
   it("alan yalnız kapsam dışı bulguya eklenir; öteki bulgu aynı nesne", () => {
-    expect(attachScopeAsk(BLOCKED, { ask_user: true, ask_user_reason: "r" }).scope_ask).toEqual({ kind: "ask", reason: "r" });
-    expect(attachScopeAsk(FIX, { ask_user: true, ask_user_reason: "r" })).toBe(FIX);
+    expect(attachScopeAsk(BLOCKED, { ask_user: true, ask_user_reason: "r", ask_user_why: "w" }).scope_ask).toEqual({
+      kind: "ask",
+      reason: "r",
+      decisionWhy: "w",
+    });
+    expect(attachScopeAsk(FIX, { ask_user: true, ask_user_reason: "r", ask_user_why: "w" })).toBe(FIX);
   });
 });
 
 describe("sor mu, yalnız göster mi (scopeAskOutcome)", () => {
-  const ask = { ...BLOCKED, scope_ask: { kind: "ask" as const, reason: "r" } };
+  const ask = { ...BLOCKED, scope_ask: { kind: "ask" as const, reason: "r", decisionWhy: "w" } };
   it("kip kapalı ve çürütücü sor dedi → sor; kip açık → asla sorulmaz", () => {
     expect(scopeAskOutcome(ask, false)).toBe("ask");
     expect(scopeAskOutcome(ask, true)).toBe("never-ask");
   });
   it("kapsam dışı olmayan bulguya uygulanmaz", () => {
-    expect(scopeAskOutcome({ ...FIX, scope_ask: { kind: "ask", reason: "r" } }, false)).toBeNull();
+    expect(scopeAskOutcome({ ...FIX, scope_ask: { kind: "ask", reason: "r", decisionWhy: "w" } }, false)).toBeNull();
   });
   it("alan yoksa ya da bozuksa sorulmaz; yalnız göster dendiyse sorulmaz", () => {
     expect(scopeAskOutcome(BLOCKED, false)).toBe("missing");
     expect(scopeAskOutcome({ ...BLOCKED, scope_ask: { kind: "malformed", why: "w" } }, false)).toBe("malformed");
-    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: { kind: "show", reason: "" } }, false)).toBe("show");
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: { kind: "show", reason: "r", decisionWhy: "w" } }, false)).toBe("show");
+    // Prompt 225: gerekçesiz "yalnız göster" artık bozuk (eskiden "show").
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: { kind: "show", reason: "", decisionWhy: "" } }, false)).toBe("malformed");
   });
 });
 
@@ -179,7 +202,9 @@ describe("istem metinleri: çürütücü ve API şablonu aynı alanı taşır", 
   it("çürütücü kuralı ve yeni JSON alanlarını görür; sabit eşik yazılmaz", () => {
     const p = validatorSystemPrompt(BLOCKED, "");
     expect(p).toContain(SCOPE_ASK_RULE);
-    expect(p).toContain('"ask_user":false,"ask_user_reason":"","fix_phase_if_added":""');
+    // Prompt 225: hazır değer yerine yer tutucu (eskiden '"ask_user":false,"ask_user_reason":"","fix_phase_if_added":""').
+    expect(p).toContain('"ask_user":<true|false>,"ask_user_reason":"<');
+    expect(p).not.toContain('"ask_user":false,"ask_user_reason":""');
     expect(SCOPE_ASK_RULE).toContain("There is no fixed threshold");
     expect(SCOPE_ASK_RULE).not.toMatch(/\balways\b|\bnever\b|\d+\s*%|>\s*\d/i);
   });
@@ -192,6 +217,7 @@ describe("istem metinleri: çürütücü ve API şablonu aynı alanı taşır", 
     const p9 = src("../src/phase-9.ts");
     expect(p9).toContain("ask_user: { type: \"boolean\",");
     expect(p9).toContain("ask_user_reason: { type: \"string\",");
+    expect(p9).toContain("ask_user_why: { type: \"string\",");
     expect(p9).toContain("fix_phase_if_added: { type: \"string\",");
   });
 });
@@ -225,6 +251,7 @@ describe("bağlantı: çürütücü hükmü bulguya taşınır", () => {
           conflict: "the spec defers validation",
           ask_user: true,
           ask_user_reason: "A user can send money they do not have.",
+          ask_user_why: "(1) money can be lost and (3) the user did not knowingly accept it.",
           fix_phase_if_added: "code",
         },
       },
@@ -232,7 +259,12 @@ describe("bağlantı: çürütücü hükmü bulguya taşınır", () => {
     const r = await runDebateReview("/p", "m", undefined, ctx);
     const blocked = r.findings.find((f) => f.risk.startsWith("Transfer"));
     expect(blocked).toMatchObject({ decision: "rule", fix_phase: "none" });
-    expect(blocked?.scope_ask).toEqual({ kind: "ask", reason: "A user can send money they do not have.", fixPhase: "code" });
+    expect(blocked?.scope_ask).toEqual({
+      kind: "ask",
+      reason: "A user can send money they do not have.",
+      decisionWhy: "(1) money can be lost and (3) the user did not knowingly accept it.",
+      fixPhase: "code",
+    });
     expect(r.findings.find((f) => f.risk.startsWith("Swallowed"))).not.toHaveProperty("scope_ask");
     expect(r.scopeBlockedCount).toBe(1);
   });
@@ -253,7 +285,15 @@ function controller(): { ctrl: Phase9Controller; resolve: (d: unknown[]) => Prom
   const r = ctrl as unknown as Resolver;
   return { ctrl, resolve: (d) => r.resolveScopeQuestions.call(ctrl, d) };
 }
-const ASK = { ...BLOCKED, scope_ask: { kind: "ask" as const, reason: "A user can send money they do not have.", fixPhase: "code" as const } };
+const ASK = {
+  ...BLOCKED,
+  scope_ask: {
+    kind: "ask" as const,
+    reason: "A user can send money they do not have.",
+    decisionWhy: "(1) money can be lost and (3) the user did not knowingly accept it.",
+    fixPhase: "code" as const,
+  },
+};
 const records = () =>
   appendAuditMock.mock.calls
     .map((c) => (c as unknown as [string, { event: string; detail: string }])[1])
@@ -285,7 +325,7 @@ describe("Faz 9 denetleyicisi: sor, bekle, yanıtı aynı akışta işle", () =>
     expect(out[1].detail).toContain(SCOPE_APPROVAL_TR);
     expect(scopeBlockedSummaryLine(out)).toBe("");
     expect(records()).toEqual([
-      { outcome: "ask", risk: BLOCKED.risk, reason: ASK.scope_ask.reason, answer: "add", fix_phase: "code" },
+      { outcome: "ask", risk: BLOCKED.risk, reason: ASK.scope_ask.reason, decision_why: ASK.scope_ask.decisionWhy, answer: "add", fix_phase: "code" },
     ]);
   });
   it("«Ekleme»: bulgu aynen (📌 satırı bugünkü gibi), yanıt kayda", async () => {
@@ -328,12 +368,12 @@ describe("Faz 9 denetleyicisi: sor, bekle, yanıtı aynı akışta işle", () =>
   });
   it("çürütücü yalnız göster dediyse: bugünkü gibi (soru yok, ek sohbet satırı yok), yalnız kayıt", async () => {
     const { resolve } = controller();
-    const show = { ...BLOCKED, scope_ask: { kind: "show" as const, reason: "Only hardening." } };
+    const show = { ...BLOCKED, scope_ask: { kind: "show" as const, reason: "Only hardening.", decisionWhy: "(1) only hardening is lost." } };
     const out = (await resolve([show])) as DebateFinding[];
     expect(out[0]).toBe(show);
     expect(emitAskqMock).not.toHaveBeenCalled();
     expect(emitChatMock).not.toHaveBeenCalled();
-    expect(records()[0]).toMatchObject({ outcome: "show", reason: "Only hardening." });
+    expect(records()[0]).toEqual({ outcome: "show", risk: BLOCKED.risk, reason: "Only hardening.", decision_why: "(1) only hardening is lost." });
   });
   it("kapsam dışı bulgu yoksa hiçbir şey yapılmaz (aynı dizi)", async () => {
     const { resolve } = controller();
@@ -416,5 +456,140 @@ describe("kayıttan okunanlar: sonraki inceleme, şartname tazeleme, akış sonu
         "1 hiçbir şey sorma kipi açık olduğu için sorulmadı, 1 bulguda sorma kararı eksik ya da bozuktu (sorulmadı).",
     );
     expect(buildPipelineEndLines(base)).toEqual(buildPipelineEndLines({ ...base, scopeQuestions: scopeQuestionCounts([]) }));
+  });
+});
+
+// Prompt 225 (deneme 234 kanıtı): dokuz çürütücü hükmünün dokuzu çıktı şablonundaki hazır değerleri kopyaladı
+// ('"ask_user":false' ve boş gerekçe); üç kapsam dışı bulgu gerekçesiz "yalnız göster" kaydı aldı. Gerekçe iki yönde de zorunlu.
+describe("prompt 225: karar gerekçesi iki yönde zorunlu, boş gerekçe bozuk", () => {
+  const BOTH = { ask_user_reason: "Anyone on the network can move money.", ask_user_why: "(1) money can be lost; (4) the fix is a small guard." };
+  it("kapsam dışı bulguda boş (a): bozuk, neden alanı adıyla söyler", () => {
+    const r = parseScopeAsk({ ask_user: false, ask_user_reason: " ", ask_user_why: BOTH.ask_user_why });
+    expect(r.kind).toBe("malformed");
+    expect(scopeAskProblem(r)).toBe("ask_user=false ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ask_user_reason (eklenmezse ne kaybedilir)");
+  });
+  it("kapsam dışı bulguda boş (b): bozuk, iki yönde de", () => {
+    for (const ask_user of [true, false]) {
+      const r = parseScopeAsk({ ask_user, ask_user_reason: BOTH.ask_user_reason, ask_user_why: "" });
+      expect(r).toEqual({
+        kind: "malformed",
+        why: `ask_user=${ask_user} ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ask_user_why (neden sordu ya da sormadı)`,
+      });
+      expect(scopeAskOutcome({ ...BLOCKED, scope_ask: r }, false)).toBe("malformed");
+    }
+  });
+  it("deneme 234'teki hüküm (hazır değerler aynen) artık 'show' değil, bozuk", () => {
+    const r = parseScopeAsk({ kind: "verdict", is_real: true, ask_user: false, ask_user_reason: "", fix_phase_if_added: "" });
+    expect(r.kind).toBe("malformed");
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: r }, false)).toBe("malformed");
+  });
+  it("şablondaki yer tutucu aynen kaldıysa ya da yalnız üç nokta yazıldıysa doldurulmamış sayılır", () => {
+    expect(
+      parseScopeAsk({
+        ask_user: false,
+        ask_user_reason: "<ONE plain sentence for the user: what is lost if the protection is not added>",
+        ask_user_why: "<ONE sentence: which of the four conditions decided ask or not, and how>",
+      }).kind,
+    ).toBe("malformed");
+    expect(parseScopeAsk({ ask_user: true, ask_user_reason: "...", ask_user_why: "…" }).kind).toBe("malformed");
+    // açılı ayraçla başlayan gerçek bir cümle yer tutucu sayılmaz
+    expect(parseScopeAsk({ ask_user: false, ask_user_reason: "<script> in a name runs in the admin page", ask_user_why: "(1) security." }).kind).toBe(
+      "show",
+    );
+  });
+  it("ikisi dolu: 'show' ve 'ask' iki cümleyi taşır; kip açıkken geçerli sor 'never-ask'", () => {
+    const show = parseScopeAsk({ ask_user: false, ...BOTH });
+    expect(show).toEqual({ kind: "show", reason: BOTH.ask_user_reason, decisionWhy: BOTH.ask_user_why });
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: show }, false)).toBe("show");
+    const ask = parseScopeAsk({ ask_user: true, ...BOTH, fix_phase_if_added: "code" });
+    expect(ask).toEqual({ kind: "ask", reason: BOTH.ask_user_reason, decisionWhy: BOTH.ask_user_why, fixPhase: "code" });
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: ask }, false)).toBe("ask");
+    expect(scopeAskOutcome({ ...BLOCKED, scope_ask: ask }, true)).toBe("never-ask");
+    expect(scopeAskProblem(ask)).toBeNull();
+  });
+  it("kapsam dışı olmayan bulguda boş alanlar bozuk saymaz: alan eklenmez, sonuç yok", () => {
+    const empty = { is_real: true, ask_user: false, ask_user_reason: "", ask_user_why: "", fix_phase_if_added: "" };
+    expect(attachScopeAsk(FIX, empty)).toBe(FIX);
+    expect(scopeAskOutcome(FIX, false)).toBeNull();
+    expect(scopeAskOutcome({ ...FIX, scope_ask: { kind: "show", reason: "", decisionWhy: "" } }, false)).toBeNull();
+  });
+  it("istem: hazır değer yok (kaynak metni ve üretilen metin), alanlar zorunlu, bulucunun kendi notu da kapsamda, sabit eşik yok", () => {
+    const code = src("../src/phase-9-debate-review.ts");
+    expect(code).not.toContain('"ask_user":false,"ask_user_reason":""');
+    expect(code).not.toContain('\\"ask_user\\":false');
+    const p = validatorSystemPrompt(BLOCKED, "");
+    expect(p).not.toContain('"ask_user":false');
+    expect(p).toContain(
+      '"ask_user":<true|false>,"ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
+        '"ask_user_why":"<ONE sentence: which of the four conditions decided ask or not, and how>","fix_phase_if_added":"<ui|db|code when ask_user is true>"}',
+    );
+    expect(p).toContain("ask_user, ask_user_reason and ask_user_why are REQUIRED for an out-of-scope note");
+    expect(p).toContain('For every other finding: ask_user false and the three text fields empty ("").');
+    expect(SCOPE_ASK_RULE).toContain("This decision is REQUIRED for every finding that ends as an out-of-scope note");
+    expect(SCOPE_ASK_RULE).toContain('("Decision: rule" and "Evidence claimed: Out of scope: …" — the finder labeled it itself; it needs this decision too)');
+    expect(SCOPE_ASK_RULE).toContain("your verdict is not complete until you decide");
+    expect(SCOPE_ASK_RULE).toContain("Whichever way you decide, write BOTH sentences");
+    expect(SCOPE_ASK_RULE).toContain("ask_user_why = ONE sentence that names which of the four conditions above decided your choice");
+    expect(SCOPE_ASK_RULE).toContain("There is no fixed threshold");
+    expect(SCOPE_ASK_RULE).not.toMatch(/\balways\b|\bnever\b|\d+\s*%|>\s*\d/i);
+  });
+  it("API şablonu aynı alanları ve aynı zorunluluğu taşır", () => {
+    const t = oneLine(readFileSync(templatePath("phase-09-risk.md"), "utf-8"));
+    expect(t).toContain(oneLine(SCOPE_ASK_RULE));
+    expect(t).toContain(
+      "Put ask_user, ask_user_reason, ask_user_why and fix_phase_if_added on that decision in complete_risk_review: on an " +
+        "out-of-scope note ask_user and BOTH sentences are required, whichever way you decide",
+    );
+    expect(t).not.toContain('"ask_user":false');
+    // API yolu karar ögesini aynı denetimden geçirir (aynı alan adları)
+    expect(src("../src/phase-9.ts")).toContain(
+      "isScopeBlockedRisk(d) ? { ...d, scope_ask: parseScopeAsk(d as unknown as Record<string, unknown>) } : d,",
+    );
+  });
+  it("denetleyici: gerekçesi boş karar sorulmaz, koruma eklenmez; neden kayda ve görünür uyarıya yazılır", async () => {
+    const { resolve } = controller();
+    const noWhy = { ...BLOCKED, risk: "Server listens on all interfaces", scope_ask: parseScopeAsk({ ask_user: false, ask_user_reason: "", fix_phase_if_added: "" }) };
+    const out = (await resolve([FIX, noWhy])) as DebateFinding[];
+    expect(emitAskqMock).not.toHaveBeenCalled();
+    expect(out).toEqual([FIX, noWhy]);
+    const warn = emitChatMock.mock.calls.find((c) => String(c[1]).startsWith("⚠️ Risk incelemesi kapsam dışı 1 bulguda"));
+    expect(String(warn?.[1])).toContain("kararını vermedi, bozuk verdi ya da gerekçesini yazmadı; bu bulgular sorulmadı, korumalar eklenmedi.");
+    expect(String((warn?.[2] as { detail?: string } | undefined)?.detail)).toContain(
+      "Server listens on all interfaces (ask_user=false ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ask_user_reason",
+    );
+    expect(records()).toEqual([
+      {
+        outcome: "malformed",
+        risk: "Server listens on all interfaces",
+        why:
+          "ask_user=false ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ask_user_reason (eklenmezse ne kaybedilir), " +
+          "ask_user_why (neden sordu ya da sormadı)",
+      },
+    ]);
+  });
+  it("denetleyici: sorulan soruda ikinci cümle 'Detay göster' alanında; soru metni aynı", async () => {
+    const { ctrl, resolve } = controller();
+    const p = resolve([ASK]);
+    await vi.waitFor(() => expect(emitAskqMock).toHaveBeenCalledTimes(1));
+    const q = emitAskqMock.mock.calls[0][0] as { id: string; question: string };
+    expect(q.question).toBe(scopeQuestionText(BLOCKED.risk, ASK.scope_ask.reason));
+    const detail = emitChatMock.mock.calls.map((c) => String((c[2] as { detail?: string } | undefined)?.detail ?? "")).join("\n");
+    expect(detail).toContain(`Neden soruldu: ${ASK.scope_ask.decisionWhy}`);
+    ctrl.submitAskqAnswer(q.id, SCOPE_SKIP);
+    await p;
+    expect(records()[0]).toEqual({
+      outcome: "ask",
+      risk: BLOCKED.risk,
+      reason: ASK.scope_ask.reason,
+      decision_why: ASK.scope_ask.decisionWhy,
+      answer: "skip",
+    });
+  });
+  it("hiçbir şey sorma kipi: geçerli karar 'never-ask' kaydı iki cümleyi taşır; soru yok", async () => {
+    neverAskMock.mockReturnValue(true);
+    const { resolve } = controller();
+    await resolve([ASK]);
+    expect(emitAskqMock).not.toHaveBeenCalled();
+    expect(records()[0]).toEqual({ outcome: "never-ask", risk: BLOCKED.risk, reason: ASK.scope_ask.reason, decision_why: ASK.scope_ask.decisionWhy });
   });
 });

@@ -218,37 +218,89 @@ export function applyValidatorVerdict(
 // yeni denetçi rolü, kapı türü ya da depo yok. Kod yalnız iki sonucu uygular: sor ve bekle, ya da bugünkü gibi yalnız göster.
 // "Hiçbir şey sorma" kipinde ve alan eksik ya da bozukken soru yok; ikisi de görünür yazılır. «Ekle» demeden koruma eklenmez.
 
-/** Çürütücünün, API şablonunun ve tek ajanın karar ögesinin paylaştığı kural metni (İngilizce; ajana gider). Sabit eşik YOK. */
+/**
+ * Çürütücünün, API şablonunun ve tek ajanın karar ögesinin paylaştığı kural metni (İngilizce; ajana gider). Sabit eşik YOK.
+ * Prompt 225 (deneme 234 kanıtı: dokuz hükmün dokuzu çıktı şablonundaki hazır değerleri kopyaladı, üç kapsam dışı bulgu gerekçesiz
+ * "yalnız göster" oldu): karar kapsam dışı notta zorunlu, gerekçe iki yönde de zorunlu, bulucunun kendi etiketlediği not da kapsamda.
+ */
 export const SCOPE_ASK_RULE =
-  "ASK THE USER NOW? Only for a finding that ends as an out-of-scope note (you set conflicts_with_spec=true, or its decision " +
-  `is already 'rule' with a detail starting "${OUT_OF_SCOPE_PREFIX}"): decide whether MyCL should ask the user right now whether ` +
-  "to add the protection anyway (ask_user=true; the run waits for the answer) or only show it in the end summary " +
-  "(ask_user=false). There is no fixed threshold — weigh THIS case: (1) what is lost if the protection stays out: money, data, " +
-  "security, someone's safety, a legal duty or harm that cannot be undone — or only convenience or hardening; (2) who left it " +
-  "out: the user's own explicit words, or the spec's own scope or assumption choice that the user may not have made knowingly; " +
-  "(3) whether the user knew this consequence when leaving it out; (4) the size of the fix: a small guard inside code this " +
-  "request already changes, or a separate feature. Write ask_user_reason as ONE plain sentence for the user: what happens if " +
-  "the protection is not added. If ask_user is true, also give fix_phase_if_added: 'ui', 'db' or 'code' — where the protection " +
-  "would go. For every other finding use ask_user=false.";
+  "ASK THE USER NOW? This decision is REQUIRED for every finding that ends as an out-of-scope note: you set " +
+  "conflicts_with_spec=true, or the claimed risk already arrives as an out-of-scope note (\"Decision: rule\" and \"Evidence " +
+  `claimed: ${OUT_OF_SCOPE_PREFIX} …\" — the finder labeled it itself; it needs this decision too). For an out-of-scope note your ` +
+  "verdict is not complete until you decide whether MyCL should ask the user right now whether to add the protection anyway " +
+  "(ask_user=true; the run waits for the answer) or only show it in the end summary (ask_user=false). There is no fixed " +
+  "threshold — weigh THIS case: (1) what is lost if the protection stays out: money, data, security, someone's safety, a legal " +
+  "duty or harm that cannot be undone — or only convenience or hardening; (2) who left it out: the user's own explicit words, " +
+  "or the spec's own scope or assumption choice that the user may not have made knowingly; (3) whether the user knew this " +
+  "consequence when leaving it out; (4) the size of the fix: a small guard inside code this request already changes, or a " +
+  "separate feature. Whichever way you decide, write BOTH sentences: ask_user_reason = ONE plain sentence for the user: what " +
+  "is lost if the protection is not added; ask_user_why = ONE sentence that names which of the four conditions above decided " +
+  "your choice, by number and words, and how. An out-of-scope note with either sentence empty or left as the template " +
+  "placeholder is rejected as malformed: MyCL then does not ask and does not add the protection. If ask_user is true, also " +
+  "give fix_phase_if_added: 'ui', 'db' or 'code' — where the protection would go. For every other finding: ask_user=false and " +
+  "leave ask_user_reason, ask_user_why and fix_phase_if_added empty.";
 
-/** Kapsam dışı bulgunun "şimdi sor" alanı: geçerli iki sonuç, eksik ya da bozuk (ikisinde de soru yok, görünür not). */
+/**
+ * Kapsam dışı bulgunun "şimdi sor" alanı: geçerli iki sonuç, eksik ya da bozuk (ikisinde de soru yok, görünür not). Geçerli iki
+ * sonuç iki gerekçeyi taşır (prompt 225): `reason` eklenmezse ne kaybedilir (soruda "Eklenmezse:" satırı), `decisionWhy` neden
+ * soruldu ya da sorulmadı (dört koşuldan hangisi belirledi).
+ */
 export type ScopeAsk =
-  | { kind: "ask"; reason: string; fixPhase?: "ui" | "db" | "code" }
-  | { kind: "show"; reason: string }
+  | { kind: "ask"; reason: string; decisionWhy: string; fixPhase?: "ui" | "db" | "code" }
+  | { kind: "show"; reason: string; decisionWhy: string }
   | { kind: "missing" }
   | { kind: "malformed"; why: string };
 
-/** SAF: çürütücü hükmünden (ya da API yolunun karar ögesinden) "şimdi sor" alanı. `ask_user=true` gerekçesiz gelirse bozuk. */
+/** SAF: gerekçe cümlesi doldurulmamış mı — boş, şablondaki gibi açılı ayraç içinde tek yer tutucu, ya da yalnız üç nokta. */
+function unfilledSentence(s: string | undefined): boolean {
+  const t = (s ?? "").trim();
+  return t === "" || /^<[^<>]*>$/.test(t) || t === "..." || t === "…";
+}
+
+/** SAF: doldurulmamış gerekçe alanları (sıra: eklenmezse ne kaybedilir, neden sordu ya da sormadı); hepsi doluysa boş. */
+function unfilledRationale(reason: string | undefined, decisionWhy: string | undefined): string[] {
+  return [
+    ...(unfilledSentence(reason) ? ["ask_user_reason (eklenmezse ne kaybedilir)"] : []),
+    ...(unfilledSentence(decisionWhy) ? ["ask_user_why (neden sordu ya da sormadı)"] : []),
+  ];
+}
+
+/** Doldurulmamış gerekçenin kayda ve görünür uyarıya giden nedeni. */
+function rationaleGapWhy(askUser: boolean, gaps: readonly string[]): string {
+  return `ask_user=${askUser} ama gerekçe doldurulmadı (boş ya da şablondaki yer tutucu): ${gaps.join(", ")}`;
+}
+
+/**
+ * SAF: çürütücü hükmünden (ya da API yolunun karar ögesinden) "şimdi sor" alanı. Prompt 225: iki gerekçe İKİ YÖNDE de zorunlu;
+ * biri boşsa (ya da şablondaki yer tutucu aynen kaldıysa) karar bozuk — "sormamaya karar verdi" ile "şablonu kopyaladı" kayıtta
+ * ayrışsın. Yalnız kapsam dışı bulguya uygulanır (`attachScopeAsk`, API yolunda aynı koşul); öteki bulguda alanlar okunmaz.
+ */
 export function parseScopeAsk(v: Record<string, unknown> | null | undefined): ScopeAsk {
   if (!v || v.ask_user === undefined) return { kind: "missing" };
-  if (typeof v.ask_user !== "boolean") {
-    return { kind: "malformed", why: `ask_user doğru ya da yanlış değil: ${String(JSON.stringify(v.ask_user)).slice(0, 40)}` };
+  const askUser = v.ask_user;
+  if (typeof askUser !== "boolean") {
+    return { kind: "malformed", why: `ask_user doğru ya da yanlış değil: ${String(JSON.stringify(askUser)).slice(0, 40)}` };
   }
   const reason = typeof v.ask_user_reason === "string" ? v.ask_user_reason.trim().slice(0, 400) : "";
-  if (!v.ask_user) return { kind: "show", reason };
-  if (!reason) return { kind: "malformed", why: "ask_user=true ama ask_user_reason boş" };
+  const decisionWhy = typeof v.ask_user_why === "string" ? v.ask_user_why.trim().slice(0, 400) : "";
+  const gaps = unfilledRationale(reason, decisionWhy);
+  if (gaps.length > 0) return { kind: "malformed", why: rationaleGapWhy(askUser, gaps) };
+  if (!askUser) return { kind: "show", reason, decisionWhy };
   const fp = typeof v.fix_phase_if_added === "string" ? v.fix_phase_if_added.trim().toLowerCase() : "";
-  return fp === "ui" || fp === "db" || fp === "code" ? { kind: "ask", reason, fixPhase: fp } : { kind: "ask", reason };
+  return fp === "ui" || fp === "db" || fp === "code"
+    ? { kind: "ask", reason, decisionWhy, fixPhase: fp }
+    : { kind: "ask", reason, decisionWhy };
+}
+
+/**
+ * SAF (prompt 225): kararın geçersizlik nedeni — alan yok, bozuk, ya da sor ve göster sonucunda gerekçe doldurulmamış (karar
+ * başka yerde kurulmuş olsa da aynı kesin denetim). Geçerliyse null. Kayıt ve görünür uyarı bu nedeni yazar.
+ */
+export function scopeAskProblem(s: ScopeAsk | undefined): string | null {
+  if (!s || s.kind === "missing") return "alan yok";
+  if (s.kind === "malformed") return s.why;
+  const gaps = unfilledRationale(s.reason, s.decisionWhy);
+  return gaps.length > 0 ? rationaleGapWhy(s.kind === "ask", gaps) : null;
 }
 
 /** SAF: kapsam nedeniyle koda dönmeyen bulguya çürütücünün hükmünü ekler; öteki bulgu aynen (aynı nesne). */
@@ -259,14 +311,20 @@ export function attachScopeAsk(f: DebateFinding, verdict: Record<string, unknown
 /** Kapsam dışı bulgunun bu Faz 9'daki sonucu: sor, yalnız göster, kip açık olduğu için sorulmadı, alan eksik ya da bozuk. */
 export type ScopeAskOutcome = "ask" | "show" | "never-ask" | "missing" | "malformed";
 
-/** SAF: sor mu yalnız göster mi. Kapsam dışı olmayan bulguya uygulanmaz (null). "Hiçbir şey sorma" kipinde asla sorulmaz. */
+/**
+ * SAF: sor mu yalnız göster mi. Kapsam dışı olmayan bulguya uygulanmaz (null). "Hiçbir şey sorma" kipinde asla sorulmaz.
+ * Prompt 225: gerekçesi doldurulmamış sor ya da göster kararı bozuk sayılır (`scopeAskProblem`); "yalnız göster" artık gerekçesiz
+ * geçmez.
+ */
 export function scopeAskOutcome(
   d: { decision: string; detail?: string; scope_ask?: ScopeAsk },
   neverAsk: boolean,
 ): ScopeAskOutcome | null {
   if (!isScopeBlockedRisk(d)) return null;
-  const s = d.scope_ask ?? { kind: "missing" as const };
-  if (s.kind !== "ask") return s.kind;
+  const s = d.scope_ask;
+  if (!s || s.kind === "missing") return "missing";
+  if (scopeAskProblem(s) !== null) return "malformed";
+  if (s.kind !== "ask") return "show";
   return neverAsk ? "never-ask" : "ask";
 }
 
@@ -319,12 +377,16 @@ export function approvedScopeFix<T extends { risk: string; decision: string; det
 /** Her kapsam dışı bulgunun kararı, gerekçesi ve yanıtı bu olayla denetim kaydına yazılır (ayrıntı JSON). */
 export const RISK_SCOPE_QUESTION_EVENT = "risk-scope-question";
 
-/** `risk-scope-question` olayının ayrıntısı. `answer` yalnız sorulanlarda. */
+/**
+ * `risk-scope-question` olayının ayrıntısı. `answer` yalnız sorulanlarda. `reason` eklenmezse ne kaybedilir, `decision_why` neden
+ * soruldu ya da sorulmadı (prompt 225; ikisi geçerli kararda birlikte), `why` bozuk kararın nedeni.
+ */
 export interface ScopeQuestionRecord {
   outcome: ScopeAskOutcome;
   risk: string;
   answer?: "add" | "skip" | "none";
   reason?: string;
+  decision_why?: string;
   why?: string;
   instruction?: string;
   fix_phase?: string;
@@ -540,7 +602,12 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     `Risk: ${f.risk}\nEvidence claimed: ${f.detail ?? "(none)"}\n\n` +
     "## OUTPUT — exactly ONE JSON block, nothing else:\n" +
     '{"kind":"verdict","is_real":true,"conflicts_with_spec":false,"conflict":"","reason":"<what you saw in the code that confirms or refutes>",' +
-    '"ask_user":false,"ask_user_reason":"","fix_phase_if_added":""}'
+    // Prompt 225: "sor" alanlarında hazır değer YOK (deneme 234'te dokuz hükmün dokuzu hazır değeri kopyaladı); yer tutucu doldurulur.
+    '"ask_user":<true|false>,"ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
+    '"ask_user_why":"<ONE sentence: which of the four conditions decided ask or not, and how>","fix_phase_if_added":"<ui|db|code when ask_user is true>"}\n' +
+    "ask_user, ask_user_reason and ask_user_why are REQUIRED for an out-of-scope note (ASK THE USER NOW above): fill the " +
+    "decision and both sentences, whichever way you decide — an empty sentence or a placeholder left as written makes the " +
+    "verdict malformed. For every other finding: ask_user false and the three text fields empty (\"\")."
   );
 }
 

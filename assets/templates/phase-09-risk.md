@@ -131,22 +131,30 @@ still report it, as `rule` with `fix_phase: none`, and its detail MUST start wit
 excludes login — …"). The user then decides whether to ask for it as a separate task. In-scope real
 defects (missing validation, unbounded input, swallowed errors, …) stay `fix` as before.
 
-ASK THE USER NOW? Only for a finding that ends as an out-of-scope note (you set conflicts_with_spec=true, or
-its decision is already 'rule' with a detail starting "Out of scope:"): decide whether MyCL should ask the user
-right now whether to add the protection anyway (ask_user=true; the run waits for the answer) or only show it in
-the end summary (ask_user=false). There is no fixed threshold — weigh THIS case: (1) what is lost if the
-protection stays out: money, data, security, someone's safety, a legal duty or harm that cannot be undone — or
-only convenience or hardening; (2) who left it out: the user's own explicit words, or the spec's own scope or
+ASK THE USER NOW? This decision is REQUIRED for every finding that ends as an out-of-scope note: you set
+conflicts_with_spec=true, or the claimed risk already arrives as an out-of-scope note ("Decision: rule" and
+"Evidence claimed: Out of scope: …" — the finder labeled it itself; it needs this decision too). For an
+out-of-scope note your verdict is not complete until you decide whether MyCL should ask the user right now
+whether to add the protection anyway (ask_user=true; the run waits for the answer) or only show it in the end
+summary (ask_user=false). There is no fixed threshold — weigh THIS case: (1) what is lost if the protection
+stays out: money, data, security, someone's safety, a legal duty or harm that cannot be undone — or only
+convenience or hardening; (2) who left it out: the user's own explicit words, or the spec's own scope or
 assumption choice that the user may not have made knowingly; (3) whether the user knew this consequence when
 leaving it out; (4) the size of the fix: a small guard inside code this request already changes, or a separate
-feature. Write ask_user_reason as ONE plain sentence for the user: what happens if the protection is not added.
-If ask_user is true, also give fix_phase_if_added: 'ui', 'db' or 'code' — where the protection would go. For
-every other finding use ask_user=false.
+feature. Whichever way you decide, write BOTH sentences: ask_user_reason = ONE plain sentence for the user:
+what is lost if the protection is not added; ask_user_why = ONE sentence that names which of the four
+conditions above decided your choice, by number and words, and how. An out-of-scope note with either sentence
+empty or left as the template placeholder is rejected as malformed: MyCL then does not ask and does not add
+the protection. If ask_user is true, also give fix_phase_if_added: 'ui', 'db' or 'code' — where the protection
+would go. For every other finding: ask_user=false and leave ask_user_reason, ask_user_why and
+fix_phase_if_added empty.
 
 In this single-agent review there is no separate verifier, so "you set conflicts_with_spec=true" above means: you
-reported the finding as an out-of-scope note. Put ask_user, ask_user_reason and fix_phase_if_added on that
-decision in complete_risk_review. MyCL asks the question itself and waits — do NOT also ask it with
-ask_risk_decision.
+reported the finding as an out-of-scope note (decision `rule`, detail starting with "{{OUT_OF_SCOPE_PREFIX}}"). Put
+ask_user, ask_user_reason, ask_user_why and fix_phase_if_added on that decision in complete_risk_review: on an
+out-of-scope note ask_user and BOTH sentences are required, whichever way you decide (an empty sentence makes the
+decision malformed — MyCL then does not ask and does not add the protection); on every other decision leave them
+empty. MyCL asks the question itself and waits — do NOT also ask it with ask_risk_decision.
 
 Rate limiting / throttling (e.g. N requests per IP, HTTP 429) and silently capping list results (a LIMIT
 with no pagination) CHANGE what the user sees. Unless the user intent or the spec Scope EXPLICITLY asks for
