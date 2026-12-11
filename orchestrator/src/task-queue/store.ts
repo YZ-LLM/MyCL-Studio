@@ -287,6 +287,31 @@ export function isStagedPiece(item: TaskQueueItem): boolean {
 }
 
 /**
+ * Prompt 235: MyCL'in kendi yazdığı "elle incele" notu. Kuyrukta bekleyen olarak GÖRÜNÜR ama kendiliğinden başlamaz — var olan
+ * kural: deneme tavanındaki bekleyen iş otomatik seçilmez (`nextPendingTask`), listede "Bekliyor (otomatik denenmez)" ve
+ * "Tekrar Dene" ile görünür. Yeni durum, alan ya da kaynak türü yok. Deneme 253: not kullanıcı isteği gibi Faz 1'den koşuyordu.
+ */
+export function manualReviewNote(id: string, ts: number, text: string): TaskQueueItem {
+  return { id, ts, text, status: "pending", source: "manual", attempts: MAX_TASK_AUTO_RETRIES };
+}
+
+/**
+ * SAF (prompt 235): döngü kırıcının otomatik cevap dalında, düşen faz bir kuyruk işine aitken iletinin metni. Kuyruğun
+ * gerçekte yapacağını söyler: returnTaskToPending'in kuralıyla (kesinti beklenirken deneme sayılmaz; sayıldıktan sonra
+ * tavanın altındaysa yeniden denenir, değilse listede bekler).
+ */
+export function loopBreakQueueMessage(phase: number, streak: number, attempts: number, outageWaiting: boolean): string {
+  const head =
+    `⛔ Faz ${phase} art arda ${streak} kez geçemedi VE test takımı yeşil değil (kod bozuk olabilir). ` +
+    `Sessizce "tamam" saymıyorum (çıta düşmez); neden işin kaydına yazılıyor, ayrı not açmadım. `;
+  if (outageWaiting) return head + "LLM erişimi kapalı: bu koşu deneme sayılmıyor, iş kuyrukta bekleyip erişim açılınca yeniden denenecek.";
+  const next = attempts + 1;
+  return next < MAX_TASK_AUTO_RETRIES
+    ? head + `İş kuyruğa dönüp baştan yeniden denenecek (${next + 1}. deneme, en çok ${MAX_TASK_AUTO_RETRIES}); farklı yaklaşımla ele alınacak.`
+    : head + `Deneme hakkı bitti (${next}/${MAX_TASK_AUTO_RETRIES}): iş listede bekliyor, kendiliğinden başlamayacak — elle inceleyip "Tekrar Dene" ile sürdür.`;
+}
+
+/**
  * Sıradaki işlenecek iş: status="pending" olanlar arasından öncelik (1=en
  * yüksek; alan yoksa Infinity = en sona) sonra eklenme zamanı (FIFO). Yoksa null.
  */

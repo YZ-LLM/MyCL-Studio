@@ -109,6 +109,8 @@ import { ensureSecurityToolOnce, ensureSecurityTools } from "./tool-ensure.js";
 import { setRecordContext } from "./record-context.js";
 import {
   appendTask,
+  loopBreakQueueMessage,
+  manualReviewNote,
   appendWorkPieces,
   hasRunnablePiece,
   isStagedPiece,
@@ -1940,8 +1942,23 @@ async function ensureAutonomousContinuation(reason: string): Promise<void> {
 // Son terminal-dur nedeni (tek seferlik) — reconcile'ın jenerik orphan notu yerine SOMUT rehberlik
 // last_fail'e taşınsın (mahkeme MEDIUM 2026-07-18: 'farklı yaklaşım' notu tam gerektiği anda eziliyordu).
 let _pendingStopReason: string | null = null;
-/** Prompt 146: iş süre bütçesi aşıldığı için durdu → kuyruğa dönerken deneme tavanına çekilir (kendiliğinden yeniden koşmaz). */
-let _pendingNoAutoRetry = false;
+/**
+ * Prompt 146: iş süre bütçesi aşıldığı için durdu → kuyruğa dönerken deneme tavanına çekilir (kendiliğinden yeniden koşmaz).
+ * Prompt 235: metin verilirse aynı kural, iletide o neden söylenir (kullanıcı "dur — elle inceleyeceğim" dedi).
+ */
+let _pendingNoAutoRetry: boolean | string = false;
+
+/**
+ * Prompt 235: kullanıcı "dur — elle inceleyeceğim" dedi. O anki kuyruk işi ya da küme varsa uzlaştırma onu kuyruğa
+ * döndürürken kendiliğinden yeniden başlatmaz (var olan noAutoRetry; deneme tavanına çekilir, "Tekrar Dene" ile sürer).
+ * Kuyruk işi yoksa hiçbir şey yapmaz. Dönüş: bir iş durduruldu mu.
+ */
+function holdCurrentTaskForManualReview(why: string): boolean {
+  if (!runtime.currentTaskId && !runtime.currentBatch) return false;
+  _pendingNoAutoRetry = `${why} (kullanıcı durdurdu)`;
+  _pendingStopReason = `${why}: kullanıcı "dur — elle inceleyeceğim" seçti`;
+  return true;
+}
 
 /**
  * Prompt 64 (koşu 54): hata analizi Claude'a AĞ üzerinden ulaşamadı → var olan erişim beklemesi (kredi, limit, 529 ve müfettiş
@@ -2809,17 +2826,24 @@ async function failPhase(
       if (otoCevap && !suiteGreen) {
         // never-ask AMA testler kırmızı/bozuk → oto-kabul ETME (bozuk kodu sessizce "tamam" saymak çıtayı düşürür).
         // İş listesine dürüstçe park + GÖRÜNÜR dur (KATI #4; DONMUŞ HEDEF — atlamıyoruz, sessizce geçmiyoruz).
-        await appendTask(runtime.state.project_root, {
-          id: randomUUID(),
-          ts: Date.now(),
-          text: `Faz ${n} art arda ${streak} kez geçemedi + testler yeşil değil (elle incele): ${(ctrl?.lastFailReason ?? "").slice(0, 200)}`,
-          status: "pending",
-          source: "manual",
-        }).catch((e) => log.warn("orchestrator", "loop-break park task fail", e));
+        const loopNote = `Faz ${n} art arda ${streak} kez geçemedi + testler yeşil değil (elle incele): ${(ctrl?.lastFailReason ?? "").slice(0, 200)}`;
+        const queueTaskId = runtime.currentTaskId;
+        if (queueTaskId && !runtime.currentBatch) {
+          // Prompt 235: düşen faz bir kuyruk işine ait → ayrı not açılmaz (aynı sorun için ikinci kayıt); neden işin `last_fail`
+          // alanına girer (uzlaştırma `_pendingStopReason`'ı returnTaskToPending'e taşır). Yeniden deneme davranışı aynen; ileti
+          // kuyruğun gerçekte yapacağını söyler (deneme 250: "durdurdum" derken iş 140 ms sonra baştan başladı).
+          _pendingStopReason = loopNote;
+          const cur = (await readTasks(runtime.state.project_root).catch(() => [])).find((t) => t.id === queueTaskId);
+          emitChatMessage("system", loopBreakQueueMessage(n, streak, cur?.attempts ?? 0, isLlmOutageWaiting()));
+          return;
+        }
+        await appendTask(runtime.state.project_root, manualReviewNote(randomUUID(), Date.now(), loopNote)).catch((e) =>
+          log.warn("orchestrator", "loop-break park task fail", e),
+        );
         emitChatMessage(
           "system",
           `⛔ Faz ${n} art arda ${streak} kez geçemedi VE test takımı yeşil değil (kod bozuk olabilir) — otomatik ` +
-            `tekrarı durdurdum. Sessizce "tamam" saymıyorum (çıta düşmez); iş listesine yazdım, elle inceleyip devam et.`,
+            `tekrarı durdurdum. Sessizce "tamam" saymıyorum (çıta düşmez); iş listesine yazdım (kendiliğinden başlamaz), elle inceleyip devam et.`,
         );
         return;
       }
@@ -8202,7 +8226,7 @@ async function returnTaskToPending(
   projectRoot: string,
   taskId: string,
   failNote: string,
-  opts: { noAutoRetry?: boolean; lastFailMax?: number } = {},
+  opts: { noAutoRetry?: boolean | string; lastFailMax?: number } = {},
 ): Promise<number> {
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
   // Prompt 172: `last_fail` varsayılan 200 karakter; gerçek uygulama düşüşü kanıt yolunu taşıdığı için daha uzun.
@@ -8218,7 +8242,9 @@ async function returnTaskToPending(
     await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: lastFail, ...identity });
     emitChatMessage(
       "system",
-      `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
+      typeof opts.noAutoRetry === "string"
+        ? `⏸️ İş durdu: ${opts.noAutoRetry} — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin.`
+        : `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
     );
     await notePieceEnd(projectRoot, taskId, "stopped", failNote); // prompt 194: bitiş satırı
     return MAX_TASK_AUTO_RETRIES;
@@ -9234,7 +9260,7 @@ async function reconcileAndDrainTasks(): Promise<void> {
         // Prompt 146 (inceleme bulgusu): küme süre bütçesi aşıldığı için durduysa işler kendiliğinden yeniden koşmaz.
         const batchNoAutoRetry = _pendingNoAutoRetry;
         _pendingNoAutoRetry = false;
-        if (batchNoAutoRetry) _pendingStopReason = null;
+        if (batchNoAutoRetry) _pendingStopReason = null; // prompt 235: metinli bayrakta da (kullanıcı durdurdu) aynı
         for (const tid of batch.taskIds) {
           _batchFailedIds.add(tid);
           await patchTask(root, tid, batchNoAutoRetry ? { status: "pending", attempts: MAX_TASK_AUTO_RETRIES } : { status: "pending" });
@@ -9243,7 +9269,9 @@ async function reconcileAndDrainTasks(): Promise<void> {
         await emitQueueChangedFor(root);
         emitChatMessage(
           "system",
-          batchNoAutoRetry
+          typeof batchNoAutoRetry === "string"
+            ? `⏸️ Paralel küme durdu: ${batchNoAutoRetry} — işler kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK; "Tekrar Dene" ile yeniden başlatabilirsin.`
+            : batchNoAutoRetry
             ? '⏸️ Paralel küme süre bütçesi aşıldığı için durdu — işler kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK; "Tekrar Dene" ile yeniden başlatabilirsin.'
             : "⚠️ Paralel küme tamamlanmadan durdu — işler kuyruğa geri kondu, SIRALI işlenecek (kayıp yok).",
         );
@@ -13161,18 +13189,19 @@ export async function handleAskqAnswer(
       if (sel === OPT_STOP_MANUAL) {
         // TÜM kuyruğu durdur (kullanıcı elle inceleyecek): kalan finding'leri iş listesine yaz, kuyruğu temizle, park.
         for (let i = queue.index; i < queue.findings.length; i++) {
-          await appendTask(runtime.state.project_root, {
-            id: randomUUID(),
-            ts: Date.now(),
-            text: `Faz ${cached.phase} güvenlik bulgusu (elle inceleme): ${queue.findings[i].summary_tr}`,
-            status: "pending",
-            source: "manual",
-          }).catch((e) => log.warn("orchestrator", "finding-queue stop task append fail", e));
+          await appendTask(
+            runtime.state.project_root,
+            manualReviewNote(randomUUID(), Date.now(), `Faz ${cached.phase} güvenlik bulgusu (elle inceleme): ${queue.findings[i].summary_tr}`),
+          ).catch((e) => log.warn("orchestrator", "finding-queue stop task append fail", e));
         }
         runtime.findingQueue = null;
+        // Prompt 235: kullanıcı "dur" dedi → o anki kuyruk işi uzlaştırmada kendiliğinden yeniden başlamaz (var olan noAutoRetry).
+        const stoppedTask = holdCurrentTaskForManualReview(`Faz ${cached.phase} güvenlik bulguları elle incelemede`);
         emitChatMessage(
           "system",
-          "⏸️ Kalan güvenlik bulguları elle inceleme için parkta — hazır olunca iş listesinden devam et.",
+          "⏸️ Kalan güvenlik bulguları elle inceleme için parkta — iş listesine yazdım (kendiliğinden başlamaz)" +
+            (stoppedTask ? "; bu iş de kendiliğinden yeniden başlamayacak" : "") +
+            ". Hazır olunca iş listesinden devam et.",
         );
         return;
       }
@@ -13422,22 +13451,23 @@ export async function handleAskqAnswer(
     // FIX A: "Dur — elle inceleyeceğim". Döngü tükendi, kullanıcı bilerek park ediyor. Hata iş listesine yazılır
     // (kaybolmaz) + görünür dur; oto-route YOK (kullanıcı el ile inceleyecek). Sessiz-stall değil (frozen-goal).
     if (sel === OPT_STOP_MANUAL) {
-      await appendTask(runtime.state.project_root, {
-        id: randomUUID(),
-        ts: Date.now(),
-        text: `Faz ${cached.phase} hatası (kullanıcı elle inceleyecek): ${cached.solutions_tr[0] ?? "—"}`,
-        status: "pending",
-        source: "manual",
-      }).catch((e) => {
+      await appendTask(
+        runtime.state.project_root,
+        manualReviewNote(randomUUID(), Date.now(), `Faz ${cached.phase} hatası (kullanıcı elle inceleyecek): ${cached.solutions_tr[0] ?? "—"}`),
+      ).catch((e) => {
         log.warn("orchestrator", "stop-manual task append fail", e);
         emitChatMessage(
           "error",
           `⚠️ Faz ${cached.phase}: hata iş listesine yazılamadı — lütfen el ile not al: ${cached.solutions_tr[0] ?? "—"}`,
         );
       });
+      // Prompt 235: kullanıcı "dur" dedi → o anki kuyruk işi uzlaştırmada kendiliğinden yeniden başlamaz (var olan noAutoRetry).
+      const stoppedTask = holdCurrentTaskForManualReview(`Faz ${cached.phase} elle incelemede`);
       emitChatMessage(
         "system",
-        `⏸️ Faz ${cached.phase} elle inceleme için parkta — aynı soru bir daha sorulmayacak. Hazır olunca iş listesinden devam et.`,
+        `⏸️ Faz ${cached.phase} elle inceleme için parkta — aynı soru bir daha sorulmayacak; not iş listesinde (kendiliğinden başlamaz)` +
+          (stoppedTask ? "; bu iş de kendiliğinden yeniden başlamayacak" : "") +
+          ". Hazır olunca iş listesinden devam et.",
       );
       return;
     }
