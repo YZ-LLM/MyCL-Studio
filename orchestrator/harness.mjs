@@ -11,6 +11,10 @@
 // Kullanım:
 //   npm run build && node harness.mjs --project-dir /tmp/mycl-proof --intent "Basit bir TODO API'si"
 //   (veya: npm run e2e -- --project-dir <dir> --intent "<metin>" [--timeout-ms N])
+//   --human-dir <klasör> (prompt 224, isteğe bağlı): betiğin cevaplamadığı soru (önerisiz ya da yalnız kullanıcının cevaplayacağı)
+//   insana taşınır: `<klasör>/<kimlik>.question.json` yazılır, `<kimlik>.answer.txt` beklenir, yanıt aynı koşuya gönderilir
+//   (ayrıntı harness-answer.mjs). Klasör proje klasörünün içinde olamaz. Bekleme süresi süre sınırından düşülür. Bayrak yoksa
+//   davranış ve çıktı aynen.
 
 import { spawn } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";
@@ -20,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { computeVerdict, eventsSince, featureVerificationGaps } from "./dist/harness-verdict.js";
 import { assessPhase16Verification } from "./dist/playwright-setup.js";
-import { pickHarnessAnswer } from "./harness-answer.mjs";
+import { createHumanWaitClock, humanDirInsideProject, pickHarnessAnswer, waitHumanAnswer } from "./harness-answer.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -34,6 +38,17 @@ const intent = arg("intent", "");
 const timeoutMs = Number(arg("timeout-ms", "1800000")); // 30 dk varsayılan
 if (!arg("project-dir", "") || !intent) {
   console.error('Kullanım: node harness.mjs --project-dir <dir> --intent "<metin>" [--timeout-ms N]');
+  process.exit(3);
+}
+
+// Prompt 224: insan yanıtı klasörü (verilmezse null; bütün yeni yollar kapalı).
+const humanDir = arg("human-dir", "") ? resolve(arg("human-dir", "")) : null;
+if (process.argv.includes("--human-dir") && !humanDir) {
+  console.error("--human-dir bir klasör ister");
+  process.exit(3);
+}
+if (humanDir && humanDirInsideProject(humanDir, projectDir)) {
+  console.error(`--human-dir proje klasörünün içinde olamaz (MyCL projenin dosyalarını tarar): ${humanDir}`);
   process.exit(3);
 }
 
@@ -73,6 +88,39 @@ const answered = new Set();
 let pipelineEnd = null;
 // Betiğin bilerek CEVAPLAMADIĞI sorular (insan kararı). Koşu sonunda raporlanır: takılmanın nedeni görünür olsun.
 const unanswered = [];
+// Prompt 224: insana taşınan sorular (yalnız --human-dir ile). Bekleme süresi süre sınırından düşülür (bayraksız 0).
+const humanClock = createHumanWaitClock();
+const humanWaits = new Map(); // kimlik → { ac, q }
+const humanAnswers = [];
+let humanRunEnded = false; // koşu biterken kapanan bekleme cevaplanmamışlara yazılır, burada ikinci kez sayılmaz
+function askHuman(data, q, why) {
+  const ac = new AbortController();
+  humanWaits.set(data.id, { ac, q });
+  humanClock.start(data.id);
+  console.error(`[insan] [harness] askq insana taşındı (${why}) id=${data.id}`);
+  waitHumanAnswer({ dir: humanDir, data, signal: ac.signal })
+    .then((answer) => {
+      if (answer === null) {
+        if (!humanRunEnded) humanAnswers.push({ id: data.id, question: q, answer: null, why: String(ac.signal.reason) });
+        return;
+      }
+      console.error(`[insan] [harness] askq → "${q}" → "${answer}" (insan yanıtı)`);
+      send("askq_answer", { id: data.id, selected: answer });
+      humanAnswers.push({ id: data.id, question: q, answer });
+    })
+    .catch((e) => {
+      console.error(`[insan] [harness] HATA: insan yanıtı beklenemedi, soru cevaplanmadı: ${e?.message ?? e}`);
+      unanswered.push({ id: data.id, question: q, why: `insan yanıtı beklenemedi: ${e?.message ?? e}` });
+    })
+    .finally(() => {
+      humanWaits.delete(data.id);
+      humanClock.end(data.id);
+    });
+}
+// Çocuk süreç biterse bekleyen insan soruları kapanır (koşu sonsuza dek beklemesin).
+child.on("exit", () => {
+  for (const { ac } of humanWaits.values()) ac.abort("MyCL süreci bitti");
+});
 const rl = createInterface({ input: child.stdout });
 rl.on("line", (line) => {
   const t = line.trim();
@@ -87,11 +135,18 @@ rl.on("line", (line) => {
     pipelineEnd = ev.data;
     return;
   }
+  // Prompt 224: MyCL soruyu kendisi kapattıysa (durdurma) insan beklemesi biter. Bekleyen insan sorusu yoksa hiçbir şey olmaz.
+  if (ev.kind === "askq_resolved" && humanWaits.has(ev.data?.id)) {
+    humanWaits.get(ev.data.id).ac.abort("MyCL soruyu kendisi kapattı");
+    return;
+  }
   if (ev.kind === "askq" && ev.data?.id && !answered.has(ev.data.id)) {
     answered.add(ev.data.id);
     const q = String(ev.data.question ?? "").slice(0, 110);
     const pick = pickHarnessAnswer(ev.data);
-    if (pick.answer === null) {
+    if (pick.answer === null && humanDir) {
+      askHuman(ev.data, q, pick.why);
+    } else if (pick.answer === null) {
       unanswered.push({ id: ev.data.id, question: q, why: pick.why });
       console.error(`[harness] askq CEVAPLANMADI → "${q}" — ${pick.why}`);
     } else {
@@ -105,6 +160,7 @@ rl.on("line", (line) => {
 
 // Boot bekle → oto-cevap aç → projeyi aç → intent gönder.
 await new Promise((r) => setTimeout(r, 1000));
+if (humanDir) console.error(`[insan] [harness] insan yanıtı klasörü: ${humanDir} — betiğin cevaplamadığı sorular buraya yazılır`);
 send("set_auto_answer", { enabled: true });
 send("open_project", { path: projectDir });
 await new Promise((r) => setTimeout(r, 600));
@@ -116,15 +172,31 @@ send("user_message", { text: intent });
 const deadline = Date.now() + timeoutMs;
 let completed = false;
 let completedAt = 0;
+let humanPausedAtCompleted = 0; // prompt 224: akış sonu payından da insan beklemesi düşülür
 // Faz 17 bittikten sonra akış sonu işleri (gerçek uygulama doğrulaması ~1-3 dk) için pay; pipeline_end hiç gelmezse
 // (özet üretimi patladı) sonsuz beklenmez.
 const END_GRACE_MS = 10 * 60_000;
-while (Date.now() < deadline && !pipelineEnd && !(completedAt && Date.now() - completedAt > END_GRACE_MS)) {
+// Prompt 224: insan yanıtı beklenen süre iki sınırdan da düşülür (bayraksız humanClock.pausedMs() hep 0 → koşul aynen).
+while (
+  Date.now() < deadline + humanClock.pausedMs() &&
+  !pipelineEnd &&
+  !(completedAt && Date.now() - completedAt - (humanClock.pausedMs() - humanPausedAtCompleted) > END_GRACE_MS)
+) {
   await new Promise((r) => setTimeout(r, 2000));
   completed = (await readAudit()).some(
     (e) => e.event === "phase-17-complete" || e.event === "phase-20-complete",
   );
-  if (completed && !completedAt) completedAt = Date.now();
+  if (completed && !completedAt) {
+    completedAt = Date.now();
+    humanPausedAtCompleted = humanClock.pausedMs();
+  }
+}
+// Prompt 224: koşu biterken hâlâ insan yanıtı bekleyen soru cevaplanmamış sayılır (görünür).
+humanRunEnded = true;
+for (const [id, { ac, q }] of humanWaits) {
+  ac.abort("koşu bitti");
+  unanswered.push({ id, question: q, why: "insan yanıtı gelmeden koşu bitti" });
+  console.error(`[insan] [harness] insan yanıtı gelmeden koşu bitti: id=${id}`);
 }
 
 const events = await readAudit();
@@ -162,7 +234,14 @@ try {
 
 console.log(
   JSON.stringify(
-    { ...verdict, timedOut: !pipelineEnd, completed, auditEvents: events.length, unansweredQuestions: unanswered },
+    {
+      ...verdict,
+      timedOut: !pipelineEnd,
+      completed,
+      auditEvents: events.length,
+      unansweredQuestions: unanswered,
+      ...(humanDir ? { humanAnswers } : {}),
+    },
     null,
     2,
   ),
