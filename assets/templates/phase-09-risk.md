@@ -131,11 +131,17 @@ Before complete_risk_review, confirm:
 
 Read the user intent, the spec Scope and the spec OUT OF SCOPE sections at the end of this prompt.
 A risk whose fix would ADD something the spec leaves out of scope, or act against an explicit
-request (e.g. the spec says no login and the risk is "no authentication"), can NOT be `fix`. You may
-still report it, as `rule` with `fix_phase: none`, and its detail MUST start with
+request (e.g. the spec says no login and the risk is "no authentication"), can NOT be `fix`. Report it
+(a must when it carries real harm, see below), as `rule` with `fix_phase: none`, and its detail MUST start with
 "{{OUT_OF_SCOPE_PREFIX}}" and name the conflict (e.g. "{{OUT_OF_SCOPE_PREFIX}} the spec deliberately
 excludes login — …"). The user then decides whether to ask for it as a separate task. In-scope real
 defects (missing validation, unbounded input, swallowed errors, …) stay `fix` as before.
+
+A risk with real harm (money, data, security, physical safety, or damage that can not be undone) MUST be reported: you do
+not decide whether it is reported. Do NOT drop it because its fix looks large, because the fix seems beyond this request's
+scope, because the app is small or local, or because triggering it needs a client to resend a request. Report it as 'fix',
+or as an out-of-scope note when its fix needs something the spec or the user's own words NAME as excluded. The checker, the
+scope question and the user decide what happens to it. Findings without such harm (style, convenience) stay optional.
 
 OUT OF SCOPE is only what the spec OUT OF SCOPE section or the user's own explicit words NAME, plus the rate
 limiting and list caps of the hardening rule — you can not extend that list. A protection they do not name is

@@ -224,6 +224,21 @@ export const RISK_FIX_HARDENING_BOUNDARY =
 // şablonu aynı metni taşır), güvenlik ağı çürütücüde (`SCOPE_LABEL_CHECK_RULE`), kesin dönüşüm `applyValidatorVerdict` içinde (bugünkü
 // fix → not dönüşümünün aynası). Yeni rol, kapı türü ya da yeniden deneme yok; sertleştirme kuralı (`HARDENING_SCOPE_RULE`) aynen.
 
+// ───────── Gerçek zararlı risk her zaman yazılır (prompt 237) ─────────
+// CANLI KANIT (deneme 256, e-cüzdan, spec yinelenen isteği dışlamıyor): "Error & edge paths" bulucusu "a replayed transfer request
+// could move money twice" dedi, "adding a transaction-id scheme feels beyond this scope, so I'm leaning toward leaving it out" deyip
+// yazmadı; eşzamanlılığı da "a race, which is out of scope" diye bıraktı. Aynı risk üçüncü kez başka bir gerekçeyle bırakıldı (236 ve
+// 238, 248, 251). Cümleye yeni istisna eklenmez (`DUPLICATE_REQUEST_FOCUS` aynen); bulucunun gerçek zararlı riski bırakma yetkisi
+// kapanır: karar doğrulayıcının, kapsam sorusunun ve kullanıcının. Zararsız bulgularda bugünkü serbestlik ve "boş liste" aynen.
+
+/** Bulucunun ve API şablonunun paylaştığı kural metni (İngilizce; ajana gider). */
+export const REAL_HARM_REPORT_RULE =
+  "A risk with real harm (money, data, security, physical safety, or damage that can not be undone) MUST be reported: you do " +
+  "not decide whether it is reported. Do NOT drop it because its fix looks large, because the fix seems beyond this request's " +
+  "scope, because the app is small or local, or because triggering it needs a client to resend a request. Report it as 'fix', " +
+  "or as an out-of-scope note when its fix needs something the spec or the user's own words NAME as excluded. The checker, the " +
+  "scope question and the user decide what happens to it. Findings without such harm (style, convenience) stay optional.";
+
 /** Bulucunun ve API şablonunun paylaştığı kural metni (İngilizce; ajana gider). */
 export const SCOPE_LABEL_RULE =
   "OUT OF SCOPE is only what the spec OUT OF SCOPE section or the user's own explicit words NAME, plus the rate limiting and " +
@@ -721,11 +736,13 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     REGRESSION_SCOPE_EXCEPTION + "\n" +
     "- Hunt false greens: shallow/mock tests that pass without exercising the real path, skipped gates, loosened assertions.\n" +
     "- If you cannot point to the concrete guard/test that makes something safe, it is NOT safe — report it.\n" +
-    "- Report ONLY real risks. If your lens finds nothing genuine, return an empty findings array (do NOT invent noise).\n\n" +
+    "- Report ONLY real risks. If your lens finds nothing genuine, return an empty findings array (do NOT invent noise).\n" +
+    // Prompt 237: gerçek zararlı riski bulucu bırakamaz (deneme 256: "feels beyond this scope").
+    `- ${REAL_HARM_REPORT_RULE}\n\n` +
     "## Spec scope rule (the user's request wins)\n" +
     "- Read the user intent, the spec Scope and the spec OUT OF SCOPE sections below.\n" +
     "- A finding whose fix would ADD something the spec leaves out of scope, or act against an explicit request " +
-    "(e.g. the spec says no login and the finding is 'no authentication'), can NOT be 'fix'. You may still report it, " +
+    "(e.g. the spec says no login and the finding is 'no authentication'), can NOT be 'fix'. Report it (a must when it carries real harm, see above), " +
     `as decision 'rule' with fix_phase 'none', and its detail MUST start with "${OUT_OF_SCOPE_PREFIX}" and name the conflict ` +
     "(e.g. \"Out of scope: the spec deliberately excludes login — …\").\n" +
     // Prompt 226: liste genişletilemez, dışlanmayan koruma ayrı fix bulgusu, önem kaybedilecek şeye bakar.
