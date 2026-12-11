@@ -269,6 +269,70 @@ export function isTurkishMode(config: { features?: { turkish?: boolean } } | nul
   return config?.features?.turkish === true;
 }
 
+/**
+ * Prompt 233 (Ümit'in isteği, 2026-12-11): Faz 8'de proje kodunu kim yazar. "remote" (varsayılan): bugünkü uzak ajan, davranış
+ * aynen. "ollama": düz Faz 8 yazımında planın üretim dosyalarını Ayarlar'dan seçilen yerel Ollama modeli yazar; testler, hata
+ * analizi, test güçlendirme, düşman testi ve bütün düzeltmeler uzak modelde kalır. Model adı hiçbir yere sabit yazılmaz: Ollama'nın
+ * kendi listesinden seçilir. Çağrı ayarlarının varsayılanları Ümit'in ölçtüğü değerlerdir.
+ */
+export interface Phase8WriterConfig {
+  kind: "remote" | "ollama";
+  /** Ollama sunucusunun adresi (sonunda `/` yok). */
+  ollama_url: string;
+  /** Ollama'nın listesinden seçilen model adı; boş = seçilmedi. */
+  ollama_model: string;
+  /** Bağlam penceresi (Ollama `num_ctx`). */
+  num_ctx: number;
+  /** Cevap sınırı (Ollama `num_predict`). */
+  num_predict: number;
+  /** İlk denemenin sıcaklığı (Ollama `temperature`). */
+  temperature: number;
+  /** Bir çağrının girdi sınırı (token); her çağrıdan önce ölçülür, yeniden denemeler dahil. */
+  input_limit: number;
+}
+
+export const DEFAULT_PHASE8_WRITER: Phase8WriterConfig = {
+  kind: "remote",
+  ollama_url: "http://127.0.0.1:11434",
+  ollama_model: "",
+  num_ctx: 24576,
+  num_predict: 20000,
+  temperature: 0,
+  input_limit: 12000,
+};
+
+const positiveInt = (x: unknown, dflt: number): number => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : dflt);
+
+/**
+ * SAF: ayar dosyasındaki (kısmi, belki bozuk) Faz 8 yazar kaydını varsayılanlarla birleştirir. Geçersiz alan varsayılanına döner
+ * (sessiz değil: Ayarlar ekranı kaydedilen değeri geri gösterir). Adres `http://` ya da `https://` ile başlamalı.
+ */
+export function resolvePhase8Writer(raw: unknown): Phase8WriterConfig {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const d = DEFAULT_PHASE8_WRITER;
+  const url = typeof r.ollama_url === "string" ? r.ollama_url.trim().replace(/\/+$/, "") : "";
+  const temp = r.temperature;
+  return {
+    kind: r.kind === "ollama" ? "ollama" : "remote",
+    ollama_url: /^https?:\/\/\S+$/.test(url) ? url : d.ollama_url,
+    ollama_model: typeof r.ollama_model === "string" ? r.ollama_model.trim() : d.ollama_model,
+    num_ctx: positiveInt(r.num_ctx, d.num_ctx),
+    num_predict: positiveInt(r.num_predict, d.num_predict),
+    temperature: typeof temp === "number" && Number.isFinite(temp) && temp >= 0 && temp <= 2 ? temp : d.temperature,
+    input_limit: positiveInt(r.input_limit, d.input_limit),
+  };
+}
+
+/** Etkin Faz 8 yazar ayarı. Alanı taşımayan yapılandırma (testler, eski çağıranlar) bugünkü uzak yazardadır. */
+export function phase8WriterOf(config: { phase8_writer?: Phase8WriterConfig } | null | undefined): Phase8WriterConfig {
+  return config?.phase8_writer ?? DEFAULT_PHASE8_WRITER;
+}
+
+/** Yerel (Ollama) yazar seçili mi. */
+export function isLocalWriterSelected(config: { phase8_writer?: Phase8WriterConfig } | null | undefined): boolean {
+  return phase8WriterOf(config).kind === "ollama";
+}
+
 const DEFAULT_FEATURES: FeatureFlags = {
   playwright_enabled: true,
   claude_code_cli_enabled: false,
@@ -337,6 +401,8 @@ export interface MyclConfig {
   };
   /** YZLLM 2026-06-13: kullanıcının kalıcı reddettiği model-upgrade id'leri (bir kez sor, "hayır"ı hatırla). */
   declined_model_upgrades: string[];
+  /** Prompt 233: Faz 8 kod yazarı (yoksa bugünkü uzak yazar; okuyucu `phase8WriterOf`). */
+  phase8_writer?: Phase8WriterConfig;
 }
 
 const DEFAULT_FLAGS: ClaudeCodeFlags = {
@@ -393,6 +459,8 @@ export interface ConfigFile {
   /** YZLLM 2026-06-13: kullanıcının "Hayır, kalsın" dediği model-upgrade id'leri — KALICI
    *  (eskiden bellek-içiydi → her oturum tekrar soruyordu = "kafasına göre seçiyor" hissi). */
   declined_model_upgrades?: string[];
+  /** Prompt 233: Faz 8 kod yazarı (kısmi kayıt; `resolvePhase8Writer` varsayılanlarla birleştirir). */
+  phase8_writer?: Partial<Phase8WriterConfig>;
 }
 
 interface SecretsFile {
@@ -816,6 +884,7 @@ export async function loadConfig(): Promise<MyclConfig> {
     declined_model_upgrades: Array.isArray(fileConfig.declined_model_upgrades)
       ? fileConfig.declined_model_upgrades.filter((m): m is string => typeof m === "string")
       : [],
+    phase8_writer: resolvePhase8Writer(fileConfig.phase8_writer),
   };
 }
 

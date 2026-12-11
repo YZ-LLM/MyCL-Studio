@@ -60,6 +60,15 @@ function emitConsentAskq(question: string, options: string[]): Promise<string> {
   });
 }
 
+/**
+ * Prompt 233: proje kuralları dosyasının iki sorusu (ilk yazımın kaydı, plandaki yeni kütüphanenin kurallara eklenmesi) bu
+ * kapının var olan soru yolundan sorulur: oto-cevap yok, cevap aynı `behavior_consent_*` yönlendirmesiyle gelir. Yeni soru türü
+ * yok; "hiçbir şey sorma" kipinde çağıran sormaz.
+ */
+export function askConsentChoice(question: string, options: string[]): Promise<string> {
+  return emitConsentAskq(question, options);
+}
+
 /** index.ts/handleAskqAnswer bir behavior_consent_* cevabını buraya yollar. İşlendiyse true. */
 export function resolveConsentAnswer(id: string, selected: string): boolean {
   const resolve = pendingConsent.get(id);

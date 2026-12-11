@@ -54,6 +54,10 @@ import {
   structurePlanPrecondition,
   validateStructurePlan,
   workPacketForPlanner,
+  JOB_DEFINITION_HEADINGS,
+  jobDefinitionText,
+  planHasJobFields,
+  testsForFile,
   type StructurePlan,
 } from "../src/structure-plan.js";
 
@@ -479,5 +483,117 @@ describe("kablolama (kaynak metni)", () => {
     expect(Buffer.byteLength(t)).toBeLessThanOrEqual(4096);
     for (const s of ["{{SPEC}}", "{{AC_IDS}}", "{{WORK_PACKET}}{{IMPACT_CONTEXT}}", "Use the FEWEST files", '"action":"modify"', '"action":"create"', '"kind":"structure_plan"', "Do not assume a framework"])
       expect(t).toContain(s);
+  });
+});
+
+// Prompt 233: Faz 8 yerel yazarı seçiliyken test olmayan dosyanın iş tanımı alanları (imzalar, kullanılan dosyalar, kurallar) ve
+// beş sabit başlıklı iş tanımı. Yerel yazar seçili değilse alanlar istenmez, plana girmez; şema ve mühür bugünkü gibi.
+describe("iş tanımı alanları (prompt 233)", () => {
+  const job = (o: Record<string, unknown> = {}) => ({ signatures: ["wire(app: App): void"], uses: [], rules: ["Adlar camelCase."], ...o });
+  const diskFiles: Record<string, string> = {
+    "src/app.js": "export function makeApp(port:   number):\n  App {\n  return new App(port);\n}\n",
+    "test/app.test.js": "test('x', () => {});\n",
+  };
+  const jctx = { acIds: AC, onDisk, job: { diskText: (p: string) => diskFiles[p] ?? null } };
+  const feature = (o: Record<string, unknown> = {}) => ({ path: "src/feature.js", action: "create", acs: ["AC1", "AC2"], purpose: "feature", ...job(), ...o });
+
+  it("yerel yazar seçili değilse alanlar istenmez ve plana girmez (şema ve mühür bugünkü gibi)", () => {
+    const withFields = validateStructurePlan(raw([file(job()), testFile()]), ctx);
+    const without = validateStructurePlan(raw([file(), testFile()]), ctx);
+    expect(withFields.ok && without.ok).toBe(true);
+    if (withFields.ok && without.ok) {
+      expect(Object.keys(withFields.plan.files[0]!).sort()).toEqual(["acs", "action", "adds", "path", "purpose"]);
+      expect(structurePlanHash(withFields.plan)).toBe(structurePlanHash(without.plan));
+    }
+  });
+
+  it("test olmayan dosyada üç alan zorunlu; test dosyasında istenmez", () => {
+    expect(errs(validateStructurePlan(raw([file(), testFile()]), jctx))).toEqual([
+      "files[0] (src/app.js): signatures must be a non-empty array of the full signatures this file will contain",
+      'files[0] (src/app.js): uses must be an array of {"path":"...","signatures":["..."]} entries (an empty array when the file uses no other project file)',
+      "files[0] (src/app.js): rules must be a non-empty array of the project rules this file follows",
+    ]);
+    const ok = validateStructurePlan(raw([file(job()), testFile()]), jctx);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.plan.files[0]).toMatchObject({ signatures: ["wire(app: App): void"], uses: [], rules: ["Adlar camelCase."] });
+      expect(Object.keys(ok.plan.files[1]!)).not.toContain("signatures");
+    }
+    expect(errs(validateStructurePlan(raw([file(job({ signatures: [] })), testFile()]), jctx))).toHaveLength(1);
+    expect(errs(validateStructurePlan(raw([file(job({ rules: [" "] })), testFile()]), jctx))).toHaveLength(1);
+    expect(errs(validateStructurePlan(raw([file(job({ uses: [{ path: "src/x.js" }] })), testFile()]), jctx))).toHaveLength(1);
+    expect(errs(validateStructurePlan(raw([file(job({ uses: [{ path: "src/x.js", signatures: [] }] })), testFile()]), jctx))).toHaveLength(1);
+  });
+
+  it("kullanılan dosya: kendisi olamaz, yol kuralına uymalı, diskte ya da planda olmalı", () => {
+    const e = (uses: unknown[]) => errs(validateStructurePlan(raw([feature({ uses }), testFile()]), jctx));
+    expect(e([{ path: "src/feature.js", signatures: ["f()"] }])).toEqual(["src/feature.js uses src/feature.js: uses must list other files, not the file itself"]);
+    expect(e([{ path: "src/nope.js", signatures: ["f()"] }])).toEqual(["src/feature.js uses src/nope.js: that file is neither in the project nor in this plan"]);
+    expect(e([{ path: "../x.js", signatures: ["f()"] }])).toEqual(["src/feature.js uses ../x.js: path must not contain empty, '.' or '..' segments"]);
+  });
+
+  it("diskteki dosya: imza içerikte geçmeli (boşluk yok sayılır, düz metin)", () => {
+    const e = (sig: string) => errs(validateStructurePlan(raw([feature({ uses: [{ path: "src/app.js", signatures: [sig] }] }), testFile()]), jctx));
+    expect(e("makeApp(port: number): App")).toEqual([]);
+    expect(e("makeApp( port:number ) :App")).toEqual([]);
+    expect(e("makeApp(port: string): App")).toEqual([
+      'src/feature.js uses src/app.js: signature "makeApp(port: string): App" does not appear in that file — copy it exactly as it is written there',
+    ]);
+  });
+
+  it("plandaki dosya: imza o dosyanın kendi listesinde olmalı; değişecek dosyada ikisinden biri yeter", () => {
+    const helper = { path: "src/helper.js", action: "create", acs: ["AC1"], purpose: "h", ...job({ signatures: ["help(x: number): number"] }) };
+    const e = (sig: string) =>
+      errs(validateStructurePlan(raw([helper, feature({ uses: [{ path: "src/helper.js", signatures: [sig] }] }), testFile()]), jctx));
+    expect(e("help(x:number):number")).toEqual([]);
+    expect(e("help(x: string): number")).toEqual([
+      'src/feature.js uses src/helper.js: signature "help(x: string): number" is not one of that file\'s signatures in this plan — use the same string',
+    ]);
+    const app = file(job({ signatures: ["newFn(): void"] }));
+    const m = (sigs: string[]) => errs(validateStructurePlan(raw([app, feature({ uses: [{ path: "src/app.js", signatures: sigs }] }), testFile()]), jctx));
+    expect(m(["makeApp(port: number): App", "newFn(): void"])).toEqual([]);
+    expect(m(["ghost(): void"])).toEqual([
+      'src/feature.js uses src/app.js: signature "ghost(): void" is neither in that file on disk nor among its signatures in this plan',
+    ]);
+  });
+
+  it("iş tanımı: beş sabit başlık, sırasıyla; testler aynı ölçütü paylaşan plan test dosyalarından", () => {
+    const plan: StructurePlan = {
+      files: [
+        { path: "src/feature.js", action: "create", acs: ["AC1"], purpose: "özellik", adds: [], signatures: ["makeFeature(): string"], uses: [{ path: "src/app.js", signatures: ["makeApp(port: number): App"] }], rules: ["Adlar camelCase."] },
+        { path: "src/leaf.js", action: "modify", acs: ["AC2"], purpose: "yaprak", adds: [], signatures: ["leaf(): void"], uses: [], rules: ["r"] },
+        { path: "test/feature.test.js", action: "create", acs: ["AC1", "AC2"], purpose: "tests", adds: [] },
+        { path: "test/other.test.js", action: "create", acs: ["AC2"], purpose: "tests", adds: [] },
+      ],
+      dependencies: [],
+    };
+    expect(JOB_DEFINITION_HEADINGS).toEqual([
+      "Dosyanın amacı",
+      "Yazılacak fonksiyonların imzaları",
+      "Kullandığı öteki dosyaların fonksiyon imzaları",
+      "Uyulacak proje kuralları",
+      "Geçmesi gereken testler",
+    ]);
+    expect(testsForFile(plan, plan.files[0]!).map((f) => f.path)).toEqual(["test/feature.test.js"]);
+    expect(testsForFile(plan, plan.files[1]!).map((f) => f.path)).toEqual(["test/feature.test.js", "test/other.test.js"]);
+    const t = jobDefinitionText(plan, plan.files[0]!, (p) => (p === "test/feature.test.js" ? "it('```x')\n" : null));
+    const at = JOB_DEFINITION_HEADINGS.map((h) => t.indexOf(`\n## ${h}\n`));
+    expect(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1]!))).toBe(true);
+    expect(t.startsWith("# İş tanımı: src/feature.js (yeni dosya)\n")).toBe(true);
+    expect(t).toContain("## Yazılacak fonksiyonların imzaları\n- makeFeature(): string\n");
+    expect(t).toContain("## Kullandığı öteki dosyaların fonksiyon imzaları\nsrc/app.js:\n- makeApp(port: number): App\n");
+    expect(t).toContain("## Geçmesi gereken testler\n- test/feature.test.js [AC1, AC2]\n````\nit('```x')\n````\n");
+    expect(jobDefinitionText(plan, plan.files[1]!)).toContain(
+      "## Kullandığı öteki dosyaların fonksiyon imzaları\nYok (dosya projenin başka dosyasını kullanmıyor).\n",
+    );
+    expect(planHasJobFields(plan)).toBe(true);
+    expect(planHasJobFields(PLAN)).toBe(false);
+  });
+
+  it("plan şablonunda iş tanımı yer tutucusu; yer tutucu boşken şablon bugünkü metinle aynı", () => {
+    const t = readFileSync(new URL("../../assets/templates/structure-plan.md", import.meta.url), "utf-8");
+    expect(t).toContain("follow what the project actually uses.\n{{JOB_DEFINITION}}\n## Output");
+    const j = readFileSync(new URL("../../assets/templates/structure-plan-job.md", import.meta.url), "utf-8");
+    for (const s of ["`signatures`", "`uses`", "`rules`", "{{PROJECT_RULES}}", "Test files do not carry these fields"]) expect(j).toContain(s);
   });
 });

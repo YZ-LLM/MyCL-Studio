@@ -34,9 +34,14 @@ Bu dosya MyCL Studio'nun proje başına ürettiği NDJSON kayıtlarının şemas
 
 ### `<project>/.mycl/structure-plan.json`
 - **Format**: JSON (tek snapshot; her yinelemede Faz 4 → Faz 5 geçişinde yeniden yazılır).
-- **Alanlar**: `{ version: 1, iteration_started_at, spec_hash, files: [{ path, action: "modify" | "create", acs: ["AC1"], purpose, adds: ["name"] }], dependencies: [{ name, purpose }], hash }`.
+- **Alanlar**: `{ version: 1, iteration_started_at, spec_hash, files: [{ path, action: "modify" | "create", acs: ["AC1"], purpose, adds: ["name"], signatures?: ["..."], uses?: [{ path, signatures: ["..."] }], rules?: ["..."] }], dependencies: [{ name, purpose }], hash }`. `signatures`, `uses`, `rules` yalnız Faz 8 kod yazarı yerel model seçiliyken ve yalnız test olmayan dosyada bulunur (iş tanımı); yoksa alan hiç yazılmaz.
 - **Mühür**: `hash` = `files` ve `dependencies`'in anahtarları sıralı JSON'unun sha256'sı; aynı özet `state.json` içinde `structure_plan: { iteration_started_at, spec_hash, hash }`; adımın bu yineleme ve spec için koştuğu (plan çıksa da çıkmasa da) `structure_plan_checked: { iteration_started_at, spec_hash }`. Yineleme, spec özeti ya da mühür tutmazsa plan okunmaz.
 - **Kullanım**: Faz 5 / Faz 8 ajanının dosya listesi ve istek sonundaki `structure-plan-coverage` ölçümü.
+
+### `<project>/.mycl/project-rules.md`
+- **Format**: Markdown; sabit başlıklar `## Adlandırma`, `## Klasör düzeni`, `## Kod üslubu`, `## Hata yönetimi`, `## Kullanılan kütüphaneler`, `## Test biçimi`, her biri `- ` ile başlayan kural satırları.
+- **Yazım**: yalnız yoksa, uzak modelin tek salt okunur çağrısından ve kullanıcı onayıyla (`wx`, var olanın üstüne yazılmaz). Sonra yalnız kullanıcı onayıyla değişir: MyCL'in sorduğu tek güncelleme planın yeni kütüphanesini "Kullanılan kütüphaneler" başlığına eklemektir.
+- **Kullanım**: Faz 8 kod yazarı yerel model seçiliyken yapı planı çağrısına ve yerel modelin her dosya çağrısına girdi.
 
 ### `<project>/.mycl/audit.log` (NDJSON)
 - **Tip**: append-only.
