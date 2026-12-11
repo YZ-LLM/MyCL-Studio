@@ -374,7 +374,7 @@ import {
   registerPhaseBudgetGuard,
   resetPhaseBudgets,
 } from "./phase-budget.js";
-import { RISK_FIX_HARDENING_BOUNDARY } from "./phase-9-debate-review.js";
+import { RISK_FIX_HARDENING_BOUNDARY, scopeQuestionCounts, scopeQuestionRecords, type ScopeQuestionCounts } from "./phase-9-debate-review.js";
 import { getSpecSectionMarkdown } from "./relevance/injectors.js";
 import { getSpec, PHASE_SPECS, PHASE_TRANSITIONS } from "./phase-registry.js";
 import type { DispatchOutcome, IntentKind } from "./intent-router/types.js";
@@ -14639,6 +14639,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
     let runEvidence: ReturnType<typeof collectRunEvidence> | null = null;
     let verificationGaps: string[] | undefined;
     let featureVerified = false;
+    let scopeQuestions: ScopeQuestionCounts | undefined; // prompt 224
     try {
       // SARI-GATE KÖK FIX (YZLLM 2026-06-20, canlı remax_BO iter#2 bulgusu): verdict YALNIZ BU İTERASYONUN
       // olaylarına baksın. audit.jsonl append-only + tüm iterasyonları tutar → eski computeVerdict TÜM log'u
@@ -14720,6 +14721,8 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       });
       // Çalışma kanıtı: hepsi ZATEN üretilen sinyaller; tek yaptığımız bir satırda toplamak.
       runEvidence = collectRunEvidence(iterEvents);
+      // Prompt 224: kapsam dışı koruma bulgularının sayıları (Faz 9'un `risk-scope-question` kayıtlarından; bu istek).
+      scopeQuestions = scopeQuestionCounts(scopeQuestionRecords(iterEvents, 0));
     } catch (err) {
       // Pipeline-sonu hüküm (sessiz-fallback denetimi): audit okunamazsa verdict null kalır → özet hükümsüz.
       // log.warn→log.error + GÖRÜNÜR (kullanıcı gate sonuçlarını elle kontrol etsin).
@@ -14742,6 +14745,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         costs,
         ...(runEvidence ? { evidence: runEvidence } : {}),
         ...(verificationGaps ? { verificationGaps, featureVerified } : {}),
+        ...(scopeQuestions && scopeQuestions.total > 0 ? { scopeQuestions } : {}),
       }).join("\n"),
     );
     // Frontend'e yapılandırılmış hüküm — sidebar başarısız gate'lere ⚠️ bassın,

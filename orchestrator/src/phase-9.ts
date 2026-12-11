@@ -7,7 +7,7 @@ import { escalatedModelEffort, lastPhase8Writer, resolveRiskReviewer, reviewerCh
 import { lastDiscoveredModels } from "./model-discovery.js";
 import { readFile } from "node:fs/promises";
 import { appendAudit, readAuditLog } from "./audit.js";
-import { checkConsentStaleArtifacts } from "./behavior-consent-gate.js";
+import { checkConsentStaleArtifacts, trText } from "./behavior-consent-gate.js";
 import { currentSpecPath } from "./devs-paths.js";
 import { verifyApprovedSpec } from "./phase-artifacts.js";
 import {
@@ -33,11 +33,24 @@ import {
   isScopeBlockedRisk,
   OUT_OF_SCOPE_PREFIX,
   withRegressionBoundary,
+  approvedScopeFix,
+  parseScopeAsk,
+  RISK_SCOPE_QUESTION_EVENT,
+  SCOPE_ADD,
+  SCOPE_SKIP,
+  scopeAnswerOf,
+  scopeAnswersSection,
+  scopeAskOutcome,
+  scopeQuestionRecords,
   type DebateFinding,
+  type ScopeAsk,
+  type ScopeQuestionRecord,
 } from "./phase-9-debate-review.js";
 import { recordRegressionOldTestApprovals } from "./gate-autofix.js";
 import { eddGroundingForState } from "./edd/grounding.js";
-import { emitChatMessage, emitError } from "./ipc.js";
+import { clearActiveAskq, emitAskq, emitAskqResolved, emitChatMessage, emitError } from "./ipc.js";
+import { isNeverAsk } from "./auto-answer.js";
+import { randomUUID } from "node:crypto";
 import { log } from "./logger.js";
 import { substitute } from "./template-engine.js";
 import {
@@ -106,6 +119,21 @@ const TOOL_COMPLETE: ToolDef = {
                 "For 'fix' decisions, which phase applies it: 'ui' (Faz 5 UI), 'db' (Faz 7 schema/migration), " +
                 "'code' (Faz 8 backend/logic — the general case). Use 'none' for skip/rule. When unsure, use 'code'.",
             },
+            // Prompt 224: çok ajanlı yoldaki çürütücü hükmüyle AYNI alanlar (kural metni şablonda: "ASK THE USER NOW?").
+            ask_user: {
+              type: "boolean",
+              description:
+                "Only for an out-of-scope note (decision 'rule', detail starting with the out-of-scope prefix): true = MyCL " +
+                "asks the user now whether to add the protection anyway (the run waits); false = only shown in the summary.",
+            },
+            ask_user_reason: {
+              type: "string",
+              description: "ONE plain sentence for the user: what happens if the protection is not added.",
+            },
+            fix_phase_if_added: {
+              type: "string",
+              description: "If ask_user is true: where the protection would go — 'ui', 'db' or 'code'.",
+            },
           },
         },
       },
@@ -121,6 +149,8 @@ interface RiskDecision {
   fix_phase?: "ui" | "db" | "code" | "none";
   /** Prompt 189 A2: bulgunun kaynağı (inceleme merceği ya da `ADVERSARIAL_TEST_AXIS`); dağıtım kanıtla kapanışı buna göre arar. */
   axis?: string;
+  /** Prompt 224: kapsam dışı bulgunun "kullanıcıya şimdi sor" alanı (çürütücüden ya da API yolunun karar ögesinden). */
+  scope_ask?: ScopeAsk;
 }
 
 /**
@@ -132,6 +162,21 @@ export function scopeBlockedSummaryLine(decisions: readonly { risk: string; deci
   if (blocked.length === 0) return "";
   const items = blocked.map((d) => d.risk.slice(0, 120)).join("; ");
   return `📌 Şartnamede kapsam dışı bıraktığın için eklenmedi: ${items}. İstersen ayrı iş olarak iste.`;
+}
+
+/** Prompt 224: kapsam dışı koruma sorusunun kimlik öneki (yanıt koşan Faz 9 denetleyicisine düşer: `submitAskqAnswer`). */
+export const SCOPE_ASKQ_ID_PREFIX = "phase9_scope_";
+
+/**
+ * SAF (prompt 224): kapsam dışı koruma sorusunun metni — sade, kullanıcının dilinde: ne eksik, eklenmezse ne olur (çürütücünün
+ * gerekçesi), şartname onu kapsam dışı bırakmış. Serbest metin «Ekle» ve talimat sayılır; metin bunu söyler.
+ */
+export function scopeQuestionText(riskTr: string, reasonTr: string): string {
+  return (
+    `Şartname bu korumayı kapsam dışı bırakmış: ${riskTr}\n` +
+    `Eklenmezse: ${reasonTr}\n` +
+    "Yine de ekleyeyim mi? İstersen nasıl eklenmesini istediğini yaz; yazdığın metin düzeltmeye senin talimatın olarak gider."
+  );
 }
 
 /**
@@ -282,7 +327,18 @@ export class Phase9Controller {
     this.spec = deps.spec;
   }
 
+  /** Prompt 224: kapsam dışı soruların bekleyen yanıtları (kimlik → çözücü; durdurmada null). Bellekte; kalıcı kayıt denetim olayı. */
+  private readonly scopePending = new Map<string, (sel: string | null) => void>();
+  private scopeAborted = false;
+
   submitAskqAnswer(askqId: string, selected_tr: string): void {
+    // Prompt 224: kapsam dışı koruma sorusunun yanıtı (öteki yanıtlar bugünkü gibi API yolunun soru makinesine).
+    const pending = this.scopePending.get(askqId);
+    if (pending) {
+      this.scopePending.delete(askqId);
+      pending(selected_tr);
+      return;
+    }
     this.base?.submitAskqAnswer(askqId, selected_tr);
   }
 
@@ -292,6 +348,14 @@ export class Phase9Controller {
   }
 
   abort(): void {
+    // Prompt 224: bekleyen kapsam dışı soru yanıtsız kapanır (koruma eklenmez, sonraki soru sorulmaz); kart ekrandan kalkar.
+    this.scopeAborted = true;
+    for (const [id, resolve] of this.scopePending) {
+      this.scopePending.delete(id);
+      clearActiveAskq(id);
+      emitAskqResolved(id);
+      resolve(null);
+    }
     this.base?.abort();
   }
 
@@ -341,6 +405,11 @@ export class Phase9Controller {
     const iterAudit = await readAuditLog(this.state.project_root).catch(() => []);
     // Prompt 200: odaklı incelemede yalnız son risk incelemesinden sonra yazılan dış bulgular (öncekileri ilk inceleme ele aldı).
     const iterSince = this.focus?.sinceTs ?? this.state.iteration_started_at ?? 0;
+    // Prompt 224: bu istekte yanıtlanan kapsam dışı sorular şartnamenin kapsam dışı bölümüyle birlikte gider (bulucu, çürütücü,
+    // gerileme merceği, API ajanı): «Ekle» denenler artık istenmiş, «Ekleme» denenler yeniden sorulmaz. Pencere bütün istektir
+    // (odaklı incelemede de; yanıt ilk incelemede verildi). Yanıt yoksa ek metin boş → bölüm bugünkü gibi.
+    const specOutOfScopeForReview =
+      specOutOfScope + scopeAnswersSection(scopeQuestionRecords(iterAudit, this.state.iteration_started_at ?? 0));
     // Prompt 130 (deneme 103): dış bulgular (düşman testi, kör nokta merceği) çok ajanlı modda YALNIZ doğrudan yoldan
     // çürütücüye gider; bulucuların bağlamına eklenmez — eklenince aynı bulgu bir de bulucudan farklı sözcüklerle geliyor,
     // metin birebir tekilleştirmesini geçip iki karar ve iki düzeltme üretiyordu. API yedeğinde (çürütücüsüz tek ajan) bağlam
@@ -440,7 +509,7 @@ export class Phase9Controller {
         {
           specRisks,
           specScope,
-          specOutOfScope,
+          specOutOfScope: specOutOfScopeForReview,
           intentSummary: this.state.intent_summary,
           phase9Audit: phase9AuditRelevant,
           techDebtFindings: renderTechDebtFindings(techDebt),
@@ -484,11 +553,20 @@ export class Phase9Controller {
         detail: f.detail,
         fix_phase: f.fix_phase,
         axis: f.axis, // prompt 189 A2: dağıtım düşman testi bulgusunu bununla tanır
+        ...(f.scope_ask ? { scope_ask: f.scope_ask } : {}), // prompt 224: kapsam dışı bulgunun "şimdi sor" hükmü
       }));
-      const fixN = decisions.filter((d) => d.decision === "fix").length;
-      const ruleN = decisions.filter((d) => d.decision === "rule").length;
-      const scopeN = review.scopeBlockedCount;
-      for (const d of decisions) {
+      // Prompt 224: kapsam dışı bulgu için sor ya da yalnız göster; «Ekle» aynı akışta düzeltmeye döner (öteki bulgular aynen).
+      const resolved = await this.resolveScopeQuestions(decisions);
+      if (resolved === "aborted") {
+        this.lastFailReason = "kapsam dışı koruma sorusu beklenirken durduruldu";
+        return "fail";
+      }
+      const finalDecisions = resolved;
+      const fixN = finalDecisions.filter((d) => d.decision === "fix").length;
+      const ruleN = finalDecisions.filter((d) => d.decision === "rule").length;
+      // Prompt 224: sayım son kararlardan (soru sorulmadıysa `review.scopeBlockedCount` ile aynı; «Ekle» denen sayılmaz).
+      const scopeN = finalDecisions.filter(isScopeBlockedRisk).length;
+      for (const d of finalDecisions) {
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
           phase: 9,
@@ -504,13 +582,13 @@ export class Phase9Controller {
         caller: "mycl-orchestrator",
         detail: `debate: ${review.confirmedCount}/${review.rawCount} doğrulandı (${fixN} fix, ${ruleN} rule, ${scopeN} scope); ${review.axisOk}/${review.axisCount} eksen`,
       });
-      this.riskDecisions = decisions;
+      this.riskDecisions = finalDecisions;
       emitChatMessage(
         "system",
         `🔬 Risk incelemesi tamamlandı — ${review.axisOk}/${review.axisCount} eksen, ${review.rawCount} aday → **${review.confirmedCount} doğrulandı** (yanlış-pozitifler elendi). ${fixN} düzeltilecek, ${ruleN} kural` +
           (scopeN > 0 ? ` (${scopeN} bulgu şartnamenin kapsamı nedeniyle kod değişikliği olmadı).` : "."),
       );
-      const scopeLine = scopeBlockedSummaryLine(decisions);
+      const scopeLine = scopeBlockedSummaryLine(finalDecisions);
       if (scopeLine) emitChatMessage("system", scopeLine);
       log.info("phase-9", "debate complete", {
         confirmed: review.confirmedCount,
@@ -536,7 +614,7 @@ export class Phase9Controller {
       systemPrompt = substitute(tmpl, {
         SPEC_RISKS: specRisks,
         SPEC_SCOPE: specScope,
-        SPEC_OUT_OF_SCOPE: specOutOfScope,
+        SPEC_OUT_OF_SCOPE: specOutOfScopeForReview,
         INTENT_SUMMARY: this.state.intent_summary ?? "(not provided)",
         OUT_OF_SCOPE_PREFIX,
         PHASE_9_AUDIT: phase9AuditForApi,
@@ -578,7 +656,7 @@ export class Phase9Controller {
     // v15.10: Array.isArray guard — ajan `decisions`'ı non-array emit ederse
     // `?? []` yakalamaz, for...of çökerdi (bkz phase-2 dimensions fix).
     const rawDecs = outcome.approvalInput.decisions;
-    const decisions = (Array.isArray(rawDecs) ? rawDecs : []) as RiskDecision[];
+    const decisionsRaw = (Array.isArray(rawDecs) ? rawDecs : []) as RiskDecision[];
     if (rawDecs !== undefined && !Array.isArray(rawDecs)) {
       // Şema ihlali (sessiz-fallback denetimi): bozuk decisions'ı sessizce [] saymak, bulunan riskleri
       // dispatch ETMEDEN yutar → riskler GÖRÜNMEDEN geçer (false-green). GÖRÜNÜR kıl.
@@ -588,6 +666,18 @@ export class Phase9Controller {
         `decisions alanı ${typeof rawDecs} geldi (array bekleniyordu) — bulunan riskler otomatik düzeltmeye gönderilemedi; elle gözden geçir.`,
       );
     }
+    // Prompt 224: tek ajanın kapsam dışı notu çok ajanlı yoldaki çürütücüyle AYNI alanları taşır (şema ve şablon); aynı sor ya da
+    // yalnız göster kararı ve aynı soru yolu.
+    const resolvedApi = await this.resolveScopeQuestions(
+      decisionsRaw.map((d) =>
+        isScopeBlockedRisk(d) ? { ...d, scope_ask: parseScopeAsk(d as unknown as Record<string, unknown>) } : d,
+      ),
+    );
+    if (resolvedApi === "aborted") {
+      this.lastFailReason = "kapsam dışı koruma sorusu beklenirken durduruldu";
+      return "fail";
+    }
+    const decisions = resolvedApi;
     for (const d of decisions) {
       await appendAudit(this.state.project_root, {
         ts: Date.now(),
@@ -613,6 +703,105 @@ export class Phase9Controller {
     if (scopeLine) emitChatMessage("system", scopeLine);
     log.info("phase-9", "complete", { decisions: decisions.length });
     return "complete";
+  }
+
+  /**
+   * Prompt 224 (Ümit, 2026-12-11): kapsam nedeniyle kod değişikliğine dönmeyen her bulguya çürütücünün (API yolunda tek ajanın)
+   * "şimdi sor" kararı uygulanır. Sorulanlar tek tek sorulur ve yanıt beklenir (açık soru faz süresinden düşer; canlılık bekçisi
+   * koşan denetleyiciyi görür): «Ekle» bulguyu aynı akışta düzeltmeye çevirir (`approvedScopeFix`), «Ekleme» bugünkü gibi bırakır.
+   * "Hiçbir şey sorma" kipinde ve alan eksik ya da bozukken soru yok, ikisi de görünür not. Her kapsam dışı bulgunun kararı
+   * `risk-scope-question` olayına. Öteki bulgular aynı nesne, aynı sırada. Soru beklenirken durdurulursa "aborted".
+   */
+  private async resolveScopeQuestions(decisions: RiskDecision[]): Promise<RiskDecision[] | "aborted"> {
+    if (!decisions.some(isScopeBlockedRisk)) return decisions;
+    const out: RiskDecision[] = [];
+    const notAsked: string[] = [];
+    const invalid: string[] = [];
+    for (const d of decisions) {
+      // Kip her bulguda yeniden okunur: kullanıcı sorular sürerken "hiçbir şey sorma" kipini açarsa sonraki bulgular sorulmaz.
+      const outcome = scopeAskOutcome(d, isNeverAsk());
+      if (outcome === null) {
+        out.push(d);
+        continue;
+      }
+      const s = d.scope_ask;
+      const reason = s && (s.kind === "ask" || s.kind === "show") ? s.reason : "";
+      const base: ScopeQuestionRecord = { outcome, risk: d.risk.slice(0, 300), ...(reason ? { reason } : {}) };
+      if (outcome !== "ask") {
+        if (outcome === "never-ask") notAsked.push(d.risk.slice(0, 120));
+        if (s?.kind === "malformed") base.why = s.why;
+        if (outcome === "missing" || outcome === "malformed") invalid.push(`${d.risk.slice(0, 120)} (${s?.kind === "malformed" ? s.why : "alan yok"})`);
+        await this.recordScopeQuestion(base);
+        out.push(d);
+        continue;
+      }
+      const fixPhase = s?.kind === "ask" && s.fixPhase ? s.fixPhase : "code";
+      const { sel, riskTr } = await this.askScopeQuestion(d, reason, fixPhase);
+      const ans = scopeAnswerOf(sel);
+      await this.recordScopeQuestion({
+        ...base,
+        answer: ans.kind,
+        ...(ans.kind === "add" ? { fix_phase: fixPhase } : {}),
+        ...(ans.kind === "add" && ans.instruction ? { instruction: ans.instruction } : {}),
+      });
+      // Yanıtsız kapanış yalnız durdurmada olur (kart ve sürücü boş yanıt göndermez); boş yanıt eklemez.
+      if (ans.kind === "none" && this.scopeAborted) return "aborted";
+      if (ans.kind === "add") {
+        emitChatMessage("system", `✅ Eklenecek: ${riskTr} — risk düzeltmeleriyle aynı akışta.`);
+        out.push(approvedScopeFix(d, ans.instruction));
+      } else {
+        emitChatMessage("system", `⏭️ Eklenmeyecek: ${riskTr} — şartnamenin kapsam dışı kararı geçerli.`);
+        out.push(d);
+      }
+    }
+    if (notAsked.length > 0) {
+      emitChatMessage(
+        "system",
+        `🤖 Hiçbir şey sorma kipi açık: şartnamenin kapsam dışı bıraktığı ${notAsked.length} koruma sana sorulmadı ve eklenmedi: ${notAsked.join("; ")}.`,
+      );
+    }
+    if (invalid.length > 0) {
+      emitChatMessage(
+        "system",
+        `⚠️ Risk incelemesi kapsam dışı ${invalid.length} bulguda "sana sorulsun mu" kararını vermedi ya da bozuk verdi; bu bulgular sorulmadı, korumalar eklenmedi.`,
+        { detail: invalid.join("\n") },
+      );
+    }
+    return out;
+  }
+
+  /** Prompt 224: tek soru — sade metin soruda, ham teknik ayrıntı "Detay göster" alanında; önerilen seçenek YOK. */
+  private async askScopeQuestion(d: RiskDecision, reason: string, fixPhase: string): Promise<{ sel: string | null; riskTr: string }> {
+    if (this.scopeAborted) return { sel: null, riskTr: d.risk };
+    const [riskTr, reasonTr] = await Promise.all([trText(this.config, d.risk), trText(this.config, reason)]);
+    emitChatMessage("system", `📌 Kapsam dışı bir koruma için kararını bekliyorum: ${riskTr}`, {
+      detail: `Risk: ${d.risk}\nAyrıntı: ${d.detail ?? "(yok)"}\nÇürütücünün gerekçesi: ${reason}\nEklenirse: ${fixPhase}`,
+    });
+    const id = `${SCOPE_ASKQ_ID_PREFIX}${randomUUID()}`;
+    const sel = await new Promise<string | null>((resolve) => {
+      this.scopePending.set(id, resolve);
+      emitAskq({
+        id,
+        question: scopeQuestionText(riskTr, reasonTr),
+        options: [SCOPE_ADD, SCOPE_SKIP],
+        allow_other: true,
+        multi_select: false,
+        // "Hiçbir şey sorma" kipi soru açıkken açılırsa otonom cevap kancası bu soruyu yanıtlamasın: «Ekle» yalnız kullanıcıdan.
+        protected: true,
+      });
+    });
+    return { sel, riskTr };
+  }
+
+  /** Prompt 224: kapsam dışı bulgunun kararı denetim kaydına (ayrıntı JSON; akış sonu özeti ve sonraki inceleme okur). */
+  private async recordScopeQuestion(r: ScopeQuestionRecord): Promise<void> {
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 9,
+      event: RISK_SCOPE_QUESTION_EVENT,
+      caller: "mycl-orchestrator",
+      detail: JSON.stringify(r),
+    });
   }
 }
 

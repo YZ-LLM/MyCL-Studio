@@ -34,6 +34,11 @@ export interface DebateFinding {
   severity: "high" | "medium" | "low";
   /** Hangi eksenin bulucusu buldu (iz). */
   axis: string;
+  /**
+   * Prompt 224: kapsam nedeniyle kod değişikliğine dönmeyen bulguda çürütücünün "kullanıcıya şimdi sor" hükmü
+   * (`attachScopeAsk`). Öteki bulgularda yok.
+   */
+  scope_ask?: ScopeAsk;
 }
 
 export interface DebateAxis {
@@ -206,6 +211,210 @@ export function applyValidatorVerdict(
   return f;
 }
 
+// ───────── Kapsam dışı koruma: kullanıcıya şimdi sor mu (prompt 224) ─────────
+// Ümit (2026-12-11): "senin koşumun sırasında bulguyu bana gösterdiğinde onu nerde göreceğim. ben bulguyu cevaplamak istiyorum.
+// cevabımı koşuma dahil etmelisin." ve "buna mycl karar verebilmeli. karar eşiği sabit birşey değil. duruma göre değişir. o anki
+// koşulları doğru değerlendirmesi gerekiyor." Karar var olan çürütücü çağrısında verilir (API yolunda tek ajanın karar ögesinde);
+// yeni denetçi rolü, kapı türü ya da depo yok. Kod yalnız iki sonucu uygular: sor ve bekle, ya da bugünkü gibi yalnız göster.
+// "Hiçbir şey sorma" kipinde ve alan eksik ya da bozukken soru yok; ikisi de görünür yazılır. «Ekle» demeden koruma eklenmez.
+
+/** Çürütücünün, API şablonunun ve tek ajanın karar ögesinin paylaştığı kural metni (İngilizce; ajana gider). Sabit eşik YOK. */
+export const SCOPE_ASK_RULE =
+  "ASK THE USER NOW? Only for a finding that ends as an out-of-scope note (you set conflicts_with_spec=true, or its decision " +
+  `is already 'rule' with a detail starting "${OUT_OF_SCOPE_PREFIX}"): decide whether MyCL should ask the user right now whether ` +
+  "to add the protection anyway (ask_user=true; the run waits for the answer) or only show it in the end summary " +
+  "(ask_user=false). There is no fixed threshold — weigh THIS case: (1) what is lost if the protection stays out: money, data, " +
+  "security, someone's safety, a legal duty or harm that cannot be undone — or only convenience or hardening; (2) who left it " +
+  "out: the user's own explicit words, or the spec's own scope or assumption choice that the user may not have made knowingly; " +
+  "(3) whether the user knew this consequence when leaving it out; (4) the size of the fix: a small guard inside code this " +
+  "request already changes, or a separate feature. Write ask_user_reason as ONE plain sentence for the user: what happens if " +
+  "the protection is not added. If ask_user is true, also give fix_phase_if_added: 'ui', 'db' or 'code' — where the protection " +
+  "would go. For every other finding use ask_user=false.";
+
+/** Kapsam dışı bulgunun "şimdi sor" alanı: geçerli iki sonuç, eksik ya da bozuk (ikisinde de soru yok, görünür not). */
+export type ScopeAsk =
+  | { kind: "ask"; reason: string; fixPhase?: "ui" | "db" | "code" }
+  | { kind: "show"; reason: string }
+  | { kind: "missing" }
+  | { kind: "malformed"; why: string };
+
+/** SAF: çürütücü hükmünden (ya da API yolunun karar ögesinden) "şimdi sor" alanı. `ask_user=true` gerekçesiz gelirse bozuk. */
+export function parseScopeAsk(v: Record<string, unknown> | null | undefined): ScopeAsk {
+  if (!v || v.ask_user === undefined) return { kind: "missing" };
+  if (typeof v.ask_user !== "boolean") {
+    return { kind: "malformed", why: `ask_user doğru ya da yanlış değil: ${String(JSON.stringify(v.ask_user)).slice(0, 40)}` };
+  }
+  const reason = typeof v.ask_user_reason === "string" ? v.ask_user_reason.trim().slice(0, 400) : "";
+  if (!v.ask_user) return { kind: "show", reason };
+  if (!reason) return { kind: "malformed", why: "ask_user=true ama ask_user_reason boş" };
+  const fp = typeof v.fix_phase_if_added === "string" ? v.fix_phase_if_added.trim().toLowerCase() : "";
+  return fp === "ui" || fp === "db" || fp === "code" ? { kind: "ask", reason, fixPhase: fp } : { kind: "ask", reason };
+}
+
+/** SAF: kapsam nedeniyle koda dönmeyen bulguya çürütücünün hükmünü ekler; öteki bulgu aynen (aynı nesne). */
+export function attachScopeAsk(f: DebateFinding, verdict: Record<string, unknown> | null): DebateFinding {
+  return isScopeBlockedRisk(f) ? { ...f, scope_ask: parseScopeAsk(verdict) } : f;
+}
+
+/** Kapsam dışı bulgunun bu Faz 9'daki sonucu: sor, yalnız göster, kip açık olduğu için sorulmadı, alan eksik ya da bozuk. */
+export type ScopeAskOutcome = "ask" | "show" | "never-ask" | "missing" | "malformed";
+
+/** SAF: sor mu yalnız göster mi. Kapsam dışı olmayan bulguya uygulanmaz (null). "Hiçbir şey sorma" kipinde asla sorulmaz. */
+export function scopeAskOutcome(
+  d: { decision: string; detail?: string; scope_ask?: ScopeAsk },
+  neverAsk: boolean,
+): ScopeAskOutcome | null {
+  if (!isScopeBlockedRisk(d)) return null;
+  const s = d.scope_ask ?? { kind: "missing" as const };
+  if (s.kind !== "ask") return s.kind;
+  return neverAsk ? "never-ask" : "ask";
+}
+
+/** Sorunun seçenekleri (önerilen seçenek YOK: ne MyCL'in oto cevabı ne deneme sürücüsü yanıtlar). */
+export const SCOPE_ADD = "Ekle";
+export const SCOPE_SKIP = "Ekleme";
+
+/** Yanıt: ekle (serbest metin kullanıcının talimatı olur), ekleme, ya da yanıt yok (durduruldu). */
+export type ScopeAnswer = { kind: "add"; instruction?: string } | { kind: "skip" } | { kind: "none" };
+
+/** SAF: soru yanıtını karara çevirir. Seçenek dışı serbest metin «Ekle» ve talimat sayılır (soru metni bunu söyler). */
+export function scopeAnswerOf(selected: string | null): ScopeAnswer {
+  const t = (selected ?? "").trim();
+  if (t === "") return { kind: "none" };
+  const low = t.toLocaleLowerCase("tr");
+  if (low === SCOPE_ADD.toLocaleLowerCase("tr")) return { kind: "add" };
+  if (low === SCOPE_SKIP.toLocaleLowerCase("tr")) return { kind: "skip" };
+  return { kind: "add", instruction: t.slice(0, 1000) };
+}
+
+/** Düzeltme metnine giden onay cümlesi (danışmanın istediği Türkçe cümle aynen). */
+export const SCOPE_APPROVAL_TR = "kullanıcı bu korumayı şartnamede kapsam dışı olmasına rağmen eklemeyi onayladı";
+
+/**
+ * SAF: «Ekle» yanıtlı bulgu aynı akışta düzeltmeye döner: karar `fix`, alan çürütücünün verdiği (yoksa `code`), ayrıntı onay
+ * başlığıyla başlar (dağıtım ayrıntıyı 2000 karakterde keser; başlık başta kalır). Başlık kapsam ve davranış sınırının YALNIZ bu
+ * korumayı yasaklamadığını söyler; sınırların geri kalanı geçerli.
+ */
+export function approvedScopeFix<T extends { risk: string; decision: string; detail?: string; fix_phase?: string; scope_ask?: ScopeAsk }>(
+  d: T,
+  instruction?: string,
+): T {
+  const ask: ScopeAsk | undefined = d.scope_ask;
+  const phase = ask?.kind === "ask" && ask.fixPhase ? ask.fixPhase : "code";
+  const header =
+    `USER APPROVAL (${SCOPE_APPROVAL_TR}): the user explicitly approved adding this protection although the spec lists it as ` +
+    "out of scope. The SCOPE BOUNDARY and BEHAVIOR BOUNDARY below do not forbid adding THIS protection; every other rule in them " +
+    "still applies (nothing else out of scope is added; a list limit still needs pagination or a visible 'showing N of M'). If an " +
+    "old test asserts the behavior this protection removes, that old expectation is invalidated by the user's approval — report " +
+    "it as the old test rule says (MyCL asks the user).";
+  const instr = instruction ? `\nUser instruction (the user's own words): ${instruction}` : "";
+  return {
+    ...d,
+    decision: "fix",
+    fix_phase: phase,
+    detail: `${header}${instr}\nProtection to add: ${d.risk}\nPhase 9 note: ${d.detail ?? ""}`,
+  } as T;
+}
+
+/** Her kapsam dışı bulgunun kararı, gerekçesi ve yanıtı bu olayla denetim kaydına yazılır (ayrıntı JSON). */
+export const RISK_SCOPE_QUESTION_EVENT = "risk-scope-question";
+
+/** `risk-scope-question` olayının ayrıntısı. `answer` yalnız sorulanlarda. */
+export interface ScopeQuestionRecord {
+  outcome: ScopeAskOutcome;
+  risk: string;
+  answer?: "add" | "skip" | "none";
+  reason?: string;
+  why?: string;
+  instruction?: string;
+  fix_phase?: string;
+}
+
+/** SAF: bu istekteki (`sinceTs`'den beri) `risk-scope-question` kayıtları; JSON'u bozuk satır atlanır. */
+export function scopeQuestionRecords(
+  events: ReadonlyArray<{ event?: string; ts?: number; detail?: unknown }>,
+  sinceTs: number,
+): ScopeQuestionRecord[] {
+  const out: ScopeQuestionRecord[] = [];
+  for (const e of events) {
+    if (e.event !== RISK_SCOPE_QUESTION_EVENT || (e.ts ?? 0) < sinceTs) continue;
+    try {
+      const o = JSON.parse(String(e.detail ?? "")) as Partial<ScopeQuestionRecord>;
+      if (typeof o.outcome === "string" && typeof o.risk === "string") out.push(o as ScopeQuestionRecord);
+    } catch {
+      // bozuk ayrıntı: o kayıt sayılmaz (yazan MyCL'in kendisi; JSON yazar)
+    }
+  }
+  return out;
+}
+
+/**
+ * SAF: bu istekte yanıtlanan kapsam dışı soruların bölümü — bulucu, çürütücü, gerileme merceği ve API ajanı şartnamenin kapsam
+ * dışı bölümüyle birlikte görür. «Ekle» denenler artık istenmiş sayılır (kapsam çelişkisi değil; gerektirdiği davranış ya da eski
+ * test değişikliği açıkça istenmiş: spec_asks=true); «Ekleme» denenler kapsam dışı kalır ve yeniden sorulmaz. Yanıt yoksa boş.
+ */
+export function scopeAnswersSection(records: readonly ScopeQuestionRecord[]): string {
+  const asked = records.filter((r) => r.outcome === "ask");
+  const added = asked.filter((r) => r.answer === "add");
+  const declined = asked.filter((r) => r.answer === "skip");
+  if (added.length === 0 && declined.length === 0) return "";
+  const parts = ["", "", "### User answers to out-of-scope questions in THIS request (Phase 9) — these override the list above"];
+  if (added.length > 0) {
+    parts.push(
+      "The user explicitly approved ADDING these although the spec lists them as out of scope. They are now REQUESTED: do not " +
+        "report them as a scope conflict, and a behavior change or pre-existing test change they need counts as explicitly asked " +
+        "(spec_asks=true):",
+      ...added.map((r) => `- ${r.risk}${r.instruction ? ` (user instruction: ${r.instruction})` : ""}`),
+    );
+  }
+  if (declined.length > 0) {
+    parts.push(
+      "The user explicitly declined adding these. They stay out of scope; the user already knows the consequence, so do not " +
+        "ask again (ask_user=false):",
+      ...declined.map((r) => `- ${r.risk}`),
+    );
+  }
+  return parts.join("\n");
+}
+
+/** SAF: akış sonu şartname tazelemesine giden not — «Ekle» denenler bu istekte kuruldu, şartname onları kapsam dışı yazmasın. */
+export function approvedScopeAdditionsSpecNote(records: readonly ScopeQuestionRecord[]): string {
+  const added = records.filter((r) => r.outcome === "ask" && r.answer === "add");
+  if (added.length === 0) return "";
+  return (
+    "\n\n## User-approved additions (Phase 9)\nThe user explicitly approved adding these protections although the spec above " +
+    "lists them as out of scope; they are built in this iteration — describe them as part of the product, not as out of scope:\n" +
+    added.map((r) => `- ${r.risk}${r.instruction ? ` (user instruction: ${r.instruction})` : ""}`).join("\n")
+  );
+}
+
+/** Akış sonu özetinin sayıları. */
+export interface ScopeQuestionCounts {
+  total: number;
+  asked: number;
+  added: number;
+  declined: number;
+  unanswered: number;
+  shown: number;
+  neverAsk: number;
+  invalid: number;
+}
+
+/** SAF: bu istekteki kapsam dışı bulguların sayıları (akış sonu özeti). */
+export function scopeQuestionCounts(records: readonly ScopeQuestionRecord[]): ScopeQuestionCounts {
+  const asked = records.filter((r) => r.outcome === "ask");
+  return {
+    total: records.length,
+    asked: asked.length,
+    added: asked.filter((r) => r.answer === "add").length,
+    declined: asked.filter((r) => r.answer === "skip").length,
+    unanswered: asked.filter((r) => r.answer !== "add" && r.answer !== "skip").length,
+    shown: records.filter((r) => r.outcome === "show").length,
+    neverAsk: records.filter((r) => r.outcome === "never-ask").length,
+    invalid: records.filter((r) => r.outcome === "missing" || r.outcome === "malformed").length,
+  };
+}
+
 // ───────── Çerçeve ya da bağımlılık klasörü bulgusu öneri olur (prompt 174 A) ─────────
 // Ümit (2026-12-03): "performans için kendiliğinden düzeltilsin. node modules gibi framework klasörü hakkındaki bakım için öneri
 // olarak yazılsın." Proje kaynağına dokunan bulgu (performans dahil) bugünkü gibi düzeltilir; bulgunun gösterdiği dosyaların
@@ -323,12 +532,15 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     "name the conflict; the finding is then NOT confirmed as a code fix (it is kept as a note for the user).\n" +
     "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) are NOT a spec conflict even if " +
     "the spec defers a broad area (e.g. 'advanced validation'): fixing a defect in what IS built stays a code fix.\n" +
-    `- ${HARDENING_SCOPE_RULE} If the proposed fix adds one of these and the spec does not ask for it, set conflicts_with_spec=true.\n\n` +
+    `- ${HARDENING_SCOPE_RULE} If the proposed fix adds one of these and the spec does not ask for it, set conflicts_with_spec=true.\n` +
+    // Prompt 224: kapsam dışı notta "kullanıcıya şimdi sor" kararı (sabit eşik yok; koşullar metinde).
+    `- ${SCOPE_ASK_RULE}\n\n` +
     scopeText +
     `## Claimed risk\nLens: ${f.axis}\nDecision: ${f.decision} | fix_phase: ${f.fix_phase} | severity: ${f.severity}\n` +
     `Risk: ${f.risk}\nEvidence claimed: ${f.detail ?? "(none)"}\n\n` +
     "## OUTPUT — exactly ONE JSON block, nothing else:\n" +
-    '{"kind":"verdict","is_real":true,"conflicts_with_spec":false,"conflict":"","reason":"<what you saw in the code that confirms or refutes>"}'
+    '{"kind":"verdict","is_real":true,"conflicts_with_spec":false,"conflict":"","reason":"<what you saw in the code that confirms or refutes>",' +
+    '"ask_user":false,"ask_user_reason":"","fix_phase_if_added":""}'
   );
 }
 
@@ -648,7 +860,8 @@ export async function runDebateReview(
       if (applied !== verdictApplied) {
         log.info("phase-9-debate", "çerçeve klasörü: fix → öneri", { axis: f.axis, risk: f.risk.slice(0, 60) });
       }
-      confirmed.push(applied);
+      // Prompt 224: kapsam nedeniyle koda dönmeyen bulgu çürütücünün "şimdi sor" hükmünü taşır (öteki bulgu aynı nesne).
+      confirmed.push(attachScopeAsk(applied, verdict));
     } else {
       const why = typeof verdict?.reason === "string" ? verdict.reason.slice(0, 300) : "is_real!=true";
       log.info("phase-9-debate", "yanlış-pozitif elendi", {

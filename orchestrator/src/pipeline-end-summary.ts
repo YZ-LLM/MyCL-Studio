@@ -11,6 +11,7 @@
 
 import { realAppSkipPhrase, type HarnessVerdict } from "./harness-verdict.js";
 import type { Phase16Verification } from "./playwright-setup.js";
+import type { ScopeQuestionCounts } from "./phase-9-debate-review.js";
 
 /** readCosts CostRecord'unun bu özetin ihtiyaç duyduğu yapısal alt-kümesi. */
 export interface PipelineEndCost {
@@ -55,6 +56,8 @@ export interface PipelineEndInput {
   verificationGaps?: string[];
   /** Bu yinelemede `realapp-verify-pass` var mı (olumlu satır). */
   featureVerified?: boolean;
+  /** Prompt 224: bu istekteki kapsam dışı koruma bulgularının sayıları (`risk-scope-question`; yoksa satır basılmaz). */
+  scopeQuestions?: ScopeQuestionCounts;
 }
 
 /**
@@ -188,6 +191,19 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
     lines.push(
       "• ℹ️ Bağımsız düşman testi bir kabul ölçütü ihlali bildirdi; bulgu Faz 9 risk incelemesine devredildi, " +
         "Faz 8 kapısı yeşil geçti (bulgu orada ayrıca düzeltilmedi).",
+    );
+  }
+
+  // Prompt 224: kapsam dışı korumalar için Faz 9'un kararları (sorulan, yanıt, yalnız gösterilen, kip, eksik karar). Bilgi satırı;
+  // sonucu değiştirmez.
+  const sq = input.scopeQuestions;
+  if (sq && sq.total > 0) {
+    lines.push(
+      `• 📌 Şartnamenin kapsam dışı bıraktığı korumalar: ${sq.total} bulgu — ${sq.asked} sana soruldu (${sq.added} eklendi, ` +
+        `${sq.declined} eklenmedi${sq.unanswered > 0 ? `, ${sq.unanswered} yanıtsız kaldı` : ""}), ${sq.shown} yalnız gösterildi` +
+        (sq.neverAsk > 0 ? `, ${sq.neverAsk} hiçbir şey sorma kipi açık olduğu için sorulmadı` : "") +
+        (sq.invalid > 0 ? `, ${sq.invalid} bulguda sorma kararı eksik ya da bozuktu (sorulmadı)` : "") +
+        ".",
     );
   }
 

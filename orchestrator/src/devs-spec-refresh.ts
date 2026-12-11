@@ -16,7 +16,8 @@
 import { promises as fs } from "node:fs";
 import { join, dirname } from "node:path";
 import { selectEffortForTask, resolveKnownModel } from "./model-catalog.js";
-import { appendAudit } from "./audit.js";
+import { appendAudit, readAuditLog } from "./audit.js";
+import { approvedScopeAdditionsSpecNote, scopeQuestionRecords } from "./phase-9-debate-review.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
 import { READ_ONLY_DISALLOWED_TOOLS } from "./tool-policy.js";
@@ -139,6 +140,19 @@ export async function refreshDevsSpecs(
       }
       return "";
     });
+    // Prompt 224: Faz 9'da kullanıcının kapsam dışı olmasına rağmen «Ekle» dediği korumalar bu istekte kuruldu — tazelenen
+    // şartname onları "kapsam dışı" diye yazmasın. Not denetim kaydındaki yanıtlardan (yeni depo yok); kayıt okunamazsa görünür
+    // satır, tazeleme notsuz sürer. «Ekle» yoksa not boş → istem bugünkü gibi.
+    const approvedNote = await readAuditLog(state.project_root)
+      .then((events) => approvedScopeAdditionsSpecNote(scopeQuestionRecords(events, state.iteration_started_at ?? 0)))
+      .catch((e: unknown) => {
+        log.warn("devs-spec-refresh", "kapsam dışı yanıtlar okunamadı", { error: String(e) });
+        emitChatMessage(
+          "system",
+          "⚠️ Spec tazeleme: Faz 9'da eklenmesini onayladığın kapsam dışı korumalar denetim kaydından okunamadı — tazelenen spec onları anmayabilir.",
+        );
+        return "";
+      });
     const unitIds = outcome.units.map((u) => `${u.type}:${u.key}`);
     const validUnitIds = new Set(unitIds);
     const pageSpecPaths = new Map<string, string>(); // unitId → page-spec.md yolu
@@ -154,7 +168,7 @@ export async function refreshDevsSpecs(
     const tmpl = await fs.readFile(templatePath("devs-spec-refresh.md"), "utf-8");
     const prompt = buildSpecRefreshPrompt({
       tmpl,
-      iterSpec,
+      iterSpec: iterSpec + approvedNote,
       touchedUnits: unitIds,
       existingRootSpec: await readTextSafe(join(state.project_root, SPEC_REL)),
       existingPageSpecs,
