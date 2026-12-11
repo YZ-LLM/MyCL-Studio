@@ -147,10 +147,10 @@ interface RiskDecision {
   detail?: string;
   /** "fix" kararının hangi fazda uygulanacağı (YZLLM 2026-06-13 risk-fix dispatch): ui|db|code|none. */
   fix_phase?: "ui" | "db" | "code" | "none";
-  /** Prompt 189 A2: bulgunun kaynağı (inceleme merceği ya da `ADVERSARIAL_TEST_AXIS`); dağıtım kanıtla kapanışı buna göre arar. */
-  axis?: string;
   /** Prompt 224: kapsam dışı bulgunun "kullanıcıya şimdi sor" alanı (çürütücüden ya da API yolunun karar ögesinden). */
   scope_ask?: ScopeAsk;
+  /** Prompt 189 A2: bulgunun kaynağı (inceleme merceği ya da `ADVERSARIAL_TEST_AXIS`); dağıtım kanıtla kapanışı buna göre arar. */
+  axis?: string;
 }
 
 /**
@@ -551,9 +551,9 @@ export class Phase9Controller {
         risk: f.risk,
         decision: f.decision,
         detail: f.detail,
+        ...(f.scope_ask ? { scope_ask: f.scope_ask } : {}), // prompt 224: kapsam dışı bulgunun "şimdi sor" hükmü
         fix_phase: f.fix_phase,
         axis: f.axis, // prompt 189 A2: dağıtım düşman testi bulgusunu bununla tanır
-        ...(f.scope_ask ? { scope_ask: f.scope_ask } : {}), // prompt 224: kapsam dışı bulgunun "şimdi sor" hükmü
       }));
       // Prompt 224: kapsam dışı bulgu için sor ya da yalnız göster; «Ekle» aynı akışta düzeltmeye döner (öteki bulgular aynen).
       const resolved = await this.resolveScopeQuestions(decisions);
