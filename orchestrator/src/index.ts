@@ -15,6 +15,7 @@ import {
   hasUsableKeysAfterMerge,
   persistAgentBackends,
   persistFeatures,
+  persistPhase8Writer,
   persistSelectedModels,
   persistDeclinedModelUpgrade,
   readAgentBackends,
@@ -23,13 +24,16 @@ import {
   mergeTierUltracode,
   tierUltracodeNotice,
   readFeatures,
+  readPhase8Writer,
   readSelectedModels,
   orchestratorModelId,
   type AgentBackends,
   type ApiKeys,
   type ClaudeCodeFlags,
+  type Phase8WriterConfig,
   type SelectedModels,
 } from "./config.js";
+import { listOllamaModels } from "./ollama.js";
 import { loadOrInit, save as saveState } from "./state.js";
 import { ensurePendingIterationDir, currentSpecPath, specRequiredMessage } from "./devs-paths.js";
 import { readSpecForGate, saveApprovedSpec, verifyApprovedSpec } from "./phase-artifacts.js";
@@ -4750,6 +4754,41 @@ async function handleSaveFeatures(
   } catch (err) {
     log.error("orchestrator", "save_features failed", err);
     emitError("Özellikler kaydedilemedi", String(err));
+  }
+}
+
+/**
+ * Prompt 233: Faz 8 kod yazarı ayarı (Ayarlar → Özellikler). Kayıttan sonra çalışma anı yapılandırması yeniden yüklenir; yeni
+ * değer arayüze geri gönderilir ve sohbette tek satır görünür (hangi yazar seçili).
+ */
+async function handleSavePhase8Writer(patch: Partial<Phase8WriterConfig>): Promise<void> {
+  try {
+    const saved = await persistPhase8Writer(patch);
+    try {
+      runtime.config = await loadConfig();
+      applyConfigDerivedSettings(runtime.config);
+    } catch (err) {
+      log.warn("orchestrator", "config reload after save_phase8_writer failed", err);
+    }
+    emit("phase8_writer_value", { writer: saved });
+    emitChatMessage(
+      "system",
+      saved.kind === "ollama"
+        ? `🖥️ Faz 8 kod yazarı: yerel Ollama modeli${saved.ollama_model ? ` ${saved.ollama_model}` : " (model seçilmedi — Faz 8 uzak yazarla sürer)"} (${saved.ollama_url}).`
+        : "🖥️ Faz 8 kod yazarı: uzak model (bugünkü yazar).",
+    );
+  } catch (err) {
+    log.error("orchestrator", "save_phase8_writer failed", err);
+    emitError("Faz 8 kod yazarı ayarı kaydedilemedi", String(err));
+  }
+}
+
+async function handleReadPhase8Writer(): Promise<void> {
+  try {
+    emit("phase8_writer_value", { writer: await readPhase8Writer() });
+  } catch (err) {
+    log.warn("orchestrator", "read_phase8_writer failed", err);
+    emitError("Faz 8 kod yazarı ayarı okunamadı", String(err));
   }
 }
 
@@ -15041,6 +15080,18 @@ ipcRouter.register("save_features", async (data: unknown) => {
 });
 ipcRouter.register("read_features", async () => {
   await handleReadFeatures();
+});
+// Prompt 233: Faz 8 kod yazarı ayarı ve Ollama'nın model listesi (model adı hiçbir yere sabit yazılmaz).
+ipcRouter.register("read_phase8_writer", async () => {
+  await handleReadPhase8Writer();
+});
+ipcRouter.register("save_phase8_writer", async (data: unknown) => {
+  await handleSavePhase8Writer((data ?? {}) as Partial<Phase8WriterConfig>);
+});
+ipcRouter.register("list_ollama_models", async (data: unknown) => {
+  const url = String((data as { url?: unknown } | undefined)?.url ?? "").trim().replace(/\/+$/, "");
+  const res = /^https?:\/\/\S+$/.test(url) ? await listOllamaModels(url) : { ok: false as const, error: "adres http:// ya da https:// ile başlamalı" };
+  emit("ollama_models", res.ok ? { url, ok: true, models: res.models } : { url, ok: false, models: [], error: res.error });
 });
 ipcRouter.register("run_context_trim_doctor", async () => {
   await handleRunContextTrimDoctor();

@@ -1058,6 +1058,24 @@ export async function readFeatures(): Promise<FeatureFlags> {
 }
 
 /**
+ * Prompt 233: Faz 8 kod yazarı ayarını config.json'a yazar (kayıtlı değerle birleştirir, `resolvePhase8Writer` ile düzeltir)
+ * ve kaydedilen değeri döner (Ayarlar ekranı onu geri gösterir).
+ */
+export async function persistPhase8Writer(patch: Partial<Phase8WriterConfig>): Promise<Phase8WriterConfig> {
+  await fs.mkdir(configDir(), { recursive: true, mode: 0o700 });
+  const existing = await loadConfigFile();
+  const next = resolvePhase8Writer({ ...(existing.phase8_writer ?? {}), ...patch });
+  const raw = JSON.stringify({ ...existing, phase8_writer: next }, null, 2) + "\n";
+  await fs.writeFile(configPath(), raw, { encoding: "utf-8", mode: 0o600 });
+  return next;
+}
+
+/** Prompt 233: kayıtlı Faz 8 kod yazarı ayarı (yoksa varsayılan: bugünkü uzak yazar). */
+export async function readPhase8Writer(): Promise<Phase8WriterConfig> {
+  return resolvePhase8Writer((await loadConfigFile()).phase8_writer);
+}
+
+/**
  * v15.8: rol başına backend'i config.json'a yazar (merge). Settings → Modeller'den
  * her ajan için API/Abonelik seçimi kaydedilir.
  */

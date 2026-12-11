@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import { Splash } from "./components/Splash";
 import { Settings } from "./components/Settings";
+import type { OllamaModelsState } from "./components/Phase8WriterSettings";
 import { GuideModal } from "./components/GuideModal";
 import { CodeModal } from "./components/CodeModal";
 import { AppHeader } from "./components/AppHeader";
@@ -37,6 +38,7 @@ import type {
   ChatSummaryState,
   LogViewState,
 } from "./types/events";
+import type { Phase8WriterConfig } from "./types/events";
 import { MAX_TASK_AUTO_RETRIES } from "./types/events";
 import { TaskQueuePanel } from "./components/TaskQueuePanel";
 import { TokenTimelinePanel } from "./components/TokenTimelinePanel";
@@ -961,6 +963,9 @@ function App() {
     parallel_task_batching: false,
     turkish: true,
   });
+  // Prompt 233: Faz 8 kod yazarı ayarı ve Ollama'nın model listesi (read_phase8_writer / list_ollama_models cevapları).
+  const [phase8Writer, setPhase8Writer] = useState<Phase8WriterConfig | null>(null);
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelsState | null>(null);
   // v15.8 (2026-05-30): Main model efor seçimi (CLI backend için). selected_models event'inden gelir.
   const [currentEffort, setCurrentEffort] = useState<string>("max");
   // v15.8: rol başına backend (api/cli). selected_models event'inden gelir.
@@ -1028,6 +1033,7 @@ function App() {
           setConfigStatus({ state: "ready" });
           void orch.send({ kind: "read_selected_models" });
           void orch.send({ kind: "read_features" });
+          void orch.send({ kind: "read_phase8_writer" });
           // v15.13 (saha 3/5): oto-cevap tercihini (localStorage) backend'e geri yükle.
           void orch.send({ kind: "set_auto_answer", data: { enabled: autoAnswer } });
           // YZLLM 2026-07-09: hiçbir şey sorma tercihini (localStorage) backend'e geri yükle.
@@ -1086,6 +1092,10 @@ function App() {
           parallel_task_batching: ev.data.features.parallel_task_batching ?? false,
           turkish: ev.data.features.turkish ?? true,
         });
+      } else if (ev.kind === "phase8_writer_value") {
+        setPhase8Writer(ev.data.writer);
+      } else if (ev.kind === "ollama_models") {
+        setOllamaModels(ev.data);
       } else if (ev.kind === "tech_doc") {
         setProjectDoc(ev.data.content);
       }
@@ -1100,6 +1110,8 @@ function App() {
           ev.kind === "phases_list" ||
           ev.kind === "needed_phases" ||
           ev.kind === "features_value" ||
+          ev.kind === "phase8_writer_value" ||
+          ev.kind === "ollama_models" ||
           ev.kind === "tech_doc"
         ) {
           continue;
@@ -1552,6 +1564,14 @@ function App() {
       }}
       onRunContextTrim={() => {
         void orch.send({ kind: "run_context_trim_doctor" });
+      }}
+      phase8Writer={phase8Writer}
+      ollamaModels={ollamaModels}
+      onSavePhase8Writer={(w) => {
+        void orch.send({ kind: "save_phase8_writer", data: w });
+      }}
+      onListOllamaModels={(url) => {
+        void orch.send({ kind: "list_ollama_models", data: { url } });
       }}
     />
   );

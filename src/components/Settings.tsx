@@ -13,6 +13,8 @@ import type {
   TierUltracodeMap,
 } from "../types/events";
 import { isAutoUpdateOnBootEnabled } from "./UpdateButton";
+import { Phase8WriterSettings, type OllamaModelsState } from "./Phase8WriterSettings";
+import type { Phase8WriterConfig } from "../types/events";
 
 /**
  * Hakkında tab'ında auto-update toggle — localStorage flag (L8).
@@ -106,6 +108,11 @@ interface Props {
   }) => void;
   /** Bağlam sadeleştirme doktoru: enjekte-bağlamı ölç + kesim öner (non-destructive; chat + .mycl raporu). */
   onRunContextTrim?: () => void;
+  /** Prompt 233: Faz 8 kod yazarı ayarı ve Ollama'nın model listesi. */
+  phase8Writer?: Phase8WriterConfig | null;
+  ollamaModels?: OllamaModelsState | null;
+  onSavePhase8Writer?: (writer: Phase8WriterConfig) => void;
+  onListOllamaModels?: (url: string) => void;
   /** v15.8 (2026-05-30): Main model efor seçimi (CLI backend için). */
   effort?: string;
   /** v15.13 (auto-model): mevcut iş-seviyesi model katmanları (seçiciler için). */
@@ -212,6 +219,10 @@ export function Settings({
   features,
   onSaveFeatures,
   onRunContextTrim,
+  phase8Writer,
+  ollamaModels,
+  onSavePhase8Writer,
+  onListOllamaModels,
   effort,
   currentModelTiers,
   currentPlanModel,
@@ -973,6 +984,13 @@ export function Settings({
                   </div>
                 </div>
               </label>
+
+              <Phase8WriterSettings
+                value={phase8Writer ?? null}
+                models={ollamaModels ?? null}
+                onSave={(w) => onSavePhase8Writer?.(w)}
+                onListModels={(url) => onListOllamaModels?.(url)}
+              />
 
               <div
                 style={{

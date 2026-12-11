@@ -73,6 +73,8 @@ export type OrchestratorEvent =
   | TaskQueueLoadedEvent
   | TaskQueueChangedEvent
   | FeaturesValueEvent
+  | Phase8WriterValueEvent
+  | OllamaModelsEvent
   | TechDocEvent
   | SpecReviewEvent
   | OpenProjectRequestEvent
@@ -189,6 +191,35 @@ export interface FeaturesValueEvent {
       turkish?: boolean;
     };
   };
+}
+
+/** Prompt 233: Faz 8 kod yazarı ayarı (orkestratördeki `Phase8WriterConfig` ile aynı alanlar). */
+export interface Phase8WriterConfig {
+  kind: "remote" | "ollama";
+  ollama_url: string;
+  ollama_model: string;
+  num_ctx: number;
+  num_predict: number;
+  temperature: number;
+  input_limit: number;
+}
+
+export interface Phase8WriterValueEvent {
+  kind: "phase8_writer_value";
+  data: { writer: Phase8WriterConfig };
+}
+
+/** Prompt 233: Ollama'nın kendi model listesi (GET /api/tags); model adı hiçbir yere sabit yazılmaz. */
+export interface OllamaModelInfo {
+  name: string;
+  parameter_size?: string;
+  quantization_level?: string;
+  size?: number;
+}
+
+export interface OllamaModelsEvent {
+  kind: "ollama_models";
+  data: { url: string; ok: boolean; models: OllamaModelInfo[]; error?: string };
 }
 
 /** YZLLM 2026-06-15: Proje teknik dökümanı (.mycl/tech-doc.md) içeriği —
@@ -681,5 +712,8 @@ export type OrchestratorCommand =
       };
     }
   | { kind: "read_features" }
+  | { kind: "read_phase8_writer" }
+  | { kind: "save_phase8_writer"; data: Partial<Phase8WriterConfig> }
+  | { kind: "list_ollama_models"; data: { url: string } }
   | { kind: "run_context_trim_doctor" }
   | { kind: "start_quality_audit"; data: { questions: string } };
