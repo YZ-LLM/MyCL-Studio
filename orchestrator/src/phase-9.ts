@@ -35,7 +35,10 @@ import {
   withRegressionBoundary,
   approvedScopeFix,
   parseScopeAsk,
+  reviewCheckCounts,
+  RISK_SCOPE_LABEL_EVENT,
   RISK_SCOPE_QUESTION_EVENT,
+  RISK_VERDICT_UNREADABLE_EVENT,
   SCOPE_ADD,
   SCOPE_SKIP,
   scopeAnswerOf,
@@ -44,6 +47,7 @@ import {
   scopeAskProblem,
   scopeQuestionRecords,
   type DebateFinding,
+  type DebateReviewResult,
   type ScopeAsk,
   type ScopeQuestionRecord,
 } from "./phase-9-debate-review.js";
@@ -556,6 +560,8 @@ export class Phase9Controller {
       if (refutedLens.length > 0) {
         emitChatMessage("system", `🔎 Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi (gerekçeler denetim kaydında).`);
       }
+      // Prompt 226: düzeltilen kapsam dışı etiketleri ve okunamayan hükümler görünür kayda (sayılar aşağıda phase-9-complete'te).
+      await this.recordReviewChecks(review);
       // Prompt 173: regression düzeltmesine "eski testi değiştirme, üretim kodunu düzelt" sınırı eklenir (öteki bulgular aynen).
       const decisions: RiskDecision[] = review.findings.map(withRegressionBoundary).map((f) => ({
         risk: f.risk,
@@ -590,7 +596,8 @@ export class Phase9Controller {
         phase: 9,
         event: "phase-9-complete",
         caller: "mycl-orchestrator",
-        detail: `debate: ${review.confirmedCount}/${review.rawCount} doğrulandı (${fixN} fix, ${ruleN} rule, ${scopeN} scope); ${review.axisOk}/${review.axisCount} eksen`,
+        // Prompt 226: sona kapsam etiketi düzeltmesi ve okunamayan hüküm sayıları eklenir (önceki kısım aynı).
+        detail: `debate: ${review.confirmedCount}/${review.rawCount} doğrulandı (${fixN} fix, ${ruleN} rule, ${scopeN} scope); ${review.axisOk}/${review.axisCount} eksen; ${reviewCheckCounts(review)}`,
       });
       this.riskDecisions = finalDecisions;
       emitChatMessage(
@@ -820,6 +827,28 @@ export class Phase9Controller {
   }
 
   /** Prompt 224: kapsam dışı bulgunun kararı denetim kaydına (ayrıntı JSON; akış sonu özeti ve sonraki inceleme okur). */
+  /**
+   * Prompt 226: çürütücünün yanlış bulduğu kapsam dışı etiketleri (düzeltmeye dönen ya da eksik alan yüzünden not kalan) ve okunabilir
+   * hükmü olmayan bulgular denetim kaydına yazılır (her biri bir olay, ayrıntı JSON). Okunamayanlar için sohbette tek uyarı satırı,
+   * liste "Detay göster" alanında. Bulgular bugünkü gibi düşmüştür (kuşkuda düşür); yeniden deneme yok.
+   */
+  private async recordReviewChecks(review: Pick<DebateReviewResult, "scopeLabel" | "unreadableVerdicts">): Promise<void> {
+    const write = (event: string, detail: string) =>
+      appendAudit(this.state.project_root, { ts: Date.now(), phase: 9, event, caller: "mycl-orchestrator", detail }).catch((e) =>
+        log.warn("phase-9", `${event} kaydı yazılamadı`, e),
+      );
+    for (const r of review.scopeLabel ?? []) await write(RISK_SCOPE_LABEL_EVENT, JSON.stringify(r));
+    const unreadable = review.unreadableVerdicts ?? [];
+    for (const u of unreadable) {
+      await write(RISK_VERDICT_UNREADABLE_EVENT, JSON.stringify({ risk: u.risk.slice(0, 300), axis: u.axis, why: u.why }));
+    }
+    if (unreadable.length > 0) {
+      emitChatMessage("system", `⚠️ ${unreadable.length} bulgunun doğrulama hükmü okunamadı, bulgular düşürüldü.`, {
+        detail: unreadable.map((u) => `${u.risk.slice(0, 120)} (mercek: ${u.axis}; ${u.why})`).join("\n"),
+      });
+    }
+  }
+
   private async recordScopeQuestion(r: ScopeQuestionRecord): Promise<void> {
     await appendAudit(this.state.project_root, {
       ts: Date.now(),

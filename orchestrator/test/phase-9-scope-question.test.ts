@@ -118,7 +118,12 @@ describe("çürütücü hükmünün yeni alanı (parseScopeAsk)", () => {
     expect(parseScopeAsk({ is_real: true, conflicts_with_spec: true })).toEqual({ kind: "missing" });
   });
   it("bozuk: doğru ya da yanlış değil, ya da sor dendi ama gerekçe yok", () => {
-    expect(parseScopeAsk({ ask_user: "true", ask_user_reason: "x" }).kind).toBe("malformed");
+    // Prompt 226: "true"/"false" metni artık kabul (yer tutucu tırnak içinde); şablondaki yer tutucu aynen kaldıysa bozuk
+    // (eskiden: { ask_user: "true", ask_user_reason: "x" } bozuk).
+    expect(parseScopeAsk({ ask_user: "<true|false>", ask_user_reason: "x", ask_user_why: "y" })).toEqual({
+      kind: "malformed",
+      why: 'ask_user doğru ya da yanlış değil: "<true|false>"',
+    });
     expect(parseScopeAsk({ ask_user: null }).kind).toBe("malformed");
     // Prompt 225: neden boş kalan iki gerekçe alanını da sayar (eskiden "ask_user=true ama ask_user_reason boş").
     expect(parseScopeAsk({ ask_user: true, ask_user_reason: "  " })).toEqual({
@@ -203,7 +208,8 @@ describe("istem metinleri: çürütücü ve API şablonu aynı alanı taşır", 
     const p = validatorSystemPrompt(BLOCKED, "");
     expect(p).toContain(SCOPE_ASK_RULE);
     // Prompt 225: hazır değer yerine yer tutucu (eskiden '"ask_user":false,"ask_user_reason":"","fix_phase_if_added":""').
-    expect(p).toContain('"ask_user":<true|false>,"ask_user_reason":"<');
+    // Prompt 226: yer tutucu tırnak içinde (eskiden '"ask_user":<true|false>,'; blok geçerli JSON değildi).
+    expect(p).toContain('"ask_user":"<true|false>","ask_user_reason":"<');
     expect(p).not.toContain('"ask_user":false,"ask_user_reason":""');
     expect(SCOPE_ASK_RULE).toContain("There is no fixed threshold");
     expect(SCOPE_ASK_RULE).not.toMatch(/\balways\b|\bnever\b|\d+\s*%|>\s*\d/i);
@@ -520,7 +526,7 @@ describe("prompt 225: karar gerekçesi iki yönde zorunlu, boş gerekçe bozuk",
     const p = validatorSystemPrompt(BLOCKED, "");
     expect(p).not.toContain('"ask_user":false');
     expect(p).toContain(
-      '"ask_user":<true|false>,"ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
+      '"ask_user":"<true|false>","ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
         '"ask_user_why":"<ONE sentence: which of the four conditions decided ask or not, and how>","fix_phase_if_added":"<ui|db|code when ask_user is true>"}',
     );
     expect(p).toContain("ask_user, ask_user_reason and ask_user_why are REQUIRED for an out-of-scope note");

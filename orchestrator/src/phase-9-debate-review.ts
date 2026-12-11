@@ -147,6 +147,16 @@ export interface DebateReviewResult {
    * Faz 9 bunları denetime yazar; akış sonu emniyeti onay sayar. Yoksa boş.
    */
   oldTestApproved?: string[];
+  /**
+   * Prompt 226: çürütücünün yanlış bulduğu kapsam dışı etiketleri — düzeltmeye dönenler ve (koruma, faz ya da gerekçe eksik
+   * olduğu için) not kalanlar. Faz 9 her birini denetim kaydına yazar ve sayar. Yoksa boş.
+   */
+  scopeLabel?: ScopeLabelRecord[];
+  /**
+   * Prompt 226: çürütücüsü koştuğu hâlde okunabilir hükmü olmayan ya da çürütücüsü hiç koşamayan bulgular (kuşkuda düşürüldü;
+   * gerçekten çürütülenlerden ayrı sayılır). Faz 9 denetim kaydına, sayıma ve tek uyarı satırına yazar. Yoksa boş.
+   */
+  unreadableVerdicts?: UnreadableVerdict[];
   reason?: string;
 }
 
@@ -186,14 +196,144 @@ export const RISK_FIX_HARDENING_BOUNDARY =
   "pagination unless the spec explicitly asks for it; a needed list limit must come with pagination or a visible 'showing N of M'. " +
   "If the fix would need one of these, stop and write that instead.";
 
+// ───────── Kapsam dışı etiketi şartnameye karşı denetlenir (prompt 226) ─────────
+// CANLI KANIT (deneme 234, e-cüzdan, şartname "giriş yok"): bulucu "sunucu bütün ağ arayüzlerine açık ve girişsiz; aynı ağdaki
+// herkes başkasının parasını gönderebilir" bulgusunu `low` ve "Out of scope: … host-binding the spec excludes" diye yazdı. Şartnamenin
+// kapsam dışı listesinde dinleme adresi yoktu; bulucu listeyi kendisi genişletti, iki ayrı şeyi (giriş yok, sunucu ağa açık) tek
+// bulguda birleştirdi. Çürütücü etiketi sorgulamadı (şartname denetimi yalnız fix → not yönündeydi); tek satırlık koruma uygulanmadı.
+// Ümit (2026-12-11): "bu çok büyük bir sorun. bunu anladı mı mycl ?" Kaynakta çözüm bulucu talimatında (`SCOPE_LABEL_RULE`; API
+// şablonu aynı metni taşır), güvenlik ağı çürütücüde (`SCOPE_LABEL_CHECK_RULE`), kesin dönüşüm `applyValidatorVerdict` içinde (bugünkü
+// fix → not dönüşümünün aynası). Yeni rol, kapı türü ya da yeniden deneme yok; sertleştirme kuralı (`HARDENING_SCOPE_RULE`) aynen.
+
+/** Bulucunun ve API şablonunun paylaştığı kural metni (İngilizce; ajana gider). */
+export const SCOPE_LABEL_RULE =
+  "OUT OF SCOPE is only what the spec OUT OF SCOPE section or the user's own explicit words NAME, plus the rate limiting and " +
+  "list caps of the hardening rule — you can not extend that list. A protection they do not name is not excluded just because " +
+  "it is related to, resembles or usually comes with an excluded item (e.g. the spec excludes login: adding login stays out of " +
+  "scope, but that does not put every other protection out of scope with it). An out-of-scope note names the spec item or the " +
+  "user's words that exclude its fix. When part of a risk can be removed or clearly reduced by a protection they do not name, " +
+  "report that part as a SEPARATE 'fix' finding that describes only that protection; only the part that truly needs the " +
+  "excluded thing stays an out-of-scope note. Severity follows what would be lost if the risk happens, not how big or how " +
+  "in-scope the fix is: a risk to money, data, security, someone's safety or harm that cannot be undone is never 'low' " +
+  "severity and never 'skip'.";
+
+/** Çürütücünün etiket denetimi kuralı (İngilizce; ajana gider). */
+export const SCOPE_LABEL_CHECK_RULE =
+  "CHECK THE OUT-OF-SCOPE LABEL. When the claimed risk arrives as an out-of-scope note (\"Decision: rule\" and \"Evidence " +
+  `claimed: ${OUT_OF_SCOPE_PREFIX} …\"), check that label against the spec OUT OF SCOPE section and the user intent below: out ` +
+  "of scope is only what they NAME — the finder can not extend that list. If a protection they do not name would remove or " +
+  "clearly reduce this risk, set scope_label_wrong=true, describe ONLY that protection in in_scope_fix (one sentence with the " +
+  "file and line where it goes; never the excluded thing itself), give in_scope_fix_phase 'ui', 'db' or 'code', and write in " +
+  "in_scope_why ONE sentence on why the spec does not exclude it (which OUT OF SCOPE items you checked). MyCL then turns the " +
+  "note into a 'fix' for that protection alone; the excluded thing is still not added. All three are required with " +
+  "scope_label_wrong=true: if one is empty or left as the template placeholder, the finding stays a note. Not for rate " +
+  "limiting, list caps (the hardening rule above) or general hardening that does not remove this concrete risk. If the " +
+  "label is right, or the only fix is the excluded thing itself, set scope_label_wrong=false and leave the three fields " +
+  "empty; the same for a claimed risk that is not an out-of-scope note.";
+
+/** Düzeltmeye dönen bulgunun ayrıntısı bu önekle başlar; ardından yalnız korumanın kendisi gelir (dışlanan şey yazılmaz). */
+export const IN_SCOPE_FIX_PREFIX = "In-scope protection (the spec does not exclude it; add only this): ";
+
+/** Çürütücünün yanlış bulduğu kapsam dışı etiketinin her sonucu bu olayla denetim kaydına yazılır (ayrıntı JSON). */
+export const RISK_SCOPE_LABEL_EVENT = "risk-scope-label";
+
+/** Okunabilir hükmü olmayan (ya da çürütücüsü koşamayan) her bulgu bu olayla denetim kaydına yazılır (ayrıntı JSON). */
+export const RISK_VERDICT_UNREADABLE_EVENT = "risk-verdict-unreadable";
+
+/**
+ * `risk-scope-label` olayının ayrıntısı: düzeltmeye dönen bulguda koruma, faz ve şartnamede neden dışlanmadığı; not kalan bulguda
+ * nedeni (hangi alan eksik).
+ */
+export type ScopeLabelRecord =
+  | { outcome: "converted"; risk: string; axis: string; protection: string; fix_phase: "ui" | "db" | "code"; spec_why: string }
+  | { outcome: "kept"; risk: string; axis: string; why: string };
+
+/** `risk-verdict-unreadable` olayının ayrıntısı: bulgu, mercek ve neden (hüküm okunamadı ya da çürütücü koşamadı). */
+export interface UnreadableVerdict {
+  axis: string;
+  risk: string;
+  why: string;
+}
+
+/**
+ * SAF: doğru ya da yanlış — JSON mantıksal değeri ya da "true"/"false" metni (prompt 226: çıktı şablonundaki yer tutucu tırnak
+ * içinde olduğu için çürütücü metin yazabilir). Başka her şey (yer tutucunun kendisi dahil) undefined.
+ */
+function boolish(v: unknown): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (typeof v !== "string") return undefined;
+  const t = v.trim().toLowerCase();
+  return t === "true" ? true : t === "false" ? false : undefined;
+}
+
+/** Çürütücünün yanlış bulduğu kapsam dışı etiketinin sonucu: düzeltmeye döndü ya da eksik alan yüzünden not kaldı. */
+export type ScopeLabelCheck =
+  | { kind: "converted"; protection: string; fixPhase: "ui" | "db" | "code"; specWhy: string }
+  | { kind: "kept"; why: string };
+
+/**
+ * SAF (prompt 226): bulucunun kapsam dışı notunu çürütücü "etiket yanlış" diye işaretlediyse sonuç. Bulgu not değilse ya da
+ * çürütücü etiketi yanlış demediyse (alan yok, yanlış ya da yer tutucu) null — bulgu bugünkü gibi. Dönüşüm yalnız koruma, faz ve
+ * şartnamede neden dışlanmadığı birlikte yazıldığında; biri eksikse not kalır ve neden döner (kuşkuda not).
+ */
+export function scopeLabelCheck(f: DebateFinding, verdict: Record<string, unknown> | null): ScopeLabelCheck | null {
+  if (!verdict || !isScopeBlockedRisk(f) || boolish(verdict.scope_label_wrong) !== true) return null;
+  const text = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, 400) : "");
+  const protection = text(verdict.in_scope_fix);
+  const specWhy = text(verdict.in_scope_why);
+  const phase = text(verdict.in_scope_fix_phase).toLowerCase();
+  const fixPhase = phase === "ui" || phase === "db" || phase === "code" ? phase : null;
+  const gaps = [
+    ...(unfilledSentence(protection) ? ["in_scope_fix (koruma) boş ya da yer tutucu"] : []),
+    ...(fixPhase ? [] : [`in_scope_fix_phase geçersiz: ${String(JSON.stringify(verdict.in_scope_fix_phase)).slice(0, 40)}`]),
+    ...(unfilledSentence(specWhy) ? ["in_scope_why (şartnamede neden dışlanmamış) boş ya da yer tutucu"] : []),
+  ];
+  if (gaps.length > 0 || !fixPhase) return { kind: "kept", why: `scope_label_wrong=true ama ${gaps.join(", ")}` };
+  return { kind: "converted", protection, fixPhase, specWhy };
+}
+
+/**
+ * SAF (prompt 226): çürütücü koştu ama okunabilir hükmü yok mu — hüküm bloğu yok (JSON okunamadı) ya da `is_real` doğru ya da
+ * yanlış değil. Okunabiliyorsa null. Bulgu bugünkü gibi düşer (kuşkuda düşür); yalnız sayım ve neden gerçek çürütmeden ayrılır.
+ */
+export function verdictUnreadable(verdict: Record<string, unknown> | null): string | null {
+  if (!verdict) return "hüküm bloğu yok ya da JSON okunamadı";
+  if (verdict.is_real === undefined) return "is_real alanı yok";
+  if (typeof verdict.is_real !== "boolean") {
+    return `is_real doğru ya da yanlış değil: ${String(JSON.stringify(verdict.is_real)).slice(0, 40)}`;
+  }
+  return null;
+}
+
+/** SAF (prompt 226): `phase-9-complete` ayrıntısına eklenen sayılar (kapsam etiketi düzeltmesi, okunamayan hüküm). */
+export function reviewCheckCounts(r: Pick<DebateReviewResult, "scopeLabel" | "unreadableVerdicts">): string {
+  const labels = r.scopeLabel ?? [];
+  const converted = labels.filter((x) => x.outcome === "converted").length;
+  return (
+    `kapsam etiketi: ${converted} düzeltmeye döndü, ${labels.length - converted} not kaldı; ` +
+    `okunamayan hüküm: ${(r.unreadableVerdicts ?? []).length}`
+  );
+}
+
 /**
  * SAF (prompt 53): çürütücü hükmünü bulguya uygula. Gerçek değilse düşer (null). Gerçek ama önerilen çözüm şartnameyle
  * çelişiyorsa `fix` doğrulanmaz → `rule`'a döner (bulgu kaybolmaz; var olan veri biçimine en az dokunan yol), ayrıntı
- * kapsam önekiyle çelişkiyi yazar. Öteki durumlarda bulgu aynen.
+ * kapsam önekiyle çelişkiyi yazar. Prompt 226 (aynası): bulucunun kapsam dışı notunda çürütücü etiketi yanlış bulduysa ve
+ * korumayı, fazı ve gerekçeyi yazdıysa not `fix` olur; faz hükümden, ayrıntı yalnız o koruma (`scopeLabelCheck`). Öteki
+ * durumlarda bulgu aynen.
  */
 export function applyValidatorVerdict(
   f: DebateFinding,
-  verdict: { is_real?: unknown; conflicts_with_spec?: unknown; conflict?: unknown; reason?: unknown } | null,
+  verdict: {
+    is_real?: unknown;
+    conflicts_with_spec?: unknown;
+    conflict?: unknown;
+    reason?: unknown;
+    scope_label_wrong?: unknown;
+    in_scope_fix?: unknown;
+    in_scope_fix_phase?: unknown;
+    in_scope_why?: unknown;
+  } | null,
 ): DebateFinding | null {
   if (!verdict || verdict.is_real !== true) return null;
   if (verdict.conflicts_with_spec === true && f.decision === "fix") {
@@ -207,6 +347,10 @@ export function applyValidatorVerdict(
       fix_phase: "none",
       detail: `${OUT_OF_SCOPE_PREFIX} ${why.slice(0, 300)}${f.detail ? ` — ${f.detail}` : ""}`,
     };
+  }
+  const label = scopeLabelCheck(f, verdict);
+  if (label?.kind === "converted") {
+    return { ...f, decision: "fix", fix_phase: label.fixPhase, detail: `${IN_SCOPE_FIX_PREFIX}${label.protection}` };
   }
   return f;
 }
@@ -277,9 +421,10 @@ function rationaleGapWhy(askUser: boolean, gaps: readonly string[]): string {
  */
 export function parseScopeAsk(v: Record<string, unknown> | null | undefined): ScopeAsk {
   if (!v || v.ask_user === undefined) return { kind: "missing" };
-  const askUser = v.ask_user;
-  if (typeof askUser !== "boolean") {
-    return { kind: "malformed", why: `ask_user doğru ya da yanlış değil: ${String(JSON.stringify(askUser)).slice(0, 40)}` };
+  // Prompt 226: çıktı şablonunda yer tutucu tırnak içinde (geçerli JSON) → "true"/"false" metni de kabul; yer tutucu aynen kaldıysa bozuk.
+  const askUser = boolish(v.ask_user);
+  if (askUser === undefined) {
+    return { kind: "malformed", why: `ask_user doğru ya da yanlış değil: ${String(JSON.stringify(v.ask_user)).slice(0, 40)}` };
   }
   const reason = typeof v.ask_user_reason === "string" ? v.ask_user_reason.trim().slice(0, 400) : "";
   const decisionWhy = typeof v.ask_user_why === "string" ? v.ask_user_why.trim().slice(0, 400) : "";
@@ -564,6 +709,8 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     "(e.g. the spec says no login and the finding is 'no authentication'), can NOT be 'fix'. You may still report it, " +
     `as decision 'rule' with fix_phase 'none', and its detail MUST start with "${OUT_OF_SCOPE_PREFIX}" and name the conflict ` +
     "(e.g. \"Out of scope: the spec deliberately excludes login — …\").\n" +
+    // Prompt 226: liste genişletilemez, dışlanmayan koruma ayrı fix bulgusu, önem kaybedilecek şeye bakar.
+    `- ${SCOPE_LABEL_RULE}\n` +
     "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) stay 'fix' as before.\n" +
     `- ${HARDENING_SCOPE_RULE}\n\n` +
     "## For each finding classify:\n" +
@@ -595,6 +742,8 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     "- In-scope real defects (missing validation, unbounded input, swallowed errors, …) are NOT a spec conflict even if " +
     "the spec defers a broad area (e.g. 'advanced validation'): fixing a defect in what IS built stays a code fix.\n" +
     `- ${HARDENING_SCOPE_RULE} If the proposed fix adds one of these and the spec does not ask for it, set conflicts_with_spec=true.\n` +
+    // Prompt 226: bulucunun kapsam dışı etiketi şartnameye karşı denetlenir; yanlışsa not, adı konan korumanın düzeltmesine döner.
+    `- ${SCOPE_LABEL_CHECK_RULE}\n` +
     // Prompt 224: kapsam dışı notta "kullanıcıya şimdi sor" kararı (sabit eşik yok; koşullar metinde).
     `- ${SCOPE_ASK_RULE}\n\n` +
     scopeText +
@@ -603,8 +752,13 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
     "## OUTPUT — exactly ONE JSON block, nothing else:\n" +
     '{"kind":"verdict","is_real":true,"conflicts_with_spec":false,"conflict":"","reason":"<what you saw in the code that confirms or refutes>",' +
     // Prompt 225: "sor" alanlarında hazır değer YOK (deneme 234'te dokuz hükmün dokuzu hazır değeri kopyaladı); yer tutucu doldurulur.
-    '"ask_user":<true|false>,"ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
+    // Prompt 226: yer tutucular tırnak içinde (blok geçerli JSON kalır; "true"/"false" metni kabul edilir).
+    '"scope_label_wrong":"<true|false>","in_scope_fix":"<only the protection the spec does not exclude, with file:line>",' +
+    '"in_scope_fix_phase":"<ui|db|code>","in_scope_why":"<ONE sentence: why the spec OUT OF SCOPE section does not exclude it>",' +
+    '"ask_user":"<true|false>","ask_user_reason":"<ONE plain sentence for the user: what is lost if the protection is not added>",' +
     '"ask_user_why":"<ONE sentence: which of the four conditions decided ask or not, and how>","fix_phase_if_added":"<ui|db|code when ask_user is true>"}\n' +
+    "scope_label_wrong, in_scope_fix, in_scope_fix_phase and in_scope_why belong to CHECK THE OUT-OF-SCOPE LABEL above: when you " +
+    "find the label wrong, all four are required; otherwise scope_label_wrong false and the three text fields empty (\"\").\n" +
     "ask_user, ask_user_reason and ask_user_why are REQUIRED for an out-of-scope note (ASK THE USER NOW above): fill the " +
     "decision and both sentences, whichever way you decide — an empty sentence or a placeholder left as written makes the " +
     "verdict malformed. For every other finding: ask_user false and the three text fields empty (\"\")."
@@ -903,6 +1057,9 @@ export async function runDebateReview(
   );
 
   const confirmed: DebateFinding[] = [];
+  // Prompt 226: çürütücünün yanlış bulduğu kapsam dışı etiketleri ve okunabilir hükmü olmayan bulgular ayrı kayda (Faz 9 yazar).
+  const scopeLabel: ScopeLabelRecord[] = [];
+  const unreadableVerdicts: UnreadableVerdict[] = [];
   valSettled.forEach((r, i) => {
     const f = deduped[i];
     if (r.status !== "fulfilled" || !r.value.ok) {
@@ -911,15 +1068,44 @@ export async function runDebateReview(
         axis: f.axis,
         risk: f.risk.slice(0, 60),
       });
+      unreadableVerdicts.push({ axis: f.axis, risk: f.risk, why: "çürütücü koşamadı" });
       if (externalAxes.has(f.axis)) {
         refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "çürütücü koşamadı — kuşkuda düşürüldü" });
       }
       return;
     }
     const verdict = extractKindBlock(r.value.text, ["verdict"]);
+    // Prompt 226: okunabilir hüküm yok → bulgu bugünkü gibi düşer (kuşkuda düşür), ama gerçek çürütmeden ayrı sayılır.
+    const unreadable = verdictUnreadable(verdict);
+    if (unreadable) {
+      log.warn("phase-9-debate", "çürütücü hükmü okunamadı → bulgu düşürüldü", {
+        axis: f.axis,
+        risk: f.risk.slice(0, 60),
+        why: unreadable,
+      });
+      unreadableVerdicts.push({ axis: f.axis, risk: f.risk, why: unreadable });
+      if (externalAxes.has(f.axis)) {
+        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "hüküm okunamadı — kuşkuda düşürüldü" });
+      }
+      return;
+    }
     const verdictApplied = applyValidatorVerdict(f, verdict);
     if (verdictApplied) {
-      if (verdictApplied !== f) {
+      const label = scopeLabelCheck(f, verdict);
+      if (label?.kind === "converted") {
+        log.info("phase-9-debate", "kapsam etiketi yanlış: not → fix", { axis: f.axis, risk: f.risk.slice(0, 60) });
+        scopeLabel.push({
+          outcome: "converted",
+          risk: f.risk.slice(0, 300),
+          axis: f.axis,
+          protection: label.protection,
+          fix_phase: label.fixPhase,
+          spec_why: label.specWhy,
+        });
+      } else if (label?.kind === "kept") {
+        log.warn("phase-9-debate", "kapsam etiketi yanlış dendi ama alan eksik: not kaldı", { axis: f.axis, why: label.why });
+        scopeLabel.push({ outcome: "kept", risk: f.risk.slice(0, 300), axis: f.axis, why: label.why });
+      } else if (verdictApplied !== f) {
         log.info("phase-9-debate", "kapsam çelişkisi: fix → rule", { axis: f.axis, risk: f.risk.slice(0, 60) });
       }
       // Prompt 174 A: yalnız çerçeve ya da bağımlılık klasörüne dokunan bulgu öneri olur.
@@ -950,5 +1136,7 @@ export async function runDebateReview(
     scopeBlockedCount: confirmed.filter(isScopeBlockedRisk).length,
     refutedExternal,
     oldTestApproved,
+    scopeLabel,
+    unreadableVerdicts,
   };
 }

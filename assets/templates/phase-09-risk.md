@@ -131,6 +131,17 @@ still report it, as `rule` with `fix_phase: none`, and its detail MUST start wit
 excludes login — …"). The user then decides whether to ask for it as a separate task. In-scope real
 defects (missing validation, unbounded input, swallowed errors, …) stay `fix` as before.
 
+OUT OF SCOPE is only what the spec OUT OF SCOPE section or the user's own explicit words NAME, plus the rate
+limiting and list caps of the hardening rule — you can not extend that list. A protection they do not name is
+not excluded just because it is related to, resembles or usually comes with an excluded item (e.g. the spec
+excludes login: adding login stays out of scope, but that does not put every other protection out of scope
+with it). An out-of-scope note names the spec item or the user's words that exclude its fix. When part of a
+risk can be removed or clearly reduced by a protection they do not name, report that part as a SEPARATE 'fix'
+finding that describes only that protection; only the part that truly needs the excluded thing stays an
+out-of-scope note. Severity follows what would be lost if the risk happens, not how big or how in-scope the
+fix is: a risk to money, data, security, someone's safety or harm that cannot be undone is never 'low'
+severity and never 'skip'.
+
 ASK THE USER NOW? This decision is REQUIRED for every finding that ends as an out-of-scope note: you set
 conflicts_with_spec=true, or the claimed risk already arrives as an out-of-scope note ("Decision: rule" and
 "Evidence claimed: Out of scope: …" — the finder labeled it itself; it needs this decision too). For an
