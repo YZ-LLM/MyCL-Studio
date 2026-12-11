@@ -463,13 +463,35 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
         linesTr.map((t) => `• ${t}`).join("\n"),
     );
   }
-  const toAsk = set.changes.filter((c) => !fromPhase3.includes(c));
+  // Prompt 228 (deneme 244): bu yinelemenin haritalı etki analizi (`impactContextForAgent` ile aynı koşul) önceki ölçüt için
+  // `at_risk` ("dayandığı koda dokunuluyor ama davranış tutmalı") dediyse çift değişiklik sayılmaz: sorulmaz, onay kaydı ve not
+  // satırı yazılmaz, devre kesiciye ve hiçbir şey sorma onayına girmez. Eşleme `fromPhase3` köprüsününkiyle aynı (`c.priorSig` =
+  // etki maddesinin imzası). Etki kaydı yoksa, haritasızsa, başka yinelemeninse ya da ölçütü listelemediyse çift bugünkü gibi sorulur.
+  const imp = state.phase3_impact;
+  const atRiskSigs = new Set<string>(
+    imp && imp.map === "ok" && imp.iteration_started_at === state.iteration_started_at
+      ? imp.affected.filter((a) => a.effect === "at_risk").map((a) => a.sig)
+      : [],
+  );
+  const keptByImpact = set.changes.filter((c) => !fromPhase3.includes(c) && c.priorSig !== undefined && atRiskSigs.has(c.priorSig));
+  if (keptByImpact.length > 0) {
+    const linesTr = await Promise.all(keptByImpact.map((c) => trText(config, c.priorStatement)));
+    emitChatMessage(
+      "system",
+      `ℹ️ Bu istekteki ${keptByImpact.length} yeni ölçüt aşağıdaki var olan davranışlara benziyor; Faz 3'teki etki analizi bu ` +
+        "davranışların korunduğunu söyledi, bu yüzden değişiklik sayılmadı ve sorulmadı:\n" +
+        linesTr.map((t) => `• ${t}`).join("\n"),
+    );
+  }
+  const toAsk = set.changes.filter((c) => !fromPhase3.includes(c) && !keptByImpact.includes(c));
+  // Prompt 228: bütün çiftleri etki analizi korunuyor dediyse bugünkü "değişiklik yok" sonucu (not ve yasak yol alanları boş).
+  if (fromPhase3.length === 0 && toAsk.length === 0) return true;
   // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): var olan davranış değişikliklerini TEK TEK SORMADAN otomatik onayla —
   // ama GÖRÜNÜR yap (LOUD, sessiz değil; "sormadan ama göstererek") + consent-note yine üret (aşağıda) → .feature +
   // test + kod BİRLİKTE güncellenir (bayat artefakt yok — behavior-consent'in özü korunur). Devre-kesici GEÇİLİR
   // (kullanıcıya sormanın yerini otomasyon aldı); consent.jsonl kararları yine yazılır (denetim izi).
   if (toAsk.length === 0) {
-    // hepsi Faz 3'te onaylandı → soru yok (kayıt ve not aşağıda)
+    // kalanların hepsi Faz 3'te onaylandı (etki analizinin korunuyor dedikleri değişiklik sayılmadı) → soru yok (kayıt ve not aşağıda)
   } else if (isNeverAsk()) {
     yes.push(...toAsk);
     const linesTr = await Promise.all(toAsk.map((c) => trText(config, c.priorStatement)));

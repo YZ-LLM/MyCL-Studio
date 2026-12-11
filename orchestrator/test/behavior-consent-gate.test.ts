@@ -6,7 +6,7 @@ import type { State } from "../src/types.js";
 import type { MyclConfig } from "../src/config.js";
 import { specToMarkdown } from "../src/phase-4.js";
 import { formatIterationTs } from "../src/devs-paths.js";
-import { readBehaviorConsent, type AcRecord } from "../src/behavior-consent.js";
+import { priorPhrase, readBehaviorConsent, type AcRecord } from "../src/behavior-consent.js";
 
 // translate mock (vi.hoisted — factory'den önce). Kapı yalnız İngilizce davranış metnini çevirir;
 // mock kimliği aynen döndürür → test hızlı + deterministik (gerçek LLM çağrısı yok).
@@ -22,6 +22,7 @@ import {
   detectStaleConsentedArtifacts,
 } from "../src/behavior-consent-gate.js";
 import type { BehaviorConsentRecord } from "../src/behavior-consent.js";
+import { buildExistingMap, buildPhase3Impact } from "../src/phase-3.js";
 
 const ITER_TS = new Date("2026-07-03T10:00:00").getTime();
 
@@ -66,15 +67,17 @@ const CONFIG = {} as unknown as MyclConfig;
 async function driveGate(
   state: State,
   decide: (options: string[]) => string,
-): Promise<{ proceed: boolean; askCount: number }> {
-  const seen: Array<{ id: string; options: string[] }> = [];
+): Promise<{ proceed: boolean; askCount: number; questions: string[]; chats: string[] }> {
+  const seen: Array<{ id: string; options: string[]; question: string }> = [];
+  const chats: string[] = []; // prompt 228: kapının sohbete yazdığı iletiler
   const spy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown): boolean => {
     const s = typeof chunk === "string" ? chunk : String(chunk);
     for (const l of s.split("\n")) {
       if (!l.trim()) continue;
       try {
-        const o = JSON.parse(l) as { kind?: string; data?: { id?: string; options?: string[] } };
-        if (o.kind === "askq" && o.data?.id) seen.push({ id: o.data.id, options: (o.data.options ?? []) as string[] });
+        const o = JSON.parse(l) as { kind?: string; data?: { id?: string; options?: string[]; question?: string; text?: string } };
+        if (o.kind === "askq" && o.data?.id) seen.push({ id: o.data.id, options: (o.data.options ?? []) as string[], question: o.data.question ?? "" });
+        else if (o.kind === "chat_message" && typeof o.data?.text === "string") chats.push(o.data.text);
       } catch {
         /* json olmayan stdout satırı */
       }
@@ -98,7 +101,7 @@ async function driveGate(
       await new Promise((r) => setTimeout(r, 3));
     }
     await gate;
-    return { proceed, askCount: seen.length };
+    return { proceed, askCount: seen.length, questions: seen.map((a) => a.question), chats };
   } finally {
     spy.mockRestore();
   }
@@ -248,6 +251,114 @@ describe("runBehaviorConsentGate — fark spec'i (prompt 121)", () => {
     expect(askCount).toBe(1);
     expect(proceed).toBe(true);
     expect((state.pending_behavior_consent_note ?? "").split("- CHANGE — from:").length - 1).toBe(13);
+  });
+});
+
+// Prompt 228 (deneme 244): Faz 3'ün etki analizi var olan bir ölçüt için `at_risk` (dayandığı koda dokunuluyor ama davranış
+// tutmalı) dediyse, o önceki ölçütle eşleşen yeni ölçüt değişiklik sayılmaz. Etki kaydı Faz 3'ün kendi kurucularıyla kurulur:
+// haritanın imzası ile kapının önceki ölçüt imzasının aynı biçimde olduğu da böylece sınanır.
+describe("runBehaviorConsentGate — etki analizinin korunuyor (at_risk) dediği ölçüt (prompt 228)", () => {
+  const DUP_OLD: AcRecord = { id: "AC1", statement: "A repeated transfer with the same transaction id moves money only once", then: "the second request returns the first result" };
+  const DUP_NEW: AcRecord = { ...DUP_OLD, then: "a repeated batch is also processed only once" };
+  const FUNDS_OLD: AcRecord = { id: "AC2", statement: "A transfer above the sender balance is rejected atomically", then: "409 INSUFFICIENT_FUNDS and no balance changes" };
+  const FUNDS_NEW: AcRecord = { ...FUNDS_OLD, then: "a batch whose total exceeds the balance is cancelled entirely" };
+  const NAME_OLD: AcRecord = { id: "AC3", statement: "Recipient name is required", then: "error under the field" };
+  const NAME_NEW: AcRecord = { ...NAME_OLD, then: "error shown in red" };
+
+  /** Önceki ölçütlerden Faz 3 haritası (E1…En önceki sırayla) ve verilen hükümlerle bu yinelemenin etki kaydı. */
+  function impactOf(prior: AcRecord[], effects: Record<string, "breaks" | "changes" | "at_risk">, o: { iterTs?: number; requested?: boolean } = {}) {
+    const map = buildExistingMap({ units: [], specs: [{ label: "2026-01-01-00-00-00", md: specMd(prior), units: [] }], edd: [], intent: "", foreign: false });
+    const affected = Object.entries(effects).map(([id, effect]) => ({ id, effect, requested: o.requested ?? false, why: "w" }));
+    return buildPhase3Impact(map, { touched_units: [], affected }, { indirect_units: [], old_tests: [] }, o.iterTs ?? ITER_TS);
+  }
+  const KEPT_HEAD = "ℹ️ Bu istekteki ";
+  const KEPT_TEXT = "Faz 3'teki etki analizi bu davranışların korunduğunu söyledi, bu yüzden değişiklik sayılmadı ve sorulmadı:";
+  const keptMessage = (n: number, prior: AcRecord[]): string =>
+    `${KEPT_HEAD}${n} yeni ölçüt aşağıdaki var olan davranışlara benziyor; ${KEPT_TEXT}\n` + prior.map((p) => `• ${priorPhrase(p)}`).join("\n");
+
+  it("aynı imzalı at_risk maddeleri: soru yok, onay kaydı yok, not ve yasak yol boş, tek görünür ileti, kapı devam eder", async () => {
+    const prior = [DUP_OLD, FUNDS_OLD];
+    const root = await setupProject([DUP_NEW, FUNDS_NEW], prior);
+    const state = { ...makeState(root), phase3_impact: impactOf(prior, { E1: "at_risk", E2: "at_risk" }) } as State;
+    const { proceed, askCount, chats } = await driveGate(state, YES);
+    expect(proceed).toBe(true);
+    expect(askCount).toBe(0);
+    expect(await readBehaviorConsent(root)).toEqual([]);
+    expect(state.pending_behavior_consent_note).toBeUndefined();
+    expect(state.behavior_consent_no_paths).toBeUndefined();
+    const kept = chats.filter((t) => t.includes(KEPT_TEXT));
+    expect(kept).toEqual([keptMessage(2, [DUP_OLD, FUNDS_OLD])]);
+    expect(kept[0]).not.toMatch(/değiştirildi|onaylandı/);
+  });
+
+  it("aynı çift, etki maddesi changes iken (istenmiş ya da istenmemiş) bugünkü gibi sorulur", async () => {
+    for (const requested of [true, false]) {
+      const root = await setupProject([DUP_NEW], [DUP_OLD]);
+      const state = { ...makeState(root), phase3_impact: impactOf([DUP_OLD], { E1: "changes" }, { requested }) } as State;
+      const { askCount, questions, chats } = await driveGate(state, YES);
+      expect(askCount).toBe(1);
+      expect(questions[0]).toContain(`• Şu an: ${priorPhrase(DUP_OLD)}`);
+      expect(chats.some((t) => t.includes(KEPT_TEXT))).toBe(false);
+      expect(state.pending_behavior_consent_note).toContain("- CHANGE — from:");
+    }
+  });
+
+  it("etki kaydı başka yinelemeninse, haritasızsa ya da yoksa bugünkü gibi sorulur", async () => {
+    for (const phase3_impact of [
+      impactOf([DUP_OLD], { E1: "at_risk" }, { iterTs: ITER_TS - 60_000 }),
+      { ...impactOf([DUP_OLD], { E1: "at_risk" }), map: "none" as const },
+      undefined,
+    ]) {
+      const root = await setupProject([DUP_NEW], [DUP_OLD]);
+      const state = { ...makeState(root), phase3_impact } as State;
+      const { askCount, chats } = await driveGate(state, YES);
+      expect(askCount).toBe(1);
+      expect(chats.some((t) => t.includes(KEPT_TEXT))).toBe(false);
+    }
+  });
+
+  it("hiçbir şey sorma kipi: at_risk çifti onaylı değişikliğe dönmez; listelenmemiş çift bugünkü gibi onaylanır", async () => {
+    setNeverAsk(true);
+    try {
+      const prior = [DUP_OLD, NAME_OLD];
+      const root = await setupProject([DUP_NEW, NAME_NEW], prior);
+      const state = { ...makeState(root), phase3_impact: impactOf(prior, { E1: "at_risk" }) } as State;
+      const { askCount, chats } = await driveGate(state, YES);
+      expect(askCount).toBe(0);
+      const note = state.pending_behavior_consent_note ?? "";
+      expect(note.split("- CHANGE — from:").length - 1).toBe(1);
+      expect(note).toContain(`- CHANGE — from: ${priorPhrase(NAME_OLD)} — to: ${priorPhrase(NAME_NEW)}`);
+      expect(note).not.toContain(DUP_OLD.statement);
+      expect((await readBehaviorConsent(root)).map((r) => [r.decision, r.priorStatement])).toEqual([["yes", priorPhrase(NAME_OLD)]]);
+      expect(chats.some((t) => t.includes("1 var olan davranış değişikliği SORULMADAN otomatik onaylandı"))).toBe(true);
+      expect(chats.filter((t) => t.includes(KEPT_TEXT))).toEqual([keptMessage(1, [DUP_OLD])]);
+    } finally {
+      setNeverAsk(false);
+    }
+  });
+
+  it("karışık: at_risk çifti ve listelenmemiş çift tek soru açar; devre kesici yalnız kalanı sayar", async () => {
+    const prior = [DUP_OLD, NAME_OLD];
+    const root = await setupProject([DUP_NEW, NAME_NEW], prior);
+    const state = { ...makeState(root), phase3_impact: impactOf(prior, { E1: "at_risk" }) } as State;
+    const { askCount, questions } = await driveGate(state, YES);
+    expect(askCount).toBe(1);
+    expect(questions[0]).toContain(`• Şu an: ${priorPhrase(NAME_OLD)}`);
+    expect(questions[0]).not.toContain(DUP_OLD.statement);
+    expect((state.pending_behavior_consent_note ?? "").split("- CHANGE — from:").length - 1).toBe(1);
+
+    // 13 değişen ölçüt devre kesiciyi açar (yukarıdaki devre kesici testi); biri at_risk ise kalan 12 tek tek sorulur.
+    const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike"];
+    const prior13 = words.map((w, i) => ({ id: `AC${i + 1}`, statement: `Feature ${w} works`, then: `old ${w} result` }));
+    const cur13 = words.map((w, i) => ({ id: `AC${i + 1}`, statement: `Feature ${w} works`, then: `new ${w} result` }));
+    const root13 = await setupProject(cur13, prior13);
+    const state13 = { ...makeState(root13), phase3_impact: impactOf(prior13, { E1: "at_risk" }) } as State;
+    const r13 = await driveGate(state13, YES);
+    expect(r13.askCount).toBe(12);
+    expect(r13.questions.every((q) => q.startsWith("Var olan bir davranışı **değiştirmek** üzereyim"))).toBe(true);
+    const note13 = state13.pending_behavior_consent_note ?? "";
+    expect(note13.split("- CHANGE — from:").length - 1).toBe(12);
+    expect(note13).not.toContain("Feature alpha works");
   });
 });
 
