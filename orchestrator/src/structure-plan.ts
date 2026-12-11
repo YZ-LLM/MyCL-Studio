@@ -24,7 +24,7 @@ import { detectStack } from "./intent-router/handlers/command.js";
 import { impactContextForAgent, workPacketForAgent } from "./phase-3.js";
 import { looksLikeTestFile, parseAcIds } from "./phase-8.js";
 import { ensureProjectRules, offerNewLibraries } from "./project-rules.js";
-import type { State } from "./types.js";
+import { defaultStackForLanguage, type RequestedLanguage, type StackId, type State } from "./types.js";
 
 export const STRUCTURE_PLAN_REL = ".mycl/structure-plan.json";
 export const STRUCTURE_PLAN_MAX_FILES = 40;
@@ -158,7 +158,7 @@ export function validateStructurePlan(
       acs: Array.isArray(acs) ? acs.filter(isStr) : [],
       purpose: isStr(purpose) ? purpose.trim() : "",
       adds: Array.isArray(adds) ? adds.filter(nonEmptyStr).map((s) => s.trim()) : [],
-      ...(ctx.job && !looksLikeTestFile(path) ? jobFields(f, at, errors) : {}),
+      ...(ctx.job && needsJobFields(path) ? jobFields(f, at, errors) : {}),
     });
   });
   if (ctx.job) errors.push(...usesErrors(files, ctx.job.diskText));
@@ -511,9 +511,19 @@ export function jobDefinitionText(plan: StructurePlan, file: StructurePlanFile, 
   );
 }
 
-/** SAF: planın her test olmayan dosyası iş tanımı alanlarını taşıyor mu (yerel yazar seçiliyken mühürlenmiş plan). */
+/** SAF: planın yerel yazarın yazacağı her dosyası iş tanımı alanlarını taşıyor mu (yerel yazar seçiliyken mühürlenmiş plan). */
 export function planHasJobFields(plan: StructurePlan): boolean {
-  return plan.files.every((f) => looksLikeTestFile(f.path) || (Array.isArray(f.signatures) && Array.isArray(f.uses) && Array.isArray(f.rules)));
+  return plan.files.every((f) => !needsJobFields(f.path) || (Array.isArray(f.signatures) && Array.isArray(f.uses) && Array.isArray(f.rules)));
+}
+
+/** SAF (prompt 236): bağımlılık bildirim dosyası mı (var olan liste `DEPENDENCY_MANIFEST_FILES`; iskele, uzak ajan yazar). */
+export function isDependencyManifest(path: string): boolean {
+  return DEPENDENCY_MANIFEST_FILES.includes(basename(path));
+}
+
+/** SAF (prompt 236): yerel yazarın yazacağı dosya mı, yani iş tanımı alanı gerekir mi: test dosyası ve bağımlılık bildirimi değil. */
+export function needsJobFields(path: string): boolean {
+  return !looksLikeTestFile(path) && !isDependencyManifest(path);
 }
 
 // ───────────── Olaylar ve iletiler (saf) ─────────────
@@ -644,6 +654,23 @@ export function structurePlanPrecondition(
   return null;
 }
 
+/**
+ * SAF (prompt 236): planın kullandığı stack. Boş projede (stack bilinmiyor) yerel yazar seçiliyse istenen dilin varsayılan
+ * stack'inin sözleşmesi kullanılır (prompt 100'ün eşlemesi, Faz 8 ilk adımla aynı); dil belirtilmediyse "unknown" kalır ve
+ * neden bunu söyler. Yerel yazar seçili değilken ya da stack biliniyorsa bugünkü gibi algılanan stack.
+ */
+export function structurePlanStack(
+  detected: StackId,
+  localWriter: boolean,
+  requested: RequestedLanguage | undefined,
+): { stack: StackId; reason: string | null } {
+  if (detected !== "unknown" || !localWriter) return { stack: detected, reason: null };
+  const def = defaultStackForLanguage(requested);
+  return def === null
+    ? { stack: "unknown", reason: "stack bilinmiyor ve istekte dil belirtilmedi (boş projede plan istenen dilin varsayılan stack'iyle çıkar)" }
+    : { stack: def, reason: null };
+}
+
 async function noteNone(root: string, reason: string): Promise<void> {
   emitChatMessage("system", `ℹ️ Yapı planı çıkarılmadı (${reason}) — ajan bugünkü gibi iş paketiyle sürüyor.`);
   await appendAudit(root, {
@@ -692,8 +719,10 @@ export async function runStructurePlanStep(
     await noteNone(root, reason);
     return { structure_plan_checked: checked };
   };
-  const stack = detectStack(root);
-  const pre = structurePlanPrecondition(state, config, stack);
+  // Prompt 236: boş projede yerel yazar seçiliyse istenen dilin varsayılan stack'i (değilse bugünkü algılanan stack).
+  const planStack = structurePlanStack(detectStack(root), isLocalWriterSelected(config), state.requested_language);
+  const stack = planStack.stack;
+  const pre = planStack.reason ?? structurePlanPrecondition(state, config, stack);
   if (pre) return none(pre);
   const spec = await readApprovedSpec(state).catch(() => null);
   const acIds = spec === null ? [] : [...new Set(parseAcIds(spec))];

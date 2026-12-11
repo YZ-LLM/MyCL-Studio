@@ -16,7 +16,7 @@ import {
   type OllamaChatRequest,
   type OllamaChatResult,
 } from "./ollama.js";
-import { jobDefinitionText, type StructurePlan, type StructurePlanFile } from "./structure-plan.js";
+import { isDependencyManifest, jobDefinitionText, needsJobFields, type StructurePlan, type StructurePlanFile } from "./structure-plan.js";
 import { looksLikeTestFile } from "./phase-8.js";
 import { PROJECT_RULES_REL } from "./project-rules.js";
 
@@ -32,9 +32,12 @@ export const LOCAL_WRITER_SYSTEM =
   "second block, no placeholder, no TODO, no omitted part. Keep every existing behaviour of a file that already exists unless " +
   "the job definition changes it.";
 
-/** SAF: planın üretim dosyaları (test dosyası olmayanlar), planın sırasıyla. */
+/**
+ * SAF: planın yerel modelin yazacağı üretim dosyaları, planın sırasıyla: test dosyası olmayanlar. Prompt 236: bağımlılık
+ * bildirim dosyaları (`DEPENDENCY_MANIFEST_FILES`) iskeledir, testlerle birlikte uzak ajan yazar.
+ */
 export function productionFiles(plan: StructurePlan): StructurePlanFile[] {
-  return plan.files.filter((f) => !looksLikeTestFile(f.path));
+  return plan.files.filter((f) => needsJobFields(f.path));
 }
 
 /** SAF: metni çevreleyecek, içinde geçmeyen uzunlukta çit. */
@@ -341,13 +344,16 @@ export async function runLocalWriter(d: LocalWriterDeps): Promise<LocalWriterRes
 export function localWriterAgentSection(plan: StructurePlan): string {
   const prod = productionFiles(plan);
   const tests = plan.files.filter((f) => looksLikeTestFile(f.path));
+  const scaffold = plan.files.filter((f) => isDependencyManifest(f.path));
   return (
     "\n\n## Local writer (this request)\n" +
     "MyCL's local code writer writes these production files AFTER you finish — do NOT create or change them:\n" +
     prod.map((f) => `- ${f.path}`).join("\n") +
     "\nYou write ONLY the test files (and the behaviour files of step -1):\n" +
     (tests.map((f) => `- ${f.path} [${f.acs.join(", ")}]`).join("\n") || "- none in the plan: write the tests the spec needs") +
-    "\n"
+    "\nand the project scaffold the tests need to run: dependency manifests, configuration files and folders" +
+    (scaffold.length > 0 ? ` (in the plan: ${scaffold.map((f) => f.path).join(", ")})` : "") +
+    ".\n"
   );
 }
 
@@ -367,6 +373,6 @@ export function remoteTakeoverSection(r: Pick<LocalWriterResult, "written" | "re
 
 /** SAF: şablonun koşullu talimatı (yalnız yerel yazım etkinken dolu; değilse şablon bugünkü metindir). */
 export const LOCAL_WRITER_RULE =
-  "\n- **Local writer active in this request:** write ONLY test files (and behaviour files). The production files listed in " +
+  "\n- **Local writer active in this request:** write ONLY test files (and behaviour files) and the project scaffold the tests need (dependency manifests, configuration, folders). The production files listed in " +
   "the first message's \"Local writer\" section are written by MyCL's local code writer after you; do not create or change " +
   "them. Run the tests once to see them RED, report the result, and stop.";

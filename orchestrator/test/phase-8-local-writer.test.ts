@@ -215,6 +215,30 @@ describe("saf yardımcılar", () => {
   });
 });
 
+describe("prompt 236: iskele uzak ajanda", () => {
+  const NEW_PLAN = {
+    files: [
+      { path: "requirements.txt", action: "create", acs: ["AC1"], purpose: "bağımlılıklar", adds: [] },
+      { path: "web/package.json", action: "create", acs: ["AC1"], purpose: "ön yüz bağımlılıkları", adds: [] },
+      { path: "wallet/app.py", action: "create", acs: ["AC1"], purpose: "API", adds: [], signatures: ["def create_app()"], uses: [], rules: ["r"] },
+      { path: "tests/test_app.py", action: "create", acs: ["AC1"], purpose: "tests", adds: [] },
+    ],
+    dependencies: [],
+  } as unknown as StructurePlan;
+
+  it("bağımlılık bildirim dosyaları yerel modele gitmez; ajan bölümü onları iskele olarak uzak ajana verir", async () => {
+    expect(productionFiles(NEW_PLAN).map((f) => f.path)).toEqual(["wallet/app.py"]);
+    const a = localWriterAgentSection(NEW_PLAN);
+    expect(a).toContain("do NOT create or change them:\n- wallet/app.py\n");
+    expect(a).toContain("dependency manifests, configuration files and folders (in the plan: requirements.txt, web/package.json).");
+    expect(LOCAL_WRITER_RULE).toContain("and the project scaffold the tests need (dependency manifests, configuration, folders)");
+    replies = [{ content: code("def create_app():\n    pass") }];
+    const r = await run(writer(), NEW_PLAN);
+    expect(bodies).toHaveLength(1);
+    expect(r.written).toEqual(["wallet/app.py"]);
+  });
+});
+
 describe("yerel yazım (sahte Ollama)", () => {
   it("üç deneme sırası istek gövdelerinde: sıcaklık, seed ve think; üçüncüde kod çıkınca dosya yazılır", async () => {
     replies = [{ content: "kod yok" }, { content: "yine yok" }, { content: code("export function sum(a, b) { return a + b; }") }, { content: code("export function run() { return 3; }") }];

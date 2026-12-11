@@ -363,6 +363,90 @@ describe("yapı planı adımı ile birlikte", () => {
   });
 });
 
+describe("prompt 236: boş proje (stack bilinmiyor)", () => {
+  const SPEC = "# Spec\n\n## Acceptance criteria\n- **AC1**: one\n";
+  const fresh = (o: Partial<State> = {}) => {
+    mkdirSync(join(root, ".mycl"), { recursive: true });
+    writeFileSync(join(root, ".mycl", "approved-spec.md"), SPEC);
+    return st({ spec_approved: true, spec_hash: createHash("sha256").update(SPEC, "utf-8").digest("hex"), ...o });
+  };
+  // Boş projede dosyalar diskte yok: "kullandığı dosya" imzası planın kendi içinden doğrulanır; bağımlılık bildirimi iş tanımı taşımaz.
+  const newPlan = fenced({
+    kind: "structure_plan",
+    files: [
+      { path: "requirements.txt", action: "create", acs: ["AC1"], purpose: "bağımlılıklar" },
+      { path: "wallet/store.py", action: "create", acs: ["AC1"], purpose: "depo", signatures: ["def balance(user: str) -> int"], uses: [], rules: ["snake_case"] },
+      {
+        path: "wallet/app.py",
+        action: "create",
+        acs: ["AC1"],
+        purpose: "API",
+        signatures: ["def create_app() -> Flask"],
+        uses: [{ path: "wallet/store.py", signatures: ["def balance(user: str) -> int"] }],
+        rules: ["snake_case"],
+      },
+      { path: "tests/test_app.py", action: "create", acs: ["AC1"], purpose: "tests" },
+    ],
+    dependencies: [{ name: "flask", purpose: "web" }],
+  });
+  const planFn = (...replies: string[]) => {
+    const sys: string[] = [];
+    const msgs: string[] = [];
+    let i = 0;
+    const fn = vi.fn((sp: string) => {
+      sys.push(sp);
+      return async (m: string) => (msgs.push(m), { ok: true, text: replies[Math.min(i++, replies.length - 1)]! });
+    });
+    return { fn, sys, msgs };
+  };
+  beforeEach(() => h.stack.mockReturnValue("unknown"));
+  afterEach(() => h.stack.mockReturnValue("node-npm"));
+
+  it("yerel yazar açık, istenen dil belli: kurallar varsayılan stack profiliyle yazılır, iş tanımlı plan mühürlenir", async () => {
+    const rulesSys: string[] = [];
+    const rulesCall = vi.fn((sp: string) => (rulesSys.push(sp), async () => ({ ok: true, text: RULES_REPLY })));
+    h.ask.mockResolvedValueOnce("Kaydet").mockResolvedValueOnce("Ekle");
+    const p = planFn(newPlan);
+    const patch = await runStructurePlanStep(fresh({ requested_language: "python" }), LOCAL, { call: p.fn, rulesCall });
+    expect(patch?.structure_plan).toBeDefined();
+    expect(rulesSys[0]).toContain("python-pip");
+    expect(existsSync(rulesPath())).toBe(true);
+    expect(p.msgs).toHaveLength(1); // tek çağrı: plan kendi içinden doğrulandı, onarım yok
+    const files = JSON.parse(readFileSync(join(root, STRUCTURE_PLAN_REL), "utf-8")).files;
+    expect(files.map((f: { path: string }) => f.path)).toEqual(["requirements.txt", "wallet/store.py", "wallet/app.py", "tests/test_app.py"]);
+    expect(Object.keys(files[0]).sort()).toEqual(["acs", "action", "adds", "path", "purpose"]);
+  });
+
+  it("planda olmayan dosyanın ya da planda olmayan imzanın kullanımı reddedilir (sessiz geçme yok)", async () => {
+    writeFileSync(rulesPath(), "kurallar\n");
+    const bad = newPlan.replace('"signatures":["def balance(user: str) -> int"]}]', '"signatures":["def missing() -> int"]}]');
+    const p = planFn(bad, newPlan);
+    expect((await runStructurePlanStep(fresh({ requested_language: "python" }), LOCAL, { call: p.fn }))?.structure_plan).toBeDefined();
+    expect(p.msgs).toHaveLength(2);
+    expect(p.msgs[1]).toContain("wallet/app.py uses wallet/store.py");
+  });
+
+  it("istenen dil belirtilmedi: plan yok, neden görünür, çağrı yok", async () => {
+    const p = planFn(newPlan);
+    const rulesCall = vi.fn();
+    const patch = await runStructurePlanStep(fresh({ requested_language: "unspecified" }), LOCAL, { call: p.fn, rulesCall });
+    expect(patch?.structure_plan).toBeUndefined();
+    expect(p.fn).not.toHaveBeenCalled();
+    expect(rulesCall).not.toHaveBeenCalled();
+    expect(chat()).toContain(
+      "ℹ️ Yapı planı çıkarılmadı (stack bilinmiyor ve istekte dil belirtilmedi (boş projede plan istenen dilin varsayılan stack'iyle çıkar)) — ajan bugünkü gibi iş paketiyle sürüyor.",
+    );
+  });
+
+  it("yerel yazar kapalı: bugünkü gibi plan yok, aynı ileti (istenen dil belli olsa da)", async () => {
+    const p = planFn(newPlan);
+    const patch = await runStructurePlanStep(fresh({ requested_language: "python" }), REMOTE, { call: p.fn });
+    expect(patch?.structure_plan).toBeUndefined();
+    expect(p.fn).not.toHaveBeenCalled();
+    expect(chat()).toContain("ℹ️ Yapı planı çıkarılmadı (stack bilinmiyor (ilk kurulum ya da tanınmayan proje)) — ajan bugünkü gibi iş paketiyle sürüyor.");
+  });
+});
+
 describe("kablolama (kaynak metni)", () => {
   const read = (f: string) => oneLine(codeText(readFileSync(new URL(f, import.meta.url), "utf-8")));
   it("tek yazıcı: dosya varken çağrı yok; salt okunur tek çağrı; kayıt wx ile", () => {
