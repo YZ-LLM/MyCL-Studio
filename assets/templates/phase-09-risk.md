@@ -88,6 +88,9 @@ Don't review ad hoc. Sweep these seven axes; a risk in any one deserves a decisi
    A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice
    causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the
    second one from being applied.
+   A guard counts only when it is enforced where the state changes (on the server or in the data store). A disabled
+   button or any other client-side check is not a guard: it does not stop a retried or replayed request. A cap that only
+   limits the size of the loss is not a guard: it does not remove the harm.
 5. **Performance & resources** — N+1 queries, unbounded loops, leaks, missing indexes.
 6. **Maintainability** — dead code, duplicated logic, unclear contracts (lighter weight).
 7. **Technical debt (THIS iteration's changes only)** — the deterministic scan below lists

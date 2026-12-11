@@ -63,3 +63,31 @@ describe("Prompt 227: hata ve uç yollar merceği yinelenen isteği zarar şart�
     expect(raw).toContain("- You finished without examining at least security + error-paths + input validation.");
   });
 });
+
+// Prompt 229 (deneme 248): bulucu yüklemede çift istek korumasının olmadığını gördü ama kilitli düğme ve günlük sınır yüzünden bulgu
+// yazmadı. Var olan cümlenin sonuna koruma tanımı eklendi (durumun değiştiği yer; istemci tarafı denetim ve üst sınır koruma değil);
+// iki yerde aynı metin. Yukarıdaki prompt 227 iddiaları değişmeden geçer.
+const GUARD_DEFINITION =
+  "A guard counts only when it is enforced where the state changes (on the server or in the data store). " +
+  "A disabled button or any other client-side check is not a guard: it does not stop a retried or replayed request. " +
+  "A cap that only limits the size of the loss is not a guard: it does not remove the harm.";
+
+describe("Prompt 229: yinelenen istek cümlesi korumayı tanımlar", () => {
+  it("var olan cümle aynen, sonuna koruma tanımı: istemci tarafı denetim ve üst sınır koruma sayılmaz", () => {
+    expect(DUPLICATE_REQUEST_FOCUS).toBe(
+      "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
+        "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
+        "second one from being applied. " +
+        GUARD_DEFINITION,
+    );
+  });
+  it("hata ve uç yollar odağı hâlâ sabitle, sabit de koruma tanımıyla biter", () => {
+    const focus = DEBATE_AXES.find((a) => a.key === "error-paths")!.focus;
+    expect(focus.endsWith(DUPLICATE_REQUEST_FOCUS)).toBe(true);
+    expect(DUPLICATE_REQUEST_FOCUS.endsWith(GUARD_DEFINITION)).toBe(true);
+  });
+  it("API şablonu aynı eki 4. eksende, var olan cümleden hemen sonra taşır", () => {
+    const t = oneLine(readFileSync(templatePath("phase-09-risk.md"), "utf-8"));
+    expect(t).toContain(`no guard in the code stops the second one from being applied. ${GUARD_DEFINITION} 5. **Performance & resources**`);
+  });
+});

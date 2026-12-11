@@ -61,11 +61,17 @@ export const REGRESSION_AXIS = "regression";
  * eklenen tek cümle; API şablonu (`phase-09-risk.md`, 4. eksen) aynı cümleyi taşır. Zarar şartı bilerek dar: ikinci
  * uygulamanın gerçek zararı yoksa bulgu yazılmaz (amaç her yazma ucuna koruma istemek değil). DEBATE_AXES'ten önce durmalı
  * (dizi modül yüklenirken kurulur).
+ * Prompt 229 (deneme 248): bulucu yüklemede çift istek korumasının olmadığını gördü ama bulgu yazmadı; gerekçesi, aynen: "it has
+ * no idempotency key, but the new daily cap limits the harm, and the button is disabled while busy". Var olan cümle aynen kaldı;
+ * sonuna koruma tanımı geldi: koruma yalnız durumun değiştiği yerde uygulanıyorsa sayılır; istemci tarafı denetim ve kaybı
+ * yalnız sınırlayan üst sınır koruma değildir.
  */
 export const DUPLICATE_REQUEST_FOCUS =
   "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
   "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
-  "second one from being applied.";
+  "second one from being applied. A guard counts only when it is enforced where the state changes (on the server or in the " +
+  "data store). A disabled button or any other client-side check is not a guard: it does not stop a retried or replayed " +
+  "request. A cap that only limits the size of the loss is not a guard: it does not remove the harm.";
 
 /** phase-09-risk.md'nin eksenleri — her birine bir uzman bulucu. (YZLLM 2026-06-15: STRIDE eklendi → 7 eksen.) */
 export const DEBATE_AXES: DebateAxis[] = [
