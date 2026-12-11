@@ -168,7 +168,9 @@ describe("resolveWorkBase — öncelik sırası", () => {
   });
   it("kablolama: istek başında kayıt; Faz 8 yoklaması ve kapsamlı kapılar tabanı kullanır; Faz 9 kaydı tabanı yazar", () => {
     const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
-    expect(idx.match(/await ensureIterationBase\(\);/g)?.length).toBe(2);
+    // Prompt 232: istek başındaki iki nokta önce denemenin istek kimliğini kurar, taban kaydı onun içinde (tek çağrı).
+    expect(idx.match(/await beginRequestIdentity\(/g)?.length).toBe(2);
+    expect(idx.match(/await ensureIterationBase\(\);/g)?.length).toBe(1);
     expect(idx).toContain("state.iteration_started_at, state); // prompt 165");
     // Prompt 171: değişken adına bağlı değil — yoklamanın aday hesabı durumu dördüncü girdi olarak verir (taban `resolveWorkBase`
     // ile seçilir; davranışı yukarıdaki `computeChangedScope` testleri sınar), satırlar istek tabanındaysa oradan gelir.

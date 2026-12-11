@@ -151,6 +151,8 @@ import {
   parkWaitingKind,
   stateHeldPark,
   decideIterationStart,
+  requestIdentityAtStart,
+  requestTsToCarry,
   resumeEntryPoint,
   resumeWasStale,
   decisionFlowKind,
@@ -471,6 +473,7 @@ import {
   getChangedFiles,
   isGitRepo,
   isWorkingTreeClean,
+  iterationBaseOfRequest,
   recordIterationBase,
   recordParallelBase,
   recordRiskReviewBase,
@@ -2398,6 +2401,56 @@ async function ensureIterationBase(): Promise<void> {
     caller: "mycl-orchestrator",
     detail: `ref=${r.ref.slice(0, 12)} files=${r.files}`,
   }).catch((e) => log.warn("orchestrator", "iteration-base-recorded yazılamadı", e));
+}
+
+/**
+ * Prompt 232: denemenin istek kimliğini kurar, sonra istek tabanını (`ensureIterationBase`). Kuyruk dışı akışta kimlik kaydı
+ * silinir (bugünkü davranış). Kuyruğa dönüp yeniden başlayan işte istek damgası ilk denemeninkidir; `refs/mycl/iteration-base`
+ * hâlâ o isteğin kaydıysa istek tabanı da ilk denemeninkidir (ilk denemenin işi bu isteğin değişikliği sayılır). Arada başka bir
+ * istek taban kaydettiyse ya da kayıt okunamazsa bugünkü gibi bu denemenin başındaki ağaç kaydedilir ve nedeni görünür yazılır:
+ * ilk denemenin tabanı arada koşan isteğin değişikliklerini de bu isteğinmiş gibi gösterirdi.
+ */
+async function beginRequestIdentity(task: { id: string; requestTs?: number } | undefined): Promise<void> {
+  const st = runtime.state;
+  if (!st || st.iteration_started_at === undefined) return;
+  const attemptTs = st.iteration_started_at;
+  const start = requestIdentityAtStart({
+    task,
+    attemptTs,
+    baseIsCurrent: Boolean(st.iteration_base_ref) && st.iteration_base_ts === attemptTs,
+  });
+  let adopted: string | null = null;
+  if (start.adoptBase && start.identity) {
+    const b = await iterationBaseOfRequest(st.project_root, start.identity.ts);
+    if (b.ok) adopted = b.ref;
+    else
+      emitChatMessage(
+        "system",
+        `ℹ️ Bu iş yeniden deneniyor ama ilk denemenin istek tabanı kullanılamadı (${b.reason}) — bu istekte değişenler bu ` +
+          "denemenin başından ölçülecek; ilk denemede yazılan dosyalar önceden var olan sayılabilir.",
+      );
+  }
+  // Kimlik yazılırken durum başka yoldan değişmiş olabilir → en güncel durumun üstüne yaz; deneme değiştiyse yazma (taban kaydı
+  // bugünkü gibi o anki duruma göre koşar).
+  const cur = runtime.state;
+  if (cur && cur.project_root === st.project_root && cur.iteration_started_at === attemptTs) {
+    runtime.state = {
+      ...cur,
+      request_identity: start.identity,
+      ...(adopted !== null ? { iteration_base_ref: adopted, iteration_base_ts: attemptTs } : {}),
+      updated_at: Date.now(),
+    };
+    await saveState(runtime.state);
+    if (adopted !== null && start.identity)
+      await appendAuditModule(st.project_root, {
+        ts: Date.now(),
+        phase: st.current_phase,
+        event: "iteration-base-recorded",
+        caller: "mycl-orchestrator",
+        detail: `ref=${adopted.slice(0, 12)} ilk_deneme=${start.identity.ts} task=${start.identity.task_id}`,
+      }).catch((e) => log.warn("orchestrator", "iteration-base-recorded yazılamadı", e));
+  }
+  await ensureIterationBase();
 }
 
 /** Prompt 146: faz bütçesi izleyicisinin yineleme anahtarı (aynı yinelemede fazın her girişi aynı bütçeye sayılır). */
@@ -6841,6 +6894,11 @@ async function runDevelopIteration(
     seedMessage?: string;
     /** Prompt 194: iş parçasının istenen dili (üst işin Faz 2 sonucu) — yeni yineleme sıfırlamasından sonra geri yazılır. */
     requestedLanguage?: RequestedLanguage;
+    /**
+     * Prompt 232: denemenin kuyruk işi (iş parçası hariç) ve kuyruğa dönüp yeniden başlayan işte ilk denemenin istek damgası
+     * (`request_ts`). Verilmezse kuyruk dışı akış: istek kimliği yok (bugünkü davranış).
+     */
+    task?: { id: string; requestTs?: number };
   },
 ): Promise<void> {
   _lastDevelopText = text;
@@ -6968,7 +7026,7 @@ async function runDevelopIteration(
       updated_at: Date.now(),
     };
     await saveState(runtime.state);
-    await ensureIterationBase(); // prompt 165: istek tabanı (bu istekte değişenler)
+    await beginRequestIdentity(opts.task); // prompt 232: istek kimliği; prompt 165: istek tabanı (bu istekte değişenler)
     await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
       log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
     );
@@ -7010,7 +7068,8 @@ async function runDevelopIteration(
     await saveState(runtime.state);
   }
   // Prompt 165: istek tabanı — iterasyon damgası kesinleştiği anda (yeni iterasyon ve ilk-ever iterasyon buradan geçer).
-  await ensureIterationBase();
+  // Prompt 232: önce denemenin istek kimliği (kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası ve tabanı).
+  await beginRequestIdentity(opts?.task);
   await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
     log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
   );
@@ -8088,10 +8147,15 @@ async function returnTaskToPending(
   const current = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === taskId);
   // Prompt 172: `last_fail` varsayılan 200 karakter; gerçek uygulama düşüşü kanıt yolunu taşıdığı için daha uzun.
   const lastFail = failNote.slice(0, opts.lastFailMax ?? 200);
+  // Prompt 232: kuyruğa dönen iş aynı istektir — durum bu işin denemesine aitse isteğin damgası kayda yazılır (sonraki deneme ilk
+  // denemenin damgasını ve tabanını kullanır). Başka işin ya da kuyruk dışı akışın kimliği taşınmaz.
+  const carryFrom = runtime.state;
+  const carried = carryFrom && carryFrom.project_root === projectRoot ? requestTsToCarry(carryFrom, taskId) : undefined;
+  const identity = carried !== undefined ? { request_ts: carried } : {};
   // Prompt 146: fazın süre bütçesi aşıldı → iş kendiliğinden baştan koşmaz (deneme tavanına çekilir, kuyrukta görünür bekler);
   // kullanıcı "Tekrar Dene" ile yeniden başlatır.
   if (opts.noAutoRetry) {
-    await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: lastFail });
+    await patchTask(projectRoot, taskId, { status: "pending", attempts: MAX_TASK_AUTO_RETRIES, last_fail: lastFail, ...identity });
     emitChatMessage(
       "system",
       `⏸️ İş süre bütçesi aşıldığı için durdu — kuyrukta bekliyor, otomatik olarak yeniden KOŞMAYACAK. "Tekrar Dene" ile yeniden başlatabilirsin. Neden: ${failNote.slice(0, 160)}`,
@@ -8107,6 +8171,7 @@ async function returnTaskToPending(
     await patchTask(projectRoot, taskId, {
       status: "pending",
       last_fail: lastFail,
+      ...identity,
     });
     emitChatMessage(
       "system",
@@ -8120,6 +8185,7 @@ async function returnTaskToPending(
     status: "pending",
     attempts,
     last_fail: lastFail,
+    ...identity,
   });
   emitChatMessage(
     "system",
@@ -8227,6 +8293,10 @@ async function startNextPendingTask(): Promise<boolean> {
       : "";
   // Prompt 97 (koşu 75): tek işlik mesajda Faz 1 kullanıcının kendi metnini görür (açık kısıtlar kısaltmada düşmesin).
   const taskPrompt = `${taskIntentText(next)}${retryContext}`;
+  // Prompt 232: denemenin kuyruk işi ve (kuyruğa dönüp yeniden başlayan işte) ilk denemenin istek damgası. İş parçası ve paralel
+  // küme bugünkü gibi (kimlik yok; her denemede yeni damga ve taban).
+  const requestTask =
+    next.parent_id === undefined ? { id: next.id, ...(next.request_ts !== undefined ? { requestTs: next.request_ts } : {}) } : undefined;
   const start = decideIterationStart({
     task: next,
     stateIterationStartedAt: runtime.state?.iteration_started_at,
@@ -8260,6 +8330,7 @@ async function startNextPendingTask(): Promise<boolean> {
     await runDevelopIteration(taskPrompt, {
       seedIntent: taskPrompt,
       startPhase: start.startPhase as PhaseId,
+      ...(requestTask ? { task: requestTask } : {}),
       ...(next.parent_id !== undefined
         ? {
             seedMessage: `🧩 ${pieceLabel(next)} Faz ${start.startPhase}'ten ele alınıyor (niyet ve hassasiyet üst işte yapıldı; Faz 1/2 atlandı).`,
@@ -8268,7 +8339,7 @@ async function startNextPendingTask(): Promise<boolean> {
         : {}),
     });
   } else {
-    await runDevelopIteration(taskPrompt);
+    await runDevelopIteration(taskPrompt, requestTask ? { task: requestTask } : undefined);
   }
   return true;
 }

@@ -606,6 +606,13 @@ export interface State {
   iteration_base_ref?: string;
   iteration_base_ts?: number;
   /**
+   * Prompt 232: bu denemenin ait olduğu kuyruk işi ve isteğin damgası. Kuyruğa dönüp yeniden başlayan iş aynı istektir: `ts`
+   * ilk denemenin `iteration_started_at` damgasıdır (ilk denemede ikisi aynı). `attempt_ts` kaydın yazıldığı denemenin
+   * `iteration_started_at` damgasıdır; eşleşmezse kayıt bayattır ve yok sayılır (`iteration_base_ts` deseni: başka işe ya da
+   * yeni isteğe sızmaz, her sıfırlama noktasında ayrıca temizlemeye gerek kalmaz). Okuma yalnız `requestIdentityOf` ile.
+   */
+  request_identity?: { task_id: string; ts: number; attempt_ts: number };
+  /**
    * Prompt 167: Faz 6 arayüz onayı anındaki proje ağacı (`refs/mycl/ui-review-base`; `ts` = bu isteğin `iteration_started_at`).
    * Kaydedilemediyse `ref` yok, `error` var (denetim noktası güvenli tarafta yeniden açar).
    */

@@ -489,7 +489,8 @@ describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı
       'const slug = verifySpecSlug(deps.slugPrefix ?? "verify", intentEn, deps.requestTs); const layout = await resolveE2eLayout(state.project_root); const specRel = e2eSpecPath(layout, slug);',
     );
     expect(vf.split("verifySpecSlug(").length - 1).toBe(2); // tanım + tek çağrı
-    expect(vf).toContain('slugPrefix: "bug", requestTs: state.iteration_started_at, });');
+    // Prompt 232: gerçek uygulama doğrulaması isteğin damgasını verir (kuyruğa dönüp yeniden başlayan işte ilk denemeninki).
+    expect(vf).toContain('slugPrefix: "bug", requestTs: requestIdentityOf(state).ts, });');
     // Full Test çağrısı damga vermez (adı değişmez).
     const idx = oneLine(codeText(readSrc128(new URL("../src/index.ts", import.meta.url), "utf-8")));
     expect(idx).toContain('slugPrefix: "verify", signal: opts?.signal ?? ac.signal, });');

@@ -11,6 +11,7 @@
 // KESİNTİ (sağlayıcı kapalı, bekliyoruz) → hiçbir şey çuvallamadı, yalnız duraklandı → durumu KORU.
 
 import type { AgentAction } from "./orchestrator-agent/decision.js";
+import type { State } from "./types.js";
 
 /** Kesintide durum korunmalı mı? preserve=true ise çağıran state'i SIFIRLAMAZ ve resume bilgisini yazar. */
 export function shouldPreserveIterationState(p: {
@@ -114,6 +115,50 @@ export function resumeWasStale(p: {
   const tsMatch =
     p.task.resume_iter_ts !== undefined && p.task.resume_iter_ts === p.stateIterationStartedAt;
   return !(tsMatch && p.stateHasIntent);
+}
+
+// ── Prompt 232: kuyruğa dönüp yeniden başlayan iş aynı istektir ──
+// Deneme damgası (`iteration_started_at`) her denemede yenidir: denetim kaydı pencereleri, `devs/_pending/<ts>` klasörü, mühürlü
+// yapı planı, faz bütçesi ve yineleme başına sınırlar ona bağlıdır ve bugünkü gibi denemeye özgü kalır. İsteğe bağlı ölçüler
+// (istek tabanı, gerçek uygulama doğrulamasının dosya adı, kullanıcı onayları) isteğin kimliğini kullanır.
+
+type IdentityState = Pick<State, "iteration_started_at" | "request_identity">;
+
+/**
+ * SAF (prompt 232): denemenin istek kimliği. Kayıt bu denemenin değilse (`attempt_ts` ≠ `iteration_started_at`) bayattır: istek
+ * damgası denemenin damgası, iş kimliği yok (bugünkü davranış). Kuyruğa dönüp yeniden başlayan işte damga ilk denemeninkidir.
+ */
+export function requestIdentityOf(s: IdentityState): { ts: number | undefined; taskId: string | undefined } {
+  const r = s.request_identity;
+  if (r && s.iteration_started_at !== undefined && r.attempt_ts === s.iteration_started_at) return { ts: r.ts, taskId: r.task_id };
+  return { ts: s.iteration_started_at, taskId: undefined };
+}
+
+/**
+ * SAF (prompt 232): iş kuyruğa dönerken kaydına yazılacak istek damgası — yalnız durum bu işin denemesine aitse (başka işin ya da
+ * kuyruk dışı akışın kimliği taşınmaz). Yoksa undefined: kayıttaki damga değişmez.
+ */
+export function requestTsToCarry(s: IdentityState, taskId: string): number | undefined {
+  const id = requestIdentityOf(s);
+  return id.taskId === taskId ? id.ts : undefined;
+}
+
+/**
+ * SAF (prompt 232): deneme başlarken istek kimliği. Kuyruk dışı akışta kimlik yok. Kuyruk işinin ilk denemesinde istek damgası
+ * denemenin damgasıdır; kuyruğa dönüp yeniden başlayan işte (`requestTs`) ilk denemeninkidir. `adoptBase`: ilk denemenin istek
+ * tabanı aranır (yeniden deneme ve durumda bu denemeye ait taban yok — damgayı silmeyen eski yolda taban zaten bu isteğindir).
+ */
+export function requestIdentityAtStart(p: {
+  task?: { id: string; requestTs?: number };
+  attemptTs: number;
+  baseIsCurrent: boolean;
+}): { identity: NonNullable<State["request_identity"]> | undefined; adoptBase: boolean } {
+  if (!p.task) return { identity: undefined, adoptBase: false };
+  const ts = p.task.requestTs ?? p.attemptTs;
+  return {
+    identity: { task_id: p.task.id, ts, attempt_ts: p.attemptTs },
+    adoptBase: ts !== p.attemptTs && !p.baseIsCurrent,
+  };
 }
 
 /**

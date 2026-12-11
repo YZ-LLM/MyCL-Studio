@@ -15,6 +15,7 @@ import { buildProjectFacts } from "./project-facts.js";
 import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, snapshotBeforeAutofix, type FixSnapshot } from "./fix-snapshot.js";
 import { getChangedFiles, isExcludedScopePath, readFileAtRef, statusChangesSinceIterationBase, type StatusChange } from "./git.js";
 import { resolveWorkBase } from "./fix/scope.js";
+import { requestIdentityOf } from "./resume-decision.js";
 import { isNeverAsk } from "./auto-answer.js";
 import {
   approvedOldTestLosses,
@@ -2372,7 +2373,10 @@ export async function reportCheckConfigEdits(projectRoot: string, phaseId: Phase
 }
 
 export async function oldTestGuardContext(
-  state: Pick<State, "project_root" | "iteration_count" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at">,
+  state: Pick<
+    State,
+    "project_root" | "iteration_count" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at" | "request_identity"
+  >,
 ): Promise<{ baseRef: string | null; reason?: string; approved: Map<string, string[]> }> {
   const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
   const approved = await approvedOldTestLosses(state);
@@ -2405,6 +2409,7 @@ export async function recordRegressionOldTestApprovals(state: State, files: read
       emitChatMessage("system", `ℹ️ Faz 9 gerileme merceğinin ${file} için "şartname istiyor" hükmü kayda geçirilemedi (istek tabanındaki hâli okunamadı).`);
       continue;
     }
+    const taskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin sonraki denemesi bu onayı kullanır
     await appendBehaviorConsent(root, {
       ts: Date.now(),
       iteration: state.iteration_count ?? 1,
@@ -2415,6 +2420,7 @@ export async function recordRegressionOldTestApprovals(state: State, files: read
       featureFiles: [],
       testFiles: [file],
       approvedLoss,
+      ...(taskId ? { taskId } : {}),
     }).catch((e) => log.warn("gate-autofix", "gerileme onayı yazılamadı", e));
     await appendAudit(root, {
       ts: Date.now(),

@@ -52,6 +52,7 @@ import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { translate } from "./translator.js";
 import type { State } from "./types.js";
+import { requestIdentityOf } from "./resume-decision.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { testTokenLines } from "./gate-autofix.js";
 
@@ -130,7 +131,8 @@ export function slugifyFeature(text: string): string {
  * `slugifyFeature` çağrısından geçer; damga önekten hemen sonra gelir, 50 karakterlik kesmede kaybolmaz. Gerçek uygulama
  * doğrulaması istek damgasını (`iteration_started_at`; eski test korumasının istek tabanı da ona bağlı) verir: iki isteğin özeti
  * aynı sözlerle başlasa da ad farklı, aynı istekte (yeniden deneme, düzeltme turu, kesintiden sonra sürdürme) hep aynı. Damga
- * verilmezse ad bugünkü gibi (Full Test).
+ * verilmezse ad bugünkü gibi (Full Test). Prompt 232: kuyruğa dönüp yeniden başlayan işte damga ilk denemeninkidir
+ * (`requestIdentityOf`); önceden her deneme yeni damga aldığı için düşen denemenin testi yerinde kalıyordu.
  */
 export function verifySpecSlug(prefix: string, intentEn: string, requestTs?: number): string {
   return slugifyFeature(requestTs === undefined ? `${prefix} ${intentEn}` : `${prefix} ${requestTs} ${intentEn}`);
@@ -1016,7 +1018,9 @@ export async function runRealAppBugGate(
     authConfigured,
     context: { rootCause: marker.root_cause_tr, fixLabel: marker.fix_label },
     slugPrefix: "bug",
-    requestTs: state.iteration_started_at, // prompt 230: test adı istek başına benzersiz
+    // Prompt 230: test adı istek başına benzersiz. Prompt 232: kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası (aynı
+    // işin denemeleri aynı dosyaya yazar).
+    requestTs: requestIdentityOf(state).ts,
   });
   return { result: core.result, statePatch: dev.statePatch };
 }
@@ -1183,7 +1187,7 @@ export async function verifyIntentAgainstApp(
   // bağlamı kanıt dosyasına yazılır, bekleyen adım ayrı alanda taşınır. Özet (`failSnippet`) aynen.
   const ev = await writeRealAppFailEvidence({
     projectRoot: state.project_root,
-    requestTs: state.iteration_started_at,
+    requestTs: deps.requestTs ?? state.iteration_started_at, // prompt 232: gerçek uygulama doğrulamasında isteğin damgası
     slug,
     // Prompt 179: bütün koşular (`first run`, `run after repair 1..N`).
     runs: loop.runs,

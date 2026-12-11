@@ -888,7 +888,37 @@ export async function recordIterationBase(
   projectRoot: string,
   iterationTs: number,
 ): Promise<{ ok: true; ref: string; files: number } | { ok: false; reason: string }> {
-  return recordWorkTreeRef(projectRoot, ITERATION_BASE_REF, `MyCL iteration base ${iterationTs}`);
+  return recordWorkTreeRef(projectRoot, ITERATION_BASE_REF, iterationBaseMessage(iterationTs));
+}
+
+/** İstek tabanı commit'inin iletisi — kaydın ve `iterationBaseOfRequest` aramasının tek kaynağı. */
+function iterationBaseMessage(iterationTs: number): string {
+  return `MyCL iteration base ${iterationTs}`;
+}
+
+/**
+ * Prompt 232: kuyruğa dönüp yeniden başlayan işin ilk denemesindeki istek tabanı — `refs/mycl/iteration-base` hâlâ o isteğin
+ * (`requestTs`) kaydını gösteriyorsa onun sha'sı. Arada başka bir istek taban kaydettiyse (ref başka isteğin), ref yoksa ya da
+ * okunamazsa neden döner (çağıran bugünkü gibi bu denemenin başındaki ağacı kaydeder).
+ */
+export async function iterationBaseOfRequest(
+  projectRoot: string,
+  requestTs: number,
+): Promise<{ ok: true; ref: string } | { ok: false; reason: string }> {
+  try {
+    const r = await runGit(projectRoot, ["for-each-ref", "--format=%(objectname) %(contents:subject)", ITERATION_BASE_REF]);
+    if (r.code !== 0) return { ok: false, reason: `git for-each-ref exit ${r.code}: ${r.stderr.slice(0, 120)}` };
+    const line = r.stdout.split("\n").find((l) => l.trim().length > 0);
+    if (!line) return { ok: false, reason: "istek tabanı kaydı yok" };
+    const sp = line.indexOf(" ");
+    const ref = sp > 0 ? line.slice(0, sp) : line.trim();
+    const subject = sp > 0 ? line.slice(sp + 1).trim() : "";
+    if (!/^[0-9a-f]{40}$/i.test(ref)) return { ok: false, reason: "istek tabanı kaydı okunamadı" };
+    if (subject !== iterationBaseMessage(requestTs)) return { ok: false, reason: "ilk denemeden sonra başka bir istek taban kaydetti" };
+    return { ok: true, ref };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
 }
 
 /** Prompt 167: Faz 6 arayüz onayı anındaki proje ağacı (onaydan sonra arayüz değişti mi). */

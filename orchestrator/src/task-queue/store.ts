@@ -122,6 +122,7 @@ export async function patchTask(
     | "seen_count"
     | "resume_phase"
     | "resume_iter_ts"
+    | "request_ts"
     | "piece_count"
     | "estimate_ms"
     | "estimate_phases"
@@ -211,6 +212,7 @@ export async function readTasks(
       if (typeof obj.seen_count === "number") merged.seen_count = obj.seen_count;
       if (typeof obj.resume_phase === "number") merged.resume_phase = obj.resume_phase;
       if (typeof obj.resume_iter_ts === "number") merged.resume_iter_ts = obj.resume_iter_ts;
+      if (typeof obj.request_ts === "number") merged.request_ts = obj.request_ts; // prompt 232
       if (typeof obj.piece_count === "number") merged.piece_count = obj.piece_count;
       if (typeof obj.estimate_ms === "number") merged.estimate_ms = obj.estimate_ms;
       const patchEst = parseEstimatePhases(obj.estimate_phases);
@@ -250,6 +252,7 @@ export async function readTasks(
       if (typeof obj.seen_count === "number") item.seen_count = obj.seen_count;
       if (typeof obj.resume_phase === "number") item.resume_phase = obj.resume_phase;
       if (typeof obj.resume_iter_ts === "number") item.resume_iter_ts = obj.resume_iter_ts;
+      if (typeof obj.request_ts === "number") item.request_ts = obj.request_ts; // prompt 232
       if (typeof obj.source_text === "string") item.source_text = obj.source_text; // prompt 97: kullanıcının kendi metni
       // Prompt 194: iş parçası alanları.
       if (typeof obj.parent_id === "string") item.parent_id = obj.parent_id;

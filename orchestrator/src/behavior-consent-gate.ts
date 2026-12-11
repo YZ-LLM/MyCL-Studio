@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import type { MyclConfig } from "./config.js";
 import type { State } from "./types.js";
+import { requestIdentityOf } from "./resume-decision.js";
 import { emitAskq, emitChatMessage } from "./ipc.js";
 import { translate } from "./translator.js";
 import { save as saveState } from "./state.js";
@@ -88,8 +89,9 @@ async function askOneBehavior(
 ): Promise<ConsentDecision> {
   const iter = state.iteration_count ?? 1;
   const recall = latestConsentFor(await readBehaviorConsent(state.project_root), ch.sig);
-  // Aynı iterasyonda zaten karar verildiyse (Faz 8 yeniden koşuldu) → sessiz yeniden-kullan (idempotent).
-  if (recall && recall.iteration === iter) return recall.decision;
+  // Aynı iterasyonda zaten karar verildiyse (Faz 8 yeniden koşuldu) → sessiz yeniden-kullan (idempotent). Prompt 232: kuyruğa
+  // dönüp yeniden başlayan aynı işin önceki denemesinde verilen karar da bu isteğindir.
+  if (recall && sameRequestRecord(recall, iter, requestIdentityOf(state).taskId)) return recall.decision;
 
   const priorTr = await trText(config, ch.priorStatement);
 
@@ -134,6 +136,7 @@ export async function askOldTestChangeConsent(
     `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${q.file}\`):\n\n` +
     `• Eski beklenti: ${oldTr}\n• Yeni davranış: ${newTr}\n\nVar olan davranış değişsin mi?`;
   const decision: ConsentDecision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
+  const taskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin sonraki denemesi bu kararı kullanır
   await appendBehaviorConsent(state.project_root, {
     ts: Date.now(),
     iteration: state.iteration_count ?? 1,
@@ -144,6 +147,7 @@ export async function askOldTestChangeConsent(
     featureFiles: [],
     testFiles: [q.file],
     approvedLoss: [...q.approvedLoss],
+    ...(taskId ? { taskId } : {}),
   });
   return decision;
 }
@@ -165,17 +169,18 @@ function oldTestLossId(u: string): string {
 }
 
 export async function approvedOldTestLosses(
-  state: Pick<State, "project_root" | "iteration_count">,
+  state: Pick<State, "project_root" | "iteration_count" | "iteration_started_at" | "request_identity">,
   scope: "old-test-change" | "rule-suppression" = "old-test-change",
 ): Promise<Map<string, string[]>> {
   const iter = state.iteration_count ?? 1;
+  const taskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin önceki denemelerinin onayları da bu isteğindir
   const records = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
   // Çoklu küme: aynı kayıp iki kez onaylanabilir (aynı satırın iki kopyası); "hayır" her biri için bir kopya geri çeker.
   // Prompt 175: aynı kurallarla kural susturma onayları (`rule-suppression` kapsamı, onaylı işaret kimlikleri).
   const out = new Map<string, string[]>();
   const id = (u: string): string => (scope === "old-test-change" ? oldTestLossId(u) : u);
   for (const r of records) {
-    if (r.iteration !== iter || r.scope !== scope) continue;
+    if (!sameRequestRecord(r, iter, taskId) || r.scope !== scope) continue;
     for (const f of r.testFiles) {
       const list = out.get(f) ?? [];
       // "hayır" yalnız sorulduğu kayıpları geri çeker (aynı dosyadaki önceki başka onaylar kalır); kayıpsız eski kayıt dosyanın
@@ -221,6 +226,7 @@ export async function askRuleSuppressionConsent(
  * değişikliğin "evet"i de sonraki denemede işaretin kendiliğinden onaylı sayılmasına yol açardı.
  */
 export async function recordRuleSuppressionApproval(state: State, a: { file: string; reason: string; keys: readonly string[] }): Promise<void> {
+  const taskId = requestIdentityOf(state).taskId; // prompt 232
   await appendBehaviorConsent(state.project_root, {
     ts: Date.now(),
     iteration: state.iteration_count ?? 1,
@@ -231,6 +237,7 @@ export async function recordRuleSuppressionApproval(state: State, a: { file: str
     featureFiles: [],
     testFiles: [a.file],
     approvedLoss: [...a.keys],
+    ...(taskId ? { taskId } : {}),
   });
 }
 
@@ -311,13 +318,21 @@ export function impactAlreadyApproved(
   if (items.length === 0) return false;
   return items.every((i) => {
     const r = latestConsentFor([...records], impactConsentSig(i.sig));
-    return (
-      r !== null &&
-      r.scope === "impact-analysis" &&
-      r.decision === "yes" &&
-      (r.iteration === iteration || (taskId !== undefined && r.taskId === taskId))
-    );
+    return r !== null && r.scope === "impact-analysis" && r.decision === "yes" && sameRequestRecord(r, iteration, taskId);
   });
+}
+
+/**
+ * SAF (prompt 232): onay kaydı bu isteğin mi — aynı yineleme ya da aynı kuyruk işinin önceki denemesi. Kural prompt 178'in Faz 3
+ * etki kararınınkidir; artık eski test, kural susturma ve davranış onayları da aynı kuralla okunur (kuyruğa dönüp yeniden başlayan
+ * iş aynı istektir; yineleme sayısı denemede artar). `taskId` yoksa (kuyruk dışı akış) bugünkü gibi yalnız aynı yineleme.
+ */
+export function sameRequestRecord(
+  r: Pick<BehaviorConsentRecord, "iteration" | "taskId">,
+  iteration: number,
+  taskId: string | undefined,
+): boolean {
+  return r.iteration === iteration || (taskId !== undefined && r.taskId === taskId);
 }
 
 /** Faz 8 codegen ajanına (İngilizce çalışır) enjekte edilecek onay talimatı bloğu. */
@@ -388,6 +403,7 @@ async function recordConsent(
   iteration: number,
   c: BehaviorChange,
   decision: ConsentDecision,
+  taskId: string | undefined,
 ): Promise<void> {
   await appendBehaviorConsent(projectRoot, {
     ts: Date.now(),
@@ -398,6 +414,7 @@ async function recordConsent(
     priorStatement: c.priorStatement,
     featureFiles: c.featureFiles,
     testFiles: c.testFiles,
+    ...(taskId ? { taskId } : {}), // prompt 232: aynı işin sonraki denemesi bu kararı kullanır
   });
 }
 
@@ -429,6 +446,7 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
     projectRoot: state.project_root,
     iteration: state.iteration_count ?? 1,
     iterationTs: state.iteration_started_at,
+    requestTs: requestIdentityOf(state).ts, // prompt 232: yeniden denemede karşılaştırma isteğin başındaki spec'le
     currentSpecMd,
   });
   if (set.languageShift) {
@@ -449,10 +467,11 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   // onay sayılır ve aşağıda bu kapının kendi kaydı yazılır. Kalanlar bugünkü yoldan geçer (devre kesici de yalnız onları sayar).
   const iterNo = state.iteration_count ?? 1;
   const consentRecords = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
+  const reqTaskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin önceki denemesinin Faz 3 kararı da bu isteğindir
   const fromPhase3 = set.changes.filter((c) => {
     if (!c.priorSig) return false;
     const r = latestConsentFor(consentRecords, impactConsentSig(c.priorSig));
-    return r !== null && r.iteration === iterNo && r.scope === "impact-analysis" && r.decision === "yes";
+    return r !== null && sameRequestRecord(r, iterNo, reqTaskId) && r.scope === "impact-analysis" && r.decision === "yes";
   });
   if (fromPhase3.length > 0) {
     yes.push(...fromPhase3);
@@ -522,8 +541,9 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   }
 
   const iter = state.iteration_count ?? 1;
-  for (const c of yes) await recordConsent(state.project_root, iter, c, "yes");
-  for (const c of no) await recordConsent(state.project_root, iter, c, "no");
+  const taskId = requestIdentityOf(state).taskId;
+  for (const c of yes) await recordConsent(state.project_root, iter, c, "yes", taskId);
+  for (const c of no) await recordConsent(state.project_root, iter, c, "no", taskId);
 
   state.pending_behavior_consent_note = buildConsentNote(yes, no);
   const noPaths = no.flatMap((c) => [...c.featureFiles, ...c.testFiles]);

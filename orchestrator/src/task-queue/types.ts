@@ -85,6 +85,13 @@ export interface TaskQueueItem {
   /** resume_phase'in ait olduğu iterasyon damgası — state ile eşleşmezse resume YAPILMAZ (bayat koruma). */
   resume_iter_ts?: number;
   /**
+   * Prompt 232: işin isteğinin damgası (ilk denemenin `iteration_started_at`'i). İş kuyruğa dönerken yazılır, iş başlarken
+   * tüketilmez: sonraki deneme bu damgayı ve (`refs/mycl/iteration-base` hâlâ bu isteğin kaydıysa) ilk denemenin istek tabanını
+   * kullanır. `resume_iter_ts` taşıyamaz: o sürdürme anahtarıdır, denemenin kendi damgasına eşit olmak zorundadır, kesintide o
+   * damgayla yeniden yazılır ve iş başlarken sıfırlanır.
+   */
+  request_ts?: number;
+  /**
    * Prompt 194 (iş parçası): parçanın üst işi — Faz 2 sonucu birden çok ayrı iş çıkan iş. Yalnız parçalarda. Parça
    * `from_phase` 3'ten başlar (niyet ve hassasiyet üst işte yapıldı) ve yeniden bölünmez.
    */
@@ -158,6 +165,8 @@ export interface TaskQueuePatch {
   seen_count?: number;
   resume_phase?: number;
   resume_iter_ts?: number;
+  /** Prompt 232: işin isteğinin damgası (ilk denemeninki). */
+  request_ts?: number;
   piece_count?: number;
   estimate_ms?: number;
   estimate_phases?: PhaseEstimate[];

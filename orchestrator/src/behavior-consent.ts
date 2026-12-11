@@ -16,8 +16,8 @@
 
 import { promises as fs } from "node:fs";
 import { open as openFile } from "node:fs/promises";
-import { join, dirname, basename } from "node:path";
-import { formatIterationTs } from "./devs-paths.js";
+import { join, dirname, basename, relative } from "node:path";
+import { formatIterationTs, isPendingDevsRel } from "./devs-paths.js";
 
 const MYCL_DIR = ".mycl";
 const CONSENT_FILE = "behavior-consent.jsonl";
@@ -111,8 +111,9 @@ export interface BehaviorConsentRecord {
    */
   approvedLoss?: string[];
   /**
-   * Prompt 178, yalnız "impact-analysis": kararın verildiği kuyruk işi. Doğrulaması düşüp kuyruğa geri konan aynı iş yeni yinelemede
-   * yeniden koşunca aynı ölçüt için verilmiş "Devam et" kararı yeniden kullanılır.
+   * Prompt 178, "impact-analysis": kararın verildiği kuyruk işi. Doğrulaması düşüp kuyruğa geri konan aynı iş yeni yinelemede
+   * yeniden koşunca aynı ölçüt için verilmiş "Devam et" kararı yeniden kullanılır. Prompt 232: öteki kapsamlar da (davranış onayı,
+   * eski test değişikliği, kural susturma) kuyruk işinde yazılır; okuma `sameRequestRecord` ile (aynı yineleme ya da aynı iş).
    */
   taskId?: string;
 }
@@ -313,14 +314,22 @@ export async function findAllIterSpecs(
  * "YYYY-MM-DD-HH-MM-SS" sabit genişlikli → sözlüksel sıra = kronolojik sıra. Yoksa null
  * (iterasyon 1 / önceki yok → boş değişiklik kümesi → sıfır soru). `.mycl/spec.md`'e DÜŞMEZ:
  * o çapraz-iterasyon hafızası Faz 4'te güncele tazelenir → güncel-güncel karşılaştırma yanıltır.
+ * Prompt 232: `requestTs` (kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası) verilirse bu isteğin önceki denemelerinin
+ * bitmemiş taslakları (`devs/_pending`, etiketi istek damgasından eski değil) önceki spec sayılmaz: karşılaştırma bütün denemelerde
+ * isteğin başındaki spec'le yapılır (ilk denemede verilen onay ve ret aynı değişikliğe bağlı kalır). Arada biten başka isteğin spec'i
+ * (taşınmış, `_pending` dışında) önceki spec olarak kalır. `requestTs` denemenin damgasıysa sonuç bugünküyle aynı.
  */
 export async function findPriorSpecPath(
   projectRoot: string,
   currentIterationTs: number,
+  requestTs?: number,
 ): Promise<string | null> {
   const currentLabel = formatIterationTs(currentIterationTs);
+  const requestLabel = requestTs !== undefined ? formatIterationTs(requestTs) : currentLabel;
   const all = await findAllIterSpecs(projectRoot);
-  const older = all.filter((s) => s.label < currentLabel).sort((a, b) => (a.label < b.label ? -1 : 1));
+  const ownDraft = (s: { label: string; path: string }): boolean =>
+    s.label >= requestLabel && isPendingDevsRel(relative(projectRoot, s.path));
+  const older = all.filter((s) => s.label < currentLabel && !ownDraft(s)).sort((a, b) => (a.label < b.label ? -1 : 1));
   return older.length > 0 ? older[older.length - 1].path : null;
 }
 
@@ -341,6 +350,8 @@ export async function computeBehaviorChangeSet(args: {
   projectRoot: string;
   iteration: number;
   iterationTs: number;
+  /** Prompt 232: isteğin damgası (`requestIdentityOf`); önceki spec bu isteğin taslaklarını atlar. */
+  requestTs?: number;
   currentSpecMd: string;
 }): Promise<BehaviorChangeSet> {
   const empty: BehaviorChangeSet = {
@@ -350,7 +361,7 @@ export async function computeBehaviorChangeSet(args: {
     changes: [],
   };
   if (args.iteration <= 1) return empty; // iterasyon 1 → her şey yeni, korunacak davranış yok
-  const priorPath = await findPriorSpecPath(args.projectRoot, args.iterationTs);
+  const priorPath = await findPriorSpecPath(args.projectRoot, args.iterationTs, args.requestTs);
   if (!priorPath) return empty;
   const priorMd = await readFileOrNull(priorPath);
   if (priorMd == null) return empty;
