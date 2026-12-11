@@ -34,4 +34,9 @@ export interface PhaseDeps {
    * Yoksa (kuyruk işi bulunamadı) yalnız özet — bugünkü girdi.
    */
   userRequestText?: string;
+  /**
+   * Prompt 233: bu koşu bir iş parçasının (kuyruk kaydında üst iş var). Yalnız Phase8Controller okur: iş parçalarının kodunu
+   * bugünkü uzak yazar yazar (yerel yazar seçili olsa da). Verilmezse parça değil sayılır.
+   */
+  isPiece?: boolean;
 }

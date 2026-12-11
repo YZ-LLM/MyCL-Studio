@@ -33,6 +33,8 @@ describe("prompt 231 · 1. yeni testler süre eşiğine dayanmaz", () => {
       SPEC_PATH: "devs/spec.md",
       DEV_COMMAND: templateDevCommand("node-npm", "npm run dev"),
       NO_WALL_CLOCK_TEST_RULE,
+      // Prompt 233: yerel yazarın koşullu talimatı; yerel yazım kapalıyken boş (şablon bugünkü metin).
+      LOCAL_WRITER_RULE: "",
     });
     expect(out).toContain(`\n- ${NO_WALL_CLOCK_TEST_RULE}\n`);
     expect(out).not.toMatch(/\{\{\s*NO_WALL_CLOCK_TEST_RULE/);

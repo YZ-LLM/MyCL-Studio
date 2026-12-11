@@ -7654,6 +7654,21 @@ type PieceBatchStep =
   | { kind: "stage"; task: TaskQueueItem }
   | { kind: "ready"; current: TaskQueueItem; staged: TaskQueueItem[] };
 
+/**
+ * Prompt 233: şu anki kuyruk işi bir iş parçası mı (kaydında üst iş var). Faz 8 iş parçalarında yerel yazarı kullanmaz.
+ * Kuyruk okunamazsa parça sayılır (kuşkuda bugünkü uzak yazar; Faz 8 nedenini sohbete yazar).
+ */
+async function currentTaskIsPiece(root: string): Promise<boolean> {
+  const id = currentQueueTaskId(root);
+  if (!id) return false;
+  try {
+    return (await readTasks(root)).find((t) => t.id === id)?.parent_id !== undefined;
+  } catch (e) {
+    log.warn("orchestrator", "iş parçası mı: kuyruk okunamadı → parça sayıldı", e);
+    return true;
+  }
+}
+
 /** Parça sırası (üst işte 1'den). */
 function byPieceIndex(a: TaskQueueItem, b: TaskQueueItem): number {
   return (a.piece_index ?? 0) - (b.piece_index ?? 0);
@@ -11079,7 +11094,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         "system",
         "Faz 8 başlıyor — TDD codegen. Bu biraz sürebilir.",
       );
-      const p8 = new Phase8Controller({ state, config: cfg, spec });
+      const p8 = new Phase8Controller({ state, config: cfg, spec, isPiece: await currentTaskIsPiece(state.project_root) });
       let r: Awaited<ReturnType<typeof p8.run>>;
       try {
         r = await runController(p8, () => p8.run(), "TDD uygulanıyor");
@@ -14430,7 +14445,7 @@ async function runPhaseOnce(
       }
       // EDD (foreign): mevcut-davranış haritasını codegen notuna kur (tek-koş yolu da bağlamı korur; MyCL'de no-op).
       await attachEddCodegenNote(state);
-      const p = new Phase8Controller({ state, config: cfg, spec });
+      const p = new Phase8Controller({ state, config: cfg, spec, isPiece: await currentTaskIsPiece(state.project_root) });
       p.strengthenInThisPass(); // prompt 170: tek faz koşusunun arkasından Faz 9 dağıtımı gelmez → güçlendirme ertelenmez
       runtime.controller = p;
       try {

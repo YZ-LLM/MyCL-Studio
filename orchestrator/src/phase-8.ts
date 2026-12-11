@@ -9,7 +9,19 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-9" yazıyordu).
 // Phase8Controller → Phase 8 = TDD.
 
-import { agentFileListSection } from "./structure-plan.js";
+import { agentFileListSection, planHasJobFields, sealedStructurePlan, type SealedStructurePlan } from "./structure-plan.js";
+import { PROJECT_RULES_REL, readProjectRules } from "./project-rules.js";
+import { localModelUnavailableReason } from "./ollama.js";
+import {
+  LOCAL_FALLBACK_EVENT,
+  LOCAL_WRITER_RULE,
+  localWriterAgentSection,
+  productionFiles,
+  remoteTakeoverSection,
+  runLocalWriter,
+  type LocalWriterResult,
+} from "./phase-8-local-writer.js";
+import { modelCallLog } from "./agent-trace.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
@@ -32,7 +44,7 @@ import { attemptedRemovals, runAdversarialTester, type AdversarialResult } from 
 import { gateFixReproExemptPhase } from "./resume-decision.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
-import { backendForRole, type MyclConfig, cliMissingRemedy } from "./config.js";
+import { backendForRole, type MyclConfig, cliMissingRemedy, isLocalWriterSelected, phase8WriterOf, type Phase8WriterConfig } from "./config.js";
 import {
   isTestPath,
   isProdPath,
@@ -45,7 +57,7 @@ import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChan
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
-import { emitChatMessage, emitError } from "./ipc.js";
+import { emitChatMessage, emitError, recordTokenUsage } from "./ipc.js";
 import {
   snapshotAttemptStart,
   snapshotForFixAttempt,
@@ -2272,6 +2284,103 @@ export class Phase8Controller {
     this.state = deps.state;
     this.config = deps.config;
     this.spec = deps.spec;
+    this.isPiece = deps.isPiece === true;
+  }
+
+  /** Prompt 233: bu Faz 8 bir iş parçasının mı (iş parçalarını bugünkü uzak yazar yazar). */
+  private readonly isPiece: boolean;
+
+  /**
+   * Prompt 233 C: yerel yazım bu geçişte kullanılacak mı. Yerel yazar seçili değilse null (sessiz: bugünkü akış). Seçiliyse
+   * ve bir koşul tutmuyorsa (düzeltme kipi, iş parçası, mühürlü plan yok, planda iş tanımı alanları yok, kurallar dosyası yok,
+   * üretim dosyası yok, Ollama hazır değil) görünür satır + denetim kaydı, null (bugünkü uzak yazar).
+   */
+  private async localWriterDecision(): Promise<{ plan: SealedStructurePlan; rules: string; writer: Phase8WriterConfig } | null> {
+    if (!isLocalWriterSelected(this.config)) return null;
+    const writer = phase8WriterOf(this.config);
+    const root = this.state.project_root;
+    const plan = this.isFixMode || this.isPiece ? null : await sealedStructurePlan(this.state).catch(() => null);
+    const rules = plan ? await readProjectRules(root) : null;
+    const reason = this.isFixMode
+      ? "düzeltme kipi (düzeltmeleri uzak yazar yapar)"
+      : this.isPiece
+        ? "iş parçası (iş parçalarının kodunu uzak yazar yazar)"
+        : plan === null
+          ? "mühürlü dosya planı yok"
+          : !planHasJobFields(plan)
+            ? "dosya planında iş tanımı alanları yok"
+            : rules === null
+              ? `proje kuralları dosyası yok (${PROJECT_RULES_REL})`
+              : productionFiles(plan).length === 0
+                ? "planda üretim dosyası yok"
+                : await localModelUnavailableReason(writer);
+    if (reason !== null || plan === null || rules === null) {
+      const why = reason ?? "plan ya da kurallar okunamadı";
+      emitChatMessage("system", `🖥️ Faz 8 yerel yazar kullanılmıyor: ${why} — kodu bugünkü uzak yazar yazıyor.`);
+      await appendAudit(root, {
+        ts: Date.now(),
+        phase: 8,
+        event: LOCAL_FALLBACK_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `path=* reason="${why.replace(/\s+/g, " ").slice(0, 200)}"`,
+      });
+      return null;
+    }
+    return { plan, rules, writer };
+  }
+
+  /** Kod yazan ajanın sonucu: durdurulduysa ya da düştüyse kayıt, geri alma ve false (prompt 233 C: iki geçiş aynı yolu kullanır). */
+  private async settleCodegen(outcome: Awaited<ReturnType<CodegenBackend["run"]>>): Promise<boolean> {
+    if (outcome.kind === "aborted") {
+      await this.rollbackFixIfNeeded();
+      await appendAudit(this.state.project_root, {
+        ts: Date.now(),
+        phase: 8,
+        event: "phase-8-aborted",
+        caller: "user",
+      });
+      log.info("phase-8", "aborted", { turns: outcome.turns });
+      this.lastFailReason = `aborted at turn ${outcome.turns}`;
+      return false;
+    }
+    if (outcome.kind === "failed") {
+      log.warn("phase-8", "codegen failed", { reason: outcome.reason });
+      this.lastFailReason = outcome.reason;
+      await this.rollbackFixIfNeeded();
+      return false;
+    }
+    return true;
+  }
+
+  /** Prompt 233 C: yerel yazımın test koşusu — bugünkü koşunun komutu (stack profilinin `test` komutu). */
+  private async localTestRun(): Promise<{ ran: boolean; green: boolean; output: string }> {
+    const cmd = await resolveMechanicalCmd({ type: "profile_key", key: "test" }, this.state);
+    if (!cmd) return { ran: false, green: false, output: "" };
+    const r = await this.runCmdResult(cmd);
+    if (isMissingCommand(r)) return { ran: false, green: false, output: `${r.stdout}\n${r.stderr}` };
+    return { ran: true, green: r.code === 0, output: `${r.stdout}\n${r.stderr}` };
+  }
+
+  /** Prompt 233 C: yerel yazım (dosya başına çağrı, test koşusu, en çok iki yeniden yazım); kayıtlar var olan iz, denetim ve maliyet kayıtlarına. */
+  private async runLocalWriting(local: { plan: SealedStructurePlan; rules: string; writer: Phase8WriterConfig }): Promise<LocalWriterResult> {
+    const root = this.state.project_root;
+    const model = local.writer.ollama_model;
+    return runLocalWriter({
+      root,
+      plan: local.plan,
+      rules: local.rules,
+      writer: local.writer,
+      runTests: () => this.localTestRun(),
+      say: (line) => emitChatMessage("system", line),
+      record: (event, detail) => appendAudit(root, { ts: Date.now(), phase: 8, event, caller: "mycl-orchestrator", detail }),
+      onCall: ({ system, user, result }) => {
+        recordTokenUsage({ input_tokens: result.prompt_eval_count ?? 0, output_tokens: result.eval_count ?? 0, model });
+        const trace = modelCallLog({ source: "ollama", model, system, user });
+        if (result.thinking) trace.block({ type: "thinking", thinking: result.thinking });
+        trace.end();
+      },
+      aborted: () => this.userAborted,
+    });
   }
 
   abort(): void {
@@ -2774,6 +2883,8 @@ export class Phase8Controller {
     maxAttempts: number,
   ): Promise<"complete" | "fail"> {
     let systemPrompt: string;
+    // Prompt 233 C: yerel yazım bu geçişte kullanılacak mı (seçili değilse null ve sessiz; değilse bugünkü akış birebir).
+    const local = await this.localWriterDecision();
     try {
       const tmpl = await readFile(this.spec.prompt_template_path!, "utf-8");
       const knownStack = this.state.stack ?? detectStack(this.state.project_root);
@@ -2781,15 +2892,19 @@ export class Phase8Controller {
       // iki sözleşmeli metin).
       const stackId = devCommandStack(String(knownStack), this.state.requested_language);
       const profile = await loadProfile(stackId as StackId).catch(() => null);
-      systemPrompt = substitute(tmpl, {
-        PROJECT_ROOT: this.state.project_root,
-        SPEC_PATH: currentSpecRelPath(this.state),
-        DEV_COMMAND: templateDevCommand(
-          String(stackId),
-          profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null,
-        ),
-        NO_WALL_CLOCK_TEST_RULE,
-      });
+      const render = (localRule: string): string =>
+        substitute(tmpl, {
+          PROJECT_ROOT: this.state.project_root,
+          SPEC_PATH: currentSpecRelPath(this.state),
+          // Prompt 233 C: şablonun tek koşullu talimatı — yalnız yerel yazım etkinken dolu; değilse şablon bugünkü metin.
+          LOCAL_WRITER_RULE: localRule,
+          DEV_COMMAND: templateDevCommand(
+            String(stackId),
+            profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null,
+          ),
+          NO_WALL_CLOCK_TEST_RULE,
+        });
+      systemPrompt = render(local ? LOCAL_WRITER_RULE : "");
     } catch (err) {
       log.error("phase-8", "template load failed", err);
       emitError("Şablon yüklenemedi", String(err));
@@ -2893,6 +3008,9 @@ export class Phase8Controller {
       languageContract: await this.languageContractSection(),
       integrationLine: this.isFixMode ? "" : await this.integrationTestsLineFor(freshStack),
     });
+    // Prompt 233 C: uzak ajan yalnız testleri yazar; yerel yazarın yazacağı üretim dosyaları ilk iletide (ikinci geçiş almaz).
+    const remoteInitialMessage = initialMessage;
+    if (local) initialMessage += localWriterAgentSection(local.plan);
 
     // YZLLM 2026-06-10: "silme kararı → önce yedek." TDD codegen ajanı dosya silebilir/üstüne yazabilir. Fix modu
     // zaten debug-fix yolunda snapshot'landı; normal TDD'de burada snapshot al → silinen geri alınabilir.
@@ -2913,7 +3031,7 @@ export class Phase8Controller {
       caller: "mycl-orchestrator",
       detail: `model=${me.modelId}`,
     });
-    this.base = createCodegenBackend({
+    const backendOpts: Parameters<typeof createCodegenBackend>[0] = {
       tag: "phase-8",
       phaseId: 8,
       state: this.state,
@@ -2955,7 +3073,8 @@ export class Phase8Controller {
       onAssistantText: (t) => {
         this.agentText = (this.agentText + t).slice(-400_000);
       },
-    });
+    };
+    this.base = createCodegenBackend(backendOpts);
 
     // v15.9 Fix modu: kod değişikliği ÖNCESİ git checkpoint (regresyon/başarısız
     // fix'te otomatik geri alma hedefi). SADECE temiz working-tree'de etkin;
@@ -3015,23 +3134,56 @@ export class Phase8Controller {
     // aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin). Temel ve yedek alındıktan sonra, ajan başlamadan önce.
     this.fixPassStartTs = Date.now();
     const outcome = await this.base.run();
-    if (outcome.kind === "aborted") {
-      await this.rollbackFixIfNeeded();
-      await appendAudit(this.state.project_root, {
-        ts: Date.now(),
-        phase: 8,
-        event: "phase-8-aborted",
-        caller: "user",
-      });
-      log.info("phase-8", "aborted", { turns: outcome.turns });
-      this.lastFailReason = `aborted at turn ${outcome.turns}`;
-      return "fail";
-    }
-    if (outcome.kind === "failed") {
-      log.warn("phase-8", "codegen failed", { reason: outcome.reason });
-      this.lastFailReason = outcome.reason;
-      await this.rollbackFixIfNeeded();
-      return "fail";
+    if (!(await this.settleCodegen(outcome))) return "fail";
+
+    // Prompt 233 C: uzak ajan testleri yazdı; üretim dosyalarını yerel model yazar. Yazılamayan dosya ya da iki yeniden yazımdan
+    // sonra hâlâ düşen test varsa iş görünür iletiyle uzak yazara geçer (ikinci geçiş, koşullu talimatsız şablon) ve bugünkü akış
+    // sürer. Yazar olayı gerçekte en son yazan modeli taşır.
+    if (local) {
+      const freshForLocal = redetectStackIfUnknown(this.state, "phase-8 local writer");
+      if (freshForLocal) {
+        this.state.stack = freshForLocal;
+        this.statePatch = { ...this.statePatch, stack: freshForLocal };
+      }
+      const res = await this.runLocalWriting(local);
+      if (res.aborted || this.userAborted) {
+        this.lastFailReason = "aborted during local writing";
+        await appendAudit(this.state.project_root, { ts: Date.now(), phase: 8, event: "phase-8-aborted", caller: "user" });
+        return "fail";
+      }
+      if (res.remote.length > 0 || res.red !== null) {
+        emitChatMessage(
+          "system",
+          `↪️ Faz 8: iş uzak yazara geçiyor (${[
+            res.remote.length > 0 ? `${res.remote.length} dosya yerel modelle yazılamadı` : "",
+            res.red !== null ? "testler hâlâ düşüyor" : "",
+          ]
+            .filter(Boolean)
+            .join(", ")}).`,
+        );
+        this.base = createCodegenBackend({
+          ...backendOpts,
+          // Uzak yazarın ikinci geçişi koşullu talimatsız şablonu alır (talimat metni şablonda yalnız yer tutucuda geçer).
+          systemPrompt: systemPrompt.replace(LOCAL_WRITER_RULE, ""),
+          initialUserMessage: remoteInitialMessage + remoteTakeoverSection(res),
+        });
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: PHASE8_WRITER_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `model=${me.modelId}`,
+        });
+        if (!(await this.settleCodegen(await this.base.run()))) return "fail";
+      } else if (res.written.length > 0) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: PHASE8_WRITER_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `model=${local.writer.ollama_model}`,
+        });
+      }
     }
 
     // Prompt 63: ajanın kullanmadığını bildirdiği, bu geçişte haritadan yerleşen dosyalar MyCL'in tam takım koşusundan ve

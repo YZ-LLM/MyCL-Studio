@@ -274,7 +274,8 @@ describe("kablolama (prompt 170)", () => {
     expect(fn).toContain('if (pass.kind === "strengthen") { strengthenRan = true; if (isUserInitiatedAbort()) {');
   });
   it("tek faz koşusu güçlendirmeyi ertelemez; 'final' yoklama bütün isteğe bakar; durdurulan tur işaretlenmez", () => {
-    expect(idx).toContain("const p = new Phase8Controller({ state, config: cfg, spec }); p.strengthenInThisPass();");
+    // Prompt 233: Faz 8 iş parçası bilgisini alır (iş parçalarında yerel yazar kullanılmaz); güçlendirme ertelenmez, aynen.
+    expect(idx).toContain("const p = new Phase8Controller({ state, config: cfg, spec, isPiece: await currentTaskIsPiece(state.project_root) }); p.strengthenInThisPass();");
     const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
     expect(p8).toContain('return this.probeMode() === "final" ? { ...this.state, fix_checkpoint_ref: undefined } : this.state;');
     expect(p8).toContain('if (this.probeMode() === "final" && !this.userAborted) this.setProbeStrengthen({ done: true });');

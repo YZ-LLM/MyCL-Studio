@@ -23,6 +23,7 @@ import {
   listOllamaModels,
   localModelUnavailableReason,
   ollamaAnswerTruncated,
+  ollamaModelThinks,
   ollamaChat,
   ollamaChatBody,
   type OllamaChatRequest,
@@ -105,6 +106,25 @@ describe("model listesi (GET /api/tags)", () => {
     );
     expect(await localModelUnavailableReason({ ollama_url: base, ollama_model: "beta:3b" })).toBe("seçilen model Ollama'nın listesinde yok: beta:3b");
     expect(await localModelUnavailableReason({ ollama_url: base, ollama_model: "zeta-coder:12b" })).toBeNull();
+  });
+});
+
+describe("düşünme desteği (POST /api/show, capabilities) — model adından değil, modelin bildirdiğinden (prompt 233 C)", () => {
+  it("thinking listede: true; liste var ama yok: false; okunamadı: null", async () => {
+    const show = (body: unknown, status = 200): Handler => (req, _b, res) => {
+      if (req.url !== "/api/show") return void res.writeHead(404).end();
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    };
+    handler = show({ capabilities: ["completion", "thinking"] });
+    expect(await ollamaModelThinks(base, "m")).toBe(true);
+    expect(JSON.parse(seen[0]!.body)).toEqual({ model: "m" });
+    handler = show({ capabilities: ["completion"] });
+    expect(await ollamaModelThinks(base, "m")).toBe(false);
+    handler = show({ modelfile: "x" });
+    expect(await ollamaModelThinks(base, "m")).toBeNull();
+    handler = show({ error: "model not found" }, 404);
+    expect(await ollamaModelThinks(base, "m")).toBeNull();
+    expect(await ollamaModelThinks(await deadUrl(), "m")).toBeNull();
   });
 });
 

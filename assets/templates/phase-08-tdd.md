@@ -602,7 +602,7 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
 ## Hard constraints
 
 - **Strict TDD order**: test FIRST (RED), then implementation (GREEN), then
-  REFACTOR (mandatory cleanup pass — see Zero Technical Debt section above).
+  REFACTOR (mandatory cleanup pass — see Zero Technical Debt section above).{{LOCAL_WRITER_RULE}}
 - Use ONLY: Read, Write, Edit, Bash, Glob, Grep.
 - Do NOT create files outside the project root.
 - Do NOT touch `.mycl/` directory (state, audit, traces).

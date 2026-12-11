@@ -5,7 +5,8 @@
 // /api/tags; "Generate a chat completion" POST /api/chat: `messages`, `think`, `stream`, `options`; cevapta `message.content`,
 // `message.thinking`, `done`, `done_reason`, `prompt_eval_count`, `eval_count`, süreler nanosaniye), docs/modelfile.mdx
 // (`options`: `seed`, `temperature`, `num_ctx` bağlam penceresi, `num_predict` en çok üretilecek token), docs/capabilities/
-// thinking.mdx (`think` true/false/düzey; kapatılamayan modelde false en düşük düzeyi seçer). Belgede çağrıdan önce token sayan
+// thinking.mdx (`think` true/false/düzey; kapatılamayan modelde false en düşük düzeyi seçer — o durumda da çağrı sürer, cevap
+// yine denetlenir; düşünme yeteneği `POST /api/show` cevabındaki `capabilities` listesinden okunur, model adından değil). Belgede çağrıdan önce token sayan
 // uç yok: girdi `estimateTokens` ile tahmin edilir, çağrıdan sonra Ollama'nın bildirdiği gerçek sayı (`prompt_eval_count`)
 // kaydedilir. Belgede pencere dolunca ne olduğu yazmıyor: çağıran cevabı sayılarla denetler (`ollamaAnswerTruncated`).
 
@@ -76,6 +77,37 @@ export async function localModelUnavailableReason(
   if (!list.ok) return `Ollama sunucusuna ulaşılamadı (${w.ollama_url}): ${list.error}`;
   if (!list.models.some((m) => m.name === w.ollama_model)) return `seçilen model Ollama'nın listesinde yok: ${w.ollama_model}`;
   return null;
+}
+
+/**
+ * I/O: model düşünmeyi destekliyor mu — Ollama'nın model bilgisi (`POST /api/show`, `capabilities` listesi, docs/api.md "Show
+ * Model Information"; düşünme yeteneğinin adı `thinking`, docs/capabilities/thinking.mdx). true: listede `thinking` var;
+ * false: liste var, `thinking` yok; null: bilgi okunamadı. Karar modelin bildirdiği yetenekten gelir, model adından değil.
+ */
+export async function ollamaModelThinks(
+  baseUrl: string,
+  model: string,
+  opts: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
+): Promise<boolean | null> {
+  const f = opts.fetchImpl ?? fetch;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? 10_000);
+  try {
+    const res = await f(`${baseUrl}/api/show`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: ctl.signal,
+    });
+    if (!res.ok) return null;
+    const caps = ((await res.json()) as { capabilities?: unknown }).capabilities;
+    if (!Array.isArray(caps)) return null;
+    return caps.includes("thinking");
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

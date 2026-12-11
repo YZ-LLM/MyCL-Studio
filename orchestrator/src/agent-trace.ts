@@ -96,7 +96,7 @@ export const CLI_THINKING_DISPLAY_ARGS: readonly string[] = ["--thinking-display
  * kayıt modülünün var olan maskelemesinden geçer. Yalnız iz: çağrının sonucunu ve akışını değiştirmez.
  */
 export function modelCallLog(input: {
-  source: "cli-run" | "cli-session" | "cli-codegen" | "sdk";
+  source: "cli-run" | "cli-session" | "cli-codegen" | "sdk" | "ollama";
   model: string;
   effort?: string;
   system?: string;
