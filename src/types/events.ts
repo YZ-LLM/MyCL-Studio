@@ -204,9 +204,17 @@ export interface Phase8WriterConfig {
   input_limit: number;
 }
 
+/** Prompt 234: ısı bekçisinin durumu (yalnız yerel yazar seçiliyken okunur; orkestratördeki `HeatGuardStatus`). */
+export interface HeatGuardStatus {
+  supported: boolean;
+  running: boolean;
+  command: string | null;
+  error: string | null;
+}
+
 export interface Phase8WriterValueEvent {
   kind: "phase8_writer_value";
-  data: { writer: Phase8WriterConfig };
+  data: { writer: Phase8WriterConfig; heat_guard?: HeatGuardStatus };
 }
 
 /** Prompt 233: Ollama'nın kendi model listesi (GET /api/tags); model adı hiçbir yere sabit yazılmaz. */

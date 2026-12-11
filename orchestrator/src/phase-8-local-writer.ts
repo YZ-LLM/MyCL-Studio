@@ -180,6 +180,8 @@ export interface LocalWriterDeps {
   onCall?: (c: { system: string; user: string; result: OllamaChatResult }) => void;
   chat?: (req: OllamaChatRequest) => Promise<OllamaChatResult>;
   thinks?: () => Promise<boolean | null>;
+  /** Prompt 234: ısı düzeyi (macOS'ta şifresiz okunur); verilirse her çağrının başında ve sonunda okunup kayda `heat=önce>sonra` yazılır. */
+  heatLevel?: () => Promise<number | null>;
   aborted?: () => boolean;
 }
 
@@ -226,6 +228,7 @@ export async function runLocalWriter(d: LocalWriterDeps): Promise<LocalWriterRes
         await d.record(LOCAL_FALLBACK_EVENT, `path=${path} reason="${one(reason)}" tries=${tries.join(";") || "-"}`);
         return { kind: "fallback", reason };
       }
+      const heatBefore = d.heatLevel ? await d.heatLevel().catch(() => null) : undefined;
       const r = await chat({
         baseUrl: w.ollama_url,
         model: w.ollama_model,
@@ -239,8 +242,10 @@ export async function runLocalWriter(d: LocalWriterDeps): Promise<LocalWriterRes
         timeoutMs,
         idleTimeoutMs: LOCAL_IDLE_TIMEOUT_MS,
       });
+      const heatAfter = d.heatLevel ? await d.heatLevel().catch(() => null) : undefined;
       d.onCall?.({ system: LOCAL_WRITER_SYSTEM, user, result: r });
-      const counts = `ms=${r.ms} est_in=${est} in=${r.prompt_eval_count ?? "?"} out=${r.eval_count ?? "?"} done=${r.done_reason || "?"}`;
+      const heat = heatBefore === undefined ? "" : ` heat=${heatBefore ?? "?"}>${heatAfter ?? "?"}`;
+      const counts = `ms=${r.ms} est_in=${est} in=${r.prompt_eval_count ?? "?"} out=${r.eval_count ?? "?"} done=${r.done_reason || "?"}${heat}`;
       if (!r.ok) {
         const reason = `Ollama çağrısı hata verdi: ${one(r.error, 160)} (${label}, ${a.n}. deneme)`;
         tries.push(`${a.n}:hata ${counts}`);

@@ -14,7 +14,7 @@ import type {
 } from "../types/events";
 import { isAutoUpdateOnBootEnabled } from "./UpdateButton";
 import { Phase8WriterSettings, type OllamaModelsState } from "./Phase8WriterSettings";
-import type { Phase8WriterConfig } from "../types/events";
+import type { HeatGuardStatus, Phase8WriterConfig } from "../types/events";
 
 /**
  * Hakkında tab'ında auto-update toggle — localStorage flag (L8).
@@ -110,6 +110,8 @@ interface Props {
   onRunContextTrim?: () => void;
   /** Prompt 233: Faz 8 kod yazarı ayarı ve Ollama'nın model listesi. */
   phase8Writer?: Phase8WriterConfig | null;
+  /** Prompt 234: ısı bekçisinin durumu (yalnız yerel yazar seçiliyken gelir). */
+  heatGuard?: HeatGuardStatus | null;
   ollamaModels?: OllamaModelsState | null;
   onSavePhase8Writer?: (writer: Phase8WriterConfig) => void;
   onListOllamaModels?: (url: string) => void;
@@ -220,6 +222,7 @@ export function Settings({
   onSaveFeatures,
   onRunContextTrim,
   phase8Writer,
+  heatGuard,
   ollamaModels,
   onSavePhase8Writer,
   onListOllamaModels,
@@ -987,6 +990,7 @@ export function Settings({
 
               <Phase8WriterSettings
                 value={phase8Writer ?? null}
+                heatGuard={heatGuard ?? null}
                 models={ollamaModels ?? null}
                 onSave={(w) => onSavePhase8Writer?.(w)}
                 onListModels={(url) => onListOllamaModels?.(url)}

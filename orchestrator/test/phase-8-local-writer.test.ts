@@ -305,6 +305,27 @@ describe("yerel yazım (sahte Ollama)", () => {
     expect(r.remote[0]!.reason).toMatch(/^girdi sınırı aşıldı: ~\d+ token > \d+ \(yeniden yazım 1, 1\. deneme\)$/);
   });
 
+  it("prompt 234: ısı düzeyi verilirse her çağrının başında ve sonunda okunur, kayda heat=önce>sonra", async () => {
+    replies = [{ content: code("a()") }, { content: code("b()") }];
+    const levels = [0, 2, 2, 1];
+    const r = await runLocalWriter({
+      root,
+      plan: PLAN,
+      rules: "K",
+      writer: writer(),
+      runTests: async () => ({ ran: true, green: true, output: "" }),
+      say: (l) => said.push(l),
+      record: async (event, detail) => {
+        records.push({ event, detail });
+      },
+      heatLevel: async () => levels.shift() ?? null,
+    });
+    expect(r.written).toHaveLength(2);
+    const w = records.filter((x) => x.event === "phase-8-local-write").map((x) => x.detail);
+    expect(w[0]).toMatch(/ done=stop heat=0>2 tries=/);
+    expect(w[1]).toMatch(/ done=stop heat=2>1 tries=/);
+  });
+
   it("testler geçerse yeniden yazım yok; test komutu koşamazsa görünür satır", async () => {
     replies = [{ content: code("a()") }, { content: code("b()") }];
     tests = [{ ran: false, green: false, output: "" }];

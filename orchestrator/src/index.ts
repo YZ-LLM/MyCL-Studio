@@ -34,6 +34,7 @@ import {
   type SelectedModels,
 } from "./config.js";
 import { listOllamaModels } from "./ollama.js";
+import { heatGuardStatus, type HeatGuardStatus } from "./heat-guard.js";
 import { loadOrInit, save as saveState } from "./state.js";
 import { ensurePendingIterationDir, currentSpecPath, specRequiredMessage } from "./devs-paths.js";
 import { readSpecForGate, saveApprovedSpec, verifyApprovedSpec } from "./phase-artifacts.js";
@@ -4770,7 +4771,7 @@ async function handleSavePhase8Writer(patch: Partial<Phase8WriterConfig>): Promi
     } catch (err) {
       log.warn("orchestrator", "config reload after save_phase8_writer failed", err);
     }
-    emit("phase8_writer_value", { writer: saved });
+    emit("phase8_writer_value", await phase8WriterValue(saved));
     emitChatMessage(
       "system",
       saved.kind === "ollama"
@@ -4783,9 +4784,14 @@ async function handleSavePhase8Writer(patch: Partial<Phase8WriterConfig>): Promi
   }
 }
 
+/** Prompt 234: ayar değeri; ısı bekçisinin durumu YALNIZ yerel yazar seçiliyse okunur (değilse süreç denetimi yok). */
+async function phase8WriterValue(writer: Phase8WriterConfig): Promise<{ writer: Phase8WriterConfig; heat_guard?: HeatGuardStatus }> {
+  return writer.kind === "ollama" ? { writer, heat_guard: await heatGuardStatus() } : { writer };
+}
+
 async function handleReadPhase8Writer(): Promise<void> {
   try {
-    emit("phase8_writer_value", { writer: await readPhase8Writer() });
+    emit("phase8_writer_value", await phase8WriterValue(await readPhase8Writer()));
   } catch (err) {
     log.warn("orchestrator", "read_phase8_writer failed", err);
     emitError("Faz 8 kod yazarı ayarı okunamadı", String(err));

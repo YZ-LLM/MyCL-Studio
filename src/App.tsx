@@ -38,7 +38,7 @@ import type {
   ChatSummaryState,
   LogViewState,
 } from "./types/events";
-import type { Phase8WriterConfig } from "./types/events";
+import type { HeatGuardStatus, Phase8WriterConfig } from "./types/events";
 import { MAX_TASK_AUTO_RETRIES } from "./types/events";
 import { TaskQueuePanel } from "./components/TaskQueuePanel";
 import { TokenTimelinePanel } from "./components/TokenTimelinePanel";
@@ -965,6 +965,7 @@ function App() {
   });
   // Prompt 233: Faz 8 kod yazarı ayarı ve Ollama'nın model listesi (read_phase8_writer / list_ollama_models cevapları).
   const [phase8Writer, setPhase8Writer] = useState<Phase8WriterConfig | null>(null);
+  const [heatGuard, setHeatGuard] = useState<HeatGuardStatus | null>(null);
   const [ollamaModels, setOllamaModels] = useState<OllamaModelsState | null>(null);
   // v15.8 (2026-05-30): Main model efor seçimi (CLI backend için). selected_models event'inden gelir.
   const [currentEffort, setCurrentEffort] = useState<string>("max");
@@ -1094,6 +1095,7 @@ function App() {
         });
       } else if (ev.kind === "phase8_writer_value") {
         setPhase8Writer(ev.data.writer);
+        setHeatGuard(ev.data.heat_guard ?? null);
       } else if (ev.kind === "ollama_models") {
         setOllamaModels(ev.data);
       } else if (ev.kind === "tech_doc") {
@@ -1566,6 +1568,7 @@ function App() {
         void orch.send({ kind: "run_context_trim_doctor" });
       }}
       phase8Writer={phase8Writer}
+      heatGuard={heatGuard}
       ollamaModels={ollamaModels}
       onSavePhase8Writer={(w) => {
         void orch.send({ kind: "save_phase8_writer", data: w });

@@ -2,7 +2,7 @@
 // Ollama modeli. Model adı hiçbir yere sabit yazılmaz: liste Ollama'nın kendisinden gelir (GET /api/tags), kullanıcı seçer.
 
 import { useEffect, useState, type CSSProperties } from "react";
-import type { OllamaModelInfo, Phase8WriterConfig } from "../types/events";
+import type { HeatGuardStatus, OllamaModelInfo, Phase8WriterConfig } from "../types/events";
 
 export interface OllamaModelsState {
   url: string;
@@ -14,6 +14,8 @@ export interface OllamaModelsState {
 interface Props {
   /** Kayıtlı değer (orkestratörden); yüklenmediyse null. */
   value: Phase8WriterConfig | null;
+  /** Prompt 234: ısı bekçisinin durumu (yalnız kayıtlı yazar yerel modelse gelir). */
+  heatGuard?: HeatGuardStatus | null;
   /** Son model listesi cevabı; henüz istenmediyse null. */
   models: OllamaModelsState | null;
   onSave: (writer: Phase8WriterConfig) => void;
@@ -56,7 +58,7 @@ function parseField(text: string, int: boolean): number | null {
   return n >= 0 && n <= 2 ? n : null;
 }
 
-export function Phase8WriterSettings({ value, models, onSave, onListModels }: Props) {
+export function Phase8WriterSettings({ value, heatGuard = null, models, onSave, onListModels }: Props) {
   const [draft, setDraft] = useState<Phase8WriterConfig | null>(value);
   const [texts, setTexts] = useState<Record<NumKey, string>>({ num_ctx: "", num_predict: "", temperature: "", input_limit: "" });
   useEffect(() => {
@@ -160,6 +162,28 @@ export function Phase8WriterSettings({ value, models, onSave, onListModels }: Pr
             Yerel model her dosyada proje kurallarını ve dosyanın iş tanımını alır. Girdi her çağrıdan önce ölçülür; sınırı aşan
             dosya görünür iletiyle uzak modele geçer. Bağlam penceresi girdiyi, düşünmeyi ve kodu birlikte taşır.
           </div>
+          {heatGuard !== null && (
+            <div style={{ ...box, gap: 4 }} data-testid="settings-heat-guard">
+              <div style={{ fontSize: 12, color: "var(--fg-bright)" }}>🌡️ Isı bekçisi</div>
+              {!heatGuard.supported ? (
+                <div style={hint}>Isı bekçisi yalnız macOS'ta var.</div>
+              ) : heatGuard.error ? (
+                <div style={{ ...hint, color: "var(--error, #e5534b)" }}>⚠️ Durum okunamadı: {heatGuard.error}</div>
+              ) : (
+                <div style={hint}>{heatGuard.running ? "✅ Çalışıyor." : "⚠️ Çalışmıyor."}</div>
+              )}
+              {heatGuard.supported && heatGuard.command && (
+                <>
+                  <div style={hint}>
+                    Fansız makinede ısı ağır düzeye çıkınca Düşük Güç Modu'nu açar, ısı normale dönünce kapatır. Yönetici hakkı ister:
+                    terminalde sen başlatırsın, şifreyi sen girersin (MyCL şifre istemez). Betik kök sahipli klasöre kopyalanır;
+                    Ctrl-C ile durur ve modu kapalı bırakır.
+                  </div>
+                  <code style={{ ...input, userSelect: "all", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{heatGuard.command}</code>
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
       {invalid.length > 0 && (

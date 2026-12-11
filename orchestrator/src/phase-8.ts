@@ -22,6 +22,7 @@ import {
   type LocalWriterResult,
 } from "./phase-8-local-writer.js";
 import { modelCallLog } from "./agent-trace.js";
+import { heatGuardNotice, readThermalLevel } from "./heat-guard.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
@@ -2379,6 +2380,8 @@ export class Phase8Controller {
         if (result.thinking) trace.block({ type: "thinking", thinking: result.thinking });
         trace.end();
       },
+      // Prompt 234: ısı düzeyi her çağrının başında ve sonunda (yalnız macOS; Linux'ta okunmaz).
+      ...(process.platform === "darwin" ? { heatLevel: () => readThermalLevel() } : {}),
       aborted: () => this.userAborted,
     });
   }
@@ -3145,6 +3148,8 @@ export class Phase8Controller {
         this.state.stack = freshForLocal;
         this.statePatch = { ...this.statePatch, stack: freshForLocal };
       }
+      // Prompt 234: ısı bekçisi çalışmıyorsa görünür uyarı ve komut (iş durmaz); yalnız yerel yazımda.
+      await heatGuardNotice((line) => emitChatMessage("system", line));
       const res = await this.runLocalWriting(local);
       if (res.aborted || this.userAborted) {
         this.lastFailReason = "aborted during local writing";
