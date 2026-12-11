@@ -610,6 +610,7 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
   own records: decision notes, spec, audit) either: no agent can write there and
   MyCL rewrites those files itself, so such a test can never be fixed. Test the
   product and the project's own files instead.
+- {{NO_WALL_CLOCK_TEST_RULE}}
 - Do NOT create any audit/logging/emitter file (e.g. `mycl-audit.js`) or anything
   that writes to `.mycl/` or `audit.log`. MyCL records your edits automatically by
   observing your tool calls — that is MyCL's own infrastructure, NEVER project code.

@@ -61,6 +61,7 @@ import {
   appWholeFailureText,
   decideAppWholeResponse,
   templateDevCommand,
+  NO_WALL_CLOCK_TEST_RULE,
   decideTddGate,
   evaluateReproFirst,
   testResultAuditDetail,
@@ -434,6 +435,8 @@ describe("Faz 8 şablonu — uygulama bütün hâlinde çalışır maddesi", () 
       PROJECT_ROOT: "/p",
       SPEC_PATH: "devs/spec.md",
       DEV_COMMAND: templateDevCommand("node-npm", "npm run dev"),
+      // Prompt 231: şablonun yeni yer tutucusu; substitute bilinmeyen değişkende durur.
+      NO_WALL_CLOCK_TEST_RULE,
     });
     expect(out).toContain("The project's dev command — **`npm run dev`**, the command MyCL runs to open the app");
     expect(out).toContain("projenin geliştirme komutu\n  (`npm run dev`)");

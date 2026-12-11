@@ -68,7 +68,7 @@ import {
   type PlacedFile,
 } from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
-import { parseFailures, computeRegression, baselineFromRun } from "./regression-diff.js";
+import { parseFailures, computeRegression, baselineFromRun, testNamesLine } from "./regression-diff.js";
 import {
   readBehaviorBaseline,
   verifyNoUnconsentedRegression,
@@ -375,6 +375,11 @@ export interface TddGateInput {
   /** Kapı anındaki taramanın bulguları (iletide ilk üçü, gerisi sayıyla). */
   techDebtFindings: GateDebtFinding[];
   reproOk: boolean;
+  /**
+   * Prompt 231: MyCL'in kendi tam koşusu düz kırmızı bittiğinde (regresyon dalı yok) var olan ayrıştırıcının (`parseFailures`)
+   * bulduğu düşen test kimlikleri. Doluysa "KIRMIZI" nedeni bunları kendi satırında taşır; boş ya da yoksa metin aynen.
+   */
+  finalSuiteFailures?: readonly string[];
 }
 
 export interface TddGateDecision {
@@ -482,6 +487,20 @@ export function devOutputChatBlock(devOutput: readonly string[]): string {
 export function appCheckFailDetail(lines: readonly string[], devOutput: readonly string[]): string {
   return lines.join(" | ") + (devOutput.length > 0 ? ` || dev output: ${devOutput.join(" ⏎ ")}` : "");
 }
+
+/**
+ * Prompt 231 (denemeler 248 ve 250): Faz 9 bulgusunun düzeltme turunda yazılan test "200 bin satırda yükleme 60 ms altında" diye
+ * duvar saatine iddia yazdı; tek başına geçti, sonraki istekte tam koşu paralel çalışırken düştü ve Faz 8 üç kez düştü. Tek kaynak:
+ * şablonun `{{NO_WALL_CLOCK_TEST_RULE}}` yer tutucusu (her Faz 8 koşusunun sistem istemi) ve hata düzeltme kipinin yeniden üretim
+ * testi adımı.
+ */
+export const NO_WALL_CLOCK_TEST_RULE =
+  "Tests do NOT assert on elapsed wall-clock time or a time threshold (e.g. \"finishes in under N ms\", " +
+  "`expect(elapsed).toBeLessThan(...)`): such a test passes on its own and fails when the full suite runs in parallel or the " +
+  "machine is busy. Prove a performance property with a measure that does not depend on machine load: the number of rows " +
+  "read, the number of queries or calls made, the shape of the query (e.g. one aggregate instead of loading the whole " +
+  "history), or how that number grows as the input grows. A test runner's timeout is not an assertion and is not covered by " +
+  "this rule.";
 
 /**
  * SAF (prompt 50 + 93): şablonun `{{DEV_COMMAND}}` değeri. Node: profilin (betiğin) geliştirme komutu. Node dışı bilinen
@@ -711,7 +730,9 @@ export function decideTddGate(i: TddGateInput): TddGateDecision {
         // Prompt 56: yalnız SON sonuç kırmızıysa "KIRMIZI" — ana geçişte artık gözlenen kırmızılar da olur (`reds > 0`
         // tek başına seçmez); MyCL'in kendi koşusu yapılamadıysa doğru metin "doğrulaması yapılamadı".
         i.lastEvent === "tdd-red"
-          ? "final tam-suite KIRMIZI — MyCL'in kendi son test koşusu geçmedi"
+          ? "final tam-suite KIRMIZI — MyCL'in kendi son test koşusu geçmedi" +
+              // Prompt 231: düşen testler kendi satırında; satır `testNamesLine` önekiyle başlar ki ortam/hesap taraması onu atlasın.
+              (i.finalSuiteFailures && i.finalSuiteFailures.length > 0 ? `\n${testNamesLine(i.finalSuiteFailures)}` : "")
           : "final tam-suite doğrulaması yapılamadı (yeşil sonuç yok)",
       );
     }
@@ -2228,6 +2249,8 @@ export class Phase8Controller {
   // GERİ-AL-MI-TUT-MU kanıtı (YZLLM yol haritası "kararı MyCL versin"): SON anchor koşusunun baseline'a göre
   // temizliği. null = anchor hiç koşmadı (erken fail/spawn faultu) → rollbackFixIfNeeded kanıtsızlıkta geri alır.
   private anchorEvidence: { cleanVsBaseline: boolean; newRegressions: string[] } | null = null;
+  /** Prompt 231: son tam koşu düz kırmızıysa (regresyon dalı yok) ayrıştırıcının bulduğu düşen testler; kapı nedenine gider. */
+  private anchorFailedTests: string[] = [];
   /** Prompt 60: çapada yeşile dönen, temelde kırık testler (düzeltme kipi; yoksa boş). */
   private baselineFixedTests: string[] = [];
   /**
@@ -2639,6 +2662,8 @@ export class Phase8Controller {
         `ZORUNLU repro-first sıra:\n` +
         `1. ÖNCE bug'ı yeniden üreten bir test yaz ve koş → testin KIRMIZI (fail) olduğunu ` +
         `DOĞRULA (bug hâlâ üretilebiliyor). Repro yazmadan patch yapma.\n` +
+        // Prompt 231: başarım bulgusunun yeniden üretim testi süre eşiğine dayanmaz (şablondaki kuralın aynısı, tek sabitten).
+        `   ${NO_WALL_CLOCK_TEST_RULE}\n` +
         `2. SONRA minimal patch uygula (plan'daki dosyalara DAR scope).\n` +
         `3. Aynı testi tekrar koş → YEŞİL; ardından FULL suite yeşil.\n` +
         `Gate kırmızı-önce-yeşil sırası arar — repro testi yoksa fix REDDEDİLİR. Eski testleri kırma.`;
@@ -2763,6 +2788,7 @@ export class Phase8Controller {
           String(stackId),
           profile ? (resolveCommand(profile, "dev") ?? resolveCommand(profile, "run")) : null,
         ),
+        NO_WALL_CLOCK_TEST_RULE,
       });
     } catch (err) {
       log.error("phase-8", "template load failed", err);
@@ -3486,6 +3512,7 @@ export class Phase8Controller {
       techDebtPaths,
       techDebtFindings,
       reproOk,
+      finalSuiteFailures: this.anchorFailedTests, // prompt 231
     });
     return { suiteExecutionFailed: false, gate, greens, reds, minGreens, techDebtCount, finalSuiteRun, repro, acCov, acIds, acSource, acSearched };
   }
@@ -3620,6 +3647,8 @@ export class Phase8Controller {
    * repro testini ayrıca zorunlu kılar).
    */
   private async runIntegrityAnchor(): Promise<void> {
+    // Prompt 231: kapı nedenine giden düşen test adları yalnız BU koşudan gelir (erken dönüşte önceki koşunun adları kalmaz).
+    this.anchorFailedTests = [];
     // CLI modunda marker self-report yazımları bitsin (anchor SON event olmalı).
     if (this.cliMode) await Promise.allSettled(this.testResultWrites);
 
@@ -3740,6 +3769,15 @@ export class Phase8Controller {
           _lastRegressionSig.set(key, sig);
         }
       }
+    }
+    // Prompt 231 (deneme 250): düz kırmızıda (regresyon dalına girilmedi) kayıt stderr'in başını taşıyordu (geçen bir testin
+    // gürültüsü); ne ileti ne düşüş nedeni düşen testi adlandırıyordu, hata analizi onu 5 dakikada yeniden buldu. Var olan
+    // ayrıştırıcı kimlik bulursa kayıt, ileti ve (kapı kararında) düşüş nedeni aynı ad satırını taşır; bulamazsa metinler aynen.
+    this.anchorFailedTests = !pass && !this.baseline ? [...parseFailures(`${res.stdout}\n${res.stderr}`)] : [];
+    if (this.anchorFailedTests.length > 0) {
+      const namesLine = testNamesLine(this.anchorFailedTests);
+      detailTail = `FAIL — ${namesLine}`;
+      verdictMsg = `${verdictMsg}\n${namesLine}`;
     }
     // GERİ-AL-MI-TUT-MU kanıtı: bu anchor'ın nihai hükmü (pass = yeşil YA DA regresyonsuz) + yeni kırılanlar.
     // Kırmızı + parser 0 fail (runner anlaşılamadı) → cleanVsBaseline=false, regresyon boş → karar yine geri-al.

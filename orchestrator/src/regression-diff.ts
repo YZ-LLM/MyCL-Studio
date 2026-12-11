@@ -157,11 +157,7 @@ export function testFailureDigest(stdout: string, stderr: string, envLines: read
   const head = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
   const parts: string[] = [];
   if (names.length > 0) {
-    const shown = names.slice(0, 12);
-    parts.push(
-      `${TEST_NAMES_PREFIX}${names.length}): ${head(shown.join(" | "), 300)}` +
-        (names.length > shown.length ? ` (+${names.length - shown.length} daha)` : ""),
-    );
+    parts.push(testNamesLine(names));
   } else {
     parts.push("Kırık test adı ayrıştırılamadı; çıktının başı ve sonu:");
   }
@@ -176,6 +172,20 @@ export function testFailureDigest(stdout: string, stderr: string, envLines: read
   if (out) parts.push(`[stdout sonu]\n${tail(out, 380)}`);
   if (err) parts.push(`[stderr sonu]\n${tail(err, 380)}`);
   return parts.join("\n\n");
+}
+
+/**
+ * SAF: kırık test adları satırı — ilk 12 ad (toplam 300 karakter), gerisi sayıyla. Satır `TEST_NAMES_PREFIX` ile başlar ki
+ * `withoutTestNamesLine` onu ortam/hesap imzası taramasından çıkarsın. `testFailureDigest`'ten çıkarıldı (çıktısı aynen); prompt
+ * 231'den beri Faz 8'in düz kırmızı tam koşusu da aynı satırı yazar.
+ */
+export function testNamesLine(names: readonly string[]): string {
+  const shown = names.slice(0, 12);
+  const joined = shown.join(" | ");
+  return (
+    `${TEST_NAMES_PREFIX}${names.length}): ${joined.length > 300 ? `${joined.slice(0, 300)}…` : joined}` +
+    (names.length > shown.length ? ` (+${names.length - shown.length} daha)` : "")
+  );
 }
 
 /** Gerileme düşüş metninin üst sınırı: çağıranlar önüne kısa bir ilk satır koyar, hata analizi 1500'den keser (prompt 58). */

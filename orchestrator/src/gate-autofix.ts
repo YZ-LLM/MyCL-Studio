@@ -2146,6 +2146,21 @@ export const SUPPRESSION_FIX_GUIDANCE: readonly string[] = [
 ];
 
 /**
+ * Prompt 231 (deneme 250): eski test bildiriminin İKİNCİ izin durumu. Bu istekten önce var olan test YALNIZ duvar saati süre eşiği
+ * yüzünden yük altında düşüyorsa (tek başına geçiyor) üretim kodunda düzeltilecek bir şey yoktu, ayarla ayırmak ölçü gevşetmesiydi,
+ * testi bildirimsiz değiştirmek yasaktı: ajanın geçerli hamlesi kalmıyordu. Bu durumda iddia aynı özelliği yükten bağımsız ölçen
+ * iddiayla değiştirilebilir; bildirim satırı ZORUNLU, MyCL kullanıcıya bugünkü gibi sorar (kapı kodu aynı). Tek kaynak:
+ * `OLD_TEST_FIX_NOTE` ve `oldTestRetryRules` (kapı düzeltmesinin ek denemesi de bunu alır).
+ */
+export const OLD_TEST_TIMING_CASE =
+  "ONE OTHER CASE: if an old test fails ONLY because it asserts a wall-clock time threshold (it passes when run on its own and " +
+  "fails when the full suite runs in parallel or the machine is busy), you may replace that assertion with one that proves the " +
+  "SAME property with a measure that does not depend on machine load (rows read, number of queries or calls, the shape of the " +
+  `query, how that number grows with the input), and you MUST then print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} ` +
+  "<file> :: <old expectation> :: <new behavior> — MyCL then asks the user. Even in this case do NOT raise the threshold, add " +
+  "retries, skip the test, exclude it, or move it to another run configuration.";
+
+/**
  * Prompt 174 B: Faz 8 düzeltme kipinin talimatı — eski test sözleşmedir; hata eski beklentiyi gerçekten geçersiz kılıyorsa
  * (eski test hatalı davranışı doğruluyordu) yapılandırılmış bildirim satırı, MyCL kullanıcıya sorar.
  */
@@ -2153,7 +2168,9 @@ export const OLD_TEST_FIX_NOTE =
   "\n\nOLD TEST PROTECTION: tests that existed BEFORE this request are the contract. Do NOT change or delete their expectations " +
   "(adding a NEW test or a NEW expectation is fine); MyCL compares them with the request start and fails the pass otherwise. " +
   "ONLY if this fix genuinely invalidates an old expectation (the old test asserted the buggy behavior), you may update it, and " +
-  `you MUST then print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior> — MyCL then asks the user.`;
+  `you MUST then print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior> — MyCL then asks the user.` +
+  // Prompt 231: ikinci izin durumu (yalnız süre eşiği yüzünden yük altında düşen eski test), tek sabitten.
+  ` ${OLD_TEST_TIMING_CASE}`;
 
 /** SAF: ek denemenin talimatı — eski beklenti doğru kabul edilir; geçersizse yapılandırılmış bildirim. */
 export function oldTestRetryRules(violations: readonly IntegrityViolation[]): string[] {
@@ -2167,6 +2184,8 @@ export function oldTestRetryRules(violations: readonly IntegrityViolation[]): st
     "ONLY if you conclude the old expectation is genuinely invalidated by the change THIS request intends, you may update it,",
     `and you MUST then print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior>`,
     "MyCL will then ask the user whether the existing behavior may change. Without that line the edit is rejected again.",
+    // Prompt 231: ikinci izin durumu, `OLD_TEST_FIX_NOTE` ile aynı sabit.
+    OLD_TEST_TIMING_CASE,
   ];
 }
 
