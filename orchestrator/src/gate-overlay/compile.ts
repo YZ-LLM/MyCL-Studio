@@ -23,6 +23,9 @@ import { join } from "node:path";
 import { globalConfigDir } from "../paths.js";
 import { log } from "../logger.js";
 import { extractKindBlock, schemaToSkeleton } from "../cli-json.js";
+import { resolveWorkBase } from "../fix/scope.js";
+import { statusChangesSinceIterationBase } from "../git.js";
+import type { State } from "../types.js";
 import type { GatePool } from "./pool.js";
 import {
   dedupeSelections,
@@ -370,6 +373,29 @@ export async function buildOverlayInventory(
     summary: summarizeInventory(files, dirs, truncated, rootManifests),
     truncated,
   };
+}
+
+/**
+ * Prompt 239: kaplama derlenirken bu istekte yazılmış ya da değişmiş dosyalar (dondurma kuralının girdisi).
+ * - `batch`: paralel küme temiz ağaçta ve hiçbir iş başlamadan derlenir; bu istekte henüz hiçbir şey yazılmadı.
+ * - `fresh`: yeni denemenin başı. İlk denemede (yeniden deneme değil) henüz hiçbir şey yazılmadı: taban okunamasa da küme boş
+ *   (bugünkü davranış; git olmayan projede de). Yeniden denemede ilk denemenin tabanına göre ölçülür (prompt 232).
+ * - `resume`: yarıda kalan denemenin sürdürülmesi; iş yazılmış olabilir, tabana göre ölçülür.
+ * Ölçülmesi gereken yerde taban okunamazsa neden döner; dondurma seçimleri reddedilir (çağıran sohbete yazar).
+ */
+export async function overlayRequestChanges(
+  state: Pick<State, "project_root" | "iteration_base_ref" | "iteration_base_ts" | "iteration_started_at" | "request_identity">,
+  mode: "fresh" | "resume" | "batch",
+): Promise<{ requestChanged: ReadonlySet<string> } | { requestChangedUnknown: string }> {
+  if (mode === "batch") return { requestChanged: new Set() };
+  const id = state.request_identity;
+  const nothingYet = mode === "fresh" && !(id !== undefined && id.ts !== id.attempt_ts);
+  const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
+  if (base.kind !== "iteration")
+    return nothingYet ? { requestChanged: new Set() } : { requestChangedUnknown: `istek tabanı yok (${"reason" in base ? base.reason : base.kind})` };
+  const r = await statusChangesSinceIterationBase(state.project_root, base.ref);
+  if (!r.ok) return nothingYet ? { requestChanged: new Set() } : { requestChangedUnknown: r.reason };
+  return { requestChanged: new Set(r.changes.map((c) => c.path)) };
 }
 
 /** SAF: envanteri prompt'a sığan bir özete indirger (üst dizinler + yayılmış örnek dosyalar). */

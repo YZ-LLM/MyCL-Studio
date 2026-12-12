@@ -55,6 +55,13 @@ export interface OverlayContext {
   rootManifests?: ReadonlySet<string>;
   /** Envanter dosya sınırında kesildi mi. Kesildiyse "projede şu dosya YOK" diye kesin konuşulamaz. */
   inventoryTruncated?: boolean;
+  /**
+   * Prompt 239: bu istekte (istek tabanından beri; yeniden denemede ilk denemenin tabanından) yazılmış ya da değişmiş dosyalar.
+   * Verilmezse (eski çağıranlar) dondurma kuralı bugünkü gibidir.
+   */
+  requestChanged?: ReadonlySet<string>;
+  /** Prompt 239: bu istekte değişenler hesaplanamadıysa nedeni; verilirse dondurma seçimi reddedilir (güvenli taraf). */
+  requestChangedUnknown?: string;
 }
 
 export type SelectionFailureCode = "unknown_gate" | "bad_params" | "bad_context";
@@ -192,10 +199,17 @@ type ContextRule = (
 
 const CONTEXT_RULES: Readonly<Record<string, ContextRule>> = {
   // Var olmayan dosya dondurulamaz — böyle bir kilit hiçbir şey korumaz.
-  file_immutable: (params, ctx) =>
-    ctx.projectFiles.has(params.path)
-      ? null
-      : `dondurulacak dosya projede yok: ${params.path}`,
+  // Prompt 239 (deneme 259): isteğin kendi yarım işi (bu istekte yazılmış ya da değişmiş dosya) dondurulamaz. Yeniden denenen
+  // işte seçici, susturma işaretini taşıyan test dosyasını dondurdu; susturma kapısı işaretin o dosyada kaldırılmasını istedi,
+  // kaplama dosyanın değişmesini yasakladı ve iki kapı birbirini kilitledi. Değişenler hesaplanamadıysa dondurma reddedilir.
+  file_immutable: (params, ctx) => {
+    if (!ctx.projectFiles.has(params.path)) return `dondurulacak dosya projede yok: ${params.path}`;
+    if (ctx.requestChangedUnknown !== undefined)
+      return `bu istekte değişen dosyalar hesaplanamadı (${ctx.requestChangedUnknown}): bu istekte yazılmış bir dosyayı dondurmamak için dondurma reddedildi: ${params.path}`;
+    if (ctx.requestChanged?.has(params.path))
+      return `dosya bu istekte yazıldı ya da değişti: ${params.path} — isteğin kendi yarım işi dondurulamaz (onarılabilir kalmalı)`;
+    return null;
+  },
   // Şema referansı gerçek bir dosya olmalı; target üretilecek/değişecek dosyadır,
   // henüz var olmayabilir.
   schema_check: (params, ctx) =>

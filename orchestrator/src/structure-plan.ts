@@ -19,6 +19,7 @@ import { substitute } from "./template-engine.js";
 import { escalatedModelEffort } from "./escalation.js";
 import { isExcludedScopePath } from "./git.js";
 import { DEPENDENCY_MANIFEST_FILES } from "./gate-overlay/select.js";
+import { getActiveOverlay } from "./gate-overlay/compile.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { detectStack } from "./intent-router/handlers/command.js";
 import { impactContextForAgent, workPacketForAgent } from "./phase-3.js";
@@ -103,6 +104,8 @@ export function validateStructurePlan(
     onDisk: (rel: string) => boolean;
     /** Prompt 233: verilirse (yerel yazar seçili) test olmayan dosyanın iş tanımı alanları zorunlu; `diskText` kullanılan dosyanın içeriği. */
     job?: { diskText: (rel: string) => string | null };
+    /** Prompt 239: bu yinelemenin kapılarının dondurduğu dosyalar (`file_immutable`); plan onları değiştiremez. */
+    frozen?: ReadonlySet<string>;
   },
 ): StructurePlanValidation {
   const errors: string[] = [];
@@ -142,6 +145,9 @@ export function validateStructurePlan(
       const exists = ctx.onDisk(path);
       if (action === "modify" && !exists) errors.push(`${at}: action is "modify" but the file does not exist — use "create"`);
       if (action === "create" && exists) errors.push(`${at}: action is "create" but the file already exists — use "modify"`);
+      // Prompt 239: kaplamanın dondurduğu dosyayı plan değiştiremez (ajanın düzenlemesi reddedilir); çelişki onarım çağrısına gider.
+      if (ctx.frozen?.has(path))
+        errors.push(`${at}: this file is frozen for this iteration (gate file_immutable) and can not be changed — leave it out of the plan and do the work without changing it`);
     }
     // (e) ölçüt adları
     const acs = f.acs;
@@ -762,6 +768,8 @@ export async function runStructurePlanStep(
       return res;
     });
   const onDisk = new Set<string>();
+  // Prompt 239: bu yinelemenin kaplamasının dondurduğu dosyalar (etkin kaplama yoksa boş).
+  const frozen = new Set((getActiveOverlay()?.selections ?? []).filter((x) => x.gate_id === "file_immutable").map((x) => x.params.path ?? ""));
   const usedText = new Map<string, string>();
   const started = Date.now();
   emitChatMessage("system", "🧱 Yapı planı çıkarılıyor (kod yazılmadan önce değişecek dosyalar)…");
@@ -810,6 +818,7 @@ export async function runStructurePlanStep(
           acIds,
           onDisk: (p) => onDisk.has(p),
           ...(rules !== null ? { job: { diskText: (p: string) => usedText.get(p) ?? null } } : {}),
+          frozen,
         }),
       aborted: deps.aborted,
     });

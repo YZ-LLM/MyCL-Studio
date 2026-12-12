@@ -420,6 +420,7 @@ import {
   archiveActiveOverlay,
   buildOverlayInventory,
   compileOverlayFromProposal,
+  overlayRequestChanges,
   computeBaselines,
   computeDirBaselines,
   getActiveOverlay,
@@ -6671,6 +6672,19 @@ async function compileIterationOverlay(taskTexts: string[], reason: string): Pro
     _drainActive = false; // sıradaki işler aynı bozuk sözlükle denemelerini yakmasın
     return false;
   }
+  // Prompt 239: bu istekte yazılmış ya da değişmiş dosya dondurulamaz (isteğin kendi yarım işi onarılabilir kalır). Değişenler
+  // hesaplanamazsa dondurma seçimleri reddedilir ve bu görünür yazılır.
+  const reqChanges = await overlayRequestChanges(
+    runtime.state,
+    reason === "parallel-batch" ? "batch" : reason.startsWith("resume") ? "resume" : "fresh",
+  ).catch((e: unknown) => ({ requestChangedUnknown: String(e).slice(0, 160) }));
+  if ("requestChangedUnknown" in reqChanges)
+    emitChatMessage(
+      "system",
+      `ℹ️ Bu istekte yazılan ya da değişen dosyalar hesaplanamadı (${reqChanges.requestChangedUnknown}) — bu iterasyonda dosya ` +
+        "dondurma seçimleri reddedilecek (isteğin kendi işi onarılabilir kalsın).",
+    );
+  inventory = { ...inventory, ctx: { ...inventory.ctx, ...reqChanges } };
 
   // İKİ deneme: ilk turda eksik/bozuk JSON yaygın bir model hatası ve tekrarı ucuz. İkincisi de
   // okunamazsa TAHMİN ETMEYİZ — yarım anlaşılmış bir öneriden kısıt üretmek yanlış engelleme demektir.
