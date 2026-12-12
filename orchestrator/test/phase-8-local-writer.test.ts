@@ -389,7 +389,7 @@ describe("Faz 8 bağlantısı", () => {
   it("şablon: yerel yazım kapalıyken bugünkü metin (yer tutucu boş), açıkken tek koşullu talimat", () => {
     const raw = readFileSync(new URL("../../assets/templates/phase-08-tdd.md", import.meta.url), "utf-8");
     expect(raw.split("{{LOCAL_WRITER_RULE}}").length - 1).toBe(1);
-    const vars = { PROJECT_ROOT: "/p", SPEC_PATH: "s.md", DEV_COMMAND: "npm run dev", NO_WALL_CLOCK_TEST_RULE: "R" };
+    const vars = { PROJECT_ROOT: "/p", SPEC_PATH: "s.md", DEV_COMMAND: "npm run dev", NO_WALL_CLOCK_TEST_RULE: "R", RULE_SUPPRESSION_BAN: "B" };
     const off = substitute(raw, { ...vars, LOCAL_WRITER_RULE: "" });
     expect(off).toBe(substitute(raw.replace("{{LOCAL_WRITER_RULE}}", ""), vars));
     expect(off).not.toContain("Local writer active");

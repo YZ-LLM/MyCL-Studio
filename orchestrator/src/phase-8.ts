@@ -9,6 +9,7 @@
 // v15.7 (2026-05-27): Dosya header rot düzeltildi (eski "phase-9" yazıyordu).
 // Phase8Controller → Phase 8 = TDD.
 
+import { RULE_SUPPRESSION_BAN } from "./agent-language.js";
 import { agentFileListSection, planHasJobFields, sealedStructurePlan, type SealedStructurePlan } from "./structure-plan.js";
 import { PROJECT_RULES_REL, readProjectRules } from "./project-rules.js";
 import { localModelUnavailableReason } from "./ollama.js";
@@ -109,7 +110,7 @@ import {
   fixChangedFiles,
   fixHeld,
   installAfterFixIfNeeded,
-  integrityFailTag,
+  integrityFailReason,
   integrityHeadline,
   integrityLines,
   changedFilesSinceFixSnapshot,
@@ -2899,6 +2900,8 @@ export class Phase8Controller {
         substitute(tmpl, {
           PROJECT_ROOT: this.state.project_root,
           SPEC_PATH: currentSpecRelPath(this.state),
+          // Prompt 238: susturma yasağı tek kaynaktan (düşman testi ajanı aynı metni alır).
+          RULE_SUPPRESSION_BAN,
           // Prompt 233 C: şablonun tek koşullu talimatı — yalnız yerel yazım etkinken dolu; değilse şablon bugünkü metin.
           LOCAL_WRITER_RULE: localRule,
           DEV_COMMAND: templateDevCommand(
@@ -3328,7 +3331,8 @@ export class Phase8Controller {
       await reportIntegrityMeasureGaps(this.state.project_root, 8, supp, "phase-8-suppression-unverified", this.state.iteration_started_at ?? "");
       if (supp.status === "fail") {
         const lines = integrityLines(supp.violations);
-        this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join("; ")}`.slice(0, 600);
+        // Prompt 238: susturmada neden düzeltmenin hedefini (bildirilen dosya ve satır) taşır.
+        this.lastFailReason = integrityFailReason(supp.violations);
         this.lastFailEscalatable = true; // kuralın ya da ölçünün düştüğü neden kodda düzeltilebilir
         this.lastFailSuiteGreen = false; // işaretle ya da gevşetilmiş ölçüyle alınan yeşil sayılmaz
         for (const [kind, event] of [

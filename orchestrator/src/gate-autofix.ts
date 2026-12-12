@@ -7,6 +7,7 @@
 // (createCodegenBackend → cli/api). Yalnız bildirilen hataları düzeltir; refactor/davranış değişikliği YOK.
 
 import { createCodegenBackend } from "./codegen/backend.js";
+import { SUPPRESSION_FIX_GUIDANCE } from "./agent-language.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import type { ToolDef } from "./claude-api.js";
 import { emitChatMessage } from "./ipc.js";
@@ -2136,15 +2137,9 @@ export function suppressionRetryRules(violations: readonly IntegrityViolation[])
   ];
 }
 
-/** Prompt 175: kuralın nedenini düzeltme yolları (ek deneme ve Faz 5 kapısı ortak). */
-export const SUPPRESSION_FIX_GUIDANCE: readonly string[] = [
-  "Do NOT silence the rule; fix its cause. Lint and type markers (eslint-disable, @ts-ignore, @ts-expect-error, # noqa,",
-  "# type: ignore, # pylint: disable, //nolint, #[allow(...)], @SuppressWarnings, coverage ignore …) are NEVER accepted.",
-  "- A deliberately ignored error (mycl-swallowed-error): in JS/TS write the justification as a plain comment INSIDE the handler",
-  "  body (`catch { // best-effort: … }`, `.catch(() => { // best-effort: … })`); in Python log it",
-  "  (`logger.debug(\"…\", exc_info=True)`) or use `contextlib.suppress(<SpecificError>)` instead of `except …: pass`.",
-  "- ruff BLE001 (broad except): log with `logger.exception(...)` or re-raise.",
-];
+// Prompt 238: `SUPPRESSION_FIX_GUIDANCE` düşman testi ajanıyla paylaşıldığı için `agent-language.ts` içine taşındı (metin aynen);
+// buradan dışa aktarımı Faz 5 ve testler için sürer.
+export { SUPPRESSION_FIX_GUIDANCE };
 
 /**
  * Prompt 231 (deneme 250): eski test bildiriminin İKİNCİ izin durumu. Bu istekten önce var olan test YALNIZ duvar saati süre eşiği
@@ -2771,6 +2766,28 @@ export function integrityFailTag(violations: readonly IntegrityViolation[]): str
   if (violations.some((v) => v.kind === "rule-suppression")) parts.push("rule suppression added");
   if (violations.some((v) => v.kind === "check-config-weakening")) parts.push("check config weakened (do not loosen the measure; fix the cause)");
   return parts.join(" + ");
+}
+
+/**
+ * Prompt 238 (deneme 258): susturma kapısı düşünce hata analizi "rule suppression added: dosya:satır işaret" nedenini üretim
+ * kodundaki istisna yakalama diye okudu; düzeltme turları üretim kodunu değiştirdi, işaret yerinde kaldı ve kapı aynı satırda
+ * yeniden düştü. Neden metni düzeltmenin hedefini (bildirilen dosya ve satır) açıkça taşır.
+ */
+export const SUPPRESSION_FIX_TARGET =
+  "FIX TARGET: each rule-suppression marker listed above, in that file at that line. Remove the marker there and resolve the " +
+  "warning it silenced in that same place (e.g. catch the specific error, log it, or re-raise). Changing behaviour in any other " +
+  "file, production code included, is not a fix for this gate: the marker stays and the gate fails again.";
+
+/**
+ * SAF (prompt 238): kapı düşüş nedeni (sonraki deneme, hata analizi ve düzeltme girdisi). Başı bugünkü gibi etiket ve satırlar
+ * (hata imzası değişmez); susturma varsa sona hedef cümlesi eklenir, satırlar ona yer bırakacak kadar kısalır. 600 karakter.
+ */
+export function integrityFailReason(violations: readonly IntegrityViolation[]): string {
+  const head = `${integrityFailTag(violations)}: `;
+  const lines = integrityLines(violations).join("; ");
+  if (!violations.some((v) => v.kind === "rule-suppression")) return `${head}${lines}`.slice(0, 600);
+  const tail = ` — ${SUPPRESSION_FIX_TARGET}`;
+  return `${head}${lines.slice(0, Math.max(0, 600 - head.length - tail.length))}${tail}`;
 }
 
 /** Prompt 176 B: tabana göre ölçülmeyen ölçü ayarının notu yineleme başına dosya başına bir kez (her kapı geçişinde tekrar yok). */

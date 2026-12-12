@@ -8,6 +8,7 @@
 //
 // Gerçek git/dosya sistemi kullanılmaz: değişen dosya listesi ve denetim yazımı taklit edilir.
 
+import { RULE_SUPPRESSION_BAN } from "../src/agent-language.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { changedVsSnapshotMock, getChangedFilesMock, appendAuditMock, logInfoMock } = vi.hoisted(() => ({
@@ -439,6 +440,8 @@ describe("Faz 8 şablonu — uygulama bütün hâlinde çalışır maddesi", () 
       NO_WALL_CLOCK_TEST_RULE,
       // Prompt 233: yerel yazarın koşullu talimatı; yerel yazım kapalıyken boş (şablon bugünkü metin).
       LOCAL_WRITER_RULE: "",
+      // Prompt 238: susturma yasağı tek kaynaktan.
+      RULE_SUPPRESSION_BAN,
     });
     expect(out).toContain("The project's dev command — **`npm run dev`**, the command MyCL runs to open the app");
     expect(out).toContain("projenin geliştirme komutu\n  (`npm run dev`)");

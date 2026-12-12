@@ -172,3 +172,21 @@ export const DECISION_PRINCIPLES = [
   "- QUALITY IS A FIXED CONSTRAINT; NO HALF-FINISHED WORK. Speed only where it does not lower quality. Either finish completely, or stop at a clean boundary and state honestly what is done and what is not. NEVER fake-green: do not stub, skip, weaken, or disable a gate/test to make it pass.",
   "- DO NOT DECIDE WHAT A GATE ALREADY CATCHES. Do not write a separate decision or rule for something a gate has already caught — the gate will catch it again. A condition that code can measure (exit code, file state, a pure check) is enforced by a deterministic gate; use an instruction only where code cannot measure.",
 ].join("\n");
+
+/**
+ * Prompt 238 (deneme 258): bağımsız düşman testi ajanı kendi test dosyasına `# noqa: BLE001` yazdı; susturma kapısı Faz 8'i üç kez
+ * düşürdü. Yasak metni tek kaynaktır: Faz 8 şablonunun `{{RULE_SUPPRESSION_BAN}}` yer tutucusu ve düşman testi ajanının talimatı.
+ */
+export const RULE_SUPPRESSION_BAN =
+  "`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `# noqa`, `# type: ignore`, `nosemgrep`, `nosec`, coverage-ignore " +
+  "comments and the like. MyCL counts the markers added in this request and fails the phase; fix the rule's cause instead.";
+
+/** Prompt 175: kuralın nedenini düzeltme yolları (ek deneme, Faz 5 kapısı ve prompt 238'den beri düşman testi ajanı ortak). */
+export const SUPPRESSION_FIX_GUIDANCE: readonly string[] = [
+  "Do NOT silence the rule; fix its cause. Lint and type markers (eslint-disable, @ts-ignore, @ts-expect-error, # noqa,",
+  "# type: ignore, # pylint: disable, //nolint, #[allow(...)], @SuppressWarnings, coverage ignore …) are NEVER accepted.",
+  "- A deliberately ignored error (mycl-swallowed-error): in JS/TS write the justification as a plain comment INSIDE the handler",
+  "  body (`catch { // best-effort: … }`, `.catch(() => { // best-effort: … })`); in Python log it",
+  "  (`logger.debug(\"…\", exc_info=True)`) or use `contextlib.suppress(<SpecificError>)` instead of `except …: pass`.",
+  "- ruff BLE001 (broad except): log with `logger.exception(...)` or re-raise.",
+];

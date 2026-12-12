@@ -66,7 +66,7 @@ import { emitChatMessage, emitError, emitPhaseRunning } from "./ipc.js";
 import {
   changedFilesSinceFixSnapshot,
   CHECK_CONFIG_FIX_GUIDANCE,
-  integrityFailTag,
+  integrityFailReason,
   integrityHeadline,
   integrityLines,
   measureRequestIntegrity,
@@ -1170,7 +1170,7 @@ export class Phase5Controller {
         `⛔ Faz 5: bu istekte ${integrityHeadline(supp.violations)} (${lines.length}) — kural susturularak ya da ölçü gevşetilerek kapı geçilemez, nedeni düzeltilmeli. Faz 5 başarısız sayıldı.\n` +
           lines.slice(0, 10).map((l) => `• ${l}`).join("\n"),
       );
-      this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join("; ")}`.slice(0, 600);
+      this.lastFailReason = integrityFailReason(supp.violations); // prompt 238: susturmada düzeltme hedefi
       for (const [kind, event] of [
         ["rule-suppression", "phase-5-suppression-refused"],
         ["check-config-weakening", "phase-5-check-config-refused"],

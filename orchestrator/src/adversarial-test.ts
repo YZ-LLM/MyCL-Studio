@@ -12,7 +12,7 @@ import { bashCommandTrace, runClaudeCli } from "./cli-run.js";
 import { readSpecForGate } from "./phase-artifacts.js";
 import { SUBAGENT_SPAWN_TOOLS } from "./tool-policy.js";
 import { backendForRole } from "./config.js";
-import { FILE_TOOLS_RULE, VERIFY_BEFORE_CLAIM } from "./agent-language.js";
+import { FILE_TOOLS_RULE, RULE_SUPPRESSION_BAN, SUPPRESSION_FIX_GUIDANCE, VERIFY_BEFORE_CLAIM } from "./agent-language.js";
 import { appendAudit } from "./audit.js";
 import { emitChatMessage, emitClaudeStream } from "./ipc.js";
 import { log } from "./logger.js";
@@ -110,6 +110,12 @@ export const ADVERSARIAL_SYSTEM = [
   "  agent can write there and MyCL rewrites those files itself, so such a test can never be fixed; MyCL removes a new",
   "  test file that reads `.mycl/`. If an AC mentions a MyCL record, skip that part. The project's own files outside",
   "  `.mycl/` (its docs included) are fine to test.",
+  "",
+  // Prompt 238 (deneme 258): ajan kendi test dosyasına `# noqa: BLE001` yazdı; susturma kapısı Faz 8'i üç kez düşürdü. Yasak ve
+  // işaretsiz yazım yolları Faz 8 yazarıyla ve kapı düzeltmesiyle aynı kaynaktan.
+  "## NO RULE-SUPPRESSION MARKERS — in your test files too",
+  `- ${RULE_SUPPRESSION_BAN}`,
+  ...SUPPRESSION_FIX_GUIDANCE,
   "",
   "## BEFORE YOU FINISH — the suite must match your verdict",
   "- Run the FULL test suite. Every test you wrote must either PASS or demonstrate a real AC violation that you list in",

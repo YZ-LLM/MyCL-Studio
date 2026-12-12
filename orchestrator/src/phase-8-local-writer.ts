@@ -17,6 +17,7 @@ import {
   type OllamaChatResult,
 } from "./ollama.js";
 import { isDependencyManifest, jobDefinitionText, needsJobFields, type StructurePlan, type StructurePlanFile } from "./structure-plan.js";
+import { RULE_SUPPRESSION_BAN } from "./agent-language.js";
 import { looksLikeTestFile } from "./phase-8.js";
 import { PROJECT_RULES_REL } from "./project-rules.js";
 
@@ -30,7 +31,9 @@ export const LOCAL_WRITER_SYSTEM =
   "of the other project files it uses, the rules it follows, the tests it must pass) and, when the file already exists, its " +
   "current content. Answer with the COMPLETE content of the file in ONE fenced code block and nothing else: no explanation, no " +
   "second block, no placeholder, no TODO, no omitted part. Keep every existing behaviour of a file that already exists unless " +
-  "the job definition changes it.";
+  "the job definition changes it. No rule-suppression markers: " +
+  // Prompt 238: susturma yasağı tek kaynaktan (Faz 8 şablonu ve düşman testi ajanıyla aynı metin).
+  RULE_SUPPRESSION_BAN;
 
 /**
  * SAF: planın yerel modelin yazacağı üretim dosyaları, planın sırasıyla: test dosyası olmayanlar. Prompt 236: bağımlılık

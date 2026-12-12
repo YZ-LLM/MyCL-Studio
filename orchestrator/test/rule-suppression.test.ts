@@ -368,7 +368,8 @@ describe("kablolama (prompt 175)", () => {
     expect(measure).toBeGreaterThan(0);
     expect(measure).toBeLessThan(p8.indexOf('event: "phase-8-complete",'));
     expect(p8).toContain('["rule-suppression", "phase-8-suppression-refused"],');
-    expect(p8).toContain("this.lastFailReason = `${integrityFailTag(supp.violations)}: ${lines.join(\"; \")}`.slice(0, 600);");
+    // Prompt 238: neden metni düzeltme hedefini taşıyan saf işlevden (başı bugünkü etiket ve satırlar).
+    expect(p8).toContain("this.lastFailReason = integrityFailReason(supp.violations);");
     expect(p8).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;");
     expect(p8).toContain("in-phase fix refused: it added a rule-suppression marker");
     const p5 = src("phase-5.ts");

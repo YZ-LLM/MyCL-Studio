@@ -5,6 +5,7 @@
 // Üç bağımsız değişiklik: (1) yeni testler süre eşiğine dayanmaz, (2) eski testteki süre eşiği için bildirim satırı kullanılabilir
 // (kullanıcıya bugünkü gibi sorulur), (3) düz kırmızı tam koşuda düşen testin adı kayda, iletiye ve düşüş nedenine girer.
 
+import { RULE_SUPPRESSION_BAN } from "../src/agent-language.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { codeText, oneLine } from "./helpers/source-text.js";
@@ -35,6 +36,8 @@ describe("prompt 231 · 1. yeni testler süre eşiğine dayanmaz", () => {
       NO_WALL_CLOCK_TEST_RULE,
       // Prompt 233: yerel yazarın koşullu talimatı; yerel yazım kapalıyken boş (şablon bugünkü metin).
       LOCAL_WRITER_RULE: "",
+      // Prompt 238: susturma yasağı tek kaynaktan.
+      RULE_SUPPRESSION_BAN,
     });
     expect(out).toContain(`\n- ${NO_WALL_CLOCK_TEST_RULE}\n`);
     expect(out).not.toMatch(/\{\{\s*NO_WALL_CLOCK_TEST_RULE/);
