@@ -10,7 +10,7 @@
 // Phase8Controller → Phase 8 = TDD.
 
 import { RULE_SUPPRESSION_BAN } from "./agent-language.js";
-import { agentFileListSection, planHasJobFields, sealedStructurePlan, type SealedStructurePlan } from "./structure-plan.js";
+import { agentFileListSection, phase8Slices, planHasJobFields, sealedStructurePlan, type Phase8Slice, type SealedStructurePlan } from "./structure-plan.js";
 import { PROJECT_RULES_REL, readProjectRules } from "./project-rules.js";
 import { localModelUnavailableReason } from "./ollama.js";
 import {
@@ -55,7 +55,7 @@ import {
   isRuntimeProdFile,
 } from "./file-classify.js";
 import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
-import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef } from "./git.js";
+import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef, lineDeltaBetweenTrees, snapshotWorkTree } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -82,7 +82,7 @@ import {
   type PlacedFile,
 } from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
-import { parseFailures, computeRegression, baselineFromRun, testNamesLine } from "./regression-diff.js";
+import { parseFailures, computeRegression, baselineFromRun, regressionVerdict, testNamesLine, type RegressionBaseline } from "./regression-diff.js";
 import {
   readBehaviorBaseline,
   verifyNoUnconsentedRegression,
@@ -126,7 +126,7 @@ import {
   type PostFixInstall,
 } from "./gate-autofix.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
-import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
+import { askConsentChoice, askOldTestChangeConsent } from "./behavior-consent-gate.js";
 import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
@@ -2177,6 +2177,122 @@ export function clearRegressionSig(projectRoot: string, iteration: number): void
   _lastRegressionSig.delete(`${projectRoot}::${iteration}`);
 }
 
+// ───────── Faz 8 dilim döngüsü (prompt 246) ─────────
+// Ümit, 2026-12-14: "evet hocanın dediği gibi yap." Hocanın ilkesi: döngüyü, dallanmayı ve durmayı program yürütür; model yalnız
+// dar bir dilimi yazar. Mühürlü yapı planı iki ya da daha çok dilim veriyorsa Faz 8 ölçüt başına dilimlere bölünür (bölme
+// `phase8Slices`), her dilim taze bir ajan oturumudur, testi MyCL koşar (stack profilinin `test` komutu), düşerse aynı dilime en
+// çok üç geri dönüş, sonra kullanıcıya sorulur. Faz 8 sonundaki kapılar dilimlerin toplam sonucuna karşı bugünkü gibi koşar.
+
+export const PHASE8_SLICES_EVENT = "phase-8-slices";
+export const PHASE8_SLICE_END_EVENT = "phase-8-slice-end";
+export const PHASE8_SLICE_OFF_EVENT = "phase-8-slice-off";
+/** İlk denemeden sonra aynı dilime en çok kaç kez geri dönülür. */
+export const SLICE_MAX_RETURNS = 3;
+/** Bu sayıyı aşan dilim yalnız kayda işaretlenir (bu adımda engel yok). */
+export const SLICE_LINES_NOTE = 200;
+/** Geri dönüş iletisine giden test çıktısının en çok uzunluğu (sondan). */
+export const SLICE_FAILURE_TAIL = 4000;
+export const SLICE_ASK_NEXT = "Sonraki dilime geç (Faz 8 sonundaki kapılar karar verir)";
+export const SLICE_ASK_STOP = "Faz 8'i durdur";
+
+/** SAF: dilim kaydının plan anahtarı (planın özetinin ilk 12 karakteri; sürdürme bununla eşleşir). */
+export function slicePlanKey(plan: { hash: string }): string {
+  return plan.hash.slice(0, 12);
+}
+
+/** SAF: spec'teki `- **ACn**: metin` satırlarından ölçüt metinleri. */
+export function parseAcTexts(spec: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const re = /^\s*-\s+\*\*(AC\d+)\*\*:\s*(.*)$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(spec)) !== null) if (!out.has(m[1]!)) out.set(m[1]!, m[2]!.trim());
+  return out;
+}
+
+/**
+ * SAF: dilim yolu bu geçişte kapalı mı — kapalıysa neden (denetim satırına yazılır), açıksa null. Düzeltme kipini çağıran ayrıca
+ * eler (orada kayıt da yazılmaz: düzeltme geçişleri bugünkü gibi).
+ */
+export function sliceOffReason(p: { isPiece: boolean; localSelected: boolean; planPresent: boolean; slices: number; pending: number }): string | null {
+  if (p.isPiece) return "iş parçası (bugünkü tek oturum yolu)";
+  if (p.localSelected) return "yerel yazar seçili (bugünkü yerel yazım yolu)";
+  if (!p.planPresent) return "mühürlü yapı planı yok";
+  if (p.slices < 2) return `planda ${p.slices} dilim çıktı`;
+  if (p.pending === 0) return "bütün dilimler bu yinelemede bitti (yeniden koşu, tek oturum)";
+  return null;
+}
+
+/** SAF: bu yinelemede bu planın biten dilimleri (sürdürmede yeniden yazılmaz). Kullanıcının durdurduğu dilim bitmiş sayılmaz. */
+export function doneSliceIndexes(
+  events: ReadonlyArray<{ ts?: number; event?: string; detail?: unknown }>,
+  planKey: string,
+  since: number,
+): Set<number> {
+  const done = new Set<number>();
+  for (const e of events) {
+    if (e.event !== PHASE8_SLICE_END_EVENT || (e.ts ?? 0) < since || typeof e.detail !== "string") continue;
+    if (!e.detail.includes(` plan=${planKey} `) || / status=red-stopped\b/.test(e.detail)) continue;
+    const m = /^slice=(\d+)\//.exec(e.detail);
+    if (m) done.add(Number(m[1]));
+  }
+  return done;
+}
+
+/**
+ * SAF: dilim oturumunun ilk iletisi — yalnız dilimin ölçütleri, dosyaları ve önceki dilimlerde değişen dosyaların adları (artı
+ * çağıranın verdiği bağlam notları: bekleyen göçler ve proje bölümü ilk dilimde, davranış onayı ve dil şartı her dilimde).
+ * Geri dönüşte MyCL'in koştuğu komut ve çıktısının sonu eklenir.
+ */
+export function sliceMessage(p: {
+  slice: { index: number; acs: readonly string[]; files: ReadonlyArray<{ path: string; action: string; purpose: string }> };
+  total: number;
+  iteration: number;
+  acTexts: ReadonlyMap<string, string>;
+  earlierChanged: readonly string[];
+  notes: string;
+  failure?: { cmd: string; output: string; returnNo: number };
+}): string {
+  const { slice } = p;
+  const acs = slice.acs.map((a) => `- ${a}: ${p.acTexts.get(a) ?? "(text not found in the spec)"}`).join("\n");
+  const files = slice.files.map((f) => `- ${f.path} (${f.action}) — ${f.purpose}`).join("\n");
+  const earlier = p.earlierChanged.length > 0 ? p.earlierChanged.map((f) => `- ${f}`).join("\n") : "- none";
+  const failure = p.failure
+    ? `\n\n## Return ${p.failure.returnNo}/${SLICE_MAX_RETURNS}: the tests failed after the previous session of this slice\n` +
+      `MyCL ran \`${p.failure.cmd}\`. End of its output:\n\`\`\`\n${p.failure.output.slice(-SLICE_FAILURE_TAIL)}\n\`\`\`\n` +
+      "Fix this failure within this slice. Do not start work on other acceptance criteria."
+    : "";
+  return (
+    `Begin Phase 8, slice ${slice.index} of ${p.total} (iteration ${p.iteration}). MyCL splits Phase 8 into slices; each slice is ` +
+    "a separate session. Work ONLY on this slice: the other acceptance criteria are written in their own sessions.\n\n" +
+    `## Acceptance criteria of this slice\n${acs}\n\n` +
+    `## Files of this slice (sealed structure plan)\n${files}\n\n` +
+    `## Files changed by earlier slices (names only; open one only if you need its interface)\n${earlier}\n\n` +
+    "Write the tests for these criteria first (put the AC id in each test name), then the code that makes them pass. Run the " +
+    "tests and finish when they are green. MyCL runs the test command itself after this session." +
+    p.notes +
+    failure
+  );
+}
+
+/** SAF: dilim sonu denetim ayrıntısı (sıra, plan, ölçüt, satır, deneme, durum, süre). */
+export function sliceEndDetail(p: {
+  index: number;
+  total: number;
+  planKey: string;
+  acs: readonly string[];
+  lines: { added: number; deleted: number; files: number } | { unmeasured: string };
+  tries: number;
+  status: "green" | "red-continued" | "red-stopped" | "unverified";
+  ms: number;
+}): string {
+  const lines =
+    "unmeasured" in p.lines
+      ? `lines=unmeasured why="${p.lines.unmeasured.replace(/\s+/g, " ").slice(0, 120)}"`
+      : `files=${p.lines.files} added=${p.lines.added} deleted=${p.lines.deleted} lines=${p.lines.added + p.lines.deleted}` +
+        (p.lines.added + p.lines.deleted > SLICE_LINES_NOTE ? ` over${SLICE_LINES_NOTE}=yes` : "");
+  return `slice=${p.index}/${p.total} plan=${p.planKey} acs=${p.acs.join(",")} ${lines} tries=${p.tries} status=${p.status} ms=${p.ms}`;
+}
+
 export class Phase8Controller {
   public statePatch: Partial<State> = {};
   private base: CodegenBackend | null = null;
@@ -2328,6 +2444,178 @@ export class Phase8Controller {
       return null;
     }
     return { plan, rules, writer };
+  }
+
+  /**
+   * Prompt 246: dilim yolu bu geçişte kullanılacak mı. Kapalıysa neden denetim satırına (`phase-8-slice-off`) yazılır ve null
+   * döner (bugünkü tek oturum yolu; sohbete satır yazılmaz, çıktı bugünküyle aynı). Düzeltme kipinde çağrılmaz.
+   */
+  private async sliceDecision(
+    localSelected: boolean,
+  ): Promise<{ plan: SealedStructurePlan; slices: Phase8Slice[]; done: Set<number> } | null> {
+    const root = this.state.project_root;
+    // İş parçası ve yerel yazarda plan okunmaz (o yollar bugünkü gibi; neden yine kayda yazılır).
+    const plan = this.isPiece || localSelected ? null : await sealedStructurePlan(this.state).catch(() => null);
+    const slices = plan ? phase8Slices(plan, await this.getAcIds()) : [];
+    const done = plan
+      ? doneSliceIndexes(await readAuditLog(root).catch(() => []), slicePlanKey(plan), this.state.iteration_started_at ?? 0)
+      : new Set<number>();
+    const reason = sliceOffReason({
+      isPiece: this.isPiece,
+      localSelected,
+      planPresent: plan !== null,
+      slices: slices.length,
+      pending: slices.filter((s) => !done.has(s.index)).length,
+    });
+    if (reason !== null || plan === null) {
+      await appendAudit(root, {
+        ts: Date.now(),
+        phase: 8,
+        event: PHASE8_SLICE_OFF_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `reason="${reason ?? "plan yok"}"`,
+      }).catch((e) => log.warn("phase-8", "dilim kapalı kaydı yazılamadı", e));
+      return null;
+    }
+    return { plan, slices, done };
+  }
+
+  /** Prompt 246: dilim testinin komutu — stack profilinin `test` komutu (kural 1; stack ajan yazdıktan sonra yeniden tespit edilir). */
+  private async sliceTestCmd(): Promise<string | null> {
+    const fresh = redetectStackIfUnknown(this.state, "phase-8 slice");
+    if (fresh) {
+      this.state.stack = fresh;
+      this.statePatch = { ...this.statePatch, stack: fresh };
+    }
+    return resolveMechanicalCmd({ type: "profile_key", key: "test" }, this.state);
+  }
+
+  /**
+   * Prompt 246: dilim döngüsü. Biten dilimler (bu yineleme, bu plan) atlanır. Her dilim: taze oturum → MyCL testi koşar (temele
+   * göre; temelde de kırık olan test dilimi düşürmez) → düşerse çıktının sonuyla aynı dilime yeni oturum, en çok üç kez → sonra
+   * kullanıcıya sorulur. Dilim sonunda satır sayısı ve durum denetim kaydına. false: durduruldu, ajan düştü ya da kullanıcı
+   * Faz 8'i durdurdu (`lastFailReason` dolu).
+   */
+  private async runSlices(
+    s: { plan: SealedStructurePlan; slices: Phase8Slice[]; done: Set<number> },
+    backendOpts: Parameters<typeof createCodegenBackend>[0],
+    notes: { first: string; every: string },
+  ): Promise<boolean> {
+    const root = this.state.project_root;
+    const total = s.slices.length;
+    const planKey = slicePlanKey(s.plan);
+    const acTexts = parseAcTexts(await readSpecForGate(this.state).catch(() => ""));
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: 8,
+      event: PHASE8_SLICES_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `n=${total} plan=${planKey} done=${s.done.size} acs=${s.slices.map((x) => x.acs.join("+")).join(",")}`.slice(0, 400),
+    });
+    emitChatMessage(
+      "system",
+      `🧩 Faz 8 ${total} dilimde yazılıyor: kabul ölçütü başına bir dilim, her dilim ayrı oturum, testi MyCL koşuyor` +
+        (s.done.size > 0 ? `; ${s.done.size} dilim bu istekte zaten bitti, yeniden yazılmıyor.` : "."),
+    );
+    // Temel: dilimlerden önce test takımı (varsa). Temelde kırık olan test dilimi düşürmez; temel yoksa kırmızı mutlak sayılır.
+    let baseline: RegressionBaseline | null = null;
+    const baseCmd = await this.sliceTestCmd();
+    if (baseCmd) {
+      const r = await this.runCmdResult(baseCmd);
+      if (!isMissingCommand(r)) baseline = baselineFromRun(r.code, `${r.stdout}\n${r.stderr}`);
+    }
+    const changed: string[] = [];
+    const addChanged = (paths: readonly string[]) => {
+      for (const p of paths) if (!changed.includes(p)) changed.push(p);
+    };
+    for (const slice of s.slices) {
+      if (s.done.has(slice.index)) {
+        addChanged(slice.files.map((f) => f.path));
+        continue;
+      }
+      const t0 = Date.now();
+      const before = await snapshotWorkTree(root);
+      const label = `Dilim ${slice.index}/${total} (${slice.acs.join(", ")})`;
+      let failure: { cmd: string; output: string; returnNo: number } | undefined;
+      let tries = 0;
+      let status = "green" as "green" | "red-continued" | "red-stopped" | "unverified";
+      for (;;) {
+        tries++;
+        this.base = createCodegenBackend({
+          ...backendOpts,
+          initialUserMessage: sliceMessage({
+            slice,
+            total,
+            iteration: this.state.iteration_count ?? 1,
+            acTexts,
+            earlierChanged: changed,
+            notes: (slice.index === s.slices.find((x) => !s.done.has(x.index))?.index ? notes.first : "") + notes.every,
+            ...(failure ? { failure } : {}),
+          }),
+        });
+        if (!(await this.settleCodegen(await this.base.run()))) return false;
+        const cmd = await this.sliceTestCmd();
+        const r = cmd ? await this.runCmdResult(cmd) : null;
+        if (!cmd || !r || isMissingCommand(r)) {
+          // Test komutu yok ya da koşmadı: dilim doğrulanamadı — görünür satır ve kayıt; Faz 8 sonundaki kapılar yine ölçer.
+          status = "unverified";
+          emitChatMessage("system", `⚠️ ${label}: test komutu ${cmd ? "koşmadı" : "stack profilinde yok"} — dilim doğrulanamadı, Faz 8 sonundaki kapılar ölçecek.`);
+          break;
+        }
+        const out = `${r.stdout}\n${r.stderr}`;
+        const v = regressionVerdict(baseline, r.code, out);
+        if (v.kind === "green" || v.kind === "no-new") break;
+        if (tries > SLICE_MAX_RETURNS) {
+          emitChatMessage("system", `🛑 ${label}: ${SLICE_MAX_RETURNS} geri dönüşten sonra da testler düşüyor.`);
+          const pick = await askConsentChoice(
+            `Faz 8'in ${slice.index}/${total}. dilimi (${slice.acs.join(", ")}) ${SLICE_MAX_RETURNS} geri dönüşten sonra da testleri ` +
+              `geçemedi (\`${cmd}\`). ` +
+              `Çıktının sonu:\n\n${out.slice(-800)}\n\nNe yapalım?`,
+            [SLICE_ASK_NEXT, SLICE_ASK_STOP],
+          );
+          status = pick === SLICE_ASK_NEXT ? "red-continued" : "red-stopped";
+          break;
+        }
+        failure = { cmd, output: out, returnNo: tries };
+        emitChatMessage("system", `↩️ ${label}: testler düştü, aynı dilime geri dönülüyor (${tries}/${SLICE_MAX_RETURNS}).`);
+      }
+      const after = await snapshotWorkTree(root);
+      const delta =
+        "error" in before || "error" in after
+          ? { ok: false as const, reason: "error" in before ? before.error : (after as { error: string }).error }
+          : await lineDeltaBetweenTrees(root, before.tree, after.tree);
+      if (delta.ok) addChanged(delta.paths);
+      else addChanged(slice.files.map((f) => f.path));
+      await appendAudit(root, {
+        ts: Date.now(),
+        phase: 8,
+        event: PHASE8_SLICE_END_EVENT,
+        caller: "mycl-orchestrator",
+        detail: sliceEndDetail({
+          index: slice.index,
+          total,
+          planKey,
+          acs: slice.acs,
+          lines: delta.ok ? delta : { unmeasured: delta.reason },
+          tries,
+          status,
+          ms: Date.now() - t0,
+        }),
+      });
+      if (status === "red-stopped") {
+        this.lastFailReason = `phase 8 slice ${slice.index}/${total} still red after ${SLICE_MAX_RETURNS} returns; user stopped`;
+        this.lastFailEscalatable = false; // kullanıcı kararı: model gücü tırmandırılmaz
+        return false;
+      }
+      emitChatMessage(
+        "system",
+        `${status === "green" ? "✅" : "⚠️"} ${label} bitti — ${delta.ok ? `${delta.added + delta.deleted} satır` : "satır ölçülemedi"}, ${tries} oturum` +
+          (status === "red-continued" ? ", testler hâlâ düşüyor (kapılar karar verecek)" : "") +
+          (status === "unverified" ? ", doğrulanamadı" : "") +
+          ".",
+      );
+    }
+    return true;
   }
 
   /** Kod yazan ajanın sonucu: durdurulduysa ya da düştüyse kayıt, geri alma ve false (prompt 233 C: iki geçiş aynı yolu kullanır). */
@@ -2982,13 +3270,17 @@ export class Phase8Controller {
       // Davranış-onay kapısı (behavior-consent-gate, Faz 8 KURULMADAN önce koştu): ONAYLANAN değişiklikler
       // "feature+test+kod birlikte güncelle", REDDEDİLEN davranışlar "dokunma" olarak gömülü. Boşsa "" (no-op).
       (this.state.pending_behavior_consent_note ?? "");
+    // Prompt 246: mühürlü plan iki ya da daha çok bekleyen dilim veriyorsa Faz 8 dilim dilim yazılır; kapalıysa nedeni denetim
+    // satırında ve bugünkü tek oturum yolu birebir. Düzeltme kipinde sorulmaz (düzeltme geçişleri bugünkü gibi).
+    const slicing = this.isFixMode ? null : await this.sliceDecision(local !== null);
     // Prompt 162 / 180: mühürlü yapı planı varsa plan bölümü, yoksa Faz 3'ün iş paketi (önce okunacak var olan dosyalar) —
     // düzeltme kipi dışında; ikisi de yoksa "" → ileti birebir.
     if (!this.isFixMode) initialMessage += await agentFileListSection(this.state);
     // Kod haritası (2026-11-27): ajan iş sonunda kod haritası bildirimini yapar (her kipte; kayıt kapı değerlendirmesinden sonra, geçse de geçmese de). Düzeltme
     // kipi DIŞINDA kod yazmadan ÖNCE haritaya bakılır: isabet yoksa ek "" → bugünkü akış birebir.
     systemPrompt += CODE_MAP_REPORT_INSTRUCTION;
-    if (!this.isFixMode) {
+    // Prompt 246: dilim yolunda kod haritasından yerleştirme yapılmaz (dilim oturumları ona bakmaz; yerleşen dosya boşa kalırdı).
+    if (!this.isFixMode && !slicing) {
       const specText = await readFile(currentSpecPath(this.state), "utf-8").catch(() => "");
       const prep = await prepareFromCodeMap(
         this.state,
@@ -3001,18 +3293,20 @@ export class Phase8Controller {
       this.mapPlaced = prep.placed;
     }
     // Prompt 98: istenen dil şart olarak (düzeltme kipinde eklenmez).
-    initialMessage += languageRequirementLine(this.state.requested_language, this.isFixMode);
+    const languageLine = languageRequirementLine(this.state.requested_language, this.isFixMode);
+    initialMessage += languageLine;
     // Prompt 85: bildirim dosyası yoksa (taze tespit `unknown`) ajan İLK iş olarak onu yazar; düzeltme kipinde eklenmez.
     // Prompt 100: istenen dil biliniyorsa genel bölümün yerine o dilin varsayılan profilinin sözleşmesi.
     // Prompt 112: entegrasyon testi satırı düzeltme kipi dışındaki her geçişte; profil haritanın yerleştirdiği dosyalardan
     // SONRA tespit edilen stack'ten, bilinmiyorsa istenen dilin varsayılan stack'inden.
     const freshStack = String(detectStack(this.state.project_root));
-    initialMessage += phase8ProjectSections({
+    const projectSections = phase8ProjectSections({
       freshStack,
       isFixMode: this.isFixMode,
       languageContract: await this.languageContractSection(),
       integrationLine: this.isFixMode ? "" : await this.integrationTestsLineFor(freshStack),
     });
+    initialMessage += projectSections;
     // Prompt 233 C: uzak ajan yalnız testleri yazar; yerel yazarın yazacağı üretim dosyaları ilk iletide (ikinci geçiş almaz).
     const remoteInitialMessage = initialMessage;
     if (local) initialMessage += localWriterAgentSection(local.plan);
@@ -3138,8 +3432,18 @@ export class Phase8Controller {
     // Prompt 56: düzeltme kipinde "önce kırmızı" kanıtı yalnız BU geçişten (ana Faz 8 geçişinin olağan TDD kırmızıları
     // aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin). Temel ve yedek alındıktan sonra, ajan başlamadan önce.
     this.fixPassStartTs = Date.now();
-    const outcome = await this.base.run();
-    if (!(await this.settleCodegen(outcome))) return "fail";
+    if (slicing) {
+      // Prompt 246: dilim döngüsü (model ve efor aynı ayardan; bekleyen göçler ve proje bölümü ilk dilime, davranış onayı ve dil
+      // şartı her dilime). Bittiğinde akış aşağıda bugünkü gibi sürer: kapılar dilimlerin toplam sonucunu ölçer.
+      const ok = await this.runSlices(slicing, backendOpts, {
+        first: this.pendingMigrationNote + projectSections,
+        every: (this.state.pending_edd_context_note ?? "") + (this.state.pending_behavior_consent_note ?? "") + languageLine,
+      });
+      if (!ok) return "fail";
+    } else {
+      const outcome = await this.base.run();
+      if (!(await this.settleCodegen(outcome))) return "fail";
+    }
 
     // Prompt 233 C: uzak ajan testleri yazdı; üretim dosyalarını yerel model yazar. Yazılamayan dosya ya da iki yeniden yazımdan
     // sonra hâlâ düşen test varsa iş görünür iletiyle uzak yazara geçer (ikinci geçiş, koşullu talimatsız şablon) ve bugünkü akış

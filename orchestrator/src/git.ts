@@ -1084,6 +1084,39 @@ export function parseStatusChanges(nameStatusZ: string, numstatZ: string): Statu
   return out;
 }
 
+/** SAF (prompt 246): `git diff --numstat -z` çıktısının toplamı (ikili dosyanın "-" sayıları atlanır, dosya sayılır). */
+export function sumNumstat(numstatZ: string): { added: number; deleted: number; files: number; paths: string[] } {
+  let added = 0;
+  let deleted = 0;
+  const paths: string[] = [];
+  for (const rec of numstatZ.split("\0")) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.+)$/s.exec(rec);
+    if (!m) continue;
+    paths.push(m[3]!);
+    if (m[1] !== "-") added += Number(m[1]);
+    if (m[2] !== "-") deleted += Number(m[2]);
+  }
+  return { added, deleted, files: paths.length, paths };
+}
+
+/**
+ * Prompt 246: iki çalışma ağacı görüntüsü (`snapshotWorkTree`) arasındaki eklenen ve silinen satırlar. Faz 8 dilim kaydı okur;
+ * düşerse neden döner (kayıt "ölçülemedi" yazar, sessiz sıfır yok).
+ */
+export async function lineDeltaBetweenTrees(
+  projectRoot: string,
+  before: string,
+  after: string,
+): Promise<{ ok: true; added: number; deleted: number; files: number; paths: string[] } | { ok: false; reason: string }> {
+  try {
+    const r = await runGit(projectRoot, ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--numstat", "-z", before, after]);
+    if (r.code !== 0) return { ok: false, reason: `git diff exit ${r.code}: ${r.stderr.slice(0, 120)}` };
+    return { ok: true, ...sumNumstat(r.stdout) };
+  } catch (e) {
+    return { ok: false, reason: String(e).slice(0, 160) };
+  }
+}
+
 /**
  * Prompt 173: tabandan (istek tabanı commit'i) bu yana EKLENEN, DEĞİŞEN ve SİLİNEN dosyalar, durum ve satır sayılarıyla —
  * `changedSinceIterationBase` ile aynı karşılaştırma (taban ağacı ↔ şimdiki ağaç). Faz 9'un "eski testler değişti mi"

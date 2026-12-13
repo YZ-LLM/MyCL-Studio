@@ -467,6 +467,44 @@ export async function agentFileListSection(
   return structurePlanForAgent(plan, state, opts.phase5Writable ? phase5Share(plan, opts.phase5Writable) : undefined);
 }
 
+// ───────────── Faz 8 dilimleri (saf, prompt 246) ─────────────
+
+/** Prompt 246: Faz 8'in bir dilimi — sıra (1'den), ölçütleri ve planın o dilime düşen dosyaları (planın sırasıyla). */
+export interface Phase8Slice {
+  index: number;
+  acs: string[];
+  files: StructurePlanFile[];
+}
+
+/**
+ * SAF (prompt 246, Ümit 2026-12-14 "evet hocanın dediği gibi yap."): mühürlü planı kabul ölçütü başına dilimlere böler. Ölçüt
+ * sırası spec'in sırasıdır (`acOrder`); planda geçip spec listesinde olmayan ölçüt ilk geçtiği yerde sona eklenir. Her dosya
+ * bağlı olduğu ölçütlerden sırada İLK gelenin dilimine girer (bir dosya bir dilimde). Kendi dosyası kalmayan ölçüt (bütün
+ * dosyaları önceki dilimlere girmiş) dosyalarından birini taşıyan en erken dilime eklenir; hiçbir plan dosyasına bağlı olmayan
+ * spec ölçütü son dilime eklenir (sessiz düşmez). Dosyasız dilim yoktur; sıra numaraları 1'den ardışık.
+ */
+export function phase8Slices(plan: StructurePlan, acOrder: readonly string[]): Phase8Slice[] {
+  const order: string[] = [];
+  for (const a of acOrder) if (!order.includes(a)) order.push(a);
+  for (const f of plan.files) for (const a of f.acs) if (!order.includes(a)) order.push(a);
+  const buckets = order.map((a) => ({ acs: [a], files: [] as StructurePlanFile[] }));
+  for (const f of plan.files) {
+    const first = order.findIndex((a) => f.acs.includes(a));
+    if (first >= 0) buckets[first]!.files.push(f);
+  }
+  const orphans: string[] = [];
+  buckets.forEach((b, i) => {
+    if (b.files.length > 0) return;
+    const ac = order[i]!;
+    const host = buckets.find((x) => x.files.some((f) => f.acs.includes(ac)));
+    if (host) host.acs.push(ac);
+    else orphans.push(ac);
+  });
+  const slices = buckets.filter((b) => b.files.length > 0).map((b, i) => ({ index: i + 1, acs: b.acs, files: b.files }));
+  if (slices.length > 0 && orphans.length > 0) slices[slices.length - 1]!.acs.push(...orphans);
+  return slices;
+}
+
 // ───────────── İş tanımı (saf, prompt 233) ─────────────
 
 /** İş tanımının sabit başlıkları, sırasıyla (Ümit'in sözleri). Hangi uzak model planı yazarsa yazsın aynı kalıp. */
