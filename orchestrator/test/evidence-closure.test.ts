@@ -156,8 +156,8 @@ describe("kablolama: kanıtla kapanış (prompt 189 A2)", () => {
       'if (tu.name === "Write" || tu.name === "Edit") { const f = (tu.input as { file_path?: unknown } | undefined)?.file_path; ' +
         'if (typeof f === "string") writtenFiles.push(f); }',
     );
-    expect(adv).toContain('return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands, writtenFiles };');
-    expect(adv).toContain('return { ran: true, broke: false, note: "dayandı", bashCommands, writtenFiles };');
+    expect(adv).toContain('return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands, writtenFiles, ...t };');
+    expect(adv).toContain('return { ran: true, broke: false, note: "dayandı", bashCommands, writtenFiles, ...t };');
   });
 
   it("Faz 8 ana geçişi: düşman testinden sonraki takım koşusunun kırıkları kayda yazılır (koşamadıysa bilinmiyor)", () => {
