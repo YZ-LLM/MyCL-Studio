@@ -42,6 +42,7 @@ vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
 
 import {
   FALSE_POSITIVE_MARKER,
+  GATE_FIX_OLD_TEST_CHANGED_EVENT,
   OLD_TEST_CONSTRAINED_PHASE,
   OLD_TEST_DELETED_MARK,
   OLD_TEST_GUARD_FAIL_EVENT,
@@ -433,6 +434,53 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
     expect(h.prompts).toHaveLength(1);
     expect(r.ran).toBe(true);
+  });
+  // Prompt 247 (deneme 271): Faz 16 düzeltmesi önceki işin uçtan uca testinde seçiciyi daralttı (kayıp yok), ölçüden geçti ama
+  // hiçbir yerde görünmedi. Geçen değişiklik artık bir iz satırı olur; geçmeyen değişiklik bugünkü gibi reddedilir.
+  const changedEvents = async () => (await readAuditLog(dir)).filter((e) => e.event === GATE_FIX_OLD_TEST_CHANGED_EVENT);
+  it("247: eski test ölçüden geçen biçimde değişir (seçici daraltıldı) → kabul, iz satırında dosya ve kapı", async () => {
+    h.attempts = [async (root) => writeFile(join(root, "tests", "x.test.ts"), OLD.replace("expect(x())", "expect(x(), 'birinci')"))];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+    const ev = await changedEvents();
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.phase).toBe(16);
+    expect(ev[0]!.detail).toBe("file=tests/x.test.ts gate=16");
+  });
+  it("247: eski test ölçüden geçmeyen biçimde değişir → bugünkü ret, kapı düşmüş kalır, değişti satırı yok", async () => {
+    h.attempts = [editOld, editOld];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(r.ran).toBe(false);
+    expect(await testText()).toBe(OLD);
+    expect(await changedEvents()).toHaveLength(0);
+  });
+  it("247: ölçüden geçmeyen değişiklik bildirimle kullanıcıya sorulur; 'evet' → değişiklik kalır ve iz satırı yazılır", async () => {
+    h.attempts = [editOld, reportObsolete];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.consent).toHaveBeenCalledTimes(1);
+    expect(r.ran).toBe(true);
+    expect((await changedEvents()).map((e) => e.detail)).toEqual(["file=tests/x.test.ts gate=16"]);
+  });
+  it("247: yalnız ürün kodu değişir → bugünkü gibi geçer, iz satırı yok", async () => {
+    h.attempts = [fixProd];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(h.prompts).toHaveLength(1);
+    expect(r.ran).toBe(true);
+    expect(await changedEvents()).toHaveLength(0);
+  });
+  it("247: eski testi istek tabanındaki hâline geri getirmek değişiklik sayılmaz; bu istekte yazılan test de sayılmaz", async () => {
+    await editOld(dir);
+    commitNow();
+    h.attempts = [
+      async (root) => {
+        await writeFile(join(root, "tests", "x.test.ts"), OLD);
+        await writeFile(join(root, "tests", "new.test.ts"), "expect(1).toBe(1);\n");
+      },
+    ];
+    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
+    expect(r.ran).toBe(true);
+    expect(await changedEvents()).toHaveLength(0);
   });
   it("yeni test dosyası (tabanda yok) serbestçe düzenlenir; tek deneme", async () => {
     h.attempts = [async (root) => writeFile(join(root, "tests", "new.test.ts"), "expect(1).toBe(1);\n")];

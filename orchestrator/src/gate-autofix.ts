@@ -1901,6 +1901,7 @@ export async function runGateAutofix(
     // Prompt 176 B: kabul edilen düzeltmenin düzenlediği ölçü ayarları görünür yazılır (dosya başına bir satır ve bir olay).
     const accepted = async (ran: boolean): Promise<GateAutofixResult> => {
       await reportCheckConfigEdits(state.project_root, phaseId, check);
+      await reportOldTestsChanged(state.project_root, phaseId, check);
       // Prompt 221: kurulum, yeniden başlatma ve geç düzeltme kararları için dosya durumu (kapı yeniden koşmadan önce ölçülür).
       const fileStateFiles = await fixFileStateFiles(state, phaseId, [...editedFiles], snapshot);
       return { ran, editedFiles: [...editedFiles], ...(fileStateFiles.length > 0 ? { fileStateFiles } : {}), ...(snapshot ? { snapshot } : {}) };
@@ -2278,6 +2279,8 @@ export interface IntegrityCheck {
   /** Prompt 176 B: değişen ama ölçülemeyen ölçü ayarları ve gerekçesi (geçiş yarattı ve tabanda ya da prototipte yok; MyCL
    *  iskelesi yenilendi; stack profili okunamadığı için betik bölümü). */
   configUnmeasured?: { file: string; note: string }[];
+  /** Prompt 247: bu geçişin değiştirdiği, istek tabanında var olan test dosyaları (son hâli tabandakinden farklı). */
+  oldTestsChanged?: string[];
 }
 
 /** Bulunan boşlukları görünür yazar (kural 4): yedeksiz dosyalar ve hesaplanamayan eski test koruması. */
@@ -2355,6 +2358,31 @@ export async function reportCheckConfigEdits(projectRoot: string, phaseId: Phase
       detail: `${f}${note}`.slice(0, 300),
     }).catch((e) => log.warn("gate-autofix", "ölçü ayarı iz kaydı yazılamadı", e));
     emitChatMessage("system", `ℹ️ Faz ${phaseId} düzeltmesi — ölçü ayarı düzenlendi: ${f}${note}`);
+  }
+}
+
+/** Prompt 247: kabul edilen kapı düzeltmesinin değiştirdiği eski test (iş sonu özeti bu olaydan okur). */
+export const GATE_FIX_OLD_TEST_CHANGED_EVENT = "gate-autofix-old-test-changed";
+
+/**
+ * Prompt 247 (deneme 271): Faz 16 düzeltmesi önceki işlerin iki uçtan uca testinde seçiciyi daralttı; kayıp beklenti olmadığı
+ * için ölçüden geçti ama hiçbir yerde görünmedi. Kabul edilen düzeltmenin değiştirdiği her eski test bir iz satırı ve bir
+ * sohbet satırı olur. Ölçü aynıdır (`detectIntegrityViolations`); bu yalnız geçen değişikliği görünür yapar.
+ */
+export async function reportOldTestsChanged(projectRoot: string, phaseId: PhaseId, c: IntegrityCheck): Promise<void> {
+  for (const f of c.oldTestsChanged ?? []) {
+    await appendAudit(projectRoot, {
+      ts: Date.now(),
+      phase: phaseId,
+      event: GATE_FIX_OLD_TEST_CHANGED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `file=${f} gate=${phaseId}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "eski test değişikliği iz kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ Faz ${phaseId} düzeltmesi bu istekten önce var olan bir testi değiştirdi: ${f}. Eski test ölçüsünden geçti ` +
+        "(kaybolan beklenti yok ya da onaylı); iş sonu özetinde de yazacak.",
+    );
   }
 }
 
@@ -2499,6 +2527,11 @@ export async function integrityOf(
       if (unknown.length > 0) oldTestsUnknown = `istek tabanında okunamadı: ${unknown.join(", ")}`;
     }
   }
+  // Prompt 247: ölçüden geçse de görünür olsun — bu geçişte değişen ve son hâli istek tabanındakinden farklı eski test.
+  // Tabandaki hâline geri getirmek değişiklik sayılmaz.
+  const oldTestsChanged = withBase
+    .filter((c) => oldTests?.has(c.rel) && c.after !== c.before && c.after !== c.base)
+    .map((c) => c.rel);
   // Prompt 175: kural susturma işaretleri — değişen her ölçülen dosya (ürün kodu ve test), istek tabanına göre net artış.
   const suppression: { rel: string; before: string | null; after: string | null; base?: string | null }[] = [];
   const suppressionUnverified: string[] = [];
@@ -2576,6 +2609,7 @@ export async function integrityOf(
     ...(configUnverified.length > 0 ? { configUnverified } : {}),
     ...(configEdited.length > 0 ? { configEdited } : {}),
     ...(configUnmeasured.length > 0 ? { configUnmeasured } : {}),
+    ...(oldTestsChanged.length > 0 ? { oldTestsChanged } : {}),
   };
 }
 

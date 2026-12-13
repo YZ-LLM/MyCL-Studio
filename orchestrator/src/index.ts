@@ -85,7 +85,7 @@ import {
   type HarnessVerdict,
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
-import { buildPipelineEndLines } from "./pipeline-end-summary.js";
+import { buildPipelineEndLines, oldTestChanges, type OldTestChange } from "./pipeline-end-summary.js";
 import {
   computeMidPipeline,
   bootRealAppGateStep,
@@ -14516,6 +14516,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
     let verificationGaps: string[] | undefined;
     let featureVerified = false;
     let scopeQuestions: ScopeQuestionCounts | undefined; // prompt 224
+    let oldTestsChanged: OldTestChange[] = []; // prompt 247
     try {
       // SARI-GATE KÖK FIX (YZLLM 2026-06-20, canlı remax_BO iter#2 bulgusu): verdict YALNIZ BU İTERASYONUN
       // olaylarına baksın. audit.jsonl append-only + tüm iterasyonları tutar → eski computeVerdict TÜM log'u
@@ -14599,6 +14600,8 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       runEvidence = collectRunEvidence(iterEvents);
       // Prompt 224: kapsam dışı koruma bulgularının sayıları (Faz 9'un `risk-scope-question` kayıtlarından; bu istek).
       scopeQuestions = scopeQuestionCounts(scopeQuestionRecords(iterEvents, 0));
+      // Prompt 247: bu istekte değişen eski testler (kapı düzeltmesi ve Faz 9 onayı).
+      oldTestsChanged = oldTestChanges(iterEvents);
     } catch (err) {
       // Pipeline-sonu hüküm (sessiz-fallback denetimi): audit okunamazsa verdict null kalır → özet hükümsüz.
       // log.warn→log.error + GÖRÜNÜR (kullanıcı gate sonuçlarını elle kontrol etsin).
@@ -14622,6 +14625,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         ...(runEvidence ? { evidence: runEvidence } : {}),
         ...(verificationGaps ? { verificationGaps, featureVerified } : {}),
         ...(scopeQuestions && scopeQuestions.total > 0 ? { scopeQuestions } : {}),
+        ...(oldTestsChanged.length > 0 ? { oldTestsChanged } : {}),
       }).join("\n"),
     );
     // Frontend'e yapılandırılmış hüküm — sidebar başarısız gate'lere ⚠️ bassın,

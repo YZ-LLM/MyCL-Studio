@@ -420,3 +420,28 @@ describe("arayüzsüz türde eksik entegrasyon testi (prompt 110)", () => {
     expect(out).toContain("Entegrasyon testi koşmadı — bu proje türünde uçtan uca davranışın tek kanıtı entegrasyon testleridir.");
   });
 });
+
+// Prompt 247 (deneme 271): Faz 16 düzeltmesi önceki işlerin iki uçtan uca testini değiştirdi; iş sonu özetinde görünmüyordu.
+import { oldTestChanges } from "../src/pipeline-end-summary.js";
+
+describe("iş sonu özeti: bu istekte değişen eski testler (prompt 247)", () => {
+  it("kapı düzeltmesi ve Faz 9 onayı okunur; aynı dosya ve yol bir kez; başka olay okunmaz", () => {
+    const got = oldTestChanges([
+      { event: "gate-autofix-old-test-changed", phase: 16, detail: "file=tests/e2e/note-tags.spec.ts gate=16" },
+      { event: "gate-autofix-old-test-changed", phase: 16, detail: "file=tests/e2e/note-tags.spec.ts gate=16" },
+      { event: "regression-old-test-approved", phase: 9, detail: "tests/a.test.ts units=2" },
+      { event: "code-edit", phase: 16, detail: "tests/e2e/x.spec.ts" },
+    ]);
+    expect(got).toEqual([
+      { file: "tests/e2e/note-tags.spec.ts", by: "Faz 16 kapı düzeltmesi" },
+      { file: "tests/a.test.ts", by: "Faz 9, şartname istiyor onayı" },
+    ]);
+  });
+  it("satır dosyayı ve yolu söyler, sonucu değiştirmez; liste boşsa satır yok", () => {
+    const withList = lines({ oldTestsChanged: [{ file: "tests/e2e/note-tags.spec.ts", by: "Faz 16 kapı düzeltmesi" }] });
+    expect(withList).toContain("Bu istekten önce var olan testlerden değişenler: tests/e2e/note-tags.spec.ts (Faz 16 kapı düzeltmesi)");
+    expect(withList).toContain("Sonuç: ✅ Tamamlandı");
+    expect(lines({})).not.toContain("testlerden değişenler");
+    expect(lines({ oldTestsChanged: [] })).not.toContain("testlerden değişenler");
+  });
+});

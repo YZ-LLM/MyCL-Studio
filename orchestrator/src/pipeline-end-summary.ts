@@ -58,6 +58,38 @@ export interface PipelineEndInput {
   featureVerified?: boolean;
   /** Prompt 224: bu istekteki kapsam dışı koruma bulgularının sayıları (`risk-scope-question`; yoksa satır basılmaz). */
   scopeQuestions?: ScopeQuestionCounts;
+  /** Prompt 247: bu istekte değişen eski testler ve değiştiren yol (`oldTestChanges`; boşsa satır basılmaz). */
+  oldTestsChanged?: OldTestChange[];
+}
+
+export interface OldTestChange {
+  file: string;
+  by: string;
+}
+
+/**
+ * SAF (prompt 247): bu istekte değişen, istekten önce var olan testler. Kaynak iki iz olayıdır: kabul edilen kapı düzeltmesi
+ * (`gate-autofix-old-test-changed`, `file=… gate=N`) ve Faz 9 gerileme merceğinin onayı (`regression-old-test-approved`,
+ * `<dosya> units=N`). Aynı dosya ve yol bir kez.
+ */
+export function oldTestChanges(events: ReadonlyArray<{ event?: string; phase?: number; detail?: unknown }>): OldTestChange[] {
+  const out: OldTestChange[] = [];
+  const seen = new Set<string>();
+  const add = (file: string, by: string) => {
+    if (!file || seen.has(`${file}\u0000${by}`)) return;
+    seen.add(`${file}\u0000${by}`);
+    out.push({ file, by });
+  };
+  for (const e of events) {
+    const d = String(e.detail ?? "");
+    if (e.event === "gate-autofix-old-test-changed") {
+      const m = /^file=(.+?) gate=(\d+)/.exec(d);
+      if (m) add(m[1]!, `Faz ${m[2]} kapı düzeltmesi`);
+    } else if (e.event === "regression-old-test-approved") {
+      add(d.replace(/ units=\d+$/, ""), "Faz 9, şartname istiyor onayı");
+    }
+  }
+  return out;
 }
 
 /**
@@ -203,6 +235,16 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
         `${sq.declined} eklenmedi${sq.unanswered > 0 ? `, ${sq.unanswered} yanıtsız kaldı` : ""}), ${sq.shown} yalnız gösterildi` +
         (sq.invalid > 0 ? `, ${sq.invalid} bulguda sorma kararı eksik ya da bozuktu (sorulmadı)` : "") +
         ".",
+    );
+  }
+
+  // Prompt 247: kullanıcı kodu okumuyor; önceki işlerin testlerinden hangisinin bu istekte değiştiğini MyCL söyler. Bilgi
+  // satırı; sonucu değiştirmez (değişiklik eski test ölçüsünden geçti ya da onaylandı).
+  const eskiTestler = input.oldTestsChanged ?? [];
+  if (eskiTestler.length > 0) {
+    lines.push(
+      `• 📝 Bu istekten önce var olan testlerden değişenler: ${eskiTestler.map((t) => `${t.file} (${t.by})`).join(", ")} — ` +
+        "kaybolan beklenti yok ya da onaylandı.",
     );
   }
 
