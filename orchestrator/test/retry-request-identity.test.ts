@@ -215,7 +215,7 @@ describe("(5) gerçek uygulama doğrulamasının dosya adı", () => {
     expect(verifySpecSlug("bug", intent, requestIdentityOf(a2).ts)).toBe(verifySpecSlug("bug", intent, requestIdentityOf(a1).ts));
     expect(verifySpecSlug("bug", intent, requestIdentityOf(next).ts)).not.toBe(verifySpecSlug("bug", intent, requestIdentityOf(a1).ts));
     const vf = oneLine(codeText(readFileSync(new URL("../src/verify-feature.ts", import.meta.url), "utf-8")));
-    expect(vf).toContain('slugPrefix: "bug", requestTs: requestIdentityOf(state).ts, });');
+    expect(vf).toContain('slugPrefix: "bug", requestTs: requestIdentityOf(state).ts, toolCounts, });');
     expect(vf).toContain("requestTs: deps.requestTs ?? state.iteration_started_at,");
   });
 });

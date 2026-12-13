@@ -167,7 +167,7 @@ describe("kablolama", () => {
   });
 
   it("index: kayıt ayrıntısında ` || teşhis:` (en çok 300) ve sohbet iletisinde bir satır", () => {
-    expect(idx).toContain('(result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\\s+/g, " ").slice(0, 300)}` : ""),');
+    expect(idx).toContain('(result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\\s+/g, " ").slice(0, 300)}` : "") +');
     expect(idx).toContain("Doğrulama ajanının teşhisi (uygulama hatası, test doğru): ${result.appBugDiagnosis");
   });
 });
