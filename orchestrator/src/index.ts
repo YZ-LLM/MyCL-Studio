@@ -1926,7 +1926,7 @@ async function projectAgeSkipFor(projectRoot: string, phase: number): Promise<{ 
     const t = trialAgeBypassText(phase, age.ageDays);
     await appendAuditModule(projectRoot, {
       ts: Date.now(),
-      phase,
+      phase: phase as PhaseId,
       event: "age-gate-trial-bypass",
       caller: "mycl-orchestrator",
       detail: t.detail,
