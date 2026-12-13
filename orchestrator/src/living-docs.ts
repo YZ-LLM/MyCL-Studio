@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs";
 import { join, dirname } from "node:path";
 import { type AdrDecision, DECISIONS_DIR_REL, parseAdrDecisions, writeAdrs } from "./adr.js";
 import { appendAudit } from "./audit.js";
+import { requestChangedFiles } from "./fix/scope.js";
 import { adversarialTimingDetail } from "./adversarial-test.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
@@ -400,10 +401,275 @@ export function livingDocsTimingDetail(ms: number, toolCounts: Record<string, nu
   return `${adversarialTimingDetail({ ms, toolCounts }).trim()}${outTokens > 0 ? ` out_tokens=${outTokens}` : ""}`;
 }
 
+// ───────────────── Prompt 250: fark üzerinden güncelleme (yalnız etkilenen bölümler) ─────────────────
+// Deneme 272: istek küçük bir arama kutusuydu, ajan bütün belgeleri baştan yazdı (19,7 bin çıktı jetonu, ~86 sn). Önceki döküman
+// varken ajan yalnız etkilenen `## ` bölümlerini döndürür; MyCL onları yerine yazar, öteki bölümler bayt bayt kalır. Birleşim
+// sonucu tam belgelerle aynı biçimdedir (`LivingDocsParsed`), yazma yolu değişmez.
+
+/** Ajan çıktısının (tam ya da birleşmiş) biçimi — yazma yolu bunu okur. */
+export type LivingDocsParsed = NonNullable<ReturnType<typeof parseLivingDocsBlock>>;
+
+/** Tek bölüm değişikliği: `heading` var olan `## ` satırıyla birebir; yeni bölümde `new`, silinen bölümde `remove`. */
+export interface DocSectionEdit {
+  heading: string;
+  body?: string;
+  new?: boolean;
+  remove?: boolean;
+}
+
+/** SAF: markdown'ı `## ` bölümlerine ayırır (kod çiti içindeki satırlar başlık sayılmaz); her bölümün metni bayt bayt korunur. */
+export function splitDocSections(md: string): { preamble: string; sections: Array<{ heading: string; text: string }> } {
+  const lines = md.split(/(?<=\n)/);
+  let preamble = "";
+  const sections: Array<{ heading: string; text: string }> = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    if (!inFence && /^## \S/.test(line)) {
+      sections.push({ heading: line.trim(), text: line });
+      continue;
+    }
+    if (sections.length === 0) preamble += line;
+    else sections[sections.length - 1].text += line;
+  }
+  return { preamble, sections };
+}
+
+/** SAF: belge bölümlere güvenle ayrılabiliyor mu (en az bir bölüm, başlıklar tekil)? Değilse neden. */
+export function docSectionProblem(md: string, label: string): string | null {
+  const { sections } = splitDocSections(md);
+  if (sections.length === 0) return `${label} bölümlere ayrılamadı (## başlığı yok)`;
+  const seen = new Set<string>();
+  for (const s of sections) {
+    if (seen.has(s.heading)) return `${label} içinde aynı başlık iki kez var (${s.heading.slice(0, 60)})`;
+    seen.add(s.heading);
+  }
+  return null;
+}
+
+/**
+ * SAF: bölüm değişikliklerini var olan belgeye uygular. Değişmeyen bölümler ve giriş metni bayt bayt aynı kalır. Var olmayan bir
+ * başlık `new` işaretsizse (ya da silinmek isteniyorsa) hata: ajanın uydurduğu ya da yanlış yazdığı başlık sessizce eklenmez.
+ */
+export function mergeDocSections(
+  existing: string,
+  edits: DocSectionEdit[],
+): { ok: true; text: string; changed: number } | { ok: false; error: string } {
+  if (edits.length === 0) return { ok: true, text: existing, changed: 0 };
+  const { preamble, sections } = splitDocSections(existing);
+  const out = sections.map((s) => ({ ...s }));
+  for (const e of edits) {
+    const heading = e.heading.trim();
+    if (!/^## \S/.test(heading)) return { ok: false, error: `başlık "## " ile başlamıyor (${heading.slice(0, 60)})` };
+    const i = out.findIndex((s) => s.heading === heading);
+    if (i < 0) {
+      if (e.remove || !e.new) return { ok: false, error: `bilinmeyen bölüm (${heading.slice(0, 60)})` };
+      const prev = out[out.length - 1];
+      if (prev && !prev.text.endsWith("\n\n")) prev.text = prev.text.endsWith("\n") ? `${prev.text}\n` : `${prev.text}\n\n`;
+      out.push({ heading, text: `${heading}\n\n${(e.body ?? "").trim()}\n\n` });
+      continue;
+    }
+    if (e.remove) {
+      out.splice(i, 1);
+      continue;
+    }
+    out[i] = { heading, text: `${heading}\n\n${(e.body ?? "").trim()}\n\n` };
+  }
+  const text = `${preamble}${out.map((s) => s.text).join("")}`.replace(/\s+$/, "") + "\n";
+  return { ok: true, text, changed: edits.length };
+}
+
+/** Fark güncellemesi için ajanın döndürdüğü blok. */
+export interface LivingDocsDelta {
+  features: DocSectionEdit[];
+  guideTr: DocSectionEdit[];
+  guideEn: DocSectionEdit[];
+  techDoc: DocSectionEdit[];
+  helpPagesRaw: unknown;
+  helpRemoved: string[];
+  adr: AdrDecision[];
+}
+
+function parseEdits(raw: unknown): DocSectionEdit[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  const out: DocSectionEdit[] = [];
+  for (const it of raw) {
+    if (!it || typeof it !== "object") return null;
+    const o = it as Record<string, unknown>;
+    if (typeof o.heading !== "string") return null;
+    if (o.remove !== true && typeof o.body !== "string") return null;
+    out.push({ heading: o.heading, body: typeof o.body === "string" ? o.body : undefined, new: o.new === true, remove: o.remove === true });
+  }
+  return out;
+}
+
+/** SAF: `{"kind":"docs","mode":"delta",...}` bloğunu ayrıştırır; biçim bozuksa null. */
+export function parseLivingDocsDeltaBlock(text: string): LivingDocsDelta | null {
+  const block = extractKindBlock(text, ["docs"]);
+  if (!block || block.mode !== "delta") return null;
+  const features = parseEdits(block.features_md);
+  const guideTr = parseEdits(block.user_guide_tr_md);
+  const guideEn = parseEdits(block.user_guide_en_md);
+  const techDoc = parseEdits(block.tech_doc_md);
+  if (!features || !guideTr || !guideEn || !techDoc) return null;
+  const removed = Array.isArray(block.help_pages_removed)
+    ? block.help_pages_removed.filter((r): r is string => typeof r === "string").map((r) => r.replace(/\/+$/, "") || "/")
+    : [];
+  return {
+    features,
+    guideTr,
+    guideEn,
+    techDoc,
+    helpPagesRaw: block.help_pages ?? [],
+    helpRemoved: removed,
+    adr: parseAdrDecisions(block.adr_decisions),
+  };
+}
+
+/** Fark güncellemesinin üstüne kurulduğu var olan belgeler (teknik döküman tarih satırı olmadan). */
+export interface ExistingLivingDocs {
+  features: string;
+  guideTr: string;
+  guideEn: string;
+  techDoc: string;
+  helpPages: HelpPage[];
+}
+
+/**
+ * SAF: farkı var olan belgelere uygular, tam belge biçiminde döner (yazma yolu aynı). İki dilli kılavuzda iki dilin değişiklik
+ * sayısı eşit olmalı: biri güncellenip öteki eski kalmasın. Yardım sayfaları rotaya göre birleşir; özellik listesinde artık
+ * bulunmayan rotalar bugünkü çapraz kontrolle düşer.
+ */
+export function applyLivingDocsDelta(
+  existing: ExistingLivingDocs,
+  delta: LivingDocsDelta,
+  includeUserGuide: boolean,
+): { ok: true; parsed: LivingDocsParsed; changed: number } | { ok: false; error: string } {
+  if (includeUserGuide && delta.guideTr.length !== delta.guideEn.length) {
+    return { ok: false, error: `kılavuzun iki dili eşit güncellenmedi (TR ${delta.guideTr.length}, EN ${delta.guideEn.length})` };
+  }
+  const f = mergeDocSections(existing.features, delta.features);
+  if (!f.ok) return { ok: false, error: `features.md: ${f.error}` };
+  const t = mergeDocSections(existing.techDoc, delta.techDoc);
+  if (!t.ok) return { ok: false, error: `tech-doc.md: ${t.error}` };
+  let guideTr = "";
+  let guideEn = "";
+  let guideChanged = 0;
+  if (includeUserGuide) {
+    const gt = mergeDocSections(existing.guideTr, delta.guideTr);
+    if (!gt.ok) return { ok: false, error: `user-guide.md: ${gt.error}` };
+    const ge = mergeDocSections(existing.guideEn, delta.guideEn);
+    if (!ge.ok) return { ok: false, error: `user-guide.en.md: ${ge.error}` };
+    guideTr = gt.text;
+    guideEn = ge.text;
+    guideChanged = gt.changed + ge.changed;
+  }
+  const routes = extractRoutesFromFeatures(f.text);
+  const fresh = includeUserGuide ? parseHelpPagesDetailed(delta.helpPagesRaw, routes) : { pages: [], enFellBack: [] };
+  const known = new Set(existing.helpPages.map((p) => p.route));
+  for (const r of delta.helpRemoved) {
+    if (!known.has(r)) return { ok: false, error: `bilinmeyen yardım sayfası silinmek istendi (${r})` };
+  }
+  const removed = new Set(delta.helpRemoved);
+  const freshBy = new Map(fresh.pages.map((p) => [p.route, p]));
+  const routeSet = new Set(routes);
+  const pages: Array<Omit<HelpPage, "updated_at">> = [];
+  if (includeUserGuide) {
+    for (const p of existing.helpPages) {
+      if (removed.has(p.route)) continue;
+      const next = freshBy.get(p.route) ?? { route: p.route, title_tr: p.title_tr, title_en: p.title_en, body_tr: p.body_tr, body_en: p.body_en };
+      freshBy.delete(p.route);
+      if (routeSet.size > 0 && !routeSet.has(next.route)) continue;
+      pages.push(next);
+    }
+    pages.push(...freshBy.values());
+  }
+  return {
+    ok: true,
+    parsed: {
+      features_md: f.text,
+      user_guide_tr_md: guideTr,
+      user_guide_en_md: guideEn,
+      tech_doc_md: t.text,
+      help_pages: pages,
+      help_en_fell_back: fresh.enFellBack,
+      adr_decisions: delta.adr,
+    },
+    changed: f.changed + t.changed + guideChanged + fresh.pages.length + removed.size + delta.adr.length,
+  };
+}
+
+/** Teknik dökümanın başına MyCL'in eklediği tarih satırını ayırır (birleşimden sonra yazma yolu yeniden ekler). */
+export function stripTechDocStamp(md: string): string {
+  return md.replace(/^> Son güncelleme: [^\n]*\n\n?/, "");
+}
+
+/**
+ * SAF: fark güncellemesi yapılabilir mi? Değilse tam üretimin nedeni (görünür satıra gider). Önceki döküman yoksa (ilk kurulum),
+ * biçimi tanınmıyorsa ya da bu istekte değişen dosyalar bilinmiyorsa tam üretim.
+ */
+export function deltaReadiness(existing: ExistingLivingDocs, changedFiles: string[] | null, includeUserGuide: boolean): string | null {
+  const missing = (s: string): boolean => s.trim() === "" || s === SENTINEL_EMPTY;
+  if (missing(existing.features) || isNoAccessDoc({ features_md: existing.features })) return "önceki özellik listesi yok";
+  if (missing(existing.techDoc)) return "önceki teknik döküman yok";
+  if (includeUserGuide) {
+    if (missing(existing.guideTr) || missing(existing.guideEn)) return "kılavuzun iki dilinden biri yok";
+    if (existing.helpPages.length === 0) return "önceki yardım sayfaları yok";
+  }
+  const problem =
+    docSectionProblem(existing.features, "features.md") ??
+    docSectionProblem(existing.techDoc, "tech-doc.md") ??
+    (includeUserGuide
+      ? (docSectionProblem(existing.guideTr, "user-guide.md") ?? docSectionProblem(existing.guideEn, "user-guide.en.md"))
+      : null);
+  if (problem) return problem;
+  if (changedFiles === null) return "bu istekte değişen dosyalar bilinmiyor";
+  if (changedFiles.length === 0) return "bu istekte değişen dosya kaydı boş";
+  return null;
+}
+
+/** SAF: fark kipinin ajana verilen ek talimatı (tam kipin çıktı bölümünü geçersiz kılar). */
+export function buildDeltaInstruction(existing: ExistingLivingDocs, changedFiles: string[], includeUserGuide: boolean): string {
+  const heads = (md: string): string =>
+    splitDocSections(md)
+      .sections.map((s) => `  - ${s.heading}`)
+      .join("\n");
+  const files = changedFiles.slice(0, 200).map((f) => `  - ${f}`).join("\n") + (changedFiles.length > 200 ? `\n  - … (+${changedFiles.length - 200} more)` : "");
+  const guide = includeUserGuide
+    ? `- user guide TR (.mycl/user-guide.md):\n${heads(existing.guideTr)}\n- user guide EN (.mycl/user-guide.en.md — Read it before changing it):\n${heads(existing.guideEn)}\n- help page routes (.mycl/help-pages.json): ${existing.helpPages.map((p) => p.route).join(", ")}\n`
+    : "";
+  return `
+
+## DELTA MODE — this OVERRIDES the "Output" section and the "COMPLETE documents" rule above
+The documents already exist and stay as they are. This request changed only these files (MyCL's own diff record):
+${files}
+
+Existing section headings (exact \`## \` lines):
+- features.md:
+${heads(existing.features)}
+- tech doc (.mycl/tech-doc.md — Read it before changing it):
+${heads(existing.techDoc)}
+${guide}
+Inspect the changed files (and what they directly touch) and return ONLY the sections this change affects. Emit EXACTLY one block:
+
+\`\`\`json
+{"kind":"docs","mode":"delta","features_md":[{"heading":"## Exact Existing Heading","body":"<full new text of that section, without the heading line>"}],"user_guide_tr_md":[],"user_guide_en_md":[],"tech_doc_md":[],"help_pages":[],"help_pages_removed":[],"adr_decisions":[]}
+\`\`\`
+
+Rules:
+- To replace a section, copy its \`heading\` EXACTLY from the lists above. A brand-new section: add \`"new":true\`. A section whose code was genuinely deleted: \`{"heading":"## X","remove":true}\`.
+- Sections this change does not affect: do NOT emit them; MyCL keeps them byte for byte. Use [] for a document the change does not affect.
+- The user guide TR and EN mirror each other: when you change a task in one language, change the same task in the other (the two lists have the same length).
+- \`help_pages\`: only new or changed pages, as full objects; \`help_pages_removed\`: routes whose page must go. \`adr_decisions\`: only new or changed decisions.
+- Language rules above still hold (features.md English, tech doc Turkish, guide and help pages both languages).
+- If you CANNOT read the project files, emit exactly {"kind":"docs","features_md":"MYCL_NO_ACCESS"} and stop.`;
+}
+
 export async function updateLivingDocs(
   state: State,
   config: MyclConfig,
-  opts?: { attempts?: number; onboarding?: boolean },
+  opts?: { attempts?: number; onboarding?: boolean; delta?: boolean },
 ): Promise<"written" | "failed" | "no-access"> {
   // emitPhaseRunning gerçekten çağrıldıysa true → finally emitPhaseIdle'ı YALNIZ o zaman çalıştırır.
   // Provider-skip / erken-template-hatası dalında emitPhaseRunning'siz emitPhaseIdle, bekleyen bir AskQ'nun
@@ -449,6 +715,26 @@ export async function updateLivingDocs(
       includeUserGuide,
     });
 
+    // Prompt 250: istek sonu tazelemede (çağıran `delta` ister) önceki döküman ve bu istekte değişen dosyalar biliniyorsa ajan
+    // yalnız etkilenen bölümleri döndürür. Olmazsa bugünkü tam üretim, nedeni görünür satırla.
+    let deltaCtx: { existing: ExistingLivingDocs; changedFiles: string[] } | null = null;
+    if (opts?.delta) {
+      const existing: ExistingLivingDocs = {
+        features: await readDocSafe(state.project_root, FEATURES_REL),
+        guideTr: includeUserGuide ? await readDocSafe(state.project_root, USER_GUIDE_REL) : "",
+        guideEn: includeUserGuide ? await readDocSafe(state.project_root, USER_GUIDE_EN_REL) : "",
+        techDoc: stripTechDocStamp(await readDocSafe(state.project_root, TECH_DOC_REL)),
+        helpPages: includeUserGuide ? await readExistingHelpPages(state.project_root) : [],
+      };
+      const changedFiles = await requestChangedFiles(state);
+      const notReady = deltaReadiness(existing, changedFiles, includeUserGuide);
+      if (notReady || !changedFiles) {
+        emitChatMessage("system", `ℹ️ Döküman bu istekte baştan üretiliyor: ${notReady ?? "değişen dosyalar bilinmiyor"}.`);
+      } else {
+        deltaCtx = { existing, changedFiles };
+      }
+    }
+
     emitChatMessage("system", "📚 Proje dökümantasyonu güncelleniyor…");
     // YZLLM 2026-06-14: 30s heartbeat'i AKTİVE ET — bootstrap/update emitPhaseRunning çağırmadığı için onboarding'de
     // hiç çalışmıyordu. Banner açıkken heartbeat (HEARTBEAT_MS=30_000) observer'ın tool_use'larını "şu an: X" basar
@@ -464,22 +750,31 @@ export async function updateLivingDocs(
     // Tekrar-deneme: LLM bazen geçerli {kind:docs} bloğu döndürmüyor (aralıklı). attempts kez dene; ilkten
     // sonra "yalnız blok" hatırlatması ekle. Onboarding 3× geçer (entegrasyon dökümanı çekirdek iş).
     const maxAttempts = Math.max(1, opts?.attempts ?? 1);
+    // Prompt 250: fark kipi bir kez denenir; bloğu geçersizse ya da birleşmiyorsa aynı istekte tam üretime geçilir (sessiz kayıp yok).
+    let mode: "delta" | "full" = deltaCtx ? "delta" : "full";
+    const deltaTries = deltaCtx ? 1 : 0;
+    let deltaChanged = 0;
     // Prompt 249: adımın süresi, araç çağrısı sayıları ve (CLI yolunda) üretilen çıktı jetonu `living-docs-update` satırına.
     const started = Date.now();
+    const systemFor = (m: "delta" | "full"): string =>
+      m === "delta" && deltaCtx ? prompt + buildDeltaInstruction(deltaCtx.existing, deltaCtx.changedFiles, includeUserGuide) : prompt;
     const toolCounts: Record<string, number> = {};
     let outTokens = 0;
     let parsed: ReturnType<typeof parseLivingDocsBlock> = null;
     let noAccess = false;
     let lastDetail = "";
-    for (let attempt = 1; attempt <= maxAttempts && !parsed && !noAccess; attempt++) {
-      if (attempt > 1) {
+    for (let attempt = 1; attempt <= deltaTries + maxAttempts && !parsed && !noAccess; attempt++) {
+      const fullAttempt = attempt - deltaTries; // tam kipteki deneme sırası (fark denemesi sayılmaz)
+      if (mode === "full" && attempt > deltaTries + 1) {
         emitChatMessage(
           "system",
-          `↻ Döküman bloğu geçersiz/eksik geldi — tekrar isteniyor (deneme ${attempt}/${maxAttempts})…`,
+          `↻ Döküman bloğu geçersiz/eksik geldi — tekrar isteniyor (deneme ${fullAttempt}/${maxAttempts})…`,
         );
       }
       const userMessage =
-          (attempt === 1
+          (mode === "delta"
+            ? "Inspect the changed files and emit the DELTA documentation JSON block now (only the affected sections)."
+            : fullAttempt === 1
             ? "Inspect the codebase and emit the updated documentation JSON block now."
             : 'Reminder: output ONLY the single {"kind":"docs", ...} JSON block — no prose before or after, no code fences. Emit it now.') +
         ' IMPORTANT: If you CANNOT read the project files (Read/Grep/Glob fail due to permission or sandbox errors), do NOT apologize or invent documentation — instead emit exactly {"kind":"docs","features_md":"MYCL_NO_ACCESS"} and stop.';
@@ -495,7 +790,7 @@ export async function updateLivingDocs(
       // Read/Grep/Glob yeterli — onboarding'in non-destructive garantisi buna dayanır. İKİ arka uçta da AYNI.
       const res = docsApiKey
         ? await runReadOnlySdkLoop(config, docsApiKey, {
-            systemPrompt: prompt,
+            systemPrompt: systemFor(mode),
             userMessage,
             projectRoot: state.project_root,
             modelId: docsModel,
@@ -509,7 +804,7 @@ export async function updateLivingDocs(
             tag: "living-docs",
           })
         : await runClaudeCli({
-            systemPrompt: prompt,
+            systemPrompt: systemFor(mode),
             userMessage,
             modelId: docsModel,
             cwd: state.project_root,
@@ -524,6 +819,28 @@ export async function updateLivingDocs(
       const cliUsage = (res as { usage?: ClaudeUsage }).usage;
       if (cliUsage) emitClaudeStream({ sub: "token_usage", usage: cliUsage });
       if (cliUsage?.output_tokens) outTokens += cliUsage.output_tokens;
+      if (mode === "delta" && deltaCtx) {
+        const fullShape = res.ok ? parseLivingDocsBlock(res.text) : null;
+        if (fullShape && isNoAccessDoc(fullShape)) {
+          noAccess = true;
+          lastDetail = `no-access: ajan kod tabanını okuyamadı (${(fullShape.features_md ?? "").slice(0, 80)})`;
+          break;
+        }
+        const d = res.ok ? parseLivingDocsDeltaBlock(res.text) : null;
+        const merged = d
+          ? applyLivingDocsDelta(deltaCtx.existing, d, includeUserGuide)
+          : { ok: false as const, error: res.ok ? "geçerli fark bloğu gelmedi" : `ajan hatası: ${String(res.error ?? "").slice(0, 80)}` };
+        mode = "full";
+        if (merged.ok) {
+          parsed = merged.parsed;
+          mode = "delta";
+          deltaChanged = merged.changed;
+          break;
+        }
+        lastDetail = `delta: ${merged.error}`;
+        emitChatMessage("system", `⚠️ Döküman yalnız değişen bölümlerle güncellenemedi (${merged.error}) — bu istekte baştan üretiliyor.`);
+        continue;
+      }
       if (!res.ok) {
         lastDetail = String(res.error ?? "claude hatası (error alanı boş)");
         continue; // tekrar dene
@@ -647,11 +964,12 @@ export async function updateLivingDocs(
       phase: state.current_phase ?? 0,
       event: "living-docs-update",
       caller: "mycl-bridge",
-      detail: livingDocsTimingDetail(Date.now() - started, toolCounts, outTokens),
+      detail: `mode=${mode}${mode === "delta" ? ` sections=${deltaChanged}` : ""} ${livingDocsTimingDetail(Date.now() - started, toolCounts, outTokens)}`,
     }).catch((e) => log.error("living-docs", "update audit yazılamadı (denetim izi eksik)", { error: String(e) }));
     emitChatMessage(
       "system",
-      `📚 Proje dökümantasyonu güncellendi (.mycl/features.md${includeUserGuide ? " + user-guide.md" : ""}).`,
+      `📚 Proje dökümantasyonu güncellendi (.mycl/features.md${includeUserGuide ? " + user-guide.md" : ""}` +
+        `${mode === "delta" ? `; yalnız değişen ${deltaChanged} bölüm` : ""}).`,
     );
     return "written";
   } catch (err) {
@@ -793,7 +1111,8 @@ export async function refreshDocsIfStale(
   if (opts.origin !== "pipeline-end") {
     emitChatMessage("system", `📚 Kullanım kılavuzu güncelleniyor (${verdict.detail})…`);
   }
-  const r = await updateLivingDocs(state, config);
+  // Prompt 250: istek sonunda yalnız değişen bölümler (bu istekte değişen dosyalar bilinir); öteki tetiklerde bugünkü tam üretim.
+  const r = await updateLivingDocs(state, config, { delta: opts.origin === "pipeline-end" });
   if (r !== "written") return "failed"; // damga YAZILMAZ → bir sonraki tetikte tekrar denenir
   await writeDocsStamp(state);
   return "refreshed";

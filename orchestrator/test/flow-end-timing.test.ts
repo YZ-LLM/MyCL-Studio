@@ -36,7 +36,7 @@ describe("akış sonu adımlarının süre satırı (prompt 249)", () => {
     expect(idx).toContain("` ||${verifyTiming}`,");
     const ld = src("living-docs.ts");
     expect(ld).toContain("toolCounts[tu.name] = (toolCounts[tu.name] ?? 0) + 1;");
-    expect(ld).toContain('event: "living-docs-update", caller: "mycl-bridge", detail: livingDocsTimingDetail(Date.now() - started, toolCounts, outTokens),');
+    expect(ld).toContain('event: "living-docs-update", caller: "mycl-bridge", detail: `mode=${mode}${mode === "delta" ? ` sections=${deltaChanged}` : ""} ${livingDocsTimingDetail(Date.now() - started, toolCounts, outTokens)}`,');
   });
   it("davranış regresyonu: atlanan doğrulamanın ayrıntısı (hükmün okuduğu `not_applicable_…`) değişmedi", () => {
     expect(src("index.ts")).toContain("detail: `not_applicable_${result.reason}`,");
