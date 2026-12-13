@@ -71,4 +71,26 @@ describe("ekransız betiğin cevap mantığı", () => {
   it("öneri taşıyan sıradan soru önerilen seçenekle cevaplanır", () => {
     expect(pickHarnessAnswer({ options: ["Onayla", "Revize", "İptal"], suggested_option: "Onayla" }).answer).toBe("Onayla");
   });
+
+  // Prompt 241 (deneme 262; Ümit 2026-12-13: "alan bilgisi gerektiren konuları insana sormalı"): MyCL'in insana bıraktığı
+  // serbest metne açık soru öneri taşısa bile betikçe yanıtlanmaz.
+  it("serbest metne açık ve önerili soru (kullanıcı tercihi) CEVAPLANMAZ", () => {
+    const pick = pickHarnessAnswer({
+      options: ["Verilen bilgiyle ters transfer yap (basit)", "Geçmiş transfer kaydını bulup geri al"],
+      suggested_option: "Verilen bilgiyle ters transfer yap (basit)",
+      allow_other: true,
+      protected: false,
+    });
+    expect(pick).toEqual({ answer: null, why: "kullanıcı tercihi sorusu (serbest metne açık); betik seçmez" });
+  });
+
+  it("onay türü (serbest metne kapalı) ve önerili soru bugünkü gibi öneriyle yanıtlanır", () => {
+    expect(pickHarnessAnswer({ options: ["Onayla", "Revize"], suggested_option: "Onayla", allow_other: false }).answer).toBe("Onayla");
+  });
+
+  it("protected soru öneri taşısa da, serbest metne açık olsa da yanıtlanmaz", () => {
+    const pick = pickHarnessAnswer({ options: ["Ekle", "Ekleme"], suggested_option: "Ekle", allow_other: true, protected: true });
+    expect(pick).toEqual({ answer: null, why: "yalnız kullanıcı cevaplar (protected)" });
+    expect(pickHarnessAnswer({ options: ["A", "B"], suggested_option: "A", protected: true }).answer).toBeNull();
+  });
 });

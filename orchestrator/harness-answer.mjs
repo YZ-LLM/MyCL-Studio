@@ -4,7 +4,11 @@
 // seçeneği körlemesine seçiyordu. Model yükseltme sorusunda ilk seçenek "Evet, geç" olduğu için betik kullanıcının
 // kalıcı model ayarını değiştirdi. Kural artık şu:
 //   - `protected` (yalnız kullanıcı cevaplar) işaretli soru CEVAPLANMAZ.
-//   - Soru önerilen seçenek taşıyorsa o seçilir (güvenli varsayılanı soru kendisi söyler).
+//   - Serbest metne açık soru (`allow_other`) öneri taşısa bile CEVAPLANMAZ (prompt 241; Ümit 2026-12-13: "alan bilgisi
+//     gerektiren konuları insana sormalı"). Oto-cevap açıkken MyCL akışı ilerleten soruları kendisi yanıtlar; betiğe ulaşan
+//     serbest metne açık soru, MyCL'in bilerek insana bıraktığı bir tercih ya da alan bilgisi kararıdır (deneme 262: Faz 1'in
+//     "iade kayıttan mı, ters transferle mi" sorusunu betik öneriyle yanıtlamış, seçim kullanıcınınmış gibi kayda geçmişti).
+//   - Onay türü soru (serbest metne kapalı) önerilen seçenek taşıyorsa o seçilir (güvenli varsayılanı soru kendisi söyler).
 //   - Öneri yoksa CEVAPLANMAZ. Oto-cevap açıkken MyCL akışı ilerleten soruları zaten kendisi cevaplar; betiğe
 //     ulaşan önerisiz soru, MyCL'in bilerek insana bıraktığı bir karardır (davranış değişikliği onayı, iptal,
 //     kalıcı ayar). Tahmin edilmez; betik bunu görünür yazar ve koşu o soruda bekler.
@@ -14,10 +18,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-/** @param {{ options?: unknown[], suggested_option?: unknown, protected?: unknown }} data */
+/** @param {{ options?: unknown[], suggested_option?: unknown, protected?: unknown, allow_other?: unknown }} data */
 export function pickHarnessAnswer(data) {
   if (data?.protected === true) {
     return { answer: null, why: "yalnız kullanıcı cevaplar (protected)" };
+  }
+  if (data?.allow_other === true) {
+    return { answer: null, why: "kullanıcı tercihi sorusu (serbest metne açık); betik seçmez" };
   }
   const suggested = data?.suggested_option;
   if (typeof suggested === "string" && suggested.trim() !== "") {
