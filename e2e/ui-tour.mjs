@@ -184,7 +184,6 @@ async function main() {
     });
     for (const [tid, ad] of [
       ["auto-answer-toggle", "Oto cevap"],
-      ["never-ask-toggle", "Hiçbir şey sorma"],
       ["plan-mode-toggle", "Plan modu"],
     ]) {
       await rep.check(`${ad} anahtarı durum değiştiriyor`, async () => {

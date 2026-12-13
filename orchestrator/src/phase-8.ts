@@ -128,7 +128,6 @@ import {
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { askOldTestChangeConsent } from "./behavior-consent-gate.js";
 import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
-import { isNeverAsk } from "./auto-answer.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
 import { stopActiveDevServer } from "./dev-server-launcher.js";
@@ -2197,7 +2196,7 @@ export class Phase8Controller {
   // (kod doğru, testler AC-id'siz) model gücüyle çözülmez → false → failPhase tırmanmaz. Gerçek kod-fail'i → true.
   public lastFailEscalatable?: boolean;
   /** YZLLM 2026-07-15 (faz-seviyesi döngü-kırıcı): gate-fail'de test takımı YEŞİL miydi (yalnız repro-first/AC gibi
-   *  method-gate blokladı; testler kırmızı DEĞİL)? Döngü-kırıcı never-ask oto-kabul'ü yalnız true iken yapar. */
+   *  method-gate blokladı; testler kırmızı DEĞİL)? Döngü-kırıcı oto-cevap oto-kabul'ü yalnız true iken yapar. */
   public lastFailSuiteGreen?: boolean;
   /** Kod haritası (2026-11-27): ajanın metni (iş sonu code_map bildirimi). */
   private agentText = "";
@@ -3257,7 +3256,7 @@ export class Phase8Controller {
       // Döngü kırıcı imzası `lastFailReason`ın başından üretilir → sabit önek, ayrıntı arkada.
       this.lastFailReason = `app check fail: ${appCheck.reason}`;
       this.lastFailEscalatable = true; // kod/ayar hatası (çalıştırma komutu, API hedefi) — model gücü düzeltebilir
-      // Testler yeşil ama uygulama çalışmıyor → never-ask oto-kabulü SAHTE yeşil olurdu (lastFailSuiteGreen false).
+      // Testler yeşil ama uygulama çalışmıyor → oto-cevap oto-kabulü SAHTE yeşil olurdu (lastFailSuiteGreen false).
       this.lastFailSuiteGreen = false;
       await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
       await this.rollbackFixIfNeeded();
@@ -3275,10 +3274,10 @@ export class Phase8Controller {
       // Hesaplanamayan karşılaştırmalar görünür yazılır (kapı düzeltmesiyle aynı satır ve denetim olayı; kural 4).
       await reportIntegrityGaps(this.state.project_root, 8, integ);
       let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation");
-      // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur ("hiçbir şey sorma"
-      // kipinde sorulmaz, kendiliğinden onaylanmaz). Hepsi "evet" → onay kaydı yazılır, ölçü yeniden yapılır.
+      // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur. Hepsi "evet" → onay
+      // kaydı yazılır, ölçü yeniden yapılır.
       const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
-      if (oldViolations.length > 0 && !isNeverAsk() && oldViolations.every((v) => reports.has(v.file))) {
+      if (oldViolations.length > 0 && oldViolations.every((v) => reports.has(v.file))) {
         const files = [...new Set(oldViolations.map((v) => v.file))];
         let allYes = true;
         for (const f of files) {
@@ -3440,7 +3439,7 @@ export class Phase8Controller {
     // YZLLM 2026-07-15 (döngü-kırıcı, MAHKEME CRITICAL fix): oto-kabul GÜVENLİ mi? = testler GERÇEKTEN yeşil
     // (final suite koştu + son olay yeşil + yeşil ölçüsü tuttu) VE repro-first TATMİN (reproOk). reproOk ŞART:
     // repro-testsiz gerçek backend fix'i (worker kırmızı→yeşil yazmadan doğrudan geçen test yazdı) oto-kabul
-    // edilirse tam da gate'in önlediği sahte-yeşil olur → o durumda lastFailSuiteGreen=false → never-ask PARK eder.
+    // edilirse tam da gate'in önlediği sahte-yeşil olur → o durumda lastFailSuiteGreen=false → oto-cevap PARK eder.
     // true kalınca fail YALNIZ debt/AC-etiketleme gate'idir (kabul-edilebilir, accepted-findings/PARTIAL ile görünür).
     this.lastFailSuiteGreen = gate.suiteGreen;
     await this.rollbackFixIfNeeded();

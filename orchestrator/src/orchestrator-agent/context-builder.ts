@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { readAuditLogTail, readDecisions, readHandoffs, readWtf } from "../audit.js";
 import type { HandoffRecord, WtfRecord } from "../audit.js";
 import { log } from "../logger.js";
-import { isNeverAsk, isAutonomouslyAnswerableAskq } from "../auto-answer.js";
+import { isAutonomouslyAnswerableAskq } from "../auto-answer.js";
 import { peekProjectMap, formatProjectMap } from "../onboarding/project-map.js";
 import { extractFeatureChunks } from "../relevance/chunk-store.js";
 import { buildRelevantOrchestratorContext } from "../relevance/injectors.js";
@@ -482,14 +482,7 @@ export function renderContextSection(ctx: AgentContextSnapshot): string {
  */
 export function renderActiveAskqSection(askq: ActiveAskqSnapshot | null): string {
   if (!askq) return "";
-  // HİÇBİR ŞEY SORMA (YZLLM 2026-07-10): otonom-cevap modunda bu askq'yi "cevapla" (composer-mesajı semantiğini override).
-  // KRİTİK (mahkeme 2026-07-10): KORUNAN askq (agent_decision_ cancel / dast_confirm_ DAST / forceUserPrompt=protected) bu
-  // talimatı ALMAZ — aksi halde korumalı askq açıkken composer'dan gelen ALAKASIZ bir mesaj bile LLM'i "otonom cevapla → Evet"
-  // dedirtip pipeline'ı SESSİZCE iptal ettirebilir (korunan-askq garantisinin ikinci-yol bypass'ı). Korunanda eski nötr talimat.
-  const autonomous = isNeverAsk() && isAutonomouslyAnswerableAskq(askq);
-  const header = autonomous
-    ? "## AKTİF ASKQ — HİÇBİR ŞEY SORMA MODU (bu soruyu SEN otonom cevapla)"
-    : "## AKTİF ASKQ (kullanıcı askq UI'da, ama composer'dan yazdı)";
+  const header = "## AKTİF ASKQ (kullanıcı askq UI'da, ama composer'dan yazdı)";
   const lines: string[] = ["", "---", "", header, ""];
   lines.push(`- **askq_id**: ${askq.id}`);
   lines.push(`- **question** (TR): "${askq.question.slice(0, 300)}"`);
@@ -500,14 +493,7 @@ export function renderActiveAskqSection(askq: ActiveAskqSnapshot | null): string
     lines.push(`  ${i + 1}. "${label}"`);
   }
   lines.push("");
-  if (autonomous) {
-    lines.push(
-      "**HİÇBİR ŞEY SORMA**: Kullanıcı yok; bu askq cevapsız kaldı ve SENİN otonom cevaplaman gerekiyor. Proje " +
-        "durumu + iş kuyruğu + geçmişi değerlendir, seçeneklerden EN DOĞRU olanı seç ve `answer_askq` aksiyonuyla ver " +
-        "(`askq_answer` = seçenek metni BİREBİR). Yıkıcı/geri-alınamaz/iptal seçme; işi koruyan + hedefi ilerleten " +
-        "seçeneği tercih et. Askq'yı CANCEL etme.",
-    );
-  } else if (!isAutonomouslyAnswerableAskq(askq)) {
+  if (!isAutonomouslyAnswerableAskq(askq)) {
     // 2026-11-27 (koşu 29): KORUMALI soru (ör. model geçişi onayı) açıkken kullanıcı Faz 6'da "tamam" yazdı; orkestratör
     // bunu korumalı sorunun "Evet, geç" cevabı saydı ve ayarlar değişti. Korumalı soru composer metniyle CEVAPLANMAZ.
     lines.push(
@@ -540,10 +526,7 @@ export async function buildAgentSystemPrompt(
   state: State,
   config: MyclConfig,
   userMessage?: string,
-  // HİÇBİR ŞEY SORMA (YZLLM 2026-07-10): otonom-cevap yolu cevaplanmakta OLAN askq'yi geçirir → renderActiveAskqSection
-  // getActiveAskq() (askqStack TEPESİ; eşzamanlı 2. askq açıksa YANLIŞ askq olabilir) yerine bunu gösterir. Omitilirse
-  // (tüm mevcut çağrılar) eskisi gibi getActiveAskq() → BYTE-AYNI parite.
-  opts?: { activeAskq?: ActiveAskqSnapshot | null; hideActiveAskq?: boolean },
+  opts?: { hideActiveAskq?: boolean },
 ): Promise<string> {
   const staticPart = await loadStaticSystemPrompt();
   // Doğru-karar/recall: userMessage varsa relevance-tabanlı geri-çağırmayı da paralel
@@ -570,7 +553,7 @@ export async function buildAgentSystemPrompt(
     readGlobalLessons().catch(() => []),
   ]);
   // Override verildiyse (otonom-cevap) cevaplanmakta olan askq'yi göster; yoksa askqStack tepesi (eski davranış).
-  const askqSection = opts?.hideActiveAskq ? "" : renderActiveAskqSection(opts?.activeAskq ?? getActiveAskq());
+  const askqSection = opts?.hideActiveAskq ? "" : renderActiveAskqSection(getActiveAskq());
   const convSection = renderConversationSection(conv);
   const factsSection = facts?.summary ? `\n\n### Proje gerçekleri\n${facts.summary}` : "";
   // Kalıcı yönergeler BELİRGİN olmalı (kullanıcının çapası) → staticPart'ın hemen ardında, her işte uyulur.

@@ -1,7 +1,7 @@
 // spec-lens-deferral — Faz 4 kör nokta merceği otomatik onayda onayı bekletmez (prompt 193).
 //
 // CANLI KANIT (deneme 173): onay otomatikken mercek 1 dk 59 sn sürdü, bu sürede başka iş yürümedi; çıktısı onayı etkilemedi.
-// Artık onay otomatikse (otomatik onay ya da "hiçbir şey sorma") mercek başlar ama onaydan önce beklenmez; sonucu en geç Faz 8 ve
+// Artık onay otomatikse (otomatik onay) mercek başlar ama onaydan önce beklenmez; sonucu en geç Faz 8 ve
 // Faz 9 başlamadan bugünkü yazımla kayda geçer. Onayı insan veriyorsa sıra aynen kalır.
 //
 // Gerçek arka uç, LLM ya da denetim dosyası yok: arka uç fabrikası sahte (kancayı bekler, sonra "onay" anını kaydeder; gerçek iki
@@ -107,7 +107,7 @@ vi.mock("../src/base/production-schema-cli-backend.js", async (orig) => ({
 }));
 
 import { Phase4Controller, SPEC_LENS_LOST_DETAIL, settleDeferredSpecLens } from "../src/phase-4.js";
-import { autoAnswerPick, setAutoAnswerSuggested, setIntegrateModeSuppression, setNeverAsk } from "../src/auto-answer.js";
+import { autoAnswerPick, setAutoAnswerSuggested, setIntegrateModeSuppression } from "../src/auto-answer.js";
 import { approvalAnswerCategory, approvalIsAutomatic } from "../src/base/production-schema-controller.js";
 import { lensDebateFindings } from "../src/phase-9.js";
 import type { LensResult } from "../src/pre-commit-lens.js";
@@ -215,7 +215,6 @@ beforeEach(() => {
   h.onApproval = null;
   h.specHash = "hash-1";
   setAutoAnswerSuggested(false);
-  setNeverAsk(false);
   setIntegrateModeSuppression(false);
 });
 
@@ -223,7 +222,6 @@ afterEach(async () => {
   // Tutulan kaydı düşür (uyuşmayan spec özetiyle çağrı yazmaz, yalnız siler); ayarları sıfırla.
   await settleDeferredSpecLens(state({ spec_hash: "temizlik" }));
   setAutoAnswerSuggested(false);
-  setNeverAsk(false);
   setIntegrateModeSuppression(false);
 });
 
@@ -231,32 +229,25 @@ describe("onay kararı tek kaynakta", () => {
   it("approvalIsAutomatic her ayar bileşiminde askApproval'ın kararıyla aynı (Faz 3, 4, 7)", () => {
     for (const enabled of [false, true]) {
       for (const suppressed of [false, true]) {
-        for (const neverAsk of [false, true]) {
-          setAutoAnswerSuggested(enabled);
-          setIntegrateModeSuppression(suppressed);
-          setNeverAsk(neverAsk);
-          for (const phase of [3, 4, 7] as PhaseId[]) {
-            const pick = autoAnswerPick(["Onayla", "Düzelt", "İptal"], undefined, approvalAnswerCategory(phase), {
-              isApproval: true,
-            });
-            expect(approvalIsAutomatic(phase)).toBe(pick !== null);
-          }
+        setAutoAnswerSuggested(enabled);
+        setIntegrateModeSuppression(suppressed);
+        for (const phase of [3, 4, 7] as PhaseId[]) {
+          const pick = autoAnswerPick(["Onayla", "Düzelt", "İptal"], undefined, approvalAnswerCategory(phase), {
+            isApproval: true,
+          });
+          expect(approvalIsAutomatic(phase)).toBe(pick !== null);
         }
       }
     }
   });
 
-  it("Faz 4: kapalıyken insan, otomatik onay ya da hiçbir şey sorma açıkken otomatik; entegre projede de otomatik", () => {
+  it("Faz 4: kapalıyken insan, otomatik onay açıkken otomatik; entegre projede de otomatik", () => {
     expect(approvalIsAutomatic(4)).toBe(false);
     setAutoAnswerSuggested(true);
     expect(approvalIsAutomatic(4)).toBe(true);
     setIntegrateModeSuppression(true);
     expect(approvalIsAutomatic(4)).toBe(true);
     expect(approvalIsAutomatic(7)).toBe(false); // DB onayı entegre projede kullanıcıda (bugünkü kural)
-    setAutoAnswerSuggested(false);
-    setIntegrateModeSuppression(false);
-    setNeverAsk(true);
-    expect(approvalIsAutomatic(4)).toBe(true);
   });
 });
 
@@ -290,15 +281,6 @@ describe("otomatik onayda mercek onayı bekletmez", () => {
     const again = h.log.length;
     expect(await settleDeferredSpecLens({ ...approvedState(p4), ...patch })).toEqual({});
     expect(h.log.length).toBe(again);
-  });
-
-  it('"hiçbir şey sorma" kipinde de onay merceği beklemez', async () => {
-    setNeverAsk(true);
-    h.lens.mockReturnValueOnce(new Promise<LensResult>(() => {}));
-    const p4 = pipelineController();
-    const r = await Promise.race([p4.run(), new Promise((res) => setTimeout(() => res("bekledi"), 2000))]);
-    expect(r).toBe("complete");
-    expect(p4.statePatch.spec_lens_deferred?.spec_hash).toBe("hash-1");
   });
 
   it("Faz 8 öncesi mercek hâlâ sürüyorsa görünür bekleme satırı, sonra sonuç", async () => {

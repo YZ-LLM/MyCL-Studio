@@ -215,7 +215,6 @@ describe("decideIntegrationRestart (saf karar tablosu)", () => {
         integrate: false,
         prior: some,
         alreadyOnboardedInPlace: true,
-        neverAsk: false,
       }),
     ).toBe("proceed");
   });
@@ -226,7 +225,6 @@ describe("decideIntegrationRestart (saf karar tablosu)", () => {
         integrate: true,
         prior: none,
         alreadyOnboardedInPlace: false,
-        neverAsk: false,
       }),
     ).toBe("proceed");
   });
@@ -237,7 +235,6 @@ describe("decideIntegrationRestart (saf karar tablosu)", () => {
         integrate: true,
         prior: some,
         alreadyOnboardedInPlace: false,
-        neverAsk: false,
       }),
     ).toBe("ask");
   });
@@ -248,37 +245,12 @@ describe("decideIntegrationRestart (saf karar tablosu)", () => {
         integrate: true,
         prior: none,
         alreadyOnboardedInPlace: true,
-        neverAsk: false,
       }),
     ).toBe("ask");
   });
 
-  // YZLLM canlı düzeltmesi (2026-08-04, "yeni kopya yapmadı"): ilk sürüm bu modda "devam" seçiyordu;
-  // kullanıcı Proje Aç'a basmışken eski kopyaya dönmek niyete tersti. Düğmeye basmak = açık sıfırdan isteği.
-  it("'hiçbir şey sorma' modunda sorulmaz → SIFIRDAN yeni kopya (Proje Aç = açık istek)", () => {
-    expect(
-      decideIntegrationRestart({
-        integrate: true,
-        prior: some,
-        alreadyOnboardedInPlace: true,
-        neverAsk: true,
-      }),
-    ).toBe("fresh");
-  });
-
-  it("'hiçbir şey sorma' + önceki entegrasyon YOK → normal akış (gereksiz kopya açılmaz)", () => {
-    expect(
-      decideIntegrationRestart({
-        integrate: true,
-        prior: none,
-        alreadyOnboardedInPlace: false,
-        neverAsk: true,
-      }),
-    ).toBe("proceed");
-  });
-
   it("verilmiş karar tek atışlık uygulanır", () => {
-    const base = { integrate: true, prior: some, alreadyOnboardedInPlace: true, neverAsk: false };
+    const base = { integrate: true, prior: some, alreadyOnboardedInPlace: true };
     expect(decideIntegrationRestart({ ...base, decided: "fresh" })).toBe("fresh");
     expect(decideIntegrationRestart({ ...base, decided: "resume" })).toBe("proceed");
   });
@@ -304,7 +276,6 @@ describe("mahkeme: yeni kopyanın kendi açılışı", () => {
         integrate: true,
         prior,
         alreadyOnboardedInPlace: false,
-        neverAsk: false,
       }),
     ).toBe("ask");
 
@@ -314,7 +285,6 @@ describe("mahkeme: yeni kopyanın kendi açılışı", () => {
         integrate: true,
         prior,
         alreadyOnboardedInPlace: false,
-        neverAsk: false,
         decided: "resume",
       }),
     ).toBe("proceed");

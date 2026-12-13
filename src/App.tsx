@@ -834,17 +834,6 @@ function App() {
     void orch.send({ kind: "set_auto_answer", data: { enabled } });
   };
 
-  // HİÇBİR ŞEY SORMA (tam otonom) toggle (YZLLM 2026-07-09). Oto-cevabın ÜST-SEVİYESİ (superset): açıkken MyCL
-  // kullanıcıya hiç sormaz, zor/riskli kararlar mahkemeye gider. DEFAULT KAPALI (opt-in). localStorage'da saklanır.
-  const [neverAsk, setNeverAsk] = useState<boolean>(
-    () => localStorage.getItem("mycl_never_ask") === "1",
-  );
-  const handleNeverAskToggle = (enabled: boolean): void => {
-    setNeverAsk(enabled);
-    localStorage.setItem("mycl_never_ask", enabled ? "1" : "0");
-    void orch.send({ kind: "set_never_ask", data: { enabled } });
-  };
-
   // 🗺️ PLAN MODU toggle (2026-07-16): açıkken yazılanlar önce iş planına çevrilir; onay
   // korumalı askq ile İNSANDA kalır. DEFAULT KAPALI (opt-in). localStorage'da saklanır.
   const [planMode, setPlanMode] = useState<boolean>(
@@ -1037,8 +1026,25 @@ function App() {
           void orch.send({ kind: "read_phase8_writer" });
           // v15.13 (saha 3/5): oto-cevap tercihini (localStorage) backend'e geri yükle.
           void orch.send({ kind: "set_auto_answer", data: { enabled: autoAnswer } });
-          // YZLLM 2026-07-09: hiçbir şey sorma tercihini (localStorage) backend'e geri yükle.
-          void orch.send({ kind: "set_never_ask", data: { enabled: neverAsk } });
+          // Prompt 242: "hiçbir şey sorma" modu kaldırıldı. Eski sürümden kalan kayıt silinir; açık kaldıysa bir kez söylenir.
+          const legacyNeverAsk = localStorage.getItem("mycl_never_ask");
+          if (legacyNeverAsk !== null) {
+            localStorage.removeItem("mycl_never_ask");
+            if (legacyNeverAsk === "1") {
+              setMainState((s) => ({
+                ...s,
+                messages: [
+                  ...s.messages,
+                  {
+                    id: s.messages.length + 1,
+                    role: "system",
+                    text: "ℹ️ \"Hiçbir şey sorma\" modu kaldırıldı; kayıtlı açık ayarın yok sayıldı, sorular artık sana gelir.",
+                    ts: Date.now(),
+                  },
+                ],
+              }));
+            }
+          }
           // 🗺️ Plan modu tercihini (localStorage) backend'e geri yükle (2026-07-16).
           void orch.send({ kind: "set_plan_mode", data: { enabled: planMode } });
         } else {
@@ -1739,8 +1745,6 @@ function App() {
           autoAnswer={autoAnswer}
           onAutoAnswerToggle={handleAutoAnswerToggle}
           autoAnswerForeignScoped={mainState.autoAnswerSuppressed}
-          neverAsk={neverAsk}
-          onNeverAskToggle={handleNeverAskToggle}
           onDastClick={sendRunDast}
           dastRunning={mainState.runningBanner?.label === "🛡️ Güvenlik Taraması (DAST)"}
           onFullTestClick={sendRunFullTest}

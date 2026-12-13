@@ -2,9 +2,9 @@
 //
 // Neden (YZLLM 2026-07-16): "MyCL'e bir plan modu ekleyelim. Onu seçip yazdıklarımı mükemmel bir
 // iş planına çevirsin ve her şeyi onaylarsam iş listesine her bir adımı eklesin ve planı uygulamaya
-// başlasın." Composer'da never-ask deseni bir mod pili; AÇIKKEN kullanıcı mesajı normal orkestratör
+// başlasın." Composer'da bir mod pili; AÇIKKEN kullanıcı mesajı normal orkestratör
 // kararına GİTMEZ — önce PLANLAYICI (strong model) çalışır, plan sohbete yazılır, korumalı askq ile
-// onay istenir (plan_approve_* — never-ask'ta bile AÇIK onay; kullanıcının şartı). Onayda her adım
+// onay istenir (plan_approve_* — AÇIK onay; kullanıcının şartı). Onayda her adım
 // kuyruğa `source:"plan"` ile girer ve normal sıralı akış (F4 açıksa paralel kümeleme) devralır.
 //
 // intake.ts splitTasks deseni (çift backend: CLI/abonelik + API; salt akıl yürütme, yazma yok) —
@@ -57,7 +57,7 @@ export function resolvePlanModel(config: MyclConfig): {
   };
 }
 
-// ── Mod singleton'ı (never-ask deseni: frontend localStorage'dan boot'ta yeniden gönderir) ──
+// ── Mod singleton'ı (frontend localStorage'dan boot'ta yeniden gönderir) ──
 let _planMode = false;
 export function setPlanMode(on: boolean): void {
   _planMode = on;

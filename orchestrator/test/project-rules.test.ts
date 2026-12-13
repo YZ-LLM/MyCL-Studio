@@ -32,7 +32,6 @@ vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
 }));
 
 import { readAuditLog } from "../src/audit.js";
-import { setNeverAsk } from "../src/auto-answer.js";
 import { DEFAULT_PHASE8_WRITER, type MyclConfig } from "../src/config.js";
 import { emitChatMessage } from "../src/ipc.js";
 import {
@@ -72,7 +71,6 @@ beforeEach(() => {
   vi.mocked(emitChatMessage).mockClear();
 });
 afterEach(() => {
-  setNeverAsk(false);
   rmSync(root, { recursive: true, force: true });
 });
 const st = (o: Partial<State> = {}) => ({ project_root: root, iteration_started_at: ITER, spec_hash: "h", ...o }) as State;
@@ -181,14 +179,6 @@ describe("kurallar dosyası: yazım", () => {
     expect(await details()).toEqual([`${PROJECT_RULES_EVENT} declined`]);
   });
 
-  it("hiçbir şey sorma kipi → sorulmadan kaydedilir, taslak ve kayıt görünür", async () => {
-    setNeverAsk(true);
-    expect(await ensureProjectRules(st(), REMOTE, { spec: "S", stack: "node-npm", call: call(RULES_REPLY).fn })).toBe(renderProjectRules(BLOCK));
-    expect(h.ask).not.toHaveBeenCalled();
-    expect(chat()).toContain(`📏 Proje kuralları sorulmadan kaydedildi (hiçbir şey sorma kipi): ${PROJECT_RULES_REL}`);
-    expect(await details()).toEqual([`${PROJECT_RULES_EVENT} saved asked=hayır rules=6`]);
-  });
-
   it("geçersiz blok, düşen çağrı ya da durdurma → dosya yok, null, görünür satır", async () => {
     expect(await ensureProjectRules(st(), REMOTE, { spec: "S", stack: "node-npm", call: call(fenced({ kind: "project_rules", ...BLOCK, style: [] })).fn })).toBeNull();
     expect(await ensureProjectRules(st(), REMOTE, { spec: "S", stack: "node-npm", call: call(new Error("ağ")).fn })).toBeNull();
@@ -232,16 +222,9 @@ describe("yeni kütüphane sorusu", () => {
     expect(readFileSync(rulesPath(), "utf-8")).toBe(after);
     expect(await details()).toEqual([`${PROJECT_RULES_EVENT} libraries added=zod`, `${PROJECT_RULES_EVENT} libraries declined=lodash`]);
   });
-  it("hiçbir şey sorma kipi → sorulmaz, güncellenmez, görünür yazılır; dosya yoksa hiçbir şey yapılmaz", async () => {
+  it("dosya yoksa hiçbir şey yapılmaz", async () => {
     await offerNewLibraries(root, deps);
     expect(existsSync(rulesPath())).toBe(false);
-    seed();
-    setNeverAsk(true);
-    await offerNewLibraries(root, deps);
-    expect(h.ask).not.toHaveBeenCalled();
-    expect(readFileSync(rulesPath(), "utf-8")).toBe(renderProjectRules(BLOCK));
-    expect(chat()).toContain("ℹ️ Plan kurallarda olmayan kütüphane getiriyor (zod); hiçbir şey sorma kipinde kurallar dosyası güncellenmedi.");
-    expect(await details()).toEqual([`${PROJECT_RULES_EVENT} libraries not-asked=zod`]);
   });
 });
 

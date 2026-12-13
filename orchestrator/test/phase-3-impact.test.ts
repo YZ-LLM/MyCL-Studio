@@ -17,7 +17,6 @@ const { translateMock } = vi.hoisted(() => ({ translateMock: vi.fn() }));
 vi.mock("../src/translator.js", () => ({ translate: translateMock }));
 vi.mock("../src/state.js", () => ({ save: vi.fn().mockResolvedValue(undefined), loadOrInit: vi.fn() }));
 
-import { setNeverAsk } from "../src/auto-answer.js";
 import {
   askImpactDecision,
   detectStaleConsentedArtifacts,
@@ -61,7 +60,6 @@ function specMd(acs: AcRecord[]): string {
 
 beforeEach(() => {
   translateMock.mockImplementation((_c: unknown, text: string) => Promise.resolve({ text, model: "m", attempts: 1, elapsed_ms: 0 }));
-  setNeverAsk(false);
 });
 
 const FEE_OLD: AcRecord = { id: "AC1", statement: "Appointment fee is shown", then: "fee shows as 50 TL" };
@@ -386,8 +384,7 @@ describe("kablolama (kaynak metni)", () => {
     expect(hook).toBeGreaterThan(0);
     expect(idx.indexOf("state = { ...state, current_phase: next };", hook)).toBeGreaterThan(hook);
   });
-  it("hiçbir şey sorma: sorulmadan sürer, görünür, kayıtlı; önceki karar yeniden kullanılır; soru öncesi kalıcı işaret", () => {
-    expect(idx).toContain("} else if (isNeverAsk()) { how = \"devam (hiçbir şey sorma)\";");
+  it("önceki karar yeniden kullanılır; soru öncesi kalıcı işaret; kayıt", () => {
     expect(idx).toContain("if (impactAlreadyApproved(records, items, st.iteration_count ?? 1, taskId)) {");
     expect(idx).toContain("runtime.state = { ...st, phase3_impact: { ...imp, awaiting_decision: true } }; await saveState(runtime.state); decision = await askImpactDecision(cfg, { items, indirectUnits: imp.indirect_units });");
     expect(idx).toContain("if (decision === \"continue\") await recordImpactApprovals(st, items, taskId);");

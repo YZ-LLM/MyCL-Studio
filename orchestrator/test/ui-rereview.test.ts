@@ -145,8 +145,8 @@ describe("akış kablolaması", () => {
     expect(adv).toBeGreaterThan(b);
     expect(idx.slice(b, adv)).toContain("cur = 5 as PhaseId;");
   });
-  it("Faz 6 onayları (normal, bileşik, hiçbir şey sorma) yeniden açılmış incelemede Faz 10'a geçer", () => {
-    expect(idx.match(/await advanceAfterUiReview\(\);/g)?.length).toBe(3);
+  it("Faz 6 onayları (normal, bileşik) yeniden açılmış incelemede Faz 10'a geçer", () => {
+    expect(idx.match(/await advanceAfterUiReview\(\);/g)?.length).toBe(2);
     expect(idx.match(/advanceToNextPhase\(6\)/g)?.length).toBe(1); // yalnız yardımcının içinde (açıklamalar sayılmaz)
     const fn = idx.slice(idx.indexOf("async function advanceAfterUiReview("));
     expect(fn.slice(0, 600)).toContain("await advanceToNextPhase(9);");

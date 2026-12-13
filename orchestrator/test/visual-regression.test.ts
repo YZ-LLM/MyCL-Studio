@@ -132,7 +132,7 @@ describe("formatVisualReport — SALT-RAPOR dili", () => {
     expect(msg).toContain("✅ kayda değer görsel değişim yok");
   });
 
-  it("boş görünen sayfa → ⚠️ uyarı satırı (never-ask emniyet ağı)", () => {
+  it("boş görünen sayfa → ⚠️ uyarı satırı (rapor satırı)", () => {
     const msg = formatVisualReport({
       ...base,
       diffs: [{ route: "/", status: "unchanged", diffRatio: 0, nearlyBlank: true }],

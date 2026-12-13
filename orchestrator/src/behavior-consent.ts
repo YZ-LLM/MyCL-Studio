@@ -45,7 +45,7 @@ export interface BehaviorChange {
   sig: string;
   /**
    * Prompt 121: yalnız "changed". Yineleme spec'i bir fark spec'idir; anılmayan eski ölçüt "kaldırılıyor" sayılmaz (deneme
-   * 96'da yanlış "kaldırayım mı?" sorusu ve hiçbir şey sorma kipinde Faz 8'e "REMOVE" talimatı üretiyordu).
+   * 96'da yanlış "kaldırayım mı?" sorusu ve Faz 8'e "REMOVE" talimatı üretiyordu).
    */
   kind: "changed";
   /** Güncel spec'teki AC id (ajana "bu AC" demek için). */

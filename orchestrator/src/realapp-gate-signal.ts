@@ -113,7 +113,7 @@ export interface RealAppMarkerFields {
 
 /** SAF: tam-develop iterasyonu sonunda gerçek-app kapısı SENTEZLENMELİ mi (Faz 0 marker'ı yokken). Trigger:
  *  UI-sürülebilir proje + Faz 6 insan-incelemesi YAPILMADI (skip) + doğrulanacak niyet var + Playwright açık.
- *  Neden: bug'lar hep tam-develop'a (Faz 1-17) yönleniyor (Faz 0 debug değil — canlı kanıt), Faz 6 foreign/never-ask'ta
+ *  Neden: bug'lar hep tam-develop'a (Faz 1-17) yönleniyor (Faz 0 debug değil — canlı kanıt), Faz 6 foreign'da
  *  atlanıyor, Faz 16 placeholder → UI hiç uçtan-uca doğrulanmadan "done" oluyor (cave /wellcome sahte-yeşili). */
 export interface FullDevelopGateSignals {
   hasPhase0Marker: boolean;
@@ -122,7 +122,7 @@ export interface FullDevelopGateSignals {
    *  sinyali BU — spec-regex DEĞİL (MAHKEME MEDIUM: yanlış-sınıflı backend spec'te "html/dom" geçince regex
    *  yanlış-pozitif verip sentezleyip bloklayabiliyordu; gerçek UI-dosyası kontrolü belirsizliği keser). */
   hasUiFiles: boolean;
-  /** Faz 6 (UI incelemesi) bu iterasyonda İNSAN tarafından incelendi mi (yoksa foreign/never-ask ile atlandı mı). */
+  /** Faz 6 (UI incelemesi) bu iterasyonda İNSAN tarafından incelendi mi (yoksa foreign'da atlandı mı). */
   phase6HumanReviewed: boolean;
   /** state.intent_summary var mı (doğrulama hedefi). */
   hasIntent: boolean;

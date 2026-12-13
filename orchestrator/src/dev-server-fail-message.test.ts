@@ -4,34 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildDevServerFailMessage, delegatedScripts } from "./dev-server-launcher.js";
 
-// DONMUŞ HEDEF #1: otonom ("hiçbir şey sorma") modda MyCL kullanıcıya "sen çöz + 'devam et' yaz" DEMEMELİ.
-// Canlı bug: Faz 5 dev-server fail'de bu park talimatı KOŞULSUZ basılıyordu. Bu testler mod-farkındalığı kilitler.
-describe("buildDevServerFailMessage — otonom mod farkındalığı", () => {
+// Prompt 242: "hiçbir şey sorma" modu kaldırıldı; ileti her zaman "devam et" talimatıyla biter (modun kapalı olduğu hâl).
+describe("buildDevServerFailMessage — devam talimatı ve teşhis gövdesi", () => {
   const mkProj = async (pkg?: object): Promise<string> => {
     const dir = await fs.mkdtemp(join(tmpdir(), "dsfm-"));
     if (pkg) await fs.writeFile(join(dir, "package.json"), JSON.stringify(pkg));
     return dir;
   };
 
-  it("neverAsk=false → 'devam et yazın' park talimatı VAR (mevcut manuel davranış)", async () => {
+  it("'devam et yazın' park talimatı VAR (manuel davranış)", async () => {
     const dir = await mkProj({ scripts: {} });
     try {
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, false);
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
       expect(msg).toContain('"devam et"');
       expect(msg).toContain("Faz 5 yeniden başlar");
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("neverAsk=true → 'devam et' park talimatı YOK; otonom mesaj VAR", async () => {
-    const dir = await mkProj({ scripts: {} });
-    try {
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, true);
-      expect(msg).not.toContain('"devam et"');
-      expect(msg).not.toContain("Faz 5 yeniden başlar");
-      expect(msg).toContain("Otonom mod");
-      expect(msg).toContain("dürüstçe duruyorum");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -41,7 +27,7 @@ describe("buildDevServerFailMessage — otonom mod farkındalığı", () => {
     // cave gibi: yalnız start script'i olan Express backend. Eski mesaj alakasız "npx vite" öneriyordu.
     const dir = await mkProj({ scripts: { start: "node ./bin/www" } });
     try {
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, true);
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
       expect(msg).toContain("backend/start-tabanlı proje");
       expect(msg).toContain("npm start");
       expect(msg).not.toContain("npx vite");
@@ -53,14 +39,14 @@ describe("buildDevServerFailMessage — otonom mod farkındalığı", () => {
   it("dev de start da yok → mevcut 'npx vite' fallback korunur (geriye-uyumlu)", async () => {
     const dir = await mkProj({ scripts: {} });
     try {
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, true);
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
       expect(msg).toContain("npx vite");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("varsayılan (param yok) → neverAsk=false davranışı (geriye-uyumlu)", async () => {
+  it("ek seçenek verilmeden de 'devam et' talimatı yazılır", async () => {
     const dir = await mkProj({ scripts: {} });
     try {
       const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
@@ -70,14 +56,12 @@ describe("buildDevServerFailMessage — otonom mod farkındalığı", () => {
     }
   });
 
-  it("her iki modda da TEŞHİS gövdesi korunur (pid/port/sebep bilgisi)", async () => {
+  it("TEŞHİS gövdesi korunur (pid/port/sebep bilgisi)", async () => {
     const dir = await mkProj({ scripts: {} });
     try {
-      for (const na of [true, false]) {
-        const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, na);
-        expect(msg).toContain("Dev server başlatılamadı");
-        expect(msg).toContain("beklenen port=5173");
-      }
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
+      expect(msg).toContain("Dev server başlatılamadı");
+      expect(msg).toContain("beklenen port=5173");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -119,7 +103,7 @@ describe("tanı: delegasyon ve en temel sebep", () => {
         },
       }),
     );
-    const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, true);
+    const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000);
     expect(msg).not.toContain("Vite/Next/Webpack-dev-server başlatmıyor");
     expect(msg).not.toContain('"dev:frontend": "vite"');
     await fs.rm(dir, { recursive: true, force: true });
@@ -128,7 +112,7 @@ describe("tanı: delegasyon ve en temel sebep", () => {
   it("bağımlılıklar kurulu değilse EN ÖNCE o söylenir (script tahminleri yanıltmasın)", async () => {
     const dir = await fs.mkdtemp(join(tmpdir(), "mycl-devfail-"));
     await fs.writeFile(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "some-runner" } }));
-    const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, true, { depsMissing: true });
+    const msg = await buildDevServerFailMessage(dir, -1, 5173, 15000, { depsMissing: true });
     expect(msg).toContain("Bağımlılıklar kurulu değil");
     expect(msg).not.toContain("Vite/Next/Webpack-dev-server başlatmıyor");
     await fs.rm(dir, { recursive: true, force: true });
@@ -137,9 +121,9 @@ describe("tanı: delegasyon ve en temel sebep", () => {
   it("faz etiketi çağırandan gelir; verilmezse eski metin (Faz 5) korunur", async () => {
     const dir = await fs.mkdtemp(join(tmpdir(), "mycl-devfail-"));
     await fs.writeFile(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
-    expect(await buildDevServerFailMessage(dir, -1, 5173, 15000, true)).toContain("Faz 5:");
+    expect(await buildDevServerFailMessage(dir, -1, 5173, 15000)).toContain("Faz 5:");
     expect(
-      await buildDevServerFailMessage(dir, -1, 5173, 15000, true, { phaseLabel: "Faz 6" }),
+      await buildDevServerFailMessage(dir, -1, 5173, 15000, { phaseLabel: "Faz 6" }),
     ).toContain("Faz 6:");
     await fs.rm(dir, { recursive: true, force: true });
   });

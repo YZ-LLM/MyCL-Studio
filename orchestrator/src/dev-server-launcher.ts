@@ -832,9 +832,6 @@ export async function buildDevServerFailMessage(
   pid: number,
   port: number,
   timeoutMs: number,
-  /** Otonom ("hiçbir şey sorma") mod açık mı — açıksa manuel "sen çöz + 'devam et' yaz" park talimatı BASILMAZ
-   *  (DONMUŞ HEDEF #1: otonom modda kullanıcıya iş bırakma). MyCL failPhase ile oto-çözer veya dürüstçe durur. */
-  neverAsk = false,
   /** Tanıyı üreten faz + bağımlılık durumu. `phaseLabel` verilmezse "Faz 5" (eski davranış) yazılır;
    *  Faz 6 incelemesinden gelen hata "Faz 5" demesin. `depsMissing` çağıranın stack profiliyle
    *  hesapladığı gerçek: bağımlılık dizini yok/boş. */
@@ -984,16 +981,7 @@ export async function buildDevServerFailMessage(
   }
 
   lines.push(``);
-  if (neverAsk) {
-    // Otonom mod: kullanıcıya "sen çöz" DEME. MyCL failPhase ile ilerler — kod hatasıysa Faz 0 debug oto-çözer;
-    // gerçek ortam bağımlılığıysa (DB/servis çalışmıyor, port dolu) net+dürüst durur. "devam et" beklenmez.
-    lines.push(
-      `🔄 Otonom mod: bu hatayı otomatik ele alıyorum — kod hatasıysa teşhis edip düzeltiyorum; gerçek bir ortam ` +
-        `bağımlılığıysa (DB/servis çalışmıyor, port dolu) net sebebini söyleyip dürüstçe duruyorum. Elle müdahale gerekmez.`,
-    );
-  } else {
-    lines.push(`Sorunu çözdükten sonra MyCL'e **"devam et"** yazın — Faz 5 yeniden başlar.`);
-  }
+  lines.push(`Sorunu çözdükten sonra MyCL'e **"devam et"** yazın — Faz 5 yeniden başlar.`);
 
   return lines.join("\n");
 }

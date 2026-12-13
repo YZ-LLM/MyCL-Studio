@@ -33,7 +33,6 @@ import {
   type DevServerAttempt,
 } from "../../dev-server-launcher.js";
 import { emitChatMessage, emitPhaseIdle, emitPhaseRunning } from "../../ipc.js";
-import { isNeverAsk } from "../../auto-answer.js";
 import { confirmOsBlocked, launchWithProvision, osBlockedInstallText, osKilledProgram } from "../../service-provision.js";
 import { loadProfile, resolveCommand } from "../../profile-loader.js";
 import { log } from "../../logger.js";
@@ -601,7 +600,6 @@ async function runDevServer(
         last?.reason === "process_died" ? -1 : 0,
         last?.port ?? expectedPortFor(cmd),
         DEV_SERVER_TIMEOUT_MS,
-        isNeverAsk(), // otonom modda "sen çöz + devam et" park talimatı basılmaz (DONMUŞ HEDEF #1)
         {
           output: chainResult.attempts
             .map((a: DevServerAttempt) => a.output)

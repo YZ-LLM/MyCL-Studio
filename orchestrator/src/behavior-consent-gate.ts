@@ -23,7 +23,6 @@ import { translate } from "./translator.js";
 import { save as saveState } from "./state.js";
 import { currentSpecPath } from "./devs-paths.js";
 import { readAuditLogTail } from "./audit.js";
-import { isNeverAsk } from "./auto-answer.js";
 import {
   computeBehaviorChangeSet,
   appendBehaviorConsent,
@@ -63,7 +62,7 @@ function emitConsentAskq(question: string, options: string[]): Promise<string> {
 /**
  * Prompt 233: proje kuralları dosyasının iki sorusu (ilk yazımın kaydı, plandaki yeni kütüphanenin kurallara eklenmesi) bu
  * kapının var olan soru yolundan sorulur: oto-cevap yok, cevap aynı `behavior_consent_*` yönlendirmesiyle gelir. Yeni soru türü
- * yok; "hiçbir şey sorma" kipinde çağıran sormaz.
+ * yok.
  */
 export function askConsentChoice(question: string, options: string[]): Promise<string> {
   return emitConsentAskq(question, options);
@@ -133,7 +132,6 @@ const OLD_TEST_NO = "Hayır, eski davranış kalsın";
 /**
  * Kapı düzelticisi "eski beklenti bu isteğin değişikliğiyle geçersiz" dediğinde (yapılandırılmış bildirim) sorulur: eski beklenti,
  * yeni davranış, iki seçenek. Karar `behavior-consent.jsonl`'e `old-test-change` kapsamıyla yazılır (akış sonu emniyeti okur).
- * "Hiçbir şey sorma" kipinde ÇAĞRILMAZ (çağıran reddi sürdürür; şartname farkından gelmeyen değişiklik kendiliğinden onaylanmaz).
  */
 export async function askOldTestChangeConsent(
   state: State,
@@ -214,7 +212,7 @@ const SUPPRESSION_NO = "Hayır, düzelt";
 /**
  * Prompt 175: kapı düzelticisi bir güvenlik bulgusunun yanlış alarm olduğunu yapılandırılmış bildirimle söyleyip susturma işareti
  * bıraktığında sorulur: kural, dosya ve satır, gerekçe. Karar `behavior-consent.jsonl`'e `rule-suppression` kapsamıyla yazılır
- * ("evet" → işaret onaylı, akış sonu emniyeti saymaz). "Hiçbir şey sorma" kipinde ÇAĞRILMAZ (çağıran reddi sürdürür). Lint ve
+ * ("evet" → işaret onaylı, akış sonu emniyeti saymaz). Lint ve
  * tip işaretleri için çağrılmaz (onay yolu yok).
  */
 export async function askRuleSuppressionConsent(
@@ -258,8 +256,7 @@ export type ImpactDecision = "continue" | "revise" | "cancel";
 
 /**
  * Faz 3 ile Faz 4 arasında: bozulacak ve istenmeden değişecek var olan davranışlar metinleri, nedenleri ve dolaylı etkilenen
- * birimlerle gösterilir; üç sabit seçenek. Davranış onayı sorularının yolu (otomatik cevap YOK). "Hiçbir şey sorma" kipinde
- * ÇAĞRILMAZ (çağıran sorulmadan sürdürür, görünür yazar, kaydeder — davranış onayı kapısının o kipteki davranışı).
+ * birimlerle gösterilir; üç sabit seçenek. Davranış onayı sorularının yolu (otomatik cevap YOK).
  */
 export async function askImpactDecision(
   config: MyclConfig,
@@ -493,7 +490,7 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   }
   // Prompt 228 (deneme 244): bu yinelemenin haritalı etki analizi (`impactContextForAgent` ile aynı koşul) önceki ölçüt için
   // `at_risk` ("dayandığı koda dokunuluyor ama davranış tutmalı") dediyse çift değişiklik sayılmaz: sorulmaz, onay kaydı ve not
-  // satırı yazılmaz, devre kesiciye ve hiçbir şey sorma onayına girmez. Eşleme `fromPhase3` köprüsününkiyle aynı (`c.priorSig` =
+  // satırı yazılmaz, devre kesiciye girmez. Eşleme `fromPhase3` köprüsününkiyle aynı (`c.priorSig` =
   // etki maddesinin imzası). Etki kaydı yoksa, haritasızsa, başka yinelemeninse ya da ölçütü listelemediyse çift bugünkü gibi sorulur.
   const imp = state.phase3_impact;
   const atRiskSigs = new Set<string>(
@@ -514,21 +511,8 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   const toAsk = set.changes.filter((c) => !fromPhase3.includes(c) && !keptByImpact.includes(c));
   // Prompt 228: bütün çiftleri etki analizi korunuyor dediyse bugünkü "değişiklik yok" sonucu (not ve yasak yol alanları boş).
   if (fromPhase3.length === 0 && toAsk.length === 0) return true;
-  // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): var olan davranış değişikliklerini TEK TEK SORMADAN otomatik onayla —
-  // ama GÖRÜNÜR yap (LOUD, sessiz değil; "sormadan ama göstererek") + consent-note yine üret (aşağıda) → .feature +
-  // test + kod BİRLİKTE güncellenir (bayat artefakt yok — behavior-consent'in özü korunur). Devre-kesici GEÇİLİR
-  // (kullanıcıya sormanın yerini otomasyon aldı); consent.jsonl kararları yine yazılır (denetim izi).
   if (toAsk.length === 0) {
     // kalanların hepsi Faz 3'te onaylandı (etki analizinin korunuyor dedikleri değişiklik sayılmadı) → soru yok (kayıt ve not aşağıda)
-  } else if (isNeverAsk()) {
-    yes.push(...toAsk);
-    const linesTr = await Promise.all(toAsk.map((c) => trText(config, c.priorStatement)));
-    emitChatMessage(
-      "system",
-      `🤖 Hiçbir şey sorma modu: ${toAsk.length} var olan davranış değişikliği SORULMADAN otomatik onaylandı ` +
-        "(GÖRÜNÜR — sessiz değil); .feature + test + kod birlikte güncellenecek (bayat artefakt bırakılmaz):\n" +
-        linesTr.map((t) => `• ${t}`).join("\n"),
-    );
   } else if (toAsk.length > MAX_CONSENT_ASKS) {
     // Devre kesici (patoloji koruması, toplu-soru DEĞİL): tek iterasyonda çok fazla değişiklik →
     // neredeyse kesin bozuk-diff. 12 açılır pencere yerine tek bilinçli karar.

@@ -27,7 +27,7 @@ import {
   orchestratorModelId,
   type MyclConfig,
 } from "../config.js";
-import { emitAgentEvent, type ActiveAskqSnapshot } from "../ipc.js";
+import { emitAgentEvent } from "../ipc.js";
 import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES } from "../agent-language.js";
 import { log } from "../logger.js";
 import { safeEnv } from "../safe-env.js";
@@ -99,15 +99,13 @@ export async function buildOrchestratorSystemPrompt(
   config: MyclConfig,
   state: State,
   userText: string,
-  opts?: { questionMode?: boolean; activeAskq?: ActiveAskqSnapshot | null; hideActiveAskq?: boolean },
+  opts?: { questionMode?: boolean; hideActiveAskq?: boolean },
 ): Promise<string> {
   // v15.6: Pre-call recurring topic detection. agent-decisions.jsonl semantic
   // karşılaştırma → 2. confirmation tetikleyici notu sistem prompt'una eklenir.
   const recurring = await detectRecurringTopic(config, state.project_root, userText);
   // Doğru-karar/recall: userText'i geçir → relevance-tabanlı "en ilgili geçmiş" recall.
-  // activeAskq (otonom-cevap): cevaplanmakta olan askq'yi bağlam bölümüne geçir (getActiveAskq top-of-stack yerine).
   let systemPrompt = await buildAgentSystemPrompt(state, config, userText, {
-    activeAskq: opts?.activeAskq,
     hideActiveAskq: opts?.hideActiveAskq,
   });
   // YZLLM 2026-06-12: orkestratör BEYİN de "önce sessizce kanıtla, sonra konuş" disiplinine uyar — kullanıcıya
@@ -143,8 +141,6 @@ export interface OrchestratorAgentDeps {
   state: State;
   /** YZLLM 2026-06-16: SORU modu — salt-okunur danışma (faz tetiklenmez, handler garantiler). */
   questionMode?: boolean;
-  /** YZLLM 2026-07-10: otonom-cevap — cevaplanmakta olan askq (bağlam bölümü getActiveAskq top-of-stack yerine bunu gösterir). */
-  activeAskq?: ActiveAskqSnapshot | null;
   /** 2026-11-27: aktif soru bölümünü hiç gösterme (korumalı soru açıkken serbest metnin yeniden değerlendirilmesi). */
   hideActiveAskq?: boolean;
 }
@@ -176,7 +172,7 @@ export class OrchestratorAgent {
       this.deps.config,
       this.deps.state,
       userText,
-      { questionMode: this.deps.questionMode, activeAskq: this.deps.activeAskq, hideActiveAskq: this.deps.hideActiveAskq },
+      { questionMode: this.deps.questionMode, hideActiveAskq: this.deps.hideActiveAskq },
     );
 
     log.info("orchestrator-agent", "respond start", {

@@ -134,17 +134,12 @@ export type IntegrationRestartDecision =
  * projenin daha önce bir entegrasyonu var. Son projeler listesinden açmak `integrate` taşımadığı için
  * (Splash.tsx) normal yeniden açmada asla soru sorulmaz.
  *
- * `neverAsk` ("hiçbir şey sorma") modunda SORULMAZ ve SIFIRDAN yeni kopya açılır. İlk sürüm burada
- * "devam" seçiyordu ("yeni kimlik + disk otomatik yaratılmaz" gerekçesiyle) — YZLLM canlıda düzeltti
- * (2026-08-04, "yeni kopya yapmadı"): Proje Aç düğmesine basmak ZATEN açık bir sıfırdan entegrasyon
- * isteğidir, otonom bir karar değil. Kaldığı yerden devam etmenin yolu son projeler listesi.
  * Eski kopya hiçbir durumda silinmez; ne yapıldığı görünür mesajla söylenir.
  */
 export function decideIntegrationRestart(input: {
   integrate: boolean;
   prior: { selectedIsCopy: boolean; copies: readonly PriorCopy[] };
   alreadyOnboardedInPlace: boolean;
-  neverAsk: boolean;
   /** Önceden verilmiş tek atışlık karar (askq cevabı / onboarding'in kendi yeniden açması). */
   decided?: "resume" | "fresh";
 }): IntegrationRestartDecision {
@@ -153,7 +148,7 @@ export function decideIntegrationRestart(input: {
   if (!input.integrate) return "proceed";
   const hasPrior = input.prior.copies.length > 0 || input.alreadyOnboardedInPlace;
   if (!hasPrior) return "proceed";
-  return input.neverAsk ? "fresh" : "ask";
+  return "ask";
 }
 
 /** Soru metni + seçenekler (SAF) — kullanıcı neyin arasında seçtiğini somut görsün. */

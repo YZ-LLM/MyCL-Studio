@@ -12,7 +12,7 @@
 // ile aynı kaynak); yoksa yalnız kök "/".
 //
 // Taban çizgisi yaşam döngüsü: çekimler `.mycl/visual-pending/`e yazılır; Faz 6 GEÇİLİNCE
-// (onay veya never-ask oto-geçiş → advanceToNextPhase(6)) pending → `.mycl/visual-baseline/`e
+// (onay → advanceToNextPhase(6)) pending → `.mycl/visual-baseline/`e
 // terfi eder. Yani taban = "son Faz 6'da görülüp devam edilen görünüm"; rapor bu iterasyonun
 // görsel deltasını gösterir. revise_ui'de terfi olmaz (taban eski onaylı hâlde kalır).
 
@@ -142,7 +142,7 @@ export function comparePngBuffers(
 
 /**
  * SAF: görüntü neredeyse boş mu — en baskın rengin oranı ≥ %99 ise true (olası beyaz/boş sayfa).
- * "Hiçbir şey sorma" modunda boş sayfa sinyali: gate değil, rapora ⚠️ satırı.
+ * Boş sayfa sinyali: gate değil, rapora ⚠️ satırı.
  */
 export function isNearlyBlank(pngBuffer: Buffer): boolean {
   const img = PNG.sync.read(pngBuffer);
@@ -482,7 +482,7 @@ export async function probeEntryPage(url: string): Promise<EntryPageProbe> {
 }
 
 /**
- * IMPURE: Faz 6 GEÇİLİNCE çağrılır (advanceToNextPhase(6) — onay ve never-ask oto-geçiş dahil
+ * IMPURE: Faz 6 GEÇİLİNCE çağrılır (advanceToNextPhase(6) — onay dahil
  * TÜM ilerleme yolları). pending → baseline terfi; pending yoksa no-op. Hata görünür log (non-fatal).
  */
 export async function promoteVisualBaseline(projectRoot: string): Promise<void> {

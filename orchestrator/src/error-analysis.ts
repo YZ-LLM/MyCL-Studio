@@ -179,8 +179,8 @@ export const OPT_STOP_MANUAL = "Dur — elle inceleyeceğim";
 
 /**
  * SAF: bu askq bir GÜVENLİK OVERRIDE'ı (bulguyu kabul edip devam / kalıcı kabul) sunuyor mu? Bu seçenekler "hep insan
- * kararı" — HİÇBİR ŞEY SORMA modunda bile otonom cevaplanMAZ (feedback_gate_findings_never_assume: güvenlik oto-değil).
- * emitAskq(protected:true) ile işaretlenir → merkezî otonom-cevap hook'u (onAutonomousAskq) bu askq'yi ATLAR (kullanıcıya kalır).
+ * kararı" (feedback_gate_findings_never_assume: güvenlik oto-değil). emitAskq(protected:true) ile işaretlenir → composer
+ * metniyle cevaplanmaz (kullanıcıya kalır).
  */
 export function askqOffersAcceptOverride(options: AskqOption[]): boolean {
   return options.some((o) => {
@@ -491,7 +491,7 @@ export function emitBlockingFindingAskq(
     id,
     question: `Faz ${opts.phase} hatası — çözülmeden ilerlenemez. Nasıl ilerleyelim?`,
     options,
-    // Güvenlik override (Kabul et, devam et) sunuluyor → never-ask'ta bile KULLANICI-ONLY (otonom cevaplanamaz).
+    // Güvenlik override (Kabul et, devam et) sunuluyor → KULLANICI-ONLY (composer metniyle cevaplanamaz).
     protected: askqOffersAcceptOverride(options),
   });
   return {
@@ -936,7 +936,7 @@ export async function analyzeAndAskError(
         ? `Faz ${errCtx.phase} hatası — çözülmeden ilerlenemez. Nasıl ilerleyelim?`
         : `Faz ${errCtx.phase} hatası. Nasıl ilerleyelim?`,
       options,
-      protected: askqOffersAcceptOverride(options), // güvenlik override (Kabul et/kalıcı) → never-ask'ta bile KULLANICI-ONLY
+      protected: askqOffersAcceptOverride(options), // güvenlik override (Kabul et/kalıcı) → KULLANICI-ONLY
     });
 
     await appendAudit(state.project_root, {

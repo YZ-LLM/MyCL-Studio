@@ -34,8 +34,8 @@ import type { ResolvedUnit } from "./fix/route-resolver.js";
 
 /**
  * Görsel önce/sonra raporunu kur (SALT-RAPOR; ASLA throw etmez — a11y deseni). Önceki Faz 6
- * tabanıyla piksel karşılaştırır; "hiçbir şey sorma" modunda kullanıcı gözünün emniyet ağı.
- * Taban terfisi advanceToNextPhase(6)'da (onay/oto-geçiş) — burada yalnız çekim + rapor.
+ * tabanıyla piksel karşılaştırır.
+ * Taban terfisi advanceToNextPhase(6)'da (onay) — burada yalnız çekim + rapor.
  */
 async function buildVisualReport(
   state: State,
@@ -130,7 +130,7 @@ export class Phase6Controller {
     } else if (!dev.ok) {
       // 2026-11-28 (ekransız deneme koşuları 34 ve 35): uygulama açılamayınca Faz 6 incelemeye park ediyordu; kurulum
       // çıktısı hiçbir düzeltme yoluna gitmiyor, kullanıcının "açılmıyor, düzelt" isteği parkın arkasında kuyrukta
-      // kalıyordu ("hiçbir şey sorma" kipinde ise açılmamış uygulama otomatik onaylanıyordu). "Uygulamanın açılması"
+      // kalıyordu. "Uygulamanın açılması"
       // Faz 5'in kapısıdır → bu durum Faz 5'in KIRMIZISIDIR: park YOK, onay YOK; çağıran nedeni Faz 5'in düşüş yoluna
       // verir (`failPhase(5)`; ortam kaynaklıysa o yolun ortam denetimi durdurur, kod düzeltmesine göndermez).
       this.lastFailReason =
@@ -154,7 +154,7 @@ export class Phase6Controller {
     // Mahkeme kararı: GATE DEĞİL (false-positive→tıkanma riski) → bilgi olarak incelemeye eklenir, oto-fix yok,
     // hiçbir şeyi bloklamaz. Hata olursa görünür "taranamadı" (sessiz değil). Bütünüyle best-effort.
     const a11yReport = await buildA11yReport(this.state, dev.port);
-    // 🖼️ Görsel önce/sonra (iterasyonlar arası) SALT-RAPOR — aynı desen; never-ask'ta da görünür.
+    // 🖼️ Görsel önce/sonra (iterasyonlar arası) SALT-RAPOR — aynı desen.
     const visual = await buildVisualReport(this.state, dev.port);
     const visualReport = visual.text;
 
@@ -301,7 +301,7 @@ export type UiReReview = "reopen" | "measure" | "none";
  * - Arayüzsüz proje, yabancı projede bütünleştirme kipi, bu istekte onay kaydı yok, hata düzeltme akışı → "none" (bugünkü gibi).
  * - Faz 5 KOŞTU ve onaydan sonra arayüz dosyası değişti → "measure" (yalnız kayıt; yeniden açma yok).
  * - Faz 5 kapsam dışı ve onaydan sonra arayüz değişti, sınıflandırılamayan kaynak değişti ya da değişenler ölçülemedi →
- *   "reopen" (istek başına bir kez). "Hiçbir şey sorma" kipinde de "reopen" — Faz 6 orada bugünkü gibi otomatik geçer.
+ *   "reopen" (istek başına bir kez).
  */
 export function uiReReviewDecision(i: {
   skipUi: boolean;

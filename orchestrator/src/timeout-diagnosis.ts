@@ -19,7 +19,7 @@ export type TimeoutDivertDecision = "divert" | "stop" | "escalate";
  *   stop     = mevcut env-STOP (PARİTE): saf-timeout DEĞİL (gerçek errno/port) VEYA mod KAPALI → kullanıcı elle inceler.
  *   divert   = gerçek-çözüm + çok-açılı orkestra akışına düş (mod açık + saf-asılma + deneme hakkı var).
  *   escalate = deneme hakkı tükendi → dürüst görünür-dur/kuyruk (escalateUnanalyzableError; ATLAMA/sahte-yeşil DEĞİL).
- * index.ts geçirir: isTimeoutHangOnly(envReason) + (autoAnswerSuggested()||isNeverAsk()) + timeoutRetried sayacı.
+ * index.ts geçirir: isTimeoutHangOnly(envReason) + autoAnswerSuggested() + timeoutRetried sayacı.
  */
 export function decideTimeoutDivert(s: {
   isTimeoutHangOnly: boolean;

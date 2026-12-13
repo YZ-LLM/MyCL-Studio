@@ -17,7 +17,6 @@ import { changedFilesVsSnapshot, readSnapshotFile, restoreSnapshotWithReport, sn
 import { getChangedFiles, isExcludedScopePath, readFileAtRef, statusChangesSinceIterationBase, type StatusChange } from "./git.js";
 import { resolveWorkBase } from "./fix/scope.js";
 import { requestIdentityOf } from "./resume-decision.js";
-import { isNeverAsk } from "./auto-answer.js";
 import {
   approvedOldTestLosses,
   askOldTestChangeConsent,
@@ -1941,7 +1940,7 @@ export async function runGateAutofix(
 
     // İkinci deneme de ihlal etti. Düzeltici her eski test ihlali için "eski beklenti bu isteğin değişikliğiyle geçersiz", her
     // susturma ihlali için "bu güvenlik bulgusu yanlış alarm" diye yapılandırılmış bildirim verdiyse kullanıcıya sorulur; lint ve
-    // tip işaretinin onay yolu yok. "Hiçbir şey sorma" kipinde kendiliğinden onaylanmaz.
+    // tip işaretinin onay yolu yok.
     const reportedOf = (v: IntegrityViolation) =>
       v.kind === "old-test-expectation"
         ? obsoleteReports.has(v.file)
@@ -1949,17 +1948,9 @@ export async function runGateAutofix(
           ? falsePositiveReports.has(v.file) && (v.markers ?? []).length > 0 && (v.markers ?? []).every((m) => m.cls === "security")
           : false; // ölçü ayarı gevşetmesinin onay yolu yok
     const reported = viol.every(reportedOf);
-    if (!reported || outcome.kind !== "done" || isNeverAsk()) {
-      const anyOldReported = viol.some((v) => v.kind === "old-test-expectation" && reportedOf(v));
-      const anySuppReported = viol.some((v) => v.kind === "rule-suppression" && falsePositiveReports.has(v.file));
+    if (!reported || outcome.kind !== "done") {
       const lintMarker = viol.some((v) => v.kind === "rule-suppression" && (v.markers ?? []).some((m) => m.cls === "lint"));
       const note =
-        (reported && isNeverAsk() && anyOldReported
-          ? " Düzeltici eski beklentinin bu istekle geçersiz olduğunu bildirdi; \"hiçbir şey sorma\" kipinde var olan davranış sorulmadan değiştirilmez."
-          : "") +
-        (reported && isNeverAsk() && anySuppReported
-          ? " Düzeltici güvenlik bulgusunun yanlış alarm olduğunu bildirdi; \"hiçbir şey sorma\" kipinde güvenlik bulgusu sorulmadan susturulmaz."
-          : "") +
         (lintMarker ? " Lint ve tip işaretlerinin onay yolu yok: kuralın nedeni düzeltilmeli." : "") +
         (viol.some((v) => v.kind === "check-config-weakening") ? " Ölçü ayarı gevşetmesinin onay yolu yok: nedeni düzeltilmeli." : "");
       const r = await refuseRetryable(viol, true, note);

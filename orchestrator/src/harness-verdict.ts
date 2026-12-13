@@ -292,7 +292,7 @@ export function eventsSince(events: AuditEvent[], iterStart: number): AuditEvent
  *   `security_accepted_by_user` (kullanıcı kabulü, bulgu kuyruğu kabulü), `security_accepted_auto` (MyCL'in otomatik kabulü), `finding_accepted_permanently …`,
  *   `mahkeme_false_positive_suppressed` (bugün de başarısız sayılıyordu: önünde kapının `-fail` olayı durur — aynı kalır).
  * - `clean`: kapı/faz gerçekten geçti. Ayrıntısız (mekanik geçiş, Faz 17), `gate_autofix_resolved` (kapı yeniden koştu
- *   ve geçti), `never_ask_auto_review` (Faz 6 kip onayı — bir düşüşün kabulü değil), faz denetleyicilerinin kendi
+ *   ve geçti), faz denetleyicilerinin kendi
  *   ölçü metinleri (Faz 3/4 `sha256=`, Faz 5 `output_verified`, Faz 7 `DB şeması
  *   yazıldı`, Faz 8 `green=`) ve serbest metinli onaylar (Faz 1 niyet, Faz 2 zenginleştirme, Faz 6 kullanıcı onayı,
  *   Faz 9 risk kararı).
@@ -309,7 +309,7 @@ const ACCEPTED_EXACT = new Set([
   "mahkeme_false_positive_suppressed",
 ]);
 const ACCEPTED_PREFIX = ["finding_accepted_permanently"];
-const CLEAN_EXACT = new Set(["", "gate_autofix_resolved", "never_ask_auto_review"]);
+const CLEAN_EXACT = new Set(["", "gate_autofix_resolved"]);
 // `via=skipped reason=` damga kapısının atlaması. Ötekiler bugün atlama OLAYININ ayrıntısında durur (tamamlanma
 // ayrıntısız yazılır, atlama olayı korur); yine de tamamlanmaya taşınırsa atlama sayılsın diye listede.
 // `external dev server detected`: Faz 5 dışarıda koşan bir sunucu buldu, kurulum ve başlatma KOŞMADI → kapının

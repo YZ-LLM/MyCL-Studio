@@ -527,7 +527,7 @@ export class Phase4Controller {
           specToMarkdown(writeInput as unknown as SpecData),
           this.state.intent_summary,
         );
-        // Prompt 193: onay otomatikse (otomatik onay ya da "hiçbir şey sorma") mercek beklenmez; onay gelince spec'e bağlanır.
+        // Prompt 193: onay otomatikse (otomatik onay) mercek beklenmez; onay gelince spec'e bağlanır.
         if (this.lensDeferral && approvalIsAutomatic(4)) {
           this.deferredLens = inBackground(lens);
           return;

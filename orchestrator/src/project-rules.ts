@@ -2,7 +2,7 @@
 // kodu yazan yerel model her dosyada bu dosyayı ve o dosyanın iş tanımını alır.
 //
 // Dosya yoksa uzak model onu BİR KEZ yazar: salt okunur tek çağrı JSON bloğu verir, MyCL dosyayı sabit başlıklarla kurar,
-// kullanıcıya gösterir ve onayla kaydeder ("hiçbir şey sorma" kipinde sormadan kaydeder, görünür yazar). Dosya varsa hiçbir
+// kullanıcıya gösterir ve onayla kaydeder. Dosya varsa hiçbir
 // çağrı yapılmaz: tek yazıcı bu modüldür ve dosya varken yazma adımı koşmaz (`ensureProjectRules` önce dosyayı okur; kayıt
 // `wx` ile yapılır, var olan dosyanın üstüne yazılmaz). `.mycl/` ajanlara zaten kapalıdır (araç denetimi ve CLI kum havuzu).
 // Güncelleme yalnız kullanıcının onayıyla: MyCL'in kendiliğinden sorduğu tek güncelleme, planın getirdiği ve kurallarda
@@ -11,7 +11,6 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { appendAudit } from "./audit.js";
-import { isNeverAsk } from "./auto-answer.js";
 import { askConsentChoice } from "./behavior-consent-gate.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
@@ -143,7 +142,7 @@ async function stackSection(stack: StackId): Promise<string> {
 
 /**
  * I/O: proje kuralları dosyasının metni ya da null. Dosya varsa çağrı YOK, metni döner. Yoksa uzak model salt okunur tek
- * çağrıyla yazar; MyCL gösterir, sorar (hiçbir şey sorma kipinde sormaz) ve onayla `wx` ile kaydeder. Çağrı düşerse, blok
+ * çağrıyla yazar; MyCL gösterir, sorar ve onayla `wx` ile kaydeder. Çağrı düşerse, blok
  * geçersizse, kullanıcı kaydetmezse ya da adım durdurulursa null: görünür satır + kayıt; çağıran bu istekte yerel yazarı
  * kullanmaz (Faz 8 görünür iletiyle bugünkü uzak yazara düşer).
  */
@@ -198,37 +197,29 @@ export async function ensureProjectRules(
   const v = validateProjectRulesBlock(extractKindBlock(res.text, ["project_rules"]));
   if (!v.ok) return none(v.error);
   const text = renderProjectRules(v.rules);
-  const neverAsk = isNeverAsk();
   emitChatMessage("system", `📏 Proje kuralları taslağı (${PROJECT_RULES_REL}):\n\n${text}`);
-  if (!neverAsk) {
-    const pick = await askConsentChoice(
-      `Bu proje kuralları ${PROJECT_RULES_REL} dosyasına kaydedilsin mi? Faz 8'de kodu yazan yerel model her dosyada bu kuralları alır; dosyayı sonra yalnız sen değiştirirsin.`,
-      [SAVE, DONT_SAVE],
-    );
-    if (pick !== SAVE) {
-      emitChatMessage("system", "ℹ️ Proje kuralları kaydedilmedi — bu istekte Faz 8 kodu bugünkü uzak yazarla yazılır.");
-      await record(root, "declined");
-      return null;
-    }
+  const pick = await askConsentChoice(
+    `Bu proje kuralları ${PROJECT_RULES_REL} dosyasına kaydedilsin mi? Faz 8'de kodu yazan yerel model her dosyada bu kuralları alır; dosyayı sonra yalnız sen değiştirirsin.`,
+    [SAVE, DONT_SAVE],
+  );
+  if (pick !== SAVE) {
+    emitChatMessage("system", "ℹ️ Proje kuralları kaydedilmedi — bu istekte Faz 8 kodu bugünkü uzak yazarla yazılır.");
+    await record(root, "declined");
+    return null;
   }
   if (!(await saveProjectRulesOnce(root, text))) {
     emitChatMessage("system", `ℹ️ ${PROJECT_RULES_REL} bu arada oluşmuş — var olan dosya kullanılıyor, üstüne yazılmadı.`);
     await record(root, "exists");
     return readProjectRules(root);
   }
-  emitChatMessage(
-    "system",
-    neverAsk
-      ? `📏 Proje kuralları sorulmadan kaydedildi (hiçbir şey sorma kipi): ${PROJECT_RULES_REL}`
-      : `📏 Proje kuralları kaydedildi: ${PROJECT_RULES_REL}`,
-  );
-  await record(root, `saved asked=${neverAsk ? "hayır" : "evet"} rules=${Object.values(v.rules).flat().length}`);
+  emitChatMessage("system", `📏 Proje kuralları kaydedildi: ${PROJECT_RULES_REL}`);
+  await record(root, `saved asked=evet rules=${Object.values(v.rules).flat().length}`);
   return text;
 }
 
 /**
  * I/O: planın getirdiği ve kurallarda geçmeyen kütüphaneler için tek soru: "kurallara eklensin mi". Evet → satırlar
- * "Kullanılan kütüphaneler" başlığına eklenir. Hiçbir şey sorma kipinde güncelleme yapılmaz, görünür yazılır. Dosya yoksa no-op.
+ * "Kullanılan kütüphaneler" başlığına eklenir. Dosya yoksa no-op.
  */
 export async function offerNewLibraries(root: string, deps: readonly StructurePlanDependency[]): Promise<void> {
   const text = await readProjectRules(root);
@@ -236,11 +227,6 @@ export async function offerNewLibraries(root: string, deps: readonly StructurePl
   const fresh = newLibrariesFor(text, deps);
   if (fresh.length === 0) return;
   const names = fresh.map((d) => d.name).join(", ");
-  if (isNeverAsk()) {
-    emitChatMessage("system", `ℹ️ Plan kurallarda olmayan kütüphane getiriyor (${names}); hiçbir şey sorma kipinde kurallar dosyası güncellenmedi.`);
-    await record(root, `libraries not-asked=${names}`);
-    return;
-  }
   const pick = await askConsentChoice(
     `Plan kurallar dosyasında olmayan kütüphane getiriyor: ${fresh.map((d) => `${d.name} (${d.purpose})`).join(", ")}. Kurallara eklensin mi?`,
     [ADD, DONT_ADD],

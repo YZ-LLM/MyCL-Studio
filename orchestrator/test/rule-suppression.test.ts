@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   attempts: [] as Array<(root: string, onText: (t: string) => void) => Promise<void>>,
   prompts: [] as string[],
-  neverAsk: false,
   suppConsent: vi.fn(async () => "yes" as "yes" | "no"),
   oldConsent: vi.fn(async () => "yes" as "yes" | "no"),
   chat: [] as string[],
@@ -38,10 +37,6 @@ vi.mock("../src/ipc.js", async (orig) => ({
     h.chat.push(text);
   }),
   emitAskq: vi.fn(),
-}));
-vi.mock("../src/auto-answer.js", async (orig) => ({
-  ...(await orig<typeof import("../src/auto-answer.js")>()),
-  isNeverAsk: () => h.neverAsk,
 }));
 vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
   ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
@@ -227,7 +222,6 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     h.attempts = [];
     h.prompts = [];
     h.chat = [];
-    h.neverAsk = false;
     h.suppConsent.mockReset();
     h.suppConsent.mockImplementation(async () => "yes");
     h.oldConsent.mockReset();
@@ -290,16 +284,6 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     expect(await readFile(pyPath(), "utf-8")).not.toContain("nosemgrep");
     // "hayır" kaydı yazılmaz (eski bir "evet"i geri çekmez)
     expect((await readBehaviorConsent(dir)).filter((x) => x.scope === "rule-suppression")).toEqual([]);
-  });
-  it("'hiçbir şey sorma' kipinde sorulmaz, kendiliğinden onaylanmaz", async () => {
-    h.neverAsk = true;
-    h.attempts = [addSec, addSecReport];
-    const r = await runGateAutofix(state, config, 13, "Faz 13", "raw query");
-    expect(h.suppConsent).not.toHaveBeenCalled();
-    expect(r.ran).toBe(false);
-    expect(r.suppressionRefused).toHaveLength(1);
-    expect(await readFile(pyPath(), "utf-8")).toBe(PY);
-    expect(h.chat.some((t) => t.includes("güvenlik bulgusu sorulmadan susturulmaz"))).toBe(true);
   });
   it("bu istekte daha önce eklenen işareti kaldırmak ihlal değil", async () => {
     await writeFile(pyPath(), `${PY}x = 1  # noqa: E501\n`);

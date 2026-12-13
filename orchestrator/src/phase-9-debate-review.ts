@@ -436,7 +436,7 @@ export function applyValidatorVerdict(
 // cevabımı koşuma dahil etmelisin." ve "buna mycl karar verebilmeli. karar eşiği sabit birşey değil. duruma göre değişir. o anki
 // koşulları doğru değerlendirmesi gerekiyor." Karar var olan çürütücü çağrısında verilir (API yolunda tek ajanın karar ögesinde);
 // yeni denetçi rolü, kapı türü ya da depo yok. Kod yalnız iki sonucu uygular: sor ve bekle, ya da bugünkü gibi yalnız göster.
-// "Hiçbir şey sorma" kipinde ve alan eksik ya da bozukken soru yok; ikisi de görünür yazılır. «Ekle» demeden koruma eklenmez.
+// Alan eksik ya da bozukken soru yok; görünür yazılır. «Ekle» demeden koruma eklenmez.
 
 /**
  * Çürütücünün, API şablonunun ve tek ajanın karar ögesinin paylaştığı kural metni (İngilizce; ajana gider). Sabit eşik YOK.
@@ -529,24 +529,20 @@ export function attachScopeAsk(f: DebateFinding, verdict: Record<string, unknown
   return isScopeBlockedRisk(f) ? { ...f, scope_ask: parseScopeAsk(verdict) } : f;
 }
 
-/** Kapsam dışı bulgunun bu Faz 9'daki sonucu: sor, yalnız göster, kip açık olduğu için sorulmadı, alan eksik ya da bozuk. */
-export type ScopeAskOutcome = "ask" | "show" | "never-ask" | "missing" | "malformed";
+/** Kapsam dışı bulgunun bu Faz 9'daki sonucu: sor, yalnız göster, alan eksik ya da bozuk. */
+export type ScopeAskOutcome = "ask" | "show" | "missing" | "malformed";
 
 /**
- * SAF: sor mu yalnız göster mi. Kapsam dışı olmayan bulguya uygulanmaz (null). "Hiçbir şey sorma" kipinde asla sorulmaz.
+ * SAF: sor mu yalnız göster mi. Kapsam dışı olmayan bulguya uygulanmaz (null).
  * Prompt 225: gerekçesi doldurulmamış sor ya da göster kararı bozuk sayılır (`scopeAskProblem`); "yalnız göster" artık gerekçesiz
  * geçmez.
  */
-export function scopeAskOutcome(
-  d: { decision: string; detail?: string; scope_ask?: ScopeAsk },
-  neverAsk: boolean,
-): ScopeAskOutcome | null {
+export function scopeAskOutcome(d: { decision: string; detail?: string; scope_ask?: ScopeAsk }): ScopeAskOutcome | null {
   if (!isScopeBlockedRisk(d)) return null;
   const s = d.scope_ask;
   if (!s || s.kind === "missing") return "missing";
   if (scopeAskProblem(s) !== null) return "malformed";
-  if (s.kind !== "ask") return "show";
-  return neverAsk ? "never-ask" : "ask";
+  return s.kind !== "ask" ? "show" : "ask";
 }
 
 /** Sorunun seçenekleri (önerilen seçenek YOK: ne MyCL'in oto cevabı ne deneme sürücüsü yanıtlar). */
@@ -679,7 +675,6 @@ export interface ScopeQuestionCounts {
   declined: number;
   unanswered: number;
   shown: number;
-  neverAsk: number;
   invalid: number;
 }
 
@@ -693,7 +688,6 @@ export function scopeQuestionCounts(records: readonly ScopeQuestionRecord[]): Sc
     declined: asked.filter((r) => r.answer === "skip").length,
     unanswered: asked.filter((r) => r.answer !== "add" && r.answer !== "skip").length,
     shown: records.filter((r) => r.outcome === "show").length,
-    neverAsk: records.filter((r) => r.outcome === "never-ask").length,
     invalid: records.filter((r) => r.outcome === "missing" || r.outcome === "malformed").length,
   };
 }

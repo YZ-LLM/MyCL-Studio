@@ -15,7 +15,6 @@ vi.mock("../src/translator.js", () => ({ translate: translateMock }));
 // saveState no-op: kapı best-effort persist eder; testte diske state yazmaya gerek yok.
 vi.mock("../src/state.js", () => ({ save: vi.fn().mockResolvedValue(undefined), loadOrInit: vi.fn() }));
 
-import { setNeverAsk } from "../src/auto-answer.js";
 import {
   runBehaviorConsentGate,
   resolveConsentAnswer,
@@ -205,19 +204,6 @@ describe("runBehaviorConsentGate — fark spec'i (prompt 121)", () => {
     expect(state.pending_behavior_consent_note).toBeUndefined();
   });
 
-  it("(c) hiçbir şey sorma kipinde (a) dizisi → onay notunda REMOVE yok", async () => {
-    setNeverAsk(true);
-    try {
-      const root = await setupProject(CUR5, PRIOR6);
-      const state = makeState(root);
-      const { askCount } = await driveGate(state, YES);
-      expect(askCount).toBe(0);
-      expect(state.pending_behavior_consent_note ?? "").not.toContain("REMOVE");
-    } finally {
-      setNeverAsk(false);
-    }
-  });
-
   it("(d) eşleşip değişen tek ölçüt → bugünkü gibi tek soru ve CHANGE notu", async () => {
     const prior: AcRecord[] = [...PRIOR6];
     const cur: AcRecord[] = [{ id: "AC1", statement: "Deleting a shipment removes it and its status history", then: "204 and an audit entry is written" }];
@@ -314,26 +300,6 @@ describe("runBehaviorConsentGate — etki analizinin korunuyor (at_risk) dediği
       const { askCount, chats } = await driveGate(state, YES);
       expect(askCount).toBe(1);
       expect(chats.some((t) => t.includes(KEPT_TEXT))).toBe(false);
-    }
-  });
-
-  it("hiçbir şey sorma kipi: at_risk çifti onaylı değişikliğe dönmez; listelenmemiş çift bugünkü gibi onaylanır", async () => {
-    setNeverAsk(true);
-    try {
-      const prior = [DUP_OLD, NAME_OLD];
-      const root = await setupProject([DUP_NEW, NAME_NEW], prior);
-      const state = { ...makeState(root), phase3_impact: impactOf(prior, { E1: "at_risk" }) } as State;
-      const { askCount, chats } = await driveGate(state, YES);
-      expect(askCount).toBe(0);
-      const note = state.pending_behavior_consent_note ?? "";
-      expect(note.split("- CHANGE — from:").length - 1).toBe(1);
-      expect(note).toContain(`- CHANGE — from: ${priorPhrase(NAME_OLD)} — to: ${priorPhrase(NAME_NEW)}`);
-      expect(note).not.toContain(DUP_OLD.statement);
-      expect((await readBehaviorConsent(root)).map((r) => [r.decision, r.priorStatement])).toEqual([["yes", priorPhrase(NAME_OLD)]]);
-      expect(chats.some((t) => t.includes("1 var olan davranış değişikliği SORULMADAN otomatik onaylandı"))).toBe(true);
-      expect(chats.filter((t) => t.includes(KEPT_TEXT))).toEqual([keptMessage(1, [DUP_OLD])]);
-    } finally {
-      setNeverAsk(false);
     }
   });
 

@@ -308,7 +308,6 @@ export async function restartDevServerSimple(
     -1,
     lastAttempt?.port ?? candidates[0]?.ports[0] ?? 5173,
     20_000,
-    false,
     {
       phaseLabel: opts.phaseLabel ?? "Faz 6",
       depsMissing: await projectDepsMissing(state.project_root, stack),

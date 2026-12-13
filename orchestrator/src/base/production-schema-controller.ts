@@ -95,7 +95,7 @@ export function approvalAnswerCategory(phaseId: PhaseId): AutoAnswerCategory {
 }
 
 /**
- * Prompt 193: bu fazın onay sorusu şu anki ayarla otomatik cevaplanır mı (otomatik onay ya da "hiçbir şey sorma"). `askApproval`'ın
+ * Prompt 193: bu fazın onay sorusu şu anki ayarla otomatik cevaplanır mı (otomatik onay). `askApproval`'ın
  * kararıyla aynı: onay sorusunda öneri yoktur, `isApproval` ile karar kategoriye ve ayara bağlıdır.
  */
 export function approvalIsAutomatic(phaseId: PhaseId): boolean {

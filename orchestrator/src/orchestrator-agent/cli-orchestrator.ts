@@ -22,7 +22,7 @@ import { extractLastJsonObject } from "../cli-json.js";
 import { isCliSafeguardRefusal } from "../cli-rate-limit.js";
 import { effortBaseForModel, orchestratorModelId, tierUltracodeForModel, type MyclConfig } from "../config.js";
 import { modelForTier, selectEffortForTask } from "../model-catalog.js";
-import { emitAgentEvent, emitChatMessage, type ActiveAskqSnapshot } from "../ipc.js";
+import { emitAgentEvent, emitChatMessage } from "../ipc.js";
 import { log } from "../logger.js";
 import type { State } from "../types.js";
 import { buildOrchestratorSystemPrompt } from "./agent.js";
@@ -115,8 +115,6 @@ export class CliOrchestratorBackend {
     private readonly state: State,
     /** YZLLM 2026-06-16: SORU modu — salt-okunur danışma talimatı (faz tetiklenmez). */
     private readonly questionMode: boolean = false,
-    /** YZLLM 2026-07-10: otonom-cevap — cevaplanmakta olan askq (bağlam getActiveAskq top-of-stack yerine bunu gösterir). */
-    private readonly activeAskq: ActiveAskqSnapshot | null = null,
     /** 2026-11-27: aktif soru bölümünü hiç gösterme (korumalı soru açıkken serbest metnin yeniden değerlendirilmesi). */
     private readonly hideActiveAskq: boolean = false,
   ) {}
@@ -141,7 +139,7 @@ export class CliOrchestratorBackend {
       this.config,
       this.state,
       userText,
-      { questionMode: this.questionMode, activeAskq: this.activeAskq, hideActiveAskq: this.hideActiveAskq },
+      { questionMode: this.questionMode, hideActiveAskq: this.hideActiveAskq },
     );
     log.info("cli-orchestrator", "respond start", {
       model: modelId,

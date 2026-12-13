@@ -76,7 +76,7 @@ describe("buildDevServerFailMessage — gerçek hata satırları", () => {
   it("süreç öldü + çıktı var → ileti hata satırını içerir, tahmin listesi ve 'elle başlatın' yok", async () => {
     const dir = await mkProject(VITE_PKG);
     try {
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, false, {
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, {
         phaseLabel: "Faz 6",
         output: captureInChunks(longCrashOutput()),
       });
@@ -93,7 +93,7 @@ describe("buildDevServerFailMessage — gerçek hata satırları", () => {
     const dir = await mkProject(VITE_PKG);
     try {
       for (const opts of [{}, { output: "" }, { output: "   \n  " }]) {
-        const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, false, opts);
+        const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, opts);
         expect(msg).toContain("Olası nedenler");
         expect(msg).toContain("manuel başlatın");
         expect(msg).not.toContain("Sürecin bildirdiği ilk hata satırları");
@@ -108,7 +108,7 @@ describe("buildDevServerFailMessage — gerçek hata satırları", () => {
     try {
       const banner = "> deneme@0.0.0 dev\n> vite --port 5173 --strictPort\nKilled";
       expect(extractErrorLines(banner)).toEqual([]);
-      const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, false, { output: banner });
+      const msg = await buildDevServerFailMessage(dir, -1, 5173, 20_000, { output: banner });
       expect(msg).not.toContain("Sürecin bildirdiği ilk hata satırları");
       expect(msg).toContain("Sürecin son çıktı satırları");
       expect(msg).toContain("Killed");
@@ -127,10 +127,10 @@ describe("buildDevServerFailMessage — gerçek hata satırları", () => {
   it("REGRESYON: öteki dallar anlamca aynı; çıktı varsa yalnız hata satırları eklenir", async () => {
     const dir = await mkProject({ scripts: { start: "node server.js" } });
     try {
-      const msg = await buildDevServerFailMessage(dir, -1, 3000, 20_000, false, { output: ERROR_LINE });
+      const msg = await buildDevServerFailMessage(dir, -1, 3000, 20_000, { output: ERROR_LINE });
       expect(msg).toContain("backend/start-tabanlı proje");
       expect(msg).toContain(ERROR_LINE);
-      const deps = await buildDevServerFailMessage(dir, -1, 3000, 20_000, false, { depsMissing: true, output: ERROR_LINE });
+      const deps = await buildDevServerFailMessage(dir, -1, 3000, 20_000, { depsMissing: true, output: ERROR_LINE });
       expect(deps).toContain("Bağımlılıklar kurulu değil");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

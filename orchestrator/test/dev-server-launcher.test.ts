@@ -47,7 +47,7 @@ describe("dev-server-launcher · buildDevServerFailMessage", () => {
 
   it("package.json yok (ör. Python projesi) → npm/Vite önerisi ve package.json satırı yok; gerçek komut adıyla (prompt 99)", async () => {
     const cmd = ".venv/bin/python -m uvicorn main:app --reload --port 8000";
-    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 5173, 15_000, false, { commands: [cmd] });
+    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 5173, 15_000, { commands: [cmd] });
     expect(msg).toContain("Faz 5: Dev server başlatılamadı");
     expect(msg).toContain("pid=99999999");
     expect(msg).toContain("port=5173");
@@ -61,7 +61,7 @@ describe("dev-server-launcher · buildDevServerFailMessage", () => {
   });
 
   it("package.json yok + süreç çıktısında hata → yalnız 'asıl neden yukarıda', npm önerisi yok (prompt 99)", async () => {
-    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 8000, 15_000, true, {
+    const msg = await buildDevServerFailMessage(projectRoot, 99_999_999, 8000, 15_000, {
       commands: ["python main.py"],
       output: "Traceback (most recent call last):\nModuleNotFoundError: No module named 'flask'",
       depsMissing: false,

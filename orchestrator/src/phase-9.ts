@@ -55,7 +55,6 @@ import {
 import { recordRegressionOldTestApprovals } from "./gate-autofix.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { clearActiveAskq, emitAskq, emitAskqResolved, emitChatMessage, emitError } from "./ipc.js";
-import { isNeverAsk } from "./auto-answer.js";
 import { randomUUID } from "node:crypto";
 import { log } from "./logger.js";
 import { substitute } from "./template-engine.js";
@@ -730,24 +729,22 @@ export class Phase9Controller {
    * Prompt 224 (Ümit, 2026-12-11): kapsam nedeniyle kod değişikliğine dönmeyen her bulguya çürütücünün (API yolunda tek ajanın)
    * "şimdi sor" kararı uygulanır. Sorulanlar tek tek sorulur ve yanıt beklenir (açık soru faz süresinden düşer; canlılık bekçisi
    * koşan denetleyiciyi görür): «Ekle» bulguyu aynı akışta düzeltmeye çevirir (`approvedScopeFix`), «Ekleme» bugünkü gibi bırakır.
-   * "Hiçbir şey sorma" kipinde ve alan eksik ya da bozukken soru yok, ikisi de görünür not. Her kapsam dışı bulgunun kararı
+   * Alan eksik ya da bozukken soru yok, görünür not. Her kapsam dışı bulgunun kararı
    * `risk-scope-question` olayına. Öteki bulgular aynı nesne, aynı sırada. Soru beklenirken durdurulursa "aborted".
    */
   private async resolveScopeQuestions(decisions: RiskDecision[]): Promise<RiskDecision[] | "aborted"> {
     if (!decisions.some(isScopeBlockedRisk)) return decisions;
     const out: RiskDecision[] = [];
-    const notAsked: string[] = [];
     const invalid: string[] = [];
     for (const d of decisions) {
-      // Kip her bulguda yeniden okunur: kullanıcı sorular sürerken "hiçbir şey sorma" kipini açarsa sonraki bulgular sorulmaz.
-      const outcome = scopeAskOutcome(d, isNeverAsk());
+      const outcome = scopeAskOutcome(d);
       if (outcome === null) {
         out.push(d);
         continue;
       }
       const s = d.scope_ask;
       // Prompt 225: geçerli karar iki gerekçeyi kayda taşır (eklenmezse ne kaybedilir; neden soruldu ya da sorulmadı).
-      const valid = outcome === "ask" || outcome === "show" || outcome === "never-ask";
+      const valid = outcome === "ask" || outcome === "show";
       const reason = valid && s && (s.kind === "ask" || s.kind === "show") ? s.reason : "";
       const decisionWhy = valid && s && (s.kind === "ask" || s.kind === "show") ? s.decisionWhy : "";
       const base: ScopeQuestionRecord = {
@@ -757,7 +754,6 @@ export class Phase9Controller {
         ...(decisionWhy ? { decision_why: decisionWhy } : {}),
       };
       if (outcome !== "ask") {
-        if (outcome === "never-ask") notAsked.push(d.risk.slice(0, 120));
         const problem = outcome === "malformed" ? scopeAskProblem(s) : null;
         if (problem) base.why = problem;
         if (outcome === "missing" || outcome === "malformed") invalid.push(`${d.risk.slice(0, 120)} (${problem ?? "alan yok"})`);
@@ -783,12 +779,6 @@ export class Phase9Controller {
         emitChatMessage("system", `⏭️ Eklenmeyecek: ${riskTr} — şartnamenin kapsam dışı kararı geçerli.`);
         out.push(d);
       }
-    }
-    if (notAsked.length > 0) {
-      emitChatMessage(
-        "system",
-        `🤖 Hiçbir şey sorma kipi açık: şartnamenin kapsam dışı bıraktığı ${notAsked.length} koruma sana sorulmadı ve eklenmedi: ${notAsked.join("; ")}.`,
-      );
     }
     if (invalid.length > 0) {
       emitChatMessage(
@@ -823,7 +813,7 @@ export class Phase9Controller {
         options: [SCOPE_ADD, SCOPE_SKIP],
         allow_other: true,
         multi_select: false,
-        // "Hiçbir şey sorma" kipi soru açıkken açılırsa otonom cevap kancası bu soruyu yanıtlamasın: «Ekle» yalnız kullanıcıdan.
+        // «Ekle» yalnız kullanıcıdan: composer metniyle cevaplanmaz.
         protected: true,
       });
     });

@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   attempts: [] as Array<(root: string, onText: (t: string) => void) => Promise<void>>,
   prompts: [] as string[],
-  neverAsk: false,
   consent: vi.fn(async () => "yes" as "yes" | "no"),
   suppConsent: vi.fn(async () => "no" as "yes" | "no"),
 }));
@@ -34,10 +33,6 @@ vi.mock("../src/ipc.js", async (orig) => ({
   ...(await orig<typeof import("../src/ipc.js")>()),
   emitChatMessage: vi.fn(),
   emitAskq: vi.fn(),
-}));
-vi.mock("../src/auto-answer.js", async (orig) => ({
-  ...(await orig<typeof import("../src/auto-answer.js")>()),
-  isNeverAsk: () => h.neverAsk,
 }));
 vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
   ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
@@ -345,7 +340,6 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     } as unknown as State;
     h.attempts = [];
     h.prompts = [];
-    h.neverAsk = false;
     h.consent.mockReset();
     h.consent.mockImplementation(async () => "yes");
   });
@@ -439,14 +433,6 @@ describe("kapı düzeltmesi ve akış sonu emniyeti (geçici git deposu)", () =>
     const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
     expect(h.prompts).toHaveLength(1);
     expect(r.ran).toBe(true);
-  });
-  it("'hiçbir şey sorma' kipinde sorulmaz, kendiliğinden onaylanmaz", async () => {
-    h.neverAsk = true;
-    h.attempts = [editOld, reportObsolete];
-    const r = await runGateAutofix(state, config, 16, "Faz 16", "1 failed");
-    expect(h.consent).not.toHaveBeenCalled();
-    expect(r.ran).toBe(false);
-    expect(await testText()).toBe(OLD);
   });
   it("yeni test dosyası (tabanda yok) serbestçe düzenlenir; tek deneme", async () => {
     h.attempts = [async (root) => writeFile(join(root, "tests", "new.test.ts"), "expect(1).toBe(1);\n")];
@@ -718,7 +704,7 @@ describe("kablolama (prompt 174 B)", () => {
     expect(p9).toContain("await recordRegressionOldTestApprovals(this.state, review.oldTestApproved ?? []).catch((e) =>");
     // Faz 8 düzeltme kipi: talimat ve bildirimle soru yolu
     expect(p8).toContain("if (this.isFixMode) fixModeNote += OLD_TEST_FIX_NOTE;");
-    expect(p8).toContain("if (oldViolations.length > 0 && !isNeverAsk() && oldViolations.every((v) => reports.has(v.file))) {");
+    expect(p8).toContain("if (oldViolations.length > 0 && oldViolations.every((v) => reports.has(v.file))) {");
     expect(p8.indexOf('event: "phase-8-old-test-consent",')).toBeLessThan(p8.indexOf('event: "phase-8-old-test-refused",'));
   });
 });

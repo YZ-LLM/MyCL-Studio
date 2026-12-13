@@ -55,7 +55,7 @@ describe("classifyAnswer", () => {
   });
 });
 
-describe("askqOffersAcceptOverride (güvenlik override → never-ask'ta KULLANICI-ONLY; hook ATLAR)", () => {
+describe("askqOffersAcceptOverride (güvenlik override → KULLANICI-ONLY)", () => {
   it("Kabul et, devam et / Kabul et — kalıcı içeren askq → true (protected işaretlenir)", () => {
     expect(askqOffersAcceptOverride([OPT_SOLVE, OPT_ACCEPT_CONTINUE, OPT_REANALYZE])).toBe(true);
     expect(askqOffersAcceptOverride([OPT_ACCEPT_PERMANENT, OPT_STOP_MANUAL])).toBe(true);

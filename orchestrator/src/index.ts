@@ -197,9 +197,7 @@ import {
   getOpenAskqIds,
   setHistoryRoot,
   takePhaseCost,
-  setAutonomousAskqHook,
   setChatModelIds,
-  type ActiveAskqSnapshot,
 } from "./ipc.js";
 import {
   appendHistory,
@@ -439,7 +437,7 @@ import { shouldKickQueue, startLivenessWatchdog } from "./liveness-watchdog.js";
 import { detectCliRateLimit, isCliUsageLimitError } from "./cli-rate-limit.js";
 import { setSandboxPolicy } from "./agent-sandbox.js";
 import { setCacheTtl } from "./codegen/cli-backend.js";
-import { autoAnswerSuggested, autoAnswerPick, isAutoAnswerEnabled, setAutoAnswerSuggested, setIntegrateModeSuppression, setNeverAsk, isNeverAsk, isAutonomouslyAnswerableAskq, isCourtFirstAskqId, matchAnswerToOption, routeComposerAskqAnswer, stripDestructiveOptions, pickConservativeDefault, shouldStopAutoAnswer } from "./auto-answer.js";
+import { autoAnswerSuggested, autoAnswerPick, isAutoAnswerEnabled, setAutoAnswerSuggested, setIntegrateModeSuppression, routeComposerAskqAnswer } from "./auto-answer.js";
 import { advisorStatusMessage } from "./advisor.js";
 import { runContextTrimDoctor } from "./context-trim-doctor.js";
 import { bootstrapLivingDocs, refreshDocsIfStale } from "./living-docs.js";
@@ -873,24 +871,7 @@ async function emitSecurityFixImpact(pending: PendingErrorAnalysis): Promise<voi
   if (msg) emitChatMessage("system", msg);
 }
 
-/**
- * HİÇBİR ŞEY SORMA + FOREIGN GÖSTER katmanı (YZLLM 2026-07-09 "foreign'de göster+oto-uygula"): var olan yabancı kodu
- * DEĞİŞTİREN bir oto-fix (gate-autofix / failPhase-fix / debug-fix — hedef dosyaları önceden bilinmeyen yollar)
- * uygulanmadan önce "yabancı kod değişiyor" farkındalığını GÖRÜNÜR kılar (sormadan ama göstererek). Dosya-bilen yollar
- * (Faz 13 emin-fix / risk-fix) ayrıca describeTouchedForFiles ile dokunulan mevcut davranışı gösterir. Yalnız
- * foreign + hiçbir şey sorma modunda konuşur; aksi no-op (byte-aynı).
- */
-function emitForeignAutoFixNotice(context: string): void {
-  if (isNeverAsk() && runtime.state?.origin === "foreign") {
-    emitChatMessage(
-      "system",
-      `🔐 Entegre mod (hiçbir şey sorma): ${context} — var olan yabancı kodda değişiklik SORULMADAN uygulanıyor; ` +
-        "yapılan değişiklikler sohbette/diff'te görünür kalır.",
-    );
-  }
-}
-
-/** Prompt 89: şu an MyCL'in KENDİSİNİN cevapladığı askq kimlikleri (otomatik seçim, otonom cevap, hatırlanan cevap). */
+/** Prompt 89: şu an MyCL'in KENDİSİNİN cevapladığı askq kimlikleri (otomatik seçim, hatırlanan cevap). */
 const _autoAnsweredAskqIds = new Set<string>();
 
 /**
@@ -933,8 +914,6 @@ async function advanceFindingQueue(): Promise<"asked" | "exhausted"> {
     // GÜVENLİK AĞI (mahkeme, YZLLM 2026-07-03): oto-modda bu finding için çözüm ÜRETİLEMEDİ (solutions_tr boş →
     // emitBlockingFindingAskq GERÇEK askq açtı). finding[0] yolundakiyle SİMETRİK: headless'te askq'da asılı
     // kalma YOK → OTOMATİK "kabul et + devam" (bulgu rapora/audit'e yazıldı, YUTULMADI — KATI #4/frozen-goal).
-    // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): foreign'de de accept-continue GÖRÜNÜR (aşağıda emitChatMessage) — "hiç sorma"
-    // + çözülemeyen güvenlik bulgusu bastırılmadan kaydedilip devam edilir ("göster+devam"; kör-kabul değil, LOUD).
     emitChatMessage(
       "error",
       `🔴 Faz 13: bir güvenlik sorunu otomatik çözülemedi — bulgu yutulmadı; "kabul et + devam" ile ilerliyorum (elle düzeltme istenmez).`,
@@ -1028,7 +1007,7 @@ interface FailReasonHolder {
   // AC-etiketleme/kapsama: kod doğru, model gücü çözmez). Tanımsız → eski davranış (tırmanabilir). Faz 8 set eder.
   lastFailEscalatable?: boolean;
   // YZLLM 2026-07-15 (faz-seviyesi döngü-kırıcı): bu fail'de test takımı YEŞİL mi (yalnız method/kalite-gate
-  // blokladı — repro-first/AC/tech-debt gibi; testler kırmızı/bozuk DEĞİL)? Faz 8 set eder. Döngü-kırıcı never-ask
+  // blokladı — repro-first/AC/tech-debt gibi; testler kırmızı/bozuk DEĞİL)? Faz 8 set eder. Döngü-kırıcı oto-cevap
   // oto-kabul'ü YALNIZ true iken yapar (bozuk kodu sessizce "tamam" saymaz). Tanımsız → güvensiz (park).
   lastFailSuiteGreen?: boolean;
   // 4c (çift-inceleme dedup, YZLLM zaman-kaybı planı): gate-loop mahkemesi bu bulguyu ZATEN inceleyip escalate
@@ -1433,7 +1412,6 @@ async function recordPhaseComplete(n: PhaseId): Promise<void> {
     dropStaleUserAbort(`Faz ${n} durdurma isteğine yetişmeden normal bitti`);
   }
   await recordRungOutcome(n, true);
-  _autoAnswerChain = 0; // faz GERÇEKTEN tamamlandı → otonom-cevap döngü sayacı sıfır (ilerleme var; MAX yanlış-tetiklenmesin).
   _escalateAcceptChain = 0; // gerçek faz-tamamlanması = müfettiş O fazda çalıştı → escalate 'art arda' semantiği korunur
   _inspectorUnavailableChain = 0; // faz gerçekten bitti → müfettiş-erişim zinciri de sıfır (aynı semantik)
   // (kaskat ara-tamamlanma ÜRETMEZ → bu reset devre-kesiciyi defeat etmez; mahkeme onayladı).
@@ -1441,7 +1419,7 @@ async function recordPhaseComplete(n: PhaseId): Promise<void> {
 }
 
 /**
- * FAZ-SEVİYESİ DÖNGÜ-KIRICI oto-kabul (never-ask + testler YEŞİL): bir faz PHASE_LOOP_MAX kez arka arkaya gate-fail
+ * FAZ-SEVİYESİ DÖNGÜ-KIRICI oto-kabul (oto-cevap + testler YEŞİL): bir faz PHASE_LOOP_MAX kez arka arkaya gate-fail
  * etti ama test takımı yeşil (yalnız method/kalite-gate blokladı) → KULLANICI SEÇİMİ = otomatik kabul + ilerle.
  * Gate-fail'e neden olan tech-debt bulgularını (varsa) accepted-findings'e yaz → kapı bir daha işaretlemez (döngü
  * İMZADAN BAĞIMSIZ kalıcı kırılır) + `phase-N-complete` (detail `accepted_after_loop` → verdict PARTIAL, çıplak
@@ -1566,164 +1544,19 @@ async function escalateUnanalyzableError(n: PhaseId, autoResolve: boolean, sig?:
     `⚠️ Faz ${n}: hata analizi üretilemedi — sessizce durmuyorum. Seçenek: tekrar analiz, ya da iş listesine kaydedip devam.`,
   );
   if (autoResolve) {
-    // Oto-çözüm: askq UI'a basmadan doğrudan "kaydet + devam" route et. emitAskq'yi ATLA ki merkezî otonom-cevap
-    // hook'u (onAutonomousAskq) AYNI id'yi ikinci kez cevaplamaya kalkmasın (çift-cevap yarışı + boşa LLM turu).
+    // Oto-çözüm: askq UI'a basmadan doğrudan "kaydet + devam" route et.
     await answerAskqAutomatically(fbId, OPT_QUEUE).catch((e: unknown) =>
       log.error("orchestrator", "escalateUnanalyzableError auto-route (queue) failed", e),
     );
     return;
   }
-  // Oto-cevap KAPALI: askq'yı göster. never-ask'ta merkezî hook (güvenli: yalnız REANALYZE/QUEUE) otonom cevaplar; mod-kapalıda kullanıcı.
+  // Oto-cevap KAPALI: askq'yı göster; kullanıcı seçer.
   emitAskq({
     id: fbId,
     question: `Faz ${n}: hata analizi üretilemedi. Ne yapalım?`,
     options: fallbackOptions,
   });
 }
-
-// ── HİÇBİR ŞEY SORMA: kapsanmamış askq'yi orkestra ajanı/mahkeme OTONOM cevaplasın (YZLLM 2026-07-10) ──
-// never-ask'ta emitAskq'ye ULAŞAN (kategori-guard'ıyla bypass EDİLMEMİŞ) bir askq asılı kalıyordu → hook (ipc.ts) yakalar →
-// orkestra ajanı (respondAsOrchestrator, zengin bağlam) BİRİNCİL, mahkeme (inspectClarify, fail-closed) İKİNCİL, muhafazakâr
-// varsayılan SON ÇARE. Yıkıcı-seçenek korumalı (id-denylist + option-stripping) + döngü emniyetli. Mod-kapalı → hook no-op.
-const AUTO_ANSWER_MAX = 3;
-let _autoAnswerChain = 0;
-const _autoAnswerInFlight = new Set<string>();
-
-/**
- * HİÇBİR ŞEY SORMA: asılı kalan bir askq'yi otonom cevapla. BİRİNCİL orkestra ajanı (respondAsOrchestrator — state+audit+
- * task-queue bağlamı görür), İKİNCİL mahkeme (inspectClarify — bağımsız yargıç, fail-closed), SON ÇARE muhafazakâr varsayılan
- * (ilk constructive). Yıkıcı seçenekler motora HİÇ gösterilmez (stripDestructiveOptions). Döngü emniyeti + uydurma-yasak
- * (matchAnswerToOption). LOUD (kullanıcı görüp düzeltebilir). skipCourt: ask_clarify'da mahkeme ZATEN koştu → tekrar çağırma.
- */
-/**
- * Otonom cevap SEÇ (route'suz — hem askq-yolu hem ask_clarify-yolu kullanır): BİRİNCİL orkestra ajanı, İKİNCİL mahkeme,
- * SON ÇARE muhafazakâr varsayılan. Yıkıcı seçenekler motora HİÇ gösterilmez. null = hiç güvenli cevap yok (korunmalı).
- */
-async function chooseAutonomousAnswer(a: {
-  id?: string;
-  question: string;
-  options: string[];
-  intent?: string;
-  trajectory?: string;
-  skipCourt?: boolean;
-  /** Yüksek riskli (restart_consent): yalnız mahkeme; orkestra "hedefi ilerlet" biası + muhafazakâr-default DEVRE DIŞI. */
-  courtFirst?: boolean;
-}): Promise<string | null> {
-  const cfg = runtime.config;
-  const st = runtime.state;
-  if (!cfg || !st) return null;
-  const constructive = stripDestructiveOptions(a.options);
-  if (constructive.length === 0) return null; // yalnız-yıkıcı → korunmalı
-  const runCourt = async (): Promise<string | null> => {
-    if (!cfg.features.inspector_enabled) return null;
-    try {
-      const ruling = await inspectClarify(cfg, {
-        projectRoot: st.project_root,
-        intent: a.intent ?? st.intent_summary ?? "",
-        trajectory: a.trajectory ?? "otonom askq cevaplama (hiçbir şey sorma)",
-        question: a.question,
-        options: constructive,
-      });
-      if (!ruling.ask && ruling.answer) return matchAnswerToOption(ruling.answer, constructive);
-    } catch (e) {
-      log.warn("orchestrator", "otonom-cevap: mahkeme hata (yutuldu)", { error: String(e) });
-    }
-    return null;
-  };
-  // COURT-FIRST (restart_consent gibi yüksek-riskli / büyük karar): orkestra "hedefi ilerlet" biası TEHLİKELİ (tüm
-  // pipeline'ı sessizce yeniden başlatabilir) → yalnız MAHKEME (tarafsız yargıç). Mahkeme kararsızsa muhafazakâr-default
-  // DEĞİL → null (çağıran LOUD-hold, kararı kullanıcıya bırak). GUARDRAIL 1'in "ASLA otomatik" garantisini korur.
-  if (a.courtFirst) return runCourt();
-  // cevaplanmakta OLAN askq'yi bağlam bölümüne geçir (getActiveAskq top-of-stack yerine — eşzamanlı 2. askq'de yanlış-cevap kökü).
-  // options = constructive (görev metniyle AYNI arındırılmış küme; ham a.options'taki yıkıcı seçenek bölümde gösterilip de
-  // görevde olmayınca ajan onu seçerse matchAnswerToOption null döner → boşa tur — mahkeme minor).
-  const activeAskq: ActiveAskqSnapshot | undefined = a.id
-    ? { id: a.id, question: a.question, options: constructive }
-    : undefined;
-  let answer: string | null = null;
-  // BİRİNCİL — orkestra ajanı (proje durumu + iş kuyruğu + geçmiş bağlamı).
-  try {
-    const prompt =
-      "[OTONOM CEVAP — hiçbir şey sorma modu] Aktif bir soru cevapsız kaldı; proje durumunu, iş kuyruğunu ve geçmişi " +
-      'değerlendirip EN DOĞRU seçeneği "answer_askq" aksiyonuyla ver (askq_answer alanına seçeneği BİREBİR yaz). ' +
-      "Yıkıcı/geri-alınamaz olanı SEÇME; işi koruyan + hedefi ilerleten seçeneği tercih et.\n" +
-      `Soru: "${a.question}"\nSeçenekler:\n${constructive.map((o, i) => `${i + 1}. ${o}`).join("\n")}`;
-    const decision = await respondAsOrchestrator(cfg, st, prompt, { activeAskq });
-    if (decision.action === "answer_askq" && decision.askq_answer) {
-      answer = matchAnswerToOption(decision.askq_answer, constructive);
-    }
-  } catch (e) {
-    log.warn("orchestrator", "otonom-cevap: orkestra ajanı hata (yutuldu → mahkeme)", { error: String(e) });
-  }
-  // İKİNCİL — mahkeme (bağımsız yargıç, fail-closed).
-  if (!answer && !a.skipCourt) answer = await runCourt();
-  // SON ÇARE — muhafazakâr varsayılan (ilk constructive).
-  return answer ?? pickConservativeDefault(a.options);
-}
-
-/** Kapsanmamış bir askq'yi (emitAskq yolu) otonom cevapla + `handleAskqAnswer` ile route et. Döngü emniyetli + LOUD. */
-async function autonomouslyAnswerAskq(a: {
-  id: string;
-  question: string;
-  options: string[];
-  intent?: string;
-  trajectory?: string;
-  skipCourt?: boolean;
-  courtFirst?: boolean;
-}): Promise<void> {
-  try {
-    if (shouldStopAutoAnswer(_autoAnswerChain, AUTO_ANSWER_MAX)) {
-      emitChatMessage(
-        "system",
-        `⚠️ Hiçbir şey sorma: art arda ${_autoAnswerChain} soru otonom cevaplandı ama ilerleme yok — döngü emniyeti, ` +
-          "otonom cevaplamayı durdurdum. Aktif soruyu sen yanıtlayabilirsin.",
-      );
-      return;
-    }
-    // TOCTOU FIX (mahkeme 2026-07-10): sayacı await'ten ÖNCE (senkron) artır → eşzamanlı 2. askq callback'i GÜNCEL
-    // değeri görür. Eskiden artış await SONRASIYDI → iki farklı-id askq aynı (henüz-artmamış) sayacı okuyup MAX'ı
-    // aşabiliyordu (döngü emniyeti sessizce zayıflıyordu). Rezerve; hold (pick=null) da runaway sinyali → geri alma yok.
-    _autoAnswerChain++;
-    const pick = await chooseAutonomousAnswer(a);
-    if (!pick) {
-      emitChatMessage(
-        "system",
-        a.courtFirst
-          ? `⚠️ Hiçbir şey sorma: "${a.question.slice(0, 80)}" tüm pipeline'ı yeniden başlatan BÜYÜK bir karar — otomatik uygulamadım, senin onayını istiyorum.`
-          : `⚠️ Hiçbir şey sorma: "${a.question.slice(0, 80)}" için güvenli cevap üretemedim/yalnız-yıkıcı — korunuyor.`,
-      );
-      return;
-    }
-    emitChatMessage(
-      "system",
-      `🤖 Hiçbir şey sorma: "${a.question.slice(0, 80)}" sorusunu ${a.courtFirst ? "mahkeme" : "orkestra ajanı"} **${pick}** ile otomatik cevapladı.`,
-    );
-    await answerAskqAutomatically(a.id, pick).catch((e: unknown) =>
-      log.error("orchestrator", "otonom-cevap handleAskqAnswer failed", e),
-    );
-  } finally {
-    _autoAnswerInFlight.delete(a.id);
-  }
-}
-
-/** ipc.ts emitAskq hook'u: never-ask'ta kapsanmamış (korunmamış) askq'yi otonom cevaplama motoruna yönlendir (mod-kapalı no-op). */
-function onAutonomousAskq(s: ActiveAskqSnapshot): void {
-  if (!isNeverAsk()) return; // mod-kapalı: byte-aynı parite
-  // KULLANICI-ONLY korumalar (TEK KAYNAK isAutonomouslyAnswerableAskq): id-öneki (agent_decision_ cancel / dast_confirm_
-  // DAST) VEYA protected bayrağı (forceUserPrompt düşük-güven onay). Bunlar never-ask'ta bile otonom cevaplanMAZ.
-  if (!isAutonomouslyAnswerableAskq(s)) return;
-  if (_autoAnswerInFlight.has(s.id)) return; // idempotent emit re-entrancy (aynı-id çift-ateş)
-  _autoAnswerInFlight.add(s.id);
-  const opts = s.options.map((o) => (typeof o === "string" ? o : o.label));
-  // COURT-FIRST (restart_consent): büyük karar → yalnız mahkeme (orkestra bias'ı yok). skipCourt=false (mahkeme ŞART).
-  const courtFirst = isCourtFirstAskqId(s.id);
-  // setImmediate: emitAskq senkron + çoğu controller'ın await-döngüsünden çağrılır → LLM'i emit stack'inde çalıştırma.
-  setImmediate(() => {
-    void autonomouslyAnswerAskq({ id: s.id, question: s.question, options: opts, courtFirst });
-  });
-}
-// emitAskq (ipc.ts) her askq'de bu hook'u çağırır; mod-kapalıyken onAutonomousAskq ilk satırda erken-return → byte-aynı.
-setAutonomousAskqHook(onAutonomousAskq);
 
 // (trySwitchSessionToZai + rerunPhaseAfterProviderSwitch KALDIRILDI — 2026-07-16, YZLLM: z.ai
 // sağlayıcısı çıkarıldı. Fallback zinciri artık claude-CLI → claude-API'de biter; ikisi de
@@ -1895,7 +1728,7 @@ async function applyRecalledPhaseScope(proposed: number[], rec: AnswerMemoryReco
 
 /**
  * CANLILIK GARANTİSİ (YZLLM 2026-07-18: "hiç bir zaman durmayacağını ve döngüye girmeyeceğini garanti
- * etmeliyiz"): otonom modda (oto-cevap/hiçbir-şey-sorma) bir terminal-dur noktası işi ASKIDA BIRAKMAZ.
+ * etmeliyiz"): otonom modda (oto-cevap) bir terminal-dur noktası işi ASKIDA BIRAKMAZ.
  *  - Kuyruk işi aktifse: hiçbir şey yapmaz — reconcile işi pending+attempts'e döndürür, merdiven sahiplenir.
  *  - Kuyruk-DIŞI akışsa (doğrudan mesaj/Çalıştır): işi kuyruğa alır (attempts=1 + neden) → merdiven
  *    (farklı yaklaşım + tavan 3 + canlandırma) sahiplenir; drain reconcile'da kendiliğinden sürer.
@@ -2703,7 +2536,6 @@ async function failPhase(
       //   stop     = gerçek env (port/errno) / mod kapalı / manuel → mevcut STOP (BYTE-AYNI parite).
       //   divert   = gerçek çözüm (mahkeme reproduce-first + error-analysis + Faz 0 D1) + çok-açılı orkestra.
       //   escalate = TIMEOUT_DIVERT_MAX tükendi → dürüst görünür-dur/kuyruk (escalateUnanalyzableError; ATLAMA/sahte-yeşil DEĞİL).
-      // autoAnswerSuggested() zaten hiçbir-şey-sorma'yı kapsar (decideAutoAnswer'da `if(neverAsk) return true`) → tek terim yeter.
       const modeOn = autoAnswerSuggested();
       const decision = decideTimeoutDivert({
         isTimeoutHangOnly: isTimeoutHangOnly(envReason),
@@ -2796,7 +2628,7 @@ async function failPhase(
   // döngüyü kaçırıyordu. forceFresh (recall re-entry) çift saymasın. Ortam/abort/API/qa fail'i yukarıda RETURN etti
   // (sayılmaz); timeout-divert return ETMEZ ama TIMEOUT_DIVERT_MAX=2 ile sınırlı → tek başına eşiğe (3) ULAŞAMAZ,
   // yalnız gerçek gate-fail'lerle birlikte katkı verir (haklı: asılıp+fail eden faz da döngüdür). Eşik aşılınca:
-  // never-ask+testler-yeşil → oto-kabul (kullanıcı seçimi); never-ask+testler-kırmızı → dürüst park; manuel → görünür
+  // oto-cevap+testler-yeşil → oto-kabul (kullanıcı seçimi); oto-cevap+testler-kırmızı → dürüst park; manuel → görünür
   // kabul/dur seçenekleri (sessiz recall→Faz0 çevrimini ATLA).
   let looped = false;
   if (!opts?.forceFresh && runtime.state) {
@@ -2814,7 +2646,7 @@ async function failPhase(
       }).catch(() => {});
       const suiteGreen = ctrl?.lastFailSuiteGreen === true;
       if (otoCevap && suiteGreen) {
-        // never-ask + testler YEŞİL (yalnız method/kalite-gate blokladı) → KULLANICI SEÇİMİ: oto-kabul + ilerle.
+        // oto-cevap + testler YEŞİL (yalnız method/kalite-gate blokladı) → KULLANICI SEÇİMİ: oto-kabul + ilerle.
         // GÖRÜNÜR + PARTIAL (autoAcceptPhaseAfterLoop accepted-findings yazar + phase-complete + advance) — sessiz PASS DEĞİL.
         emitChatMessage(
           "system",
@@ -2825,7 +2657,7 @@ async function failPhase(
         return;
       }
       if (otoCevap && !suiteGreen) {
-        // never-ask AMA testler kırmızı/bozuk → oto-kabul ETME (bozuk kodu sessizce "tamam" saymak çıtayı düşürür).
+        // oto-cevap AMA testler kırmızı/bozuk → oto-kabul ETME (bozuk kodu sessizce "tamam" saymak çıtayı düşürür).
         // İş listesine dürüstçe park + GÖRÜNÜR dur (KATI #4; DONMUŞ HEDEF — atlamıyoruz, sessizce geçmiyoruz).
         const loopNote = `Faz ${n} art arda ${streak} kez geçemedi + testler yeşil değil (elle incele): ${(ctrl?.lastFailReason ?? "").slice(0, 200)}`;
         const queueTaskId = runtime.currentTaskId;
@@ -3127,9 +2959,6 @@ async function failPhase(
       emitChatMessage("system", "⚖️ Mahkeme (faz hatası) erişilemedi — inceleme atlandı, normal otomatik akışa düşüldü (denetimsiz). Müfettişe ulaşılamıyorsa anahtar/bağlantıyı kontrol et.");
     }
   }
-  // HİÇBİR ŞEY SORMA + FOREIGN GÖSTER (YZLLM 2026-07-09 "göster+oto"): otomatik çözüm (analyzeAndAskError autoResolve →
-  // concrete-solution dispatch) var olan yabancı kodu değiştirebilir → uygulanmadan farkındalık göster. no-op if non-foreign.
-  if (autoResolve) emitForeignAutoFixNotice("hata otomatik çözülüyor (kod düzeltmesi uygulanabilir)");
   if (!autoResolve && !mahkemeDiverted) {
     emitChatMessage(
       "system",
@@ -3442,23 +3271,10 @@ async function maybeAskIntegrationRestart(path: string, integrate: boolean): Pro
     integrate,
     prior,
     alreadyOnboardedInPlace: onboardedInPlace,
-    neverAsk: isNeverAsk(),
   });
   // "proceed" bu noktada yalnız "önceki entegrasyon yok" demektir (decided/resume ve integrate=false
   // yukarıda erken döndü) → bilgi mesajı gerekmez, bugünkü akış aynen sürer.
   if (decision === "proceed") return false;
-  if (decision === "fresh") {
-    // "Hiçbir şey sorma" modu (YZLLM 2026-08-04 canlı düzeltmesi: "yeni kopya yapmadı"): Proje Aç
-    // düğmesine basmak zaten açık bir sıfırdan entegrasyon isteği → sormadan YENİ kopya açılır.
-    // İlk sürüm burada eski kopyaya devam ediyordu; kullanıcının niyetiyle ters düştü. Sessiz de
-    // kalınmaz (KATI #4): ne yapıldığı ve devam etmenin yolu söylenir.
-    _freshIntegrationPaths.add(path.replace(/\/+$/, ""));
-    emitChatMessage(
-      "system",
-      `🆕 Bu proje daha önce entegre edilmiş; "hiçbir şey sorma" açık olduğu için sormadan SIFIRDAN yeni bir kopya açıyorum — iş listesi boş başlar, eski kopya silinmez. Kaldığın yerden devam etmek istersen projeyi son projeler listesinden aç.`,
-    );
-    return false;
-  }
 
   const askqId = `integration_restart_${Date.now().toString(36)}`;
   _pendingIntegrationRestart = { askqId, path };
@@ -3466,7 +3282,7 @@ async function maybeAskIntegrationRestart(path: string, integrate: boolean): Pro
     id: askqId,
     question: restartQuestion(prior, path),
     options: [RESTART_RESUME, RESTART_FRESH],
-    protected: true, // kullanıcıya ait bir karar — otonom cevaplayıcı bunu çözmesin
+    protected: true, // kullanıcıya ait bir karar — composer metniyle cevaplanmaz
   });
   return true;
 }
@@ -3554,7 +3370,6 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
   // Netleştirme-mahkemesi sayacı da sıfırlanmalı (Pillar A): yoksa eski projede CLARIFY_INSPECT_MAX'a
   // ulaşan sayaç yeni projeye TAŞINIR → yeni projenin ilk gerçek netleştirme sorusu sessizce bastırılır.
   _clarifyInspectChain = 0;
-  _autoAnswerChain = 0; // otonom-cevap döngü sayacı da sıfır (yeni proje → eski sayaç taşınmasın).
   _escalateAcceptChain = 0; // escalate-kaskat devre-kesici sayacı da sıfır (yeni proje → eski sayaç taşınmasın).
   _inspectorUnavailableChain = 0;
   // Timeout-divert sayacı da sıfırlanmalı (mahkeme minor 2026-07-09): faz-numarasıyla anahtarlı → eski projede TIMEOUT_
@@ -4067,16 +3882,6 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
             !_declinedModelUpgrades.has(t.strong) &&
             !declinedPersisted
           ) {
-            // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): model KALICI bir ayardır (kullanıcı kral — feedback_model_policy).
-            // Sorma AMA otomatik de yükseltme (ayarını ezme) → mevcut ayarla devam + GÖRÜNÜR bilgi. Kullanıcı isterse
-            // Ayarlar'dan geçer. ("Herşeye o karar versin" bile kalıcı kullanıcı tercihini/model politikasını ezmez.)
-            if (isNeverAsk()) {
-              emitChatMessage(
-                "system",
-                `🆕 Güncel güçlü model bulundu: **${t.strong}** (şu an: ${currentStrong}). Hiçbir şey sorma modunda model ayarını otomatik değiştirmem (kalıcı kullanıcı tercihi) — istersen Ayarlar'dan geçebilirsin.`,
-              );
-              return;
-            }
             // Önek: proje işinden bağımsız soru olarak tanınır (isWorkIndependentAskqId) — yığında birden çok
             // model sorusu kalabilir (proje değişirken iki keşif sözü), yalnız son kimliğe bakmak yetmez.
             const askqId = `${MODEL_UPGRADE_ASKQ_PREFIX}${randomUUID()}`;
@@ -5837,14 +5642,11 @@ async function executeAgentDecision(
       const cfg = runtime.config;
       if (autoAnswerSuggested() && cfg.features.inspector_enabled) {
         if (_clarifyInspectChain >= CLARIFY_INSPECT_MAX) {
-          // never-ask'ta "sana soruyorum" YANILTICI (aşağıdaki isNeverAsk bloğu ilerletir/durdurur) → bastır (mahkeme minor).
-          if (!isNeverAsk()) {
-            emitChatMessage(
-              "system",
-              `⚖️ Mahkeme: arka arkaya ${_clarifyInspectChain} netleştirme çözüldü ama ilerleme yok → ` +
-                `döngü emniyeti için sana soruyorum.`,
-            );
-          }
+          emitChatMessage(
+            "system",
+            `⚖️ Mahkeme: arka arkaya ${_clarifyInspectChain} netleştirme çözüldü ama ilerleme yok → ` +
+              `döngü emniyeti için sana soruyorum.`,
+          );
         } else {
           try {
             const ruling = await inspectClarify(cfg, {
@@ -5876,72 +5678,14 @@ async function executeAgentDecision(
               });
               return;
             }
-            // never-ask'ta bu mesajı HİÇ basma: aşağıdaki isNeverAsk bloğu TEK "en makul seçenekle ilerliyorum" mesajını
-            // basar (çift-mesaj önlenir; mahkeme minor). ruling.summary zaten audit'e yazıldı (yukarıda). Non-never-ask: sor.
-            if (!isNeverAsk()) {
-              emitChatMessage("system", `⚖️ Mahkeme: belirsizlik gerçek — sana soruyorum.\n${ruling.summary}`);
-            }
+            emitChatMessage("system", `⚖️ Mahkeme: belirsizlik gerçek — sana soruyorum.\n${ruling.summary}`);
           } catch (e) {
             log.warn("orchestrator", "mahkeme clarify-incelemesi hata (yutuldu → insana sor)", {
               error: String(e),
             });
-            if (!isNeverAsk()) {
-              emitChatMessage("system", "⚖️ Mahkeme (netleştirme) erişilemedi — güvenli tarafta kaldım, soruyu sana yönelttim (denetimsiz).");
-            }
+            emitChatMessage("system", "⚖️ Mahkeme (netleştirme) erişilemedi — güvenli tarafta kaldım, soruyu sana yönelttim (denetimsiz).");
           }
         }
-      }
-      // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): mahkeme "gerçek belirsizlik — insana sor" dese/erişilemese bile insana GİTME
-      // (kullanıcı yok) → en makul/ilk seçenekle ilerle (clarify prompt'ta conservative/güvenli-önce). GÖRÜNÜR (LOUD).
-      // DÖNGÜ EMNİYETİ (mahkeme 2026-07-09): devre-kesici + ask=true dalları buraya RETURN'süz düşer; _clarifyInspectChain'i
-      // BURADA say → ajan ısrarla aynı belirsizliği üretip autoPick çözemezse sonsuz setImmediate→handleUserMessage→
-      // ask_clarify çevrimi OLMASIN. MAX aşılırsa autoPick YAPMA → LOUD dur (frozen-goal: geç YA DA escalate; görünür
-      // duruş, sessiz-döngü değil). Gerçek ilerleme (ask_clarify DIŞI aksiyon) sayacı yukarıda sıfırlar (2868).
-      if (isNeverAsk()) {
-        _clarifyInspectChain++;
-        if (_clarifyInspectChain > CLARIFY_INSPECT_MAX) {
-          emitChatMessage(
-            "system",
-            `⚠️ Hiçbir şey sorma: art arda ${_clarifyInspectChain} netleştirme çözülemedi — döngü emniyeti için otomatik ilerletmeyi DURDURDUM. Farklı bir işle sayaç sıfırlanır.`,
-          );
-          return;
-        }
-        // KÖR-ilk-seçenek DEĞİL (YZLLM 2026-07-10): orkestra ajanı bağlam-farkında seçer. Mahkeme ZATEN üstte koştu
-        // (autoAnswerSuggested + inspector_enabled) → skipCourt (çift-mahkeme yok).
-        const pick = await chooseAutonomousAnswer({
-          id: askqId,
-          question: clarifyQuestion,
-          options: clarifyOptions,
-          intent: text,
-          trajectory: decision.reason,
-          skipCourt: true,
-        });
-        if (!pick) {
-          // GÜVENLİ cevap YOK (tüm seçenekler yıkıcı → korunmalı / runtime yok). KÖR fallback YAPMA (mahkeme: eski
-          // `?? fallback` yıkıcı "Sil ve devam et"i seçip çalıştırıyordu → "yalnız-yıkıcı → korunmalı" garantisi kırılmıştı).
-          // Netleştirmeyi kullanıcıya YÜZEYE ÇIKAR (protected → hook otonom cevaplamaz, açık tutar) — güvenlik oto-değil, kuşkuda İNSAN.
-          emitChatMessage(
-            "system",
-            `⚠️ Hiçbir şey sorma: "${clarifyQuestion.slice(0, 80)}" için güvenli otonom cevap üretemedim (yalnız-yıkıcı/belirsiz) — bu netleştirmeyi sana bırakıyorum.`,
-          );
-          emitAskq({
-            id: askqId,
-            question: clarifyQuestion,
-            options: clarifyOptions,
-            multi_select: false,
-            allow_other: true,
-            protected: true,
-          });
-          return;
-        }
-        emitChatMessage(
-          "system",
-          `🤖 Hiçbir şey sorma: netleştirme sorulmadı — orkestra ajanı "${pick}" ile ilerliyor.\n${clarifyQuestion}`,
-        );
-        setImmediate(() => {
-          void handleUserMessage(pick);
-        });
-        return;
       }
       emitAskq({
         id: askqId,
@@ -5971,7 +5715,7 @@ async function executeAgentDecision(
     }
     case "run_maintenance": {
       // 🔧 Bakım Turu (2026-07-16): sohbet niyeti de BUTONLA AYNI onay askq'suna düşer —
-      // bağımlılık YAZAN işlem onaysız başlayamaz (korumalı id; never-ask bile oto-onaylayamaz).
+      // bağımlılık YAZAN işlem onaysız başlayamaz (korumalı id; oto-cevap bile oto-onaylayamaz).
       await handleRunMaintenanceRequest();
       return;
     }
@@ -6093,8 +5837,8 @@ async function executeAgentDecision(
     }
     case "cancel_pipeline": {
       // YIKICI (iş kaybı riski) → onay KORUNUR (YZLLM: silme/yıkıcı onayı gerçek kullanıcı-seçimidir; "direk işe
-      // koyul" KURAL'ı işe-başlamak içindir, işi YOK ETMEK için değil). HİÇBİR ŞEY SORMA modunda BİLE korunur —
-      // pipeline/iş iptali geri-alınamaz; "yıkıcı/yüksek-risk koruma açık kalır" (kullanıcı AskUserQuestion'da onayladı).
+      // koyul" KURAL'ı işe-başlamak içindir, işi YOK ETMEK için değil). Pipeline/iş
+      // iptali geri-alınamaz; "yıkıcı/yüksek-risk koruma açık kalır".
       const chatMsg =
         decision.message_to_user
           ? `${decision.reason}\n\n${decision.message_to_user}`
@@ -6142,15 +5886,6 @@ async function executeAgentDecision(
         user_text: text,
         decision_action: decision.action,
       };
-      // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): hafıza kapsamı düşük-riskli, geri-alınabilir tercih → güvenli varsayılan
-      // "Projeye özel" otomatik seçilir (kararı MyCL verir; genel hafızayı kirletmez). Mevcut cevap-işleme yolu kullanılır.
-      if (isNeverAsk()) {
-        emitChatMessage("system", '🤖 Hiçbir şey sorma modu: hafıza kaydı "Projeye özel" olarak otomatik seçildi.');
-        await answerAskqAutomatically(askqId, "📁 Projeye özel").catch((e: unknown) =>
-          log.error("orchestrator", "never-ask memory-proposal auto-route failed", e),
-        );
-        return;
-      }
       emitAskq({
         id: askqId,
         question: "Hangi hafızaya kaydedeyim?",
@@ -8688,12 +8423,10 @@ async function runTaskCompletionSteps(state: State): Promise<void> {
 
 /**
  * Bu iterasyonda Faz 6 (UI incelemesi) İNSAN tarafından incelendi mi? İnsan-incelemesi = varsayılan modda Faz 6
- * PARKEDİP kullanıcı onayı (phase-6-complete, skip YOK). Foreign integrate (phase-6-skipped-integrate) VEYA never-ask
- * (oto-geçiş) → insan İNCELEMEDİ → tam-develop gerçek-app sentezi devreye girer. Audit okunamazsa "incelendi" say
+ * PARKEDİP kullanıcı onayı (phase-6-complete, skip YOK). Foreign integrate (phase-6-skipped-integrate) → insan İNCELEMEDİ → tam-develop gerçek-app sentezi devreye girer. Audit okunamazsa "incelendi" say
  * (kuşkuda sentez KURMA — eski davranışı koru). SAF-değil (audit okur); karar realapp-gate-signal SAF'ında.
  */
 async function isPhase6HumanReviewedThisIter(state: State): Promise<boolean> {
-  if (isNeverAsk()) return false; // never-ask → hiçbir insan UI'yi incelemedi
   try {
     // MAHKEME CRITICAL (2 müfettiş): readAuditLogTail(500) per-iterasyon check için YETERSİZ (audit.ts docstring
     // bunu yasaklar; phase-8 aynı sebeple 1500 kullanır). Faz 6 iterasyonun ERKEN safhası; pipeline-sonuna (Faz 7-17)
@@ -8824,7 +8557,7 @@ async function runOverlayGateAtPipelineEnd(state: State): Promise<void> {
  * "complete score=100" damgaladı ama bug SÜRDÜ — çünkü yalnız BİRİM-suite yeşili doğrulandı, gerçek
  * çalışan uygulama hiç görülmedi. İKİ KAYNAK: (1) Faz 0 debug fix-routing (ui-only/backend-only)
  * pending_realapp_verify marker'ı bırakır; (2) TAM-DEVELOP SENTEZİ — canlı cave /wellcome kanıtı: bug'lar Faz 0
- * debug'a DEĞİL tam-develop'a (Faz 1-17) yönleniyor → marker kurulmuyor; Faz 6 foreign/never-ask'ta atlanıyor,
+ * debug'a DEĞİL tam-develop'a (Faz 1-17) yönleniyor → marker kurulmuyor; Faz 6 foreign'da atlanıyor,
  * Faz 16 placeholder → UI hiç uçtan-uca doğrulanmadan "done" oluyor. Marker yoksa: UI + Faz 6 insan-incelemesi-yok
  * + niyet-var ise intent_summary'yi hedef alıp marker SENTEZLE (decideFullDevelopGate). Her iki kaynak da AYNI
  * kapıdan (Playwright E2E) geçip bildirilen bug'ın/niyetin gerçek app'te GERÇEKTEN karşılandığını doğrular.
@@ -8853,7 +8586,7 @@ async function runRealAppGateAtPipelineEnd(
   let synthesized = false;
   if (!marker) {
     // TAM-DEVELOP SENTEZİ (YZLLM 2026-07-21, canlı cave /wellcome): bug'lar Faz 0 debug'a DEĞİL tam-develop'a
-    // (Faz 1-17) yönleniyor → Faz 0 marker'ı kurulmuyor; Faz 6 foreign/never-ask'ta atlanıyor, Faz 16 placeholder
+    // (Faz 1-17) yönleniyor → Faz 0 marker'ı kurulmuyor; Faz 6 foreign'da atlanıyor, Faz 16 placeholder
     // → UI hiç uçtan-uca doğrulanmadan "done" oluyor. Marker yoksa: UI + Faz 6 insan-incelemesi-yok + niyet-var ise
     // intent_summary'yi hedef alıp gerçek-app doğrulamasını SENTEZLE (aynı kapıdan geçir).
     const phase6HumanReviewed = await isPhase6HumanReviewedThisIter(stateIn).catch(() => true);
@@ -9455,7 +9188,7 @@ export async function advanceToNextPhase(from: PhaseId): Promise<void> {
   // kaçırdığı yolları (ör. mahkeme-suppress advanceToNextPhase(n)) da kapsar → stale streak → erken-tetik YOK.
   gateFailStreak.delete(from);
   try {
-    // Görsel taban terfisi (2026-07-16): Faz 6 GEÇİLDİ (onay veya never-ask oto-geçiş — tüm advance
+    // Görsel taban terfisi (2026-07-16): Faz 6 GEÇİLDİ (onay — tüm advance
     // yolları burası) → bu iterasyonun görüntüleri yeni taban olur; pending yoksa no-op. revise_ui
     // advance ETMEDİĞİ için eski taban korunur (doğru: onaylanmamış görünüm taban olmaz).
     if (from === 6 && runtime.state?.project_root) {
@@ -10105,7 +9838,7 @@ async function runWorkSplitCheckpoint(cfg: MyclConfig): Promise<boolean> {
  * değişen var olan davranış varsa (`impactEscalation`) akış durur ve kullanıcıya sorulur (davranış onayı soru yolu, otomatik cevap
  * yok). "Devam et" → kayıt (`impact-analysis`) ve akış sürer; "İsteği değiştireceğim" / "Vazgeç" → iş bırakılır (kuyrukta
  * tamamlanmış sayılmaz), yineleme durumu sıfırlanır, false döner. Aynı yinelemede ya da aynı kuyruk işinin önceki denemesinde
- * verilmiş "Devam et" yeniden kullanılır; "hiçbir şey sorma" kipinde sorulmadan sürer (görünür, kayıtlı). Karar verildiyse
+ * verilmiş "Devam et" yeniden kullanılır. Karar verildiyse
  * (Faz 4 yeniden koşuyor) sessizce true.
  */
 /**
@@ -10187,14 +9920,6 @@ async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
     if (impactAlreadyApproved(records, items, st.iteration_count ?? 1, taskId)) {
       how = "devam (önceki karar)";
       emitChatMessage("system", `ℹ️ Etki sorusu: bu istek için daha önce "Devam et" demiştin (${items.length} davranış) — yeniden sormuyorum.`);
-    } else if (isNeverAsk()) {
-      how = "devam (hiçbir şey sorma)";
-      emitChatMessage(
-        "system",
-        `🤖 Hiçbir şey sorma modu: bu istek ${esc.breaks} var olan davranışı bozuyor, ${esc.unrequested} davranışı istenmeden ` +
-          "değiştiriyor — SORULMADAN devam ediliyor (GÖRÜNÜR — sessiz değil):\n" +
-          items.map((i) => `• ${i.effect === "breaks" ? "bozulacak" : "istenmeden değişecek"}: ${i.statement}`).join("\n"),
-      );
     } else {
       // Cevap beklenirken uygulama kapanırsa açılışta Faz 3 yeniden koşmadan aynı soru sorulur (Faz 3 dağıtımı bu işarete bakar).
       runtime.state = { ...st, phase3_impact: { ...imp, awaiting_decision: true } };
@@ -10979,8 +10704,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       }
       log.info("orchestrator", "phase 6 end", { result: r });
       if (r === "app-not-open") {
-        // 2026-11-28 (koşu 34/35): uygulama açılmadı → Faz 5'in kırmızısı. Park YOK (`pending_ui_review` kurulmaz),
-        // "hiçbir şey sorma" kipinde otomatik onay YOK. Faz 5'in düşüş yolu (kanıt taşıyan faz): gerçek neden düzeltme
+        // 2026-11-28 (koşu 34/35): uygulama açılmadı → Faz 5'in kırmızısı. Park YOK (`pending_ui_review` kurulmaz).
+        // Faz 5'in düşüş yolu (kanıt taşıyan faz): gerçek neden düzeltme
         // yoluna gider, düzeltme Faz 5'i (rötuş kipi) yeniden koşar ve uygulama açılınca Faz 6 sorulur; çözülemezse
         // iş kuyruğa yazılır ve akış durur. Ortam kaynaklıysa failPhase'in ortam denetimi durdurur (kod düzeltmesi yok).
         state = { ...state, ...p6.statePatch, current_phase: 5 as PhaseId, updated_at: Date.now() };
@@ -10997,28 +10722,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // kuyruk işi bu işaret sayesinde orphan-drop'tan korunur). approve/revise/cancel'da
       // temizlenir. void r — deferred dışı sonuç bu yola gelmez.
       void r;
-      // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): Faz 6 UI görsel-incelemesi normalde kullanıcı kararı gerektirir (park).
-      // "Mutlak hiçbir şey sorma"da park ETME → a11y/görsel rapor p6.run()'da YUKARIDA GÖSTERİLDİ (LOUD, göstererek),
-      // otomatik onayla + Faz 7'e ilerle (advanceToNextPhase — approve_ui yoluyla birebir). KATI #9 istisnası: YALNIZ mod
-      // AÇIKKEN; mod kapalı varsayılanda Faz 6 hep kullanıcıya kalır (park). pending_ui_review SET EDİLMEZ.
-      if (isNeverAsk()) {
-        state = { ...state, ...p6.statePatch };
-        runtime.state = state;
-        await saveState(state);
-        await appendAuditModule(state.project_root, {
-          ts: Date.now(),
-          phase: 6,
-          event: "phase-6-complete",
-          caller: "mycl-orchestrator",
-          detail: "never_ask_auto_review",
-        });
-        emitChatMessage(
-          "system",
-          `🤖 Hiçbir şey sorma modu: Faz 6 UI incelemesi otomatik onaylandı (yukarıdaki erişilebilirlik raporu görünür) — ${uiReviewNextText()} geçiliyor.`,
-        );
-        await advanceAfterUiReview();
-        return;
-      }
       state = { ...state, ...p6.statePatch, pending_ui_review: true };
       runtime.state = state;
       await saveState(state);
@@ -11436,7 +11139,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // Timeout-divert sayacını temizle: faz GERÇEKTEN geçti → gelecek bir timeout taze sayımla başlasın (her advance'te
         // değil, yalnız gerçek tamamlanışta — sonsuz-döngü emniyeti bozulmaz).
         timeoutRetried.delete(next);
-        _autoAnswerChain = 0; // mekanik faz GERÇEKTEN geçti → otonom-cevap döngü sayacı sıfır (ilerleme).
         // Skipped (örn. missing command) akışı kırmaz — phase-N-complete
         // yazılır ki ardışık akış devam etsin. Runner zaten skip event'i
         // (phase-N-skipped) + sade Türkçe mesaj yazmış olur.
@@ -11468,10 +11170,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // YZLLM 2026-06-11 ("Faz 11/13'teydim niye Faz 8'e döndü"): Faz 13 güvenlik bulgusunu ÖNCE FAZIN İÇİNDE
         // odaklı-minimal düzelt + Faz 13'ü YENİDEN doğrula (diğer mekanik gate'ler gibi). Çözülürse Faz 8'e/codegen'e
         // HİÇ dönmez (8→9→…→13 yeniden-koşma yok). Yalnız Oto-cevap açıkken + bir kez (gateAutofixTried).
-        // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09 "foreign'de göster+oto-uygula"): autoAnswerSuggested() foreign'de de true →
-        // gate-autofix foreign'de AÇIK. runGateAutofix çağrısından önce/sonra foreign+never-ask'ta dokunulan davranış
-        // GÖSTERİLİR (aşağıda emitForeignAutoFixNotice); mahkeme escalate/proceed korumaları aynen (fix riskliyse insansız
-        // accept-continue LOUD).
         if (
           outcome.kind === "fail" &&
           autoAnswerSuggested() &&
@@ -11490,7 +11188,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             "system",
             "🔧 Faz 13 (Güvenlik) — bulguları fazın içinde düzeltiyorum + güvenliği yeniden doğruluyorum (Faz 8'e dönmeden).",
           );
-          emitForeignAutoFixNotice("Faz 13 güvenlik düzeltmesi");
           // 2026-11-28 (prompt 47; koşu 47/48): fazın kendi düzeltmesi ilerleme sağlıyorsa (kapıyı düşüren bulgu KESİN
           // azaldıysa) fazın içinde bir deneme daha; azalmadıysa ya da 3 denemeye varıldıysa bugünkü analiz yolu.
           // Koşu 48'de ilk deneme bulguyu 2'ye indirdi, ağır yol 18 dk sürdü; sonra aynı düzeltme 21 sn'de bitirdi.
@@ -11627,8 +11324,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               allowAcceptContinue: true,
               acceptContinuePhase: 13,
             },
-            // autoResolve: non-foreign=auto (parite); entegre opt-in foreign=yalnız yakınsarken; HİÇBİR ŞEY SORMA foreign'de
-            // auto=true → emin-fix oto-seçilir (göster+uygula: aşağıda if(auto) dalı foreign'de emitSecurityFixImpact gösterir).
+            // autoResolve: non-foreign=auto (parite); entegre opt-in foreign=yalnız yakınsarken
+            // (foreign'de emin-fix seçilirse aşağıdaki if(auto) dalı emitSecurityFixImpact ile dokunulan davranışı gösterir).
             { autoResolve: autoFixSec && (auto || secStep.converging) },
           ).catch(() => null);
           // Prompt 64: ağdan ulaşılamıyor → erişim beklemesi (kabul + devam ya da iş listesine yazma YOK).
@@ -11667,15 +11364,13 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             `🔎 Güvenlik taraması ${pending.findings.length} ayrı sorun buldu — her birini ayrı ayrı soracağım (bu 1.'si; çözünce sonrakine geçeceğim).`,
           );
         }
-        // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09 "foreign'de göster+oto-uygula"): auto=autoAnswerSuggested() foreign'de de true →
-        // bu blok foreign'de de çalışır. Emin-fix dalında FOREIGN'de emitSecurityFixImpact ile dokunulan davranış GÖSTERİLİR
-        // (kör değil). Çözülemeyen dalı zaten LOUD accept-continue (görünür kabul + devam — kullanıcı "hiç sorma" dedi).
-        // Non-foreign davranış BİREBİR (emin-fix VEYA otomatik accept-continue).
+        // Emin-fix dalında FOREIGN'de emitSecurityFixImpact ile dokunulan davranış GÖSTERİLİR (kör değil). Non-foreign davranış
+        // BİREBİR (emin-fix VEYA otomatik accept-continue).
         if (auto) {
           // ELLE DÜZELTME YOK (YZLLM 2026-06-14): otomatik fix varsa uygula; yoksa OTOMATİK "kabul et + devam" (LOUD).
           if (pending?.auto_selected_solution) {
             runtime.pendingErrorAnalysis = pending;
-            // HİÇBİR ŞEY SORMA foreign: uygulamadan ÖNCE dokunulan mevcut davranışı GÖSTER (kullanıcı kararı "göster+oto").
+            // Foreign: uygulamadan ÖNCE dokunulan mevcut davranışı GÖSTER.
             if (state.origin === "foreign") await emitSecurityFixImpact(pending);
             await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
               log.error("orchestrator", "faz-13 auto-solve routing failed", e),
@@ -11733,7 +11428,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             id: fallbackId,
             question: "Faz 13 güvenlik gate'i başarısız. Nasıl ilerleyelim?",
             options: gateOptions,
-            // Güvenlik override (Kabul et, devam et) → never-ask'ta bile KULLANICI-ONLY (hook otonom seçemez).
+            // Güvenlik override (Kabul et, devam et) → KULLANICI-ONLY (composer metniyle cevaplanmaz).
             protected: askqOffersAcceptOverride(gateOptions),
           });
         }
@@ -11866,7 +11561,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               `🔧 Faz ${next} (${phaseLabelTR(next, spec)}) — bildirilen hataları fazın içinde düzeltiyorum (bu fazın işi; debug'a kaçmadan).`,
             );
           }
-          emitForeignAutoFixNotice(`Faz ${next} (${phaseLabelTR(next, spec)}) otomatik düzeltmesi`);
           // 2026-11-28 (koşu 32): guard yalnız Faz ≥9'da koşar → temel de yalnız orada alınır (düzeltmeden ÖNCE).
           rgBase = next >= 9 ? await captureRegressionBaseline(state, next) : null;
           const fix = await runGateAutofix(
@@ -13030,7 +12724,7 @@ export async function handleAskqAnswer(
     return;
   }
 
-  // 🗺️ Plan onayı (2026-07-16) — korumalı askq (never-ask'ta bile açık onay; kullanıcının şartı).
+  // 🗺️ Plan onayı (2026-07-16) — korumalı askq (açık onay; kullanıcının şartı).
   // Onay → her adım kuyruğa (source:"plan", priority=sıra) + kalıcı iz + drain; Düzenle → sonraki
   // mesaj revizyon geri bildirimi; Vazgeç → hiçbir şey eklenmez.
   if (runtime.pendingPlan && runtime.pendingPlan.askqId === id) {
@@ -14286,23 +13980,6 @@ async function handleRunPhase(
       // FROZEN-GOAL #10: Faz 6 'deferred' (UI inceleme PARKI) bir BAŞARI yolu — fail DEĞİL. Eski kod isSuccess=false
       // sayıp "❌ başarısız" yazıyor + pending_ui_review set ETMİYORDU → iş reconcile'da SESSİZCE orphan-drop oluyordu.
       // Normal advance yoluyla aynı: park bayrağı + 'waiting' statüsü (Phase6 inceleme istemini zaten yazdı).
-      // HİÇBİR ŞEY SORMA (YZLLM 2026-07-09): tek-seferlik faz-run yolu da park ETMESİN → otomatik onayla + ilerle
-      // (normal pipeline Faz 6 yoluyla simetrik; a11y raporu controller'da gösterildi). Mod kapalı → eski park davranışı.
-      if (isNeverAsk()) {
-        await appendAuditModule(runtime.state.project_root, {
-          ts: Date.now(),
-          phase: phaseId,
-          event: "phase-6-complete",
-          caller: "mycl-orchestrator",
-          detail: "never_ask_auto_review",
-        });
-        emitChatMessage(
-          "system",
-          "🤖 Hiçbir şey sorma modu: Faz 6 UI incelemesi otomatik onaylandı — sonraki faza geçiliyor.",
-        );
-        await advanceToNextPhase(phaseId);
-        return;
-      }
       runtime.state = { ...runtime.state, pending_ui_review: true, updated_at: Date.now() };
       await saveState(runtime.state);
       emitPhaseChanged(phaseId, phaseId, "waiting");
@@ -15240,11 +14917,6 @@ ipcRouter.register("task_queue_remove", async (data: unknown) => {
 // v15.13 (saha 3/5): Oto-cevap toggle (Orkestrator yanındaki checkbox).
 ipcRouter.register("set_auto_answer", (data: unknown) => {
   setAutoAnswerSuggested((data as { enabled?: boolean } | undefined)?.enabled === true);
-});
-// HİÇBİR ŞEY SORMA (tam otonom) toggle (YZLLM 2026-07-09). Oto-cevabın ÜST-SEVİYESİ (superset):
-// açıkken MyCL kullanıcıya hiç sormaz; zor/riskli kararlar mahkemeye. Güvenlik tabanı (bash-guard, Faz 13) korunur.
-ipcRouter.register("set_never_ask", (data: unknown) => {
-  setNeverAsk((data as { enabled?: boolean } | undefined)?.enabled === true);
 });
 // Duraklat/Devam (YZLLM 2026-06-13): paused=true → yeni LLM çağrıları bir sonraki
 // sınırda bekler (in-flight tur tamamlanır); paused=false → kaldığı yerden devam.

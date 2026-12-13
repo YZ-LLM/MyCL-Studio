@@ -115,7 +115,7 @@ describe("zaman aşımı nedeni (port_timeout)", () => {
 
   it("buildDevServerFailMessage: package.json'lı tek sunucuda ÖLDÜ yazmaz, PORT sözleşmesini ve 3210'u yazar", async () => {
     await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { dev: "node server.js" } }));
-    const msg = await buildDevServerFailMessage(root, 0, 5173, 20_000, false, {
+    const msg = await buildDevServerFailMessage(root, 0, 5173, 20_000, {
       output: "Server listening on http://localhost:3210",
       commands: ["npm run dev"],
       lastReason: "port_timeout",
@@ -131,7 +131,7 @@ describe("zaman aşımı nedeni (port_timeout)", () => {
   });
 
   it("buildDevServerFailMessage: süreç gerçekten öldüyse eski ÖLDÜ satırı korunur", async () => {
-    const msg = await buildDevServerFailMessage(root, -1, 5173, 20_000, false, {
+    const msg = await buildDevServerFailMessage(root, -1, 5173, 20_000, {
       commands: ["npm run dev"],
       lastReason: "process_died",
       portEnv: true,
