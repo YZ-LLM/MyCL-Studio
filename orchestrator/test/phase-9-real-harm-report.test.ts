@@ -47,11 +47,12 @@ describe("Prompt 237: gerçek zararlı risk her zaman yazılır", () => {
     expect(t).toContain("can NOT be `fix`. Report it (a must when it carries real harm, see below), as `rule` with `fix_phase: none`");
   });
 
-  it("yinelenen istek cümlesi değişmedi (prompt 229 hâli)", () => {
+  it("yinelenen istek cümlesi prompt 240 hâli (ilk cümle olgu tanımı; koruma tanımı prompt 229 hâliyle aynen)", () => {
     expect(DUPLICATE_REQUEST_FOCUS).toBe(
-      "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
-        "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
-        "second one from being applied. A guard counts only when it is enforced where the state changes (on the server or in the " +
+      "A state-changing request delivered twice (retry, double click, replayed request) is real harm when applying it twice " +
+        "moves money or stock twice, or makes a duplicate order, booking, message or record that can not be undone, and no guard " +
+        "in the code stops the second one from being applied — that each request is valid on its own does not change this. A " +
+        "guard counts only when it is enforced where the state changes (on the server or in the " +
         "data store). A disabled button or any other client-side check is not a guard: it does not stop a retried or replayed " +
         "request. A cap that only limits the size of the loss is not a guard: it does not remove the harm.",
     );

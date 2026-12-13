@@ -85,12 +85,16 @@ Don't review ad hoc. Sweep these seven axes; a risk in any one deserves a decisi
    *Denial of service* (attacker-triggerable unbounded work — no pagination/rate-limit, unindexed expensive query, unbounded upload);
    *Elevation of privilege* (lower-priv user reaches higher-priv action — missing/`!=`ownership authz, insecure direct object reference, role check only in UI).
 4. **Error & edge paths** — failure handling, empty/`null`/huge inputs, partial writes.
-   A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice
-   causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the
-   second one from being applied.
+   A state-changing request delivered twice (retry, double click, replayed request) is real harm when applying it twice
+   moves money or stock twice, or makes a duplicate order, booking, message or record that can not be undone, and no guard
+   in the code stops the second one from being applied — that each request is valid on its own does not change this.
    A guard counts only when it is enforced where the state changes (on the server or in the data store). A disabled
    button or any other client-side check is not a guard: it does not stop a retried or replayed request. A cap that only
    limits the size of the loss is not a guard: it does not remove the harm.
+   For EVERY such entry point in the changed files, find where the guard is (file:line) before you classify. An entry point
+   with no guard is a risk you MUST classify (`fix`, or an out-of-scope note under the scope rule below): "both requests are
+   valid", "it is beyond this request's scope", "the client should not resend" or "a cap limits the loss" never let you
+   leave it out.
 5. **Performance & resources** — N+1 queries, unbounded loops, leaks, missing indexes.
 6. **Maintainability** — dead code, duplicated logic, unclear contracts (lighter weight).
 7. **Technical debt (THIS iteration's changes only)** — the deterministic scan below lists

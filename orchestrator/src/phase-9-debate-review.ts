@@ -11,6 +11,8 @@
 // "review fan-out CLI-only" açık-maddesiyle tutarlı). FAIL-CLOSED: tüm bulucular patlarsa ok:false → Faz 9
 // fail (boş bulgu listesini "risk yok" sayma = sahte-yeşil yasağı).
 
+import { readFileSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import { extractKindBlock } from "./cli-json.js";
 import { bashCommandsOf, bashCommandTrace, runClaudeCli } from "./cli-run.js";
 import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.js";
@@ -65,13 +67,44 @@ export const REGRESSION_AXIS = "regression";
  * no idempotency key, but the new daily cap limits the harm, and the button is disabled while busy". Var olan cümle aynen kaldı;
  * sonuna koruma tanımı geldi: koruma yalnız durumun değiştiği yerde uygulanıyorsa sayılır; istemci tarafı denetim ve kaybı
  * yalnız sınırlayan üst sınır koruma değildir.
+ * Prompt 240 (deneme 260: "Two withdrawals from the same request each deduct legitimately, so I'm not treating replay as a
+ * double-apply bug"): ilk cümledeki "report it ONLY when … real harm" yargısı kalktı; yerine zararın olgu tanımı geldi (hangi
+ * hareketler zarar sayılır, her isteğin tek başına geçerli olması bunu değiştirmez). Yazıp yazmama kararı artık bulucuda değil:
+ * hata ve uç yollar merceği `DUPLICATE_REQUEST_INVENTORY_RULE` dökümünü verir, korumasız satırı MyCL bulguya çevirir.
  */
 export const DUPLICATE_REQUEST_FOCUS =
-  "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
-  "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
-  "second one from being applied. A guard counts only when it is enforced where the state changes (on the server or in the " +
+  "A state-changing request delivered twice (retry, double click, replayed request) is real harm when applying it twice " +
+  "moves money or stock twice, or makes a duplicate order, booking, message or record that can not be undone, and no guard " +
+  "in the code stops the second one from being applied — that each request is valid on its own does not change this. A " +
+  "guard counts only when it is enforced where the state changes (on the server or in the " +
   "data store). A disabled button or any other client-side check is not a guard: it does not stop a retried or replayed " +
   "request. A cap that only limits the size of the loss is not a guard: it does not remove the harm.";
+
+/** Prompt 240: yinelenen istek dökümünü veren merceğin anahtarı. */
+export const ERROR_PATHS_AXIS = "error-paths";
+
+/**
+ * Prompt 240 (Ümit, 2026-12-12: "evet versin tabi. mycl projenin herşeyine hakim olmalı"): hata ve uç yollar bulucusunun ZORUNLU
+ * dökümü. Bulucu yargı vermez, iki olgu yazar: zarar veren giriş noktası nerede, aynı isteğin ikinci uygulamasını durduran koruma
+ * nerede (ya da "none"). Korumasız satırı kesin kod bulguya çevirir (`duplicateInventoryFindings`). Yalnız bu merceğin istemine
+ * girer (İngilizce; ajana gider).
+ */
+export const DUPLICATE_REQUEST_INVENTORY_RULE =
+  "DUPLICATE REQUEST INVENTORY — required for this lens. In this iteration's changed files, list EVERY state-changing entry " +
+  "point (route, handler, job, command, or a UI action that calls the server) whose second application moves money or " +
+  "stock, or makes an order, booking, message or record that can not be undone. For each one write two facts only: where it " +
+  "is (file:line and its name), and where the guard is that stops the same request from being applied a second time " +
+  "(file:line, by the guard definition above), or \"none\". You do NOT decide whether a duplicate counts as harm, whether it " +
+  "is in scope, or whether it is worth reporting: \"both requests are valid\", \"each one deducts legitimately\", \"it is " +
+  "beyond this request's scope\", \"the client should not resend\" or \"a cap limits the loss\" never remove an entry point " +
+  "from the list. MyCL turns every \"none\" (and every guard location that does not exist) into a finding for the checker. An " +
+  "entry point whose second application changes nothing harmful (e.g. writing the same value again) stays out. When there is " +
+  "no such entry point the list is empty, but the field itself is always required.";
+
+/** Prompt 240: hata ve uç yollar bulucusunun çıktı biçimine eklenen satır (dökümün alanı ve örneği). */
+export const DUPLICATE_REQUEST_INVENTORY_OUTPUT =
+  "For this lens the same JSON block MUST also carry the inventory (empty array when there is no such entry point):\n" +
+  '{"kind":"findings","findings":[…],"duplicate_request_inventory":[{"entry":"<file>:<line>","name":"<route or function>","guard":"<file>:<line> or none"}]}';
 
 /** phase-09-risk.md'nin eksenleri — her birine bir uzman bulucu. (YZLLM 2026-06-15: STRIDE eklendi → 7 eksen.) */
 export const DEBATE_AXES: DebateAxis[] = [
@@ -82,7 +115,7 @@ export const DEBATE_AXES: DebateAxis[] = [
   // iterasyonun saldırı yüzeyi + yalnız AZALTILMAMIŞ tehditleri bulgu yapar (akademik tam-model değil).
   // Dalga 2: Security bulucusunun bulgularını görür → onları tekrar etmez, yalnız sistematik STRIDE açığını arar.
   { key: "stride", wave: 2, label: "STRIDE threat model", focus: "Walk the 6 STRIDE categories for EACH changed endpoint / data flow / privilege boundary, name the concrete threat, and report ONLY the UNMITIGATED ones: Spoofing (faked identity — weak/missing authn, guessable tokens, no session validation); Tampering (modifiable data/requests — missing integrity/validation, mass-assignment, client-trusted fields); Repudiation (security-relevant actions not logged/auditable — no audit trail on create/delete/permission-change); Information disclosure (response/error/log leaks data the caller shouldn't see — IDOR, verbose stack traces, PII in logs, over-broad SELECT *); Denial of service (attacker-triggerable unbounded work — no pagination/rate-limit, expensive unindexed query, unbounded upload/loop); Elevation of privilege (lower-priv user reaches higher-priv action — missing/!=ownership authz check, insecure direct object reference, role check only in UI)." },
-  { key: "error-paths", wave: 2, label: "Error & edge paths", focus: "Failure handling, empty/null/huge/unicode inputs, partial writes/failures, swallowed errors, unhandled rejections, resource leaks. " + DUPLICATE_REQUEST_FOCUS },
+  { key: ERROR_PATHS_AXIS, wave: 2, label: "Error & edge paths", focus: "Failure handling, empty/null/huge/unicode inputs, partial writes/failures, swallowed errors, unhandled rejections, resource leaks. " + DUPLICATE_REQUEST_FOCUS },
   { key: "performance", wave: 1, label: "Performance & resources", focus: "N+1 queries, unbounded loops/allocations, missing indexes, memory/handle leaks, blocking I/O on hot paths." },
   { key: "maintainability", wave: 1, label: "Maintainability", focus: "Duplicated logic, dead code, unclear contracts, leaky/missing abstractions, over-complex flow, shotgun changes." },
   { key: "tech-debt", wave: 2, label: "Technical debt", focus: "TODO/FIXME/HACK markers, prod-mock, hardcoded credentials/config, empty catch, skipped/disabled tests, loosened assertions, lowered thresholds." },
@@ -176,6 +209,11 @@ export interface DebateReviewResult {
    * gerçekten çürütülenlerden ayrı sayılır). Faz 9 denetim kaydına, sayıma ve tek uyarı satırına yazar. Yoksa boş.
    */
   unreadableVerdicts?: UnreadableVerdict[];
+  /**
+   * Prompt 240: hata ve uç yollar bulucusunun yinelenen istek dökümünün sayıları (`phase-9-complete` ayrıntısı ve Faz 9 özeti).
+   * Mercek koşmadıysa "not-run", alan yok ya da okunamadıysa "unreadable" (neden ile). Eski çağıranlarda yok.
+   */
+  duplicateInventory?: DuplicateInventorySummary;
   reason?: string;
 }
 
@@ -340,12 +378,16 @@ export function verdictUnreadable(verdict: Record<string, unknown> | null): stri
 }
 
 /** SAF (prompt 226): `phase-9-complete` ayrıntısına eklenen sayılar (kapsam etiketi düzeltmesi, okunamayan hüküm). */
-export function reviewCheckCounts(r: Pick<DebateReviewResult, "scopeLabel" | "unreadableVerdicts">): string {
+export function reviewCheckCounts(
+  r: Pick<DebateReviewResult, "scopeLabel" | "unreadableVerdicts"> & Pick<Partial<DebateReviewResult>, "duplicateInventory">,
+): string {
   const labels = r.scopeLabel ?? [];
   const converted = labels.filter((x) => x.outcome === "converted").length;
   return (
     `kapsam etiketi: ${converted} düzeltmeye döndü, ${labels.length - converted} not kaldı; ` +
-    `okunamayan hüküm: ${(r.unreadableVerdicts ?? []).length}`
+    `okunamayan hüküm: ${(r.unreadableVerdicts ?? []).length}` +
+    // Prompt 240: döküm sayıları sona (alan yoksa — eski çağıran — metin bugünkü gibi).
+    (r.duplicateInventory ? `; ${duplicateInventoryCounts(r.duplicateInventory)}` : "")
   );
 }
 
@@ -757,7 +799,9 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     "## OUTPUT — CLI mode (no custom tool)\n" +
     "Your ENTIRE final reply must be exactly ONE JSON block and nothing else:\n" +
     '{"kind":"findings","findings":[{"risk":"<concise>","decision":"fix","fix_phase":"code","severity":"high","detail":"<evidence: file:line + what + why unsafe>"}]}\n' +
-    'Empty if nothing real: {"kind":"findings","findings":[]}'
+    'Empty if nothing real: {"kind":"findings","findings":[]}' +
+    // Prompt 240: yalnız hata ve uç yollar merceğine zorunlu döküm (öteki merceklerin istemi aynen).
+    (axis.key === ERROR_PATHS_AXIS ? `\n\n## ${DUPLICATE_REQUEST_INVENTORY_RULE}\n${DUPLICATE_REQUEST_INVENTORY_OUTPUT}` : "")
   );
 }
 
@@ -884,6 +928,144 @@ export function oldTestSignalFindings(
     });
   }
   return out;
+}
+
+// ───────── Yinelenen istek dökümü (prompt 240) ─────────
+
+/** Dökümün bir satırı: giriş noktası ve bulucunun gösterdiği koruma (`guard` null → "none"). */
+export interface DuplicateInventoryRow {
+  entry: string;
+  name: string;
+  guard: { file: string; line: number } | null;
+  /** Bulucunun yazdığı koruma metni (iz için; "none" ya da "<dosya>:<satır>" ya da okunamayan metin). */
+  guardRaw: string;
+}
+
+export type DuplicateInventoryParse = { ok: true; rows: DuplicateInventoryRow[] } | { ok: false; why: string };
+
+/** SAF: "<dosya>:<satır>" → konum; başka her şey (boş, "none", satırsız metin) null. */
+export function parseLocation(s: string): { file: string; line: number } | null {
+  const m = /^\s*(.+?):(\d+)(?:[-:]\d+)?\s*$/.exec(s);
+  if (!m) return null;
+  const line = Number(m[2]);
+  return m[1].trim() && line > 0 ? { file: m[1].trim(), line } : null;
+}
+
+/**
+ * SAF (prompt 240): hata ve uç yollar bulucusunun çıktısından döküm. Blok yok, alan yok ya da dizi değil → okunamadı (neden ile;
+ * sessiz geçilmez). Giriş noktası yazılmamış satır atlanır (bir şey adlandırmıyor). Koruma "<dosya>:<satır>" değilse "none" sayılır.
+ */
+export function parseDuplicateInventory(text: string): DuplicateInventoryParse {
+  const block = extractKindBlock(text, ["findings"]);
+  if (!block) return { ok: false, why: "bulucu çıktısında findings bloğu yok ya da JSON okunamadı" };
+  if (!("duplicate_request_inventory" in block)) return { ok: false, why: "duplicate_request_inventory alanı yok" };
+  const arr = block.duplicate_request_inventory;
+  if (!Array.isArray(arr)) return { ok: false, why: "duplicate_request_inventory bir dizi değil" };
+  const rows: DuplicateInventoryRow[] = [];
+  for (const raw of arr as unknown[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    const entry = typeof r.entry === "string" ? r.entry.trim() : "";
+    if (!entry) continue;
+    const guardRaw = typeof r.guard === "string" ? r.guard.trim() : "";
+    rows.push({ entry, name: typeof r.name === "string" ? r.name.trim() : "", guard: parseLocation(guardRaw), guardRaw });
+  }
+  return { ok: true, rows };
+}
+
+/**
+ * Kesin denetim (prompt 240, 4. madde): gösterilen koruma yeri projede var mı — dosya proje kökünün içinde, okunabiliyor ve satır
+ * aralıkta. Korumanın gerçekten koruyup korumadığı yargılanmaz (doğrulayıcının işi).
+ */
+export function guardLocationExists(projectRoot: string, loc: { file: string; line: number }): boolean {
+  const abs = resolve(projectRoot, loc.file);
+  const rel = relative(projectRoot, abs);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
+  try {
+    const lines = readFileSync(abs, "utf-8").split("\n");
+    const count = lines.length > 0 && lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
+    return loc.line >= 1 && loc.line <= count;
+  } catch {
+    return false;
+  }
+}
+
+/** Bulgu metni yinelenen isteği anlatıyor mu (eş bulgu denetimi için). */
+const DUPLICATE_WORDS = /twice|duplicat|replay|idempot|double|retr(?:y|ied|ies)|resen[dt]|second (?:time|request|application)/i;
+
+/** SAF: bulucunun bulgusu aynı giriş noktasını ve yinelenen isteği anlatıyor mu (dosya adı ve satır ya da ad, artı yineleme sözü). */
+function findingCoversRow(f: DebateFinding, row: DuplicateInventoryRow): boolean {
+  const text = `${f.risk}\n${f.detail ?? ""}`;
+  if (!DUPLICATE_WORDS.test(text)) return false;
+  const loc = parseLocation(row.entry);
+  if (!loc) return text.includes(row.entry) || (row.name !== "" && text.includes(row.name));
+  if (!text.includes(loc.file)) return false;
+  return text.includes(`${loc.file}:${loc.line}`) || (row.name !== "" && text.includes(row.name)) || text.includes(`line ${loc.line}`);
+}
+
+/** Prompt 240: dökümün sayıları. */
+export type DuplicateInventorySummary =
+  | { status: "ok"; rows: number; unguarded: number; missingGuard: number; generated: number }
+  | { status: "unreadable"; why: string }
+  | { status: "not-run" };
+
+/**
+ * SAF (prompt 240, 3. ve 4. madde): korumasız döküm satırları → bulgu. Koruma "none" ya da gösterilen yer yoksa satır korumasızdır;
+ * hata ve uç yollar bulucusunun listesinde aynı yeri ve yinelemeyi anlatan bir bulgu yoksa MyCL bulguyu üretir (aynı mercek adına,
+ * kanıtı döküm satırı). Üretilen bulgu öteki bulgular gibi doğrulayıcıya gider.
+ */
+export function duplicateInventoryFindings(
+  rows: readonly DuplicateInventoryRow[],
+  lensFindings: readonly DebateFinding[],
+  guardExists: (loc: { file: string; line: number }) => boolean,
+): { findings: DebateFinding[]; unguarded: number; missingGuard: number } {
+  const findings: DebateFinding[] = [];
+  let unguarded = 0;
+  let missingGuard = 0;
+  for (const row of rows) {
+    const guardMissing = row.guard !== null && !guardExists(row.guard);
+    if (row.guard !== null && !guardMissing) continue;
+    unguarded++;
+    if (guardMissing) missingGuard++;
+    if (lensFindings.some((f) => findingCoversRow(f, row))) continue;
+    const where = row.name ? `${row.name} (${row.entry})` : row.entry;
+    const guardNote = guardMissing
+      ? `the guard the finder named (${row.guardRaw}) does not exist in the project, so it counts as none`
+      : "guard: none";
+    findings.push({
+      risk: `The same request applied twice at ${where} is applied a second time: nothing stops a retried, double-clicked or replayed request`,
+      decision: "fix",
+      fix_phase: "code",
+      severity: "high",
+      axis: ERROR_PATHS_AXIS,
+      detail:
+        `Duplicate request inventory row from the Error & edge paths lens: entry ${where}; ${guardNote}. A second delivery of ` +
+        "the same request repeats its effect (money, stock, order, booking, message or a record that can not be undone). Add a " +
+        "guard where the state changes (on the server or in the data store) so the same request is applied only once.",
+    });
+  }
+  return { findings, unguarded, missingGuard };
+}
+
+/** SAF (prompt 240): `phase-9-complete` ayrıntısına eklenen döküm metni. */
+export function duplicateInventoryCounts(s: DuplicateInventorySummary): string {
+  if (s.status === "not-run") return "yinelenen istek dökümü: mercek koşmadı";
+  if (s.status === "unreadable") return `yinelenen istek dökümü okunamadı (${s.why})`;
+  return (
+    `yinelenen istek dökümü: ${s.rows} giriş noktası, ${s.unguarded} korumasız` +
+    (s.missingGuard > 0 ? ` (${s.missingGuard} gösterilen koruma yok)` : "") +
+    `, ${s.generated} bulgu MyCL üretti`
+  );
+}
+
+/** SAF (prompt 240): Faz 9 özetinde kullanıcıya giden tek satır. */
+export function duplicateInventorySummaryLine(s: DuplicateInventorySummary | undefined): string | null {
+  if (!s) return null;
+  if (s.status === "not-run") return "⚠️ Yinelenen istek dökümü yok: hata ve uç yollar merceği koşmadı.";
+  if (s.status === "unreadable") {
+    return `⚠️ Yinelenen istek dökümü okunamadı (${s.why}); aynı isteğin iki kez uygulanması bu turda dökümle denetlenmedi.`;
+  }
+  return `🔁 Aynı isteğin iki kez gelmesi: ${s.rows} giriş noktası incelendi, ${s.unguarded} tanesinde koruma yok.`;
 }
 
 /** `dispatchRiskFixes` bulgu metnini bu uzunlukta keser (index.ts `.slice(0, 2000)`); sınır cümlesi kesilmesin diye gövde kısalır. */
@@ -1013,7 +1195,10 @@ export async function runDebateReview(
     wave1.texts.get(REGRESSION_AXIS) ?? null,
     wave1.findings.filter((f) => f.axis === REGRESSION_AXIS),
   );
+  // Prompt 240: hata ve uç yollar dökümünün korumasız satırları bulguya (eş bulgu yoksa); alan yoksa görünür sayım.
+  const inv = duplicateInventoryStep(wave2.texts.get(ERROR_PATHS_AXIS), wave2.findings, projectRoot);
   const raw = [...wave1.findings, ...wave2.findings, ...oldTestFindings, ...(ctx.externalFindings ?? [])];
+  raw.push(...inv.findings);
   // Prompt 174 B: "şartname istiyor" hükmü kayda geçsin diye döner (yalnız gerçekten değişen eski testler).
   const regressionText = wave1.texts.get(REGRESSION_AXIS);
   const askedPaths = new Set((ctx.oldTestChanges ?? []).map((t) => t.path));
@@ -1037,6 +1222,7 @@ export async function runDebateReview(
       rawCount: 0,
       confirmedCount: 0,
       scopeBlockedCount: 0,
+      duplicateInventory: inv.summary,
       reason: "Dalga-1 (temel) bulucular başarısız (CLI hatası?) — boş sonuç 'risk yok' sayılmaz (sahte-yeşil yasağı)",
     };
   }
@@ -1051,7 +1237,17 @@ export async function runDebateReview(
   }
 
   if (raw.length === 0) {
-    return { ok: true, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0, scopeBlockedCount: 0, oldTestApproved };
+    return {
+      ok: true,
+      findings: [],
+      axisCount: DEBATE_AXES.length,
+      axisOk,
+      rawCount: 0,
+      confirmedCount: 0,
+      scopeBlockedCount: 0,
+      oldTestApproved,
+      duplicateInventory: inv.summary,
+    };
   }
 
   // 2. DEDUP — metin-birebir (saf, test edilebilir; muhafazakâr → yalnız AYNI riski birleştirir). YZLLM 2026-06-30:
@@ -1174,5 +1370,29 @@ export async function runDebateReview(
     oldTestApproved,
     scopeLabel,
     unreadableVerdicts,
+    duplicateInventory: inv.summary,
+  };
+}
+
+/**
+ * Prompt 240: hata ve uç yollar bulucusunun metninden döküm → MyCL'in ürettiği bulgular ve sayılar. Mercek koşmadıysa "not-run";
+ * alan eksik ya da okunamıyorsa "unreadable" ve uyarı izi (yeniden deneme yok; görünürlük `phase-9-complete` ve Faz 9 özetinde).
+ */
+export function duplicateInventoryStep(
+  lensText: string | undefined,
+  wave2Findings: readonly DebateFinding[],
+  projectRoot: string,
+): { findings: DebateFinding[]; summary: DuplicateInventorySummary } {
+  if (lensText === undefined) return { findings: [], summary: { status: "not-run" } };
+  const parsed = parseDuplicateInventory(lensText);
+  if (!parsed.ok) {
+    log.warn("phase-9-debate", "yinelenen istek dökümü okunamadı", { why: parsed.why });
+    return { findings: [], summary: { status: "unreadable", why: parsed.why } };
+  }
+  const lensFindings = wave2Findings.filter((f) => f.axis === ERROR_PATHS_AXIS);
+  const r = duplicateInventoryFindings(parsed.rows, lensFindings, (loc) => guardLocationExists(projectRoot, loc));
+  return {
+    findings: r.findings,
+    summary: { status: "ok", rows: parsed.rows.length, unguarded: r.unguarded, missingGuard: r.missingGuard, generated: r.findings.length },
   };
 }

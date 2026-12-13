@@ -35,9 +35,11 @@ describe("Prompt 227: hata ve uç yollar merceği yinelenen isteği zarar şart�
   });
   it("cümle yinelenen isteği, zarar şartını ve korumayı adlandırır", () => {
     expect(DUPLICATE_REQUEST_FOCUS).toContain("A state-changing request delivered twice (retry, double click, replayed request)");
-    expect(DUPLICATE_REQUEST_FOCUS).toContain("report it ONLY when applying it twice causes real harm");
-    expect(DUPLICATE_REQUEST_FOCUS).toContain("(money or stock moved twice, a duplicate order, booking or message)");
-    expect(DUPLICATE_REQUEST_FOCUS).toContain("no guard in the code stops the second one from being applied.");
+    // Prompt 240: "report it ONLY when … real harm" yargısı kalktı; yerine zararın olgu tanımı (bilerek değişen iddia).
+    expect(DUPLICATE_REQUEST_FOCUS).not.toContain("report it ONLY when");
+    expect(DUPLICATE_REQUEST_FOCUS).toContain("is real harm when applying it twice moves money or stock twice");
+    expect(DUPLICATE_REQUEST_FOCUS).toContain("or makes a duplicate order, booking, message or record that can not be undone");
+    expect(DUPLICATE_REQUEST_FOCUS).toContain("no guard in the code stops the second one from being applied — that each request is valid on its own does not change this.");
   });
   it("cümle yalnız hata ve uç yollar bulucusunun istemine girer", () => {
     for (const axis of DEBATE_AXES) {
@@ -55,11 +57,13 @@ describe("Prompt 227: hata ve uç yollar merceği yinelenen isteği zarar şart�
   });
   it("API şablonu aynı cümleyi 4. eksende taşır; eski sözcükler ve bitiş koşulu aynen", () => {
     const raw = readFileSync(templatePath("phase-09-risk.md"), "utf-8");
+    // Prompt 240: cümleden sonra döküm paragrafı gelir, ardından 5. eksen (bilerek değişen iddia).
     expect(oneLine(raw)).toContain(
       "4. **Error & edge paths** — failure handling, empty/`null`/huge inputs, partial writes. " +
         DUPLICATE_REQUEST_FOCUS +
-        " 5. **Performance & resources** — N+1 queries, unbounded loops, leaks, missing indexes.",
+        " For EVERY such entry point in the changed files, find where the guard is (file:line) before you classify.",
     );
+    expect(oneLine(raw)).toContain("never let you leave it out. 5. **Performance & resources** — N+1 queries, unbounded loops, leaks, missing indexes.");
     expect(raw).toContain("- You finished without examining at least security + error-paths + input validation.");
   });
 });
@@ -74,10 +78,11 @@ const GUARD_DEFINITION =
 
 describe("Prompt 229: yinelenen istek cümlesi korumayı tanımlar", () => {
   it("var olan cümle aynen, sonuna koruma tanımı: istemci tarafı denetim ve üst sınır koruma sayılmaz", () => {
+    // Prompt 240: ilk cümle zararın olgu tanımına döndü; koruma tanımı aynen (bilerek değişen iddia).
     expect(DUPLICATE_REQUEST_FOCUS).toBe(
-      "A state-changing request delivered twice (retry, double click, replayed request): report it ONLY when applying it twice " +
-        "causes real harm (money or stock moved twice, a duplicate order, booking or message) and no guard in the code stops the " +
-        "second one from being applied. " +
+      "A state-changing request delivered twice (retry, double click, replayed request) is real harm when applying it twice " +
+        "moves money or stock twice, or makes a duplicate order, booking, message or record that can not be undone, and no guard " +
+        "in the code stops the second one from being applied — that each request is valid on its own does not change this. " +
         GUARD_DEFINITION,
     );
   });
@@ -88,6 +93,8 @@ describe("Prompt 229: yinelenen istek cümlesi korumayı tanımlar", () => {
   });
   it("API şablonu aynı eki 4. eksende, var olan cümleden hemen sonra taşır", () => {
     const t = oneLine(readFileSync(templatePath("phase-09-risk.md"), "utf-8"));
-    expect(t).toContain(`no guard in the code stops the second one from being applied. ${GUARD_DEFINITION} 5. **Performance & resources**`);
+    expect(t).toContain(
+      `no guard in the code stops the second one from being applied — that each request is valid on its own does not change this. ${GUARD_DEFINITION} For EVERY such entry point`,
+    );
   });
 });

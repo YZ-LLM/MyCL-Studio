@@ -36,6 +36,7 @@ import {
   approvedScopeFix,
   parseScopeAsk,
   reviewCheckCounts,
+  duplicateInventorySummaryLine,
   RISK_SCOPE_LABEL_EVENT,
   RISK_SCOPE_QUESTION_EVENT,
   RISK_VERDICT_UNREADABLE_EVENT,
@@ -607,6 +608,9 @@ export class Phase9Controller {
       );
       const scopeLine = scopeBlockedSummaryLine(finalDecisions);
       if (scopeLine) emitChatMessage("system", scopeLine);
+      // Prompt 240: yinelenen istek dökümünün tek satırı (kaç giriş noktası incelendi, kaçında koruma yok; okunamadıysa uyarı).
+      const inventoryLine = duplicateInventorySummaryLine(review.duplicateInventory);
+      if (inventoryLine) emitChatMessage("system", inventoryLine);
       log.info("phase-9", "debate complete", {
         confirmed: review.confirmedCount,
         raw: review.rawCount,
