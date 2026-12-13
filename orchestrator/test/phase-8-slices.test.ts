@@ -13,7 +13,7 @@ import { codeText } from "./helpers/source-text.js";
 const h = vi.hoisted(() => ({
   chat: [] as string[],
   messages: [] as string[],
-  effects: [] as Array<(root: string) => Promise<void>>,
+  effects: [] as Array<() => Promise<void>>,
   cmd: "npm test" as string | null,
   cmdArgs: [] as unknown[],
   ask: vi.fn(async (_q: string, _o: string[]) => ""),
@@ -27,11 +27,11 @@ vi.mock("../src/ipc.js", async (orig) => ({
 }));
 vi.mock("../src/codegen/backend.js", async (orig) => ({
   ...(await orig<typeof import("../src/codegen/backend.js")>()),
-  createCodegenBackend: vi.fn((opts: { initialUserMessage: string; state: { project_root: string } }) => ({
+  createCodegenBackend: vi.fn((opts: { initialUserMessage: string }) => ({
     run: async () => {
       h.messages.push(opts.initialUserMessage);
       const eff = h.effects.shift();
-      if (eff) await eff(opts.state.project_root);
+      if (eff) await eff();
       return { kind: "completed", turns: 1 };
     },
     abort: () => {},
@@ -222,7 +222,7 @@ afterEach(async () => {
 
 describe("runSlices — döngüyü MyCL yürütür", () => {
   it("testi MyCL koşar, komut stack profilinden; satır sayısı ve durum kayda; önceki dilimin dosyaları sonrakinin iletisinde", async () => {
-    h.effects.push(async (root) => writeFile(join(root, "a.js"), "1\n2\n3\n"));
+    h.effects.push(async () => writeFile(join(dir, "a.js"), "1\n2\n3\n"));
     runs = [green /* temel */, green, green];
     const c = controller();
     expect(await c.runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "\nFIRST", every: "\nEVERY" })).toBe(true);
