@@ -560,6 +560,18 @@ export class Phase9Controller {
       if (refutedLens.length > 0) {
         emitChatMessage("system", `🔎 Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi (gerekçeler denetim kaydında).`);
       }
+      // Prompt 244: MyCL'in yinelenen istek dökümünden ürettiği bulgu çürütülünce de sessiz düşmez — giriş noktası ve gerekçe
+      // denetim kaydına (sayım phase-9-complete ayrıntısında, adlar Faz 9 özet satırında).
+      const inventory = review.duplicateInventory;
+      for (const r of inventory?.status === "ok" ? (inventory.refuted ?? []) : []) {
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 9,
+          event: "duplicate-inventory-refuted",
+          caller: "mycl-orchestrator",
+          detail: `entry=${r.entry.slice(0, 200)} reason=${r.reason.slice(0, 300)}`,
+        }).catch(() => {});
+      }
       // Prompt 226: düzeltilen kapsam dışı etiketleri ve okunamayan hükümler görünür kayda (sayılar aşağıda phase-9-complete'te).
       await this.recordReviewChecks(review);
       // Prompt 173: regression düzeltmesine "eski testi değiştirme, üretim kodunu düzelt" sınırı eklenir (öteki bulgular aynen).

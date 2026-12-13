@@ -997,9 +997,30 @@ function findingCoversRow(f: DebateFinding, row: DuplicateInventoryRow): boolean
   return text.includes(`${loc.file}:${loc.line}`) || (row.name !== "" && text.includes(row.name)) || text.includes(`line ${loc.line}`);
 }
 
-/** Prompt 240: dökümün sayıları. */
+/** Prompt 244: MyCL'in ürettiği bir döküm bulgusunu çürütücü düşürdü — giriş noktası ve çürütücünün gerekçesi (aynen, 300 karakter). */
+export interface DuplicateInventoryRefuted {
+  /** Kullanıcıya giden ad (rota ya da işlev; yoksa dosya:satır). */
+  name: string;
+  /** Ad ve dosya:satır birlikte (denetim kaydı). */
+  entry: string;
+  reason: string;
+}
+
+/**
+ * Prompt 240: dökümün sayıları. Prompt 244: korumasız giriş noktalarının adları ve (çürütücüler koştuysa) üretilen bulguların
+ * sonucu — doğrulanan sayısı ve çürütülenler. Çürütücü aşamasına gelinmediyse `confirmed`/`refuted` yok.
+ */
 export type DuplicateInventorySummary =
-  | { status: "ok"; rows: number; unguarded: number; missingGuard: number; generated: number }
+  | {
+      status: "ok";
+      rows: number;
+      unguarded: number;
+      missingGuard: number;
+      generated: number;
+      unguardedEntries: string[];
+      confirmed?: number;
+      refuted?: DuplicateInventoryRefuted[];
+    }
   | { status: "unreadable"; why: string }
   | { status: "not-run" };
 
@@ -1012,17 +1033,27 @@ export function duplicateInventoryFindings(
   rows: readonly DuplicateInventoryRow[],
   lensFindings: readonly DebateFinding[],
   guardExists: (loc: { file: string; line: number }) => boolean,
-): { findings: DebateFinding[]; unguarded: number; missingGuard: number } {
+): {
+  findings: DebateFinding[];
+  unguarded: number;
+  missingGuard: number;
+  unguardedEntries: string[];
+  generatedEntries: Array<{ name: string; entry: string }>;
+} {
   const findings: DebateFinding[] = [];
+  const unguardedEntries: string[] = [];
+  const generatedEntries: Array<{ name: string; entry: string }> = [];
   let unguarded = 0;
   let missingGuard = 0;
   for (const row of rows) {
     const guardMissing = row.guard !== null && !guardExists(row.guard);
     if (row.guard !== null && !guardMissing) continue;
     unguarded++;
+    unguardedEntries.push(row.name || row.entry);
     if (guardMissing) missingGuard++;
     if (lensFindings.some((f) => findingCoversRow(f, row))) continue;
     const where = row.name ? `${row.name} (${row.entry})` : row.entry;
+    generatedEntries.push({ name: row.name || row.entry, entry: where });
     const guardNote = guardMissing
       ? `the guard the finder named (${row.guardRaw}) does not exist in the project, so it counts as none`
       : "guard: none";
@@ -1038,18 +1069,43 @@ export function duplicateInventoryFindings(
         "guard where the state changes (on the server or in the data store) so the same request is applied only once.",
     });
   }
-  return { findings, unguarded, missingGuard };
+  return { findings, unguarded, missingGuard, unguardedEntries, generatedEntries };
 }
 
-/** SAF (prompt 240): `phase-9-complete` ayrıntısına eklenen döküm metni. */
+/** SAF (prompt 240): `phase-9-complete` ayrıntısına eklenen döküm metni. Prompt 244: üretilen bulguların sonucu parantezde. */
 export function duplicateInventoryCounts(s: DuplicateInventorySummary): string {
   if (s.status === "not-run") return "yinelenen istek dökümü: mercek koşmadı";
   if (s.status === "unreadable") return `yinelenen istek dökümü okunamadı (${s.why})`;
   return (
     `yinelenen istek dökümü: ${s.rows} giriş noktası, ${s.unguarded} korumasız` +
     (s.missingGuard > 0 ? ` (${s.missingGuard} gösterilen koruma yok)` : "") +
-    `, ${s.generated} bulgu MyCL üretti`
+    `, ${s.generated} bulgu MyCL üretti` +
+    generatedOutcome(s)
   );
+}
+
+/** Prompt 244: " (K doğrulandı, M çürütüldü[, U hükmü okunamadı])" — çürütücüler koşmadıysa ya da üretilen yoksa boş. */
+function generatedOutcome(s: { generated: number; confirmed?: number; refuted?: DuplicateInventoryRefuted[] }): string {
+  if (s.generated === 0 || s.confirmed === undefined) return "";
+  const refuted = s.refuted?.length ?? 0;
+  const unread = s.generated - s.confirmed - refuted;
+  return ` (${s.confirmed} doğrulandı, ${refuted} çürütüldü${unread > 0 ? `, ${unread} hükmü okunamadı` : ""})`;
+}
+
+/** Özet satırında adı yazılan en çok giriş noktası; fazlası "… ve N tane daha". */
+const INVENTORY_NAMES_MAX = 6;
+
+function namesList(names: readonly string[]): string {
+  const shown = names.slice(0, INVENTORY_NAMES_MAX).join(", ");
+  return names.length > INVENTORY_NAMES_MAX ? `${shown} … ve ${names.length - INVENTORY_NAMES_MAX} tane daha` : shown;
+}
+
+/** Gerekçenin ilk cümlesi, aynen (çevrilmez, yorumlanmaz); 200 karakterde kesilir. */
+function firstSentence(text: string): string {
+  const t = text.trim().replace(/\s+/g, " ");
+  const m = /^(.+?[.!?])(?:\s|$)/.exec(t);
+  const s = m ? m[1] : t;
+  return s.length > 200 ? `${s.slice(0, 200)}…` : s;
 }
 
 /** SAF (prompt 240): Faz 9 özetinde kullanıcıya giden tek satır. */
@@ -1059,7 +1115,16 @@ export function duplicateInventorySummaryLine(s: DuplicateInventorySummary | und
   if (s.status === "unreadable") {
     return `⚠️ Yinelenen istek dökümü okunamadı (${s.why}); aynı isteğin iki kez uygulanması bu turda dökümle denetlenmedi.`;
   }
-  return `🔁 Aynı isteğin iki kez gelmesi: ${s.rows} giriş noktası incelendi, ${s.unguarded} tanesinde koruma yok.`;
+  const head = `🔁 Aynı isteğin iki kez gelmesi: ${s.rows} giriş noktası incelendi, ${s.unguarded} tanesinde koruma yok`;
+  // Prompt 244: korumasız giriş noktaları adlarıyla; çürütülenler için ne olduğu ve çürütücünün ilk cümlesi aynen.
+  if (s.unguarded === 0 || s.unguardedEntries.length === 0) return `${head}.`;
+  const refuted = s.refuted ?? [];
+  const refutedPart =
+    refuted.length === 0
+      ? ""
+      : ` Bu istekte düzeltilmeyen: ${namesList(refuted.map((r) => r.name))} — inceleme bulguyu düşürdü, ilk gerekçe: ` +
+        `"${firstSentence(refuted[0].reason)}" (tüm gerekçeler denetim kaydında).`;
+  return `${head}: ${namesList(s.unguardedEntries)}.${refutedPart}`;
 }
 
 /** `dispatchRiskFixes` bulgu metnini bu uzunlukta keser (index.ts `.slice(0, 2000)`); sınır cümlesi kesilmesin diye gövde kısalır. */
@@ -1286,6 +1351,8 @@ export async function runDebateReview(
   // Prompt 226: çürütücünün yanlış bulduğu kapsam dışı etiketleri ve okunabilir hükmü olmayan bulgular ayrı kayda (Faz 9 yazar).
   const scopeLabel: ScopeLabelRecord[] = [];
   const unreadableVerdicts: UnreadableVerdict[] = [];
+  const generatedRefuted: DuplicateInventoryRefuted[] = [];
+  let generatedConfirmed = 0;
   valSettled.forEach((r, i) => {
     const f = deduped[i];
     if (r.status !== "fulfilled" || !r.value.ok) {
@@ -1341,16 +1408,24 @@ export async function runDebateReview(
       }
       // Prompt 224: kapsam nedeniyle koda dönmeyen bulgu çürütücünün "şimdi sor" hükmünü taşır (öteki bulgu aynı nesne).
       confirmed.push(attachScopeAsk(applied, verdict));
+      if (inv.generatedEntries?.has(f.risk)) generatedConfirmed++;
     } else {
       const why = typeof verdict?.reason === "string" ? verdict.reason.slice(0, 300) : "is_real!=true";
       log.info("phase-9-debate", "yanlış-pozitif elendi", {
         axis: f.axis,
         risk: f.risk.slice(0, 60),
-        reason: why.slice(0, 100),
+        reason: why, // prompt 244: 100 → 300 karakter (gerekçe izde kesilmesin)
       });
       if (externalAxes.has(f.axis)) refutedExternal.push({ axis: f.axis, risk: f.risk, reason: why });
+      // Prompt 244: MyCL'in dökümden ürettiği bulgu çürütülünce sessiz düşmez (Faz 9 denetim kaydına ve özete yazar).
+      const gen = inv.generatedEntries?.get(f.risk);
+      if (gen) generatedRefuted.push({ ...gen, reason: why });
     }
   });
+  const duplicateInventory: DuplicateInventorySummary =
+    inv.summary.status === "ok" && inv.summary.generated > 0
+      ? { ...inv.summary, confirmed: generatedConfirmed, refuted: generatedRefuted }
+      : inv.summary;
 
   return {
     ok: true,
@@ -1364,7 +1439,7 @@ export async function runDebateReview(
     oldTestApproved,
     scopeLabel,
     unreadableVerdicts,
-    duplicateInventory: inv.summary,
+    duplicateInventory,
   };
 }
 
@@ -1376,7 +1451,12 @@ export function duplicateInventoryStep(
   lensText: string | undefined,
   wave2Findings: readonly DebateFinding[],
   projectRoot: string,
-): { findings: DebateFinding[]; summary: DuplicateInventorySummary } {
+): {
+  findings: DebateFinding[];
+  summary: DuplicateInventorySummary;
+  /** Prompt 244: üretilen bulgunun risk metni → giriş noktası (çürütücü sonucunu döküme bağlamak için). */
+  generatedEntries?: Map<string, { name: string; entry: string }>;
+} {
   if (lensText === undefined) return { findings: [], summary: { status: "not-run" } };
   const parsed = parseDuplicateInventory(lensText);
   if (!parsed.ok) {
@@ -1387,6 +1467,14 @@ export function duplicateInventoryStep(
   const r = duplicateInventoryFindings(parsed.rows, lensFindings, (loc) => guardLocationExists(projectRoot, loc));
   return {
     findings: r.findings,
-    summary: { status: "ok", rows: parsed.rows.length, unguarded: r.unguarded, missingGuard: r.missingGuard, generated: r.findings.length },
+    summary: {
+      status: "ok",
+      rows: parsed.rows.length,
+      unguarded: r.unguarded,
+      missingGuard: r.missingGuard,
+      generated: r.findings.length,
+      unguardedEntries: r.unguardedEntries,
+    },
+    generatedEntries: new Map(r.findings.map((f, i) => [f.risk, r.generatedEntries[i]])),
   };
 }

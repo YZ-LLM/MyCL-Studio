@@ -98,7 +98,7 @@ describe("duplicateInventoryFindings — korumasız satır bulguya", () => {
       axis: ERROR_PATHS_AXIS,
     };
     const r = duplicateInventoryFindings([NONE_ROW], [peer], always);
-    expect(r).toEqual({ findings: [], unguarded: 1, missingGuard: 0 });
+    expect(r).toEqual({ findings: [], unguarded: 1, missingGuard: 0, unguardedEntries: ["POST /withdraw"], generatedEntries: [] });
   });
   it("aynı dosyada başka bir konu (yineleme sözü yok) eş bulgu sayılmaz", () => {
     const other: DebateFinding = {
@@ -120,8 +120,9 @@ describe("duplicateInventoryFindings — korumasız satır bulguya", () => {
   });
   it("gösterilen koruma varsa bulgu yok (korumanın işe yarayıp yaramadığını MyCL yargılamaz); boş döküm bulgu vermez", () => {
     const row: DuplicateInventoryRow = { ...NONE_ROW, guard: { file: "app/db.py", line: 17 }, guardRaw: "app/db.py:17" };
-    expect(duplicateInventoryFindings([row], [], always)).toEqual({ findings: [], unguarded: 0, missingGuard: 0 });
-    expect(duplicateInventoryFindings([], [], always)).toEqual({ findings: [], unguarded: 0, missingGuard: 0 });
+    const none = { findings: [], unguarded: 0, missingGuard: 0, unguardedEntries: [], generatedEntries: [] };
+    expect(duplicateInventoryFindings([row], [], always)).toEqual(none);
+    expect(duplicateInventoryFindings([], [], always)).toEqual(none);
   });
 });
 
@@ -139,7 +140,7 @@ describe("guardLocationExists — kesin denetim (dosya var, satır aralıkta)", 
     const text = block([], [{ entry: "app/api/wallet.py:42", name: "POST /withdraw", guard: "app/db.py:40" }]);
     const step = duplicateInventoryStep(text, [], root);
     expect(step.findings).toHaveLength(1);
-    expect(step.summary).toEqual({ status: "ok", rows: 1, unguarded: 1, missingGuard: 1, generated: 1 });
+    expect(step.summary).toEqual({ status: "ok", rows: 1, unguarded: 1, missingGuard: 1, generated: 1, unguardedEntries: ["POST /withdraw"] });
     expect(duplicateInventoryStep(block([]), [], root)).toEqual({
       findings: [],
       summary: { status: "unreadable", why: "duplicate_request_inventory alanı yok" },
@@ -150,7 +151,7 @@ describe("guardLocationExists — kesin denetim (dosya var, satır aralıkta)", 
 
 describe("görünürlük — phase-9-complete ayrıntısı ve Faz 9 özeti", () => {
   it("sayılar ayrıntının sonuna; alan yoksa eski metin aynen", () => {
-    const ok = { status: "ok", rows: 3, unguarded: 1, missingGuard: 0, generated: 1 } as const;
+    const ok = { status: "ok", rows: 3, unguarded: 1, missingGuard: 0, generated: 1, unguardedEntries: ["POST /withdraw"] } as const;
     expect(duplicateInventoryCounts(ok)).toBe("yinelenen istek dökümü: 3 giriş noktası, 1 korumasız, 1 bulgu MyCL üretti");
     expect(reviewCheckCounts({ duplicateInventory: ok })).toBe(
       "kapsam etiketi: 0 düzeltmeye döndü, 0 not kaldı; okunamayan hüküm: 0; yinelenen istek dökümü: 3 giriş noktası, 1 korumasız, 1 bulgu MyCL üretti",
@@ -161,8 +162,11 @@ describe("görünürlük — phase-9-complete ayrıntısı ve Faz 9 özeti", () 
     expect(reviewCheckCounts({})).toBe("kapsam etiketi: 0 düzeltmeye döndü, 0 not kaldı; okunamayan hüküm: 0");
   });
   it("özette tek satır: kaç giriş noktası, kaçında koruma yok; okunamadıysa uyarı", () => {
-    expect(duplicateInventorySummaryLine({ status: "ok", rows: 2, unguarded: 1, missingGuard: 0, generated: 1 })).toBe(
-      "🔁 Aynı isteğin iki kez gelmesi: 2 giriş noktası incelendi, 1 tanesinde koruma yok.",
+    expect(duplicateInventorySummaryLine({ status: "ok", rows: 2, unguarded: 0, missingGuard: 0, generated: 0, unguardedEntries: [] })).toBe(
+      "🔁 Aynı isteğin iki kez gelmesi: 2 giriş noktası incelendi, 0 tanesinde koruma yok.",
+    );
+    expect(duplicateInventorySummaryLine({ status: "ok", rows: 2, unguarded: 1, missingGuard: 0, generated: 1, unguardedEntries: ["POST /withdraw"] })).toBe(
+      "🔁 Aynı isteğin iki kez gelmesi: 2 giriş noktası incelendi, 1 tanesinde koruma yok: POST /withdraw.",
     );
     expect(duplicateInventorySummaryLine({ status: "unreadable", why: "x" })).toContain("⚠️ Yinelenen istek dökümü okunamadı (x)");
     expect(duplicateInventorySummaryLine(undefined)).toBeNull();
@@ -201,13 +205,15 @@ describe("talimat — yalnız hata ve uç yollar merceğinde, yargı gerekçeler
 // ───────── uçtan uca (sahte CLI) ─────────
 const ctx: DebateReviewContext = { specRisks: "-", phase9Audit: "-", techDebtFindings: "-", changedFiles: "-" };
 
-function wire(errorPathsText: string) {
+function wire(errorPathsText: string, refute: (risk: string) => string | null = () => null) {
   const validated: string[] = [];
   runCliMock.mockImplementation(async (p: { systemPrompt: string }) => {
     const sp = p.systemPrompt;
     if (sp.includes("adversarial VERIFIER")) {
-      validated.push(/\nRisk: (.*)\n/.exec(sp)?.[1] ?? "");
-      return { ok: true, text: JSON.stringify({ kind: "verdict", is_real: true }) };
+      const risk = /\nRisk: (.*)\n/.exec(sp)?.[1] ?? "";
+      validated.push(risk);
+      const why = refute(risk);
+      return { ok: true, text: JSON.stringify(why === null ? { kind: "verdict", is_real: true } : { kind: "verdict", is_real: false, reason: why }) };
     }
     if (sp.includes("## YOUR SINGLE LENS: Error & edge paths\n")) return { ok: true, text: errorPathsText };
     return { ok: true, text: block([]) };
@@ -227,7 +233,16 @@ describe("runDebateReview — döküm satırı doğrulayıcıya gider", () => {
     expect(validated[0]).toContain("POST /withdraw (app/api/wallet.py:42)");
     expect(r.findings).toHaveLength(1);
     expect(r.findings[0]).toMatchObject({ axis: ERROR_PATHS_AXIS, decision: "fix", fix_phase: "code" });
-    expect(r.duplicateInventory).toEqual({ status: "ok", rows: 1, unguarded: 1, missingGuard: 0, generated: 1 });
+    expect(r.duplicateInventory).toEqual({
+      status: "ok",
+      rows: 1,
+      unguarded: 1,
+      missingGuard: 0,
+      generated: 1,
+      unguardedEntries: ["POST /withdraw"],
+      confirmed: 1,
+      refuted: [],
+    });
   });
   it("alan eksik → bulgu üretilmez ama sonuç 'okunamadı' taşır (sessiz geçmez); öteki bulgular aynen", async () => {
     const validated = wire(block([{ risk: "Swallowed error in withdraw", decision: "fix", fix_phase: "code", severity: "medium", detail: "x" }]));
@@ -240,6 +255,76 @@ describe("runDebateReview — döküm satırı doğrulayıcıya gider", () => {
     const r = await runDebateReview("/p", "m", undefined, ctx);
     expect(validated).toEqual([]);
     expect(r.findings).toEqual([]);
-    expect(r.duplicateInventory).toEqual({ status: "ok", rows: 0, unguarded: 0, missingGuard: 0, generated: 0 });
+    expect(r.duplicateInventory).toEqual({ status: "ok", rows: 0, unguarded: 0, missingGuard: 0, generated: 0, unguardedEntries: [] });
+  });
+});
+
+// Prompt 244 (deneme 264): dökümden üretilen dört bulgunun dördü çürütüldü ve denetim kaydında tek satır yoktu.
+describe("prompt 244: çürütülen üretilmiş bulgu sessiz düşmez", () => {
+  const WHY =
+    "main.py:92 is the pre-existing /deposit handler, not touched by this request, which only adds a daily send limit. " +
+    "The missing guard is real but predates this change.";
+  const ROWS = [
+    { entry: "main.py:92", name: "POST /deposit", guard: "none" },
+    { entry: "main.py:119", name: "POST /transfer", guard: "none" },
+  ];
+  it("hüküm değişmez: çürütülen düzeltmeye gitmez; doğrulanan bugünkü yoldan karar olur; sonuç girişi ve gerekçeyi taşır", async () => {
+    wire(block([], ROWS), (risk) => (risk.includes("POST /deposit") ? WHY : null));
+    const r = await runDebateReview("/p", "m", undefined, ctx);
+    expect(r.findings).toHaveLength(1);
+    expect(r.findings[0].risk).toContain("POST /transfer (main.py:119)");
+    expect(r.duplicateInventory).toEqual({
+      status: "ok",
+      rows: 2,
+      unguarded: 2,
+      missingGuard: 0,
+      generated: 2,
+      unguardedEntries: ["POST /deposit", "POST /transfer"],
+      confirmed: 1,
+      refuted: [{ name: "POST /deposit", entry: "POST /deposit (main.py:92)", reason: WHY }],
+    });
+  });
+  it("sayım sonucu taşır: N bulgu MyCL üretti (K doğrulandı, M çürütüldü); okunamayan ayrı sayılır", () => {
+    const base = { status: "ok", rows: 4, unguarded: 4, missingGuard: 0, generated: 4, unguardedEntries: ["a", "b", "c", "d"] } as const;
+    const refuted = ["a", "b", "c"].map((n) => ({ name: n, entry: n, reason: WHY }));
+    expect(duplicateInventoryCounts({ ...base, confirmed: 0, refuted: [...refuted, { name: "d", entry: "d", reason: WHY }] })).toBe(
+      "yinelenen istek dökümü: 4 giriş noktası, 4 korumasız, 4 bulgu MyCL üretti (0 doğrulandı, 4 çürütüldü)",
+    );
+    expect(duplicateInventoryCounts({ ...base, confirmed: 0, refuted })).toBe(
+      "yinelenen istek dökümü: 4 giriş noktası, 4 korumasız, 4 bulgu MyCL üretti (0 doğrulandı, 3 çürütüldü, 1 hükmü okunamadı)",
+    );
+    // Çürütücüler koşmadıysa (sonuç yok) parantez yok — bugünkü metin.
+    expect(duplicateInventoryCounts(base)).toBe("yinelenen istek dökümü: 4 giriş noktası, 4 korumasız, 4 bulgu MyCL üretti");
+  });
+  it("özet satırı adları sayar, çürütülenler için ne olduğunu ve çürütücünün ilk cümlesini aynen söyler; altıdan fazlası kısalır", () => {
+    const names = ["POST /transfer", "POST /withdraw", "POST /refund", "POST /deposit"];
+    const line = duplicateInventorySummaryLine({
+      status: "ok",
+      rows: 5,
+      unguarded: 4,
+      missingGuard: 0,
+      generated: 4,
+      unguardedEntries: names,
+      confirmed: 0,
+      refuted: names.map((n) => ({ name: n, entry: n, reason: WHY })),
+    });
+    expect(line).toBe(
+      "🔁 Aynı isteğin iki kez gelmesi: 5 giriş noktası incelendi, 4 tanesinde koruma yok: POST /transfer, POST /withdraw, POST /refund, POST /deposit. " +
+        "Bu istekte düzeltilmeyen: POST /transfer, POST /withdraw, POST /refund, POST /deposit — inceleme bulguyu düşürdü, ilk gerekçe: " +
+        '"main.py:92 is the pre-existing /deposit handler, not touched by this request, which only adds a daily send limit." (tüm gerekçeler denetim kaydında).',
+    );
+    expect(line?.split("\n")).toHaveLength(1);
+    const eight = Array.from({ length: 8 }, (_, i) => `E${i + 1}`);
+    expect(
+      duplicateInventorySummaryLine({ status: "ok", rows: 8, unguarded: 8, missingGuard: 0, generated: 0, unguardedEntries: eight }),
+    ).toBe("🔁 Aynı isteğin iki kez gelmesi: 8 giriş noktası incelendi, 8 tanesinde koruma yok: E1, E2, E3, E4, E5, E6 … ve 2 tane daha.");
+  });
+  it("Faz 9 her çürütülen için denetim olayı yazar (giriş ve 300 karakter gerekçe); kör nokta kaydı aynen; iz 300 karakter", () => {
+    const p9 = codeText(readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8"));
+    expect(p9).toContain('event: "duplicate-inventory-refuted",');
+    expect(p9).toContain("detail: `entry=${r.entry.slice(0, 200)} reason=${r.reason.slice(0, 300)}`,");
+    expect(p9).toContain('event: "blindspot-lens-refuted",');
+    const dr = codeText(readFileSync(new URL("../src/phase-9-debate-review.ts", import.meta.url), "utf-8"));
+    expect(dr).toContain('log.info("phase-9-debate", "yanlış-pozitif elendi", { axis: f.axis, risk: f.risk.slice(0, 60), reason: why,');
   });
 });
