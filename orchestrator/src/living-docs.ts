@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs";
 import { join, dirname } from "node:path";
 import { type AdrDecision, DECISIONS_DIR_REL, parseAdrDecisions, writeAdrs } from "./adr.js";
 import { appendAudit } from "./audit.js";
+import { adversarialTimingDetail } from "./adversarial-test.js";
 import { extractKindBlock } from "./cli-json.js";
 import { runClaudeCli } from "./cli-run.js";
 import { runReadOnlySdkLoop } from "./sdk-read-loop.js";
@@ -391,6 +392,14 @@ async function writeProjectDoc(state: State, relPath: string, content: string): 
   }
 }
 
+/**
+ * SAF (prompt 249): `living-docs-update` ayrıntısı: `ms=<süre> tools=<ad>:<sayı>,…[ out_tokens=<n>]` (araç adı sırasıyla). Deneme 272'de
+ * adımın 106 sn'sinin ~86'sı tek çağrının tam belge üretimiydi (19,7 bin çıktı jetonu); çıktı jetonu bunu kayıtta görünür yapar.
+ */
+export function livingDocsTimingDetail(ms: number, toolCounts: Record<string, number>, outTokens: number): string {
+  return `${adversarialTimingDetail({ ms, toolCounts }).trim()}${outTokens > 0 ? ` out_tokens=${outTokens}` : ""}`;
+}
+
 export async function updateLivingDocs(
   state: State,
   config: MyclConfig,
@@ -455,6 +464,10 @@ export async function updateLivingDocs(
     // Tekrar-deneme: LLM bazen geçerli {kind:docs} bloğu döndürmüyor (aralıklı). attempts kez dene; ilkten
     // sonra "yalnız blok" hatırlatması ekle. Onboarding 3× geçer (entegrasyon dökümanı çekirdek iş).
     const maxAttempts = Math.max(1, opts?.attempts ?? 1);
+    // Prompt 249: adımın süresi, araç çağrısı sayıları ve (CLI yolunda) üretilen çıktı jetonu `living-docs-update` satırına.
+    const started = Date.now();
+    const toolCounts: Record<string, number> = {};
+    let outTokens = 0;
     let parsed: ReturnType<typeof parseLivingDocsBlock> = null;
     let noAccess = false;
     let lastDetail = "";
@@ -472,8 +485,10 @@ export async function updateLivingDocs(
         ' IMPORTANT: If you CANNOT read the project files (Read/Grep/Glob fail due to permission or sandbox errors), do NOT apologize or invent documentation — instead emit exactly {"kind":"docs","features_md":"MYCL_NO_ACCESS"} and stop.';
       const effort = selectEffortForTask("verification", effortBaseForModel(config, docsModel)); // hafif iş
       const onText = (t: string): void => emitClaudeStream({ sub: "text", text: t });
-      const observer = (tu: { name: string; input: Record<string, unknown> }): void =>
+      const observer = (tu: { name: string; input: Record<string, unknown> }): void => {
+        toolCounts[tu.name] = (toolCounts[tu.name] ?? 0) + 1;
         emitClaudeStream({ sub: "tool_use", tool_name: tu.name, tool_input: tu.input });
+      };
       // salt-okunur: ajan kodu Read/Grep/Glob ile gezip JSON döner, dosyaları MyCL'in kendi Node kodu yazar.
       // Bash KALDIRILDI (çapraz-aile mahkeme): Bash açıkken salt-okunur niyete rağmen `cat > dosya << EOF`
       // ile YABANCI projenin kaynağını ezebiliyordu (tool-policy.ts belgeli kaçış). Doküman-üretimi için
@@ -508,6 +523,7 @@ export async function updateLivingDocs(
       // Token telemetrisi yalnız CLI yolunda gelir (SDK döngüsü kendi muhasebesini runTurn içinde yapar).
       const cliUsage = (res as { usage?: ClaudeUsage }).usage;
       if (cliUsage) emitClaudeStream({ sub: "token_usage", usage: cliUsage });
+      if (cliUsage?.output_tokens) outTokens += cliUsage.output_tokens;
       if (!res.ok) {
         lastDetail = String(res.error ?? "claude hatası (error alanı boş)");
         continue; // tekrar dene
@@ -631,6 +647,7 @@ export async function updateLivingDocs(
       phase: state.current_phase ?? 0,
       event: "living-docs-update",
       caller: "mycl-bridge",
+      detail: livingDocsTimingDetail(Date.now() - started, toolCounts, outTokens),
     }).catch((e) => log.error("living-docs", "update audit yazılamadı (denetim izi eksik)", { error: String(e) }));
     emitChatMessage(
       "system",

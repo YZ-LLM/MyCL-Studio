@@ -951,7 +951,7 @@ Work: explore with Read/Grep, then Write ${specRel} (or explain why you can't). 
 export async function runRealAppBugGate(
   marker: RealAppVerifyMarker,
   deps: { state: State; config: MyclConfig; /** Tam geliştirmede niyetten sentezlendi mi (ileti metni; prompt 48). */ synthesized?: boolean },
-): Promise<{ result: RealAppGateOutcome; statePatch?: Partial<State> }> {
+): Promise<{ result: RealAppGateOutcome; statePatch?: Partial<State>; toolCounts?: Record<string, number> }> {
   const { state, config } = deps;
   emitChatMessage(
     "system",
@@ -1009,6 +1009,8 @@ export async function runRealAppBugGate(
   await ensureAuthTemplate(state.project_root);
   const pre = await assessPhase16Verification(state.project_root);
   const authConfigured = pre.authStatus === "configured";
+  // Prompt 249: doğrulama ve onarım ajanlarının araç çağrısı sayıları (akış sonu satırına; süre çağıranda ölçülür).
+  const toolCounts: Record<string, number> = {};
 
   // ÇEKİRDEK: kurulum-sonrası codegen + guard + koşum ORTAK — verifyIntentAgainstApp'e taşındı (Full Test işlevsel
   // doğrulama da AYNI çekirdeği kullanır). authConfigured yukarıda hesaplandı → tekrar hesaplanmasın diye geç.
@@ -1021,8 +1023,9 @@ export async function runRealAppBugGate(
     // Prompt 230: test adı istek başına benzersiz. Prompt 232: kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası (aynı
     // işin denemeleri aynı dosyaya yazar).
     requestTs: requestIdentityOf(state).ts,
+    toolCounts,
   });
-  return { result: core.result, statePatch: dev.statePatch };
+  return { result: core.result, statePatch: dev.statePatch, toolCounts };
 }
 
 /**
@@ -1045,6 +1048,8 @@ export async function verifyIntentAgainstApp(
     /** Prompt 230: istek damgası; verilirse test adına girer (`verifySpecSlug`), verilmezse ad bugünkü gibi. */
     requestTs?: number;
     signal?: AbortSignal;
+    /** Prompt 249: verilirse doğrulama ve onarım ajanlarının araç çağrıları ada göre sayılır (denetim satırı). */
+    toolCounts?: Record<string, number>;
   },
 ): Promise<{ result: RealAppGateOutcome }> {
   const { state, config, signal } = deps;
@@ -1070,7 +1075,7 @@ export async function verifyIntentAgainstApp(
   const codegenOutcome = await runCodegen(
     sysPrompt,
     `Write the Playwright E2E test that reproduces this scenario and proves the behavior is correct: ${intentEn}. Target file: ${specRel}.`,
-    { state, config, modelId, apiKey, toolCtx },
+    { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
   );
   if (codegenOutcome.kind === "failed" || codegenOutcome.kind === "aborted") {
     // aborted ≠ üretim hatası (MAHKEME 2026-07-24): iptal/kesinti "uygulanamaz" ile ASLA karışmasın.
@@ -1090,7 +1095,7 @@ export async function verifyIntentAgainstApp(
       sysPrompt +
         `\n\nYOUR PREVIOUS ATTEMPT USED MOCKING — FORBIDDEN. Rewrite ${specRel} with NO mocking: reproduce the scenario against the real backend and assert the correct behavior.`,
       `Rewrite ${specRel} — NO mocking, real backend reproduction of: ${intentEn}.`,
-      { state, config, modelId, apiKey, toolCtx },
+      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
     );
     specContent = await safeRead(specAbs);
     if (containsMocking(specContent)) {
@@ -1108,7 +1113,7 @@ export async function verifyIntentAgainstApp(
       sysPrompt +
         `\n\nYOUR PREVIOUS ATTEMPT WAS VACUOUS — it had no real assertion (missing expect(...) or used test.skip/test.fixme). A test that asserts nothing proves nothing. Rewrite ${specRel} so it reproduces the scenario and asserts the CORRECT behavior with at least one concrete expect(...). No skipped tests.`,
       `Rewrite ${specRel} with a real assertion (expect) reproducing: ${intentEn}.`,
-      { state, config, modelId, apiKey, toolCtx },
+      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
     );
     specContent = await safeRead(specAbs);
     if (containsMocking(specContent) || !hasSubstantiveTest(specContent)) {
@@ -1137,7 +1142,7 @@ export async function verifyIntentAgainstApp(
           `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(latest)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.` +
           appBugInstruction(specRel),
         `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
-        { state, config, modelId, apiKey, toolCtx },
+        { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
       );
     },
     rerun: () => runGeneratedTest(state.project_root, specRel),
@@ -1330,6 +1335,8 @@ interface CodegenDeps {
   modelId: string;
   apiKey: string;
   toolCtx: ToolContext;
+  /** Prompt 249: verilirse ajanın araç çağrıları ada göre buraya sayılır (yazma, MyCL'in kanıt süzgecinden geçenler). */
+  toolCounts?: Record<string, number>;
 }
 
 /**
@@ -1368,10 +1375,18 @@ async function runCodegen(
     maxTurns: 50,
     budgetNudge:
       "⚠ TURN BUDGET: Conclude the verification now with your current findings; do not open new directions or refactors.",
+    ...(deps.toolCounts ? { observer: toolCountObserver(deps.toolCounts) } : {}),
   });
   const outcome = await controller.run();
   log.info("verify-feature", "codegen outcome", { kind: outcome.kind });
   return outcome;
+}
+
+/** SAF (prompt 249): araç çağrısını ada göre sayan gözlemci (kayıt dışında yan etkisi yok). */
+export function toolCountObserver(counts: Record<string, number>): (ctx: { tool_use: { name: string } }) => Promise<void> {
+  return async (ctx) => {
+    counts[ctx.tool_use.name] = (counts[ctx.tool_use.name] ?? 0) + 1;
+  };
 }
 
 async function fileExists(path: string): Promise<boolean> {

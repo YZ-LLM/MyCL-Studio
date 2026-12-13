@@ -86,6 +86,7 @@ import {
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
 import { buildPipelineEndLines, oldTestChanges, type OldTestChange } from "./pipeline-end-summary.js";
+import { adversarialTimingDetail } from "./adversarial-test.js"; // prompt 249: süre ve araç sayısı biçimi (aynı satır biçimi)
 import {
   computeMidPipeline,
   bootRealAppGateStep,
@@ -8689,6 +8690,7 @@ async function runRealAppGateAtPipelineEnd(
   // nedeni jenerik "terminal hata"yla örtülür. İstisna → cannot_run("error"): done ENGELLENİR (sessiz done değil).
   let result: RealAppGateOutcome;
   let statePatch: Partial<State> | undefined;
+  let verifyToolCounts: Record<string, number> | undefined; // prompt 249
   // 2026-11-29 (prompt 50): doğrulama penceresinde izleyicinin yakaladığı ham satırlar düşüş nedenine girer (koşu 50:
   // vekil hatası 11 kez kaydedildi ama düşüş nedeninde yoktu).
   const verifyWindowStart = Date.now();
@@ -8704,6 +8706,7 @@ async function runRealAppGateAtPipelineEnd(
     );
     result = r.result;
     statePatch = r.statePatch;
+    verifyToolCounts = r.toolCounts;
   } catch (err) {
     log.error("realapp-gate", "gerçek-app doğrulama işi beklenmedik istisna verdi → cannot_run(error), done engellenir", err);
     result = { outcome: "cannot_run", reason: "error" };
@@ -8716,13 +8719,15 @@ async function runRealAppGateAtPipelineEnd(
   }
 
   const nowTs = Date.now();
+  // Prompt 249: doğrulama adımının süresi ve ajanın araç çağrısı sayıları (geçti ve düştü satırının sonunda).
+  const verifyTiming = adversarialTimingDetail({ ms: nowTs - verifyWindowStart, toolCounts: verifyToolCounts ?? {} });
   if (result.outcome === "pass") {
     await appendAuditModule(state.project_root, {
       ts: nowTs,
       phase: 16 as PhaseId,
       event: "realapp-verify-pass",
       caller: "mycl-orchestrator",
-      detail: marker.fix_label ?? marker.bug_intent_tr.slice(0, 80),
+      detail: `${marker.fix_label ?? marker.bug_intent_tr.slice(0, 80)}${verifyTiming}`,
     });
     emitChatMessage(
       "system",
@@ -8809,7 +8814,9 @@ async function runRealAppGateAtPipelineEnd(
         ` || bekleyen adım: ${(result.waitingStep ?? WAITING_STEP_UNKNOWN).slice(0, 200)}` +
         (result.evidencePath ? ` || kanıt: ${result.evidencePath}` : result.evidenceError ? ` || kanıt yazılamadı: ${result.evidenceError.slice(0, 120)}` : "") +
         // Prompt 206: doğrulama ajanının kök neden teşhisi ("test doğru, uygulama bozuk") — yalnız teşhis varken, sonda.
-        (result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 300)}` : ""),
+        (result.appBugDiagnosis ? ` || teşhis: ${result.appBugDiagnosis.replace(/\s+/g, " ").slice(0, 300)}` : "") +
+        // Prompt 249: süre ve araç sayıları en sonda (önceki alanlar aynen).
+        ` ||${verifyTiming}`,
     });
     // Ayrıntı satırları (çalışma zamanı, bekleyen adım, teşhis, kanıt) iki iletide aynı.
     const failDetailLines =
