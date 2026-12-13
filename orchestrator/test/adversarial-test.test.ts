@@ -45,8 +45,11 @@ describe("ADVERSARIAL_SYSTEM — yalnız bildirilmiş paketler", () => {
 
 // Prompt 68 (koşu 58): ajan "ihlal yok" deyip kırmızı test bıraktı.
 describe("ADVERSARIAL_SYSTEM — bitirmeden önce takım beyanla tutarlı", () => {
-  it("tam takımı koş; her test ya geçer ya bildirilen ihlali gösterir; geçersiz testi kırmızı bırakma", () => {
-    expect(ADVERSARIAL_SYSTEM).toContain("Run the FULL test suite.");
+  // Prompt 248: ajan tam takımı değil yalnız yazdığı dosyaları koşar; tam takımı MyCL ajandan sonra koşar.
+  it("yalnız kendi dosyalarını koş; her test ya geçer ya bildirilen ihlali gösterir; geçersiz testi kırmızı bırakma", () => {
+    expect(ADVERSARIAL_SYSTEM).toContain("- Run ONLY the test files you wrote, not the full suite: MyCL runs the full suite itself right after you, outside");
+    expect(ADVERSARIAL_SYSTEM).toContain("(3) RUN only the test files you");
+    expect(ADVERSARIAL_SYSTEM).not.toContain("Run the FULL test suite.");
     expect(ADVERSARIAL_SYSTEM).toContain("demonstrate a real AC violation that you list in");
     expect(ADVERSARIAL_SYSTEM).toContain("fix that test case or remove it (Edit) — never leave it red.");
   });
@@ -84,7 +87,10 @@ describe("düşman testi ajanına MyCL'in test komutu verilir; proje dışında 
     expect(m).toContain(
       "The project's test command — run tests exactly with this; do not search the filesystem for test tools: `.venv/bin/python -m pytest -q`",
     );
-    expect(m).toContain("To run a subset, use this runner's own file or test selection syntax; before you finish, run the full command above unchanged.");
+    expect(m).toContain(
+      "Run ONLY the test files you wrote, with this runner's own file or test selection syntax; do not run the full command — MyCL runs it unchanged right after you.",
+    );
+    expect(m).not.toContain("before you finish, run the full command above unchanged");
     expect(m).toContain("running it as given is allowed — the no-install rule is about YOU adding or installing packages.");
     expect(m.startsWith(`SPEC (acceptance criteria to attack):\n${SPEC}`)).toBe(true);
     expect(m.endsWith("Write + run adversarial tests now; then emit the JSON verdict.")).toBe(true);

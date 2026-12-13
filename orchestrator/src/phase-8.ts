@@ -42,7 +42,7 @@ import {
   summarizeMutationProbe,
   type LineMutation,
 } from "./test-validity.js";
-import { attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
+import { adversarialTimingDetail, attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
 import { gateFixReproExemptPhase } from "./resume-decision.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
@@ -4729,7 +4729,8 @@ export class Phase8Controller {
       );
       await this.recordProbeTrace(
         adv.ran ? "adversarial-test-ran" : "adversarial-test-not-run",
-        adv.ran ? "bagimsiz dusman testi kostu" : adv.note,
+        // Prompt 248: süre ve araç sayısı (ajan çağrısı koştuysa).
+        `${adv.ran ? "bagimsiz dusman testi kostu" : adv.note}${adversarialTimingDetail(adv)}`,
       );
       if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);
       if (!adv.ran) {

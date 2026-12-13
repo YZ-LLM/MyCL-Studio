@@ -32,6 +32,23 @@ export interface AdversarialResult {
    * Faz 8 bunlardan proje içinde diskte duranları yinelemenin kaydına yazar (kanıtla kapanışın dördüncü koşulu).
    */
   writtenFiles?: string[];
+  /** Prompt 248: çağrının duvar saati süresi (ajan çağrısı koştuysa). */
+  ms?: number;
+  /** Prompt 248: araç adına göre çağrı sayısı (gözlemciden). */
+  toolCounts?: Record<string, number>;
+}
+
+/**
+ * SAF (prompt 248): `adversarial-test-ran` ve `-not-run` satırının ek ayrıntısı: ` ms=<süre> tools=<ad>:<sayı>,…` (ad sırasıyla).
+ * Süre yoksa (ajan çağrısına gelinmedi) boş.
+ */
+export function adversarialTimingDetail(r: Pick<AdversarialResult, "ms" | "toolCounts">): string {
+  if (r.ms === undefined) return "";
+  const tools = Object.entries(r.toolCounts ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, n]) => `${k}:${n}`)
+    .join(",");
+  return ` ms=${Math.round(r.ms)} tools=${tools || "none"}`;
 }
 
 /**
@@ -77,8 +94,8 @@ export const ADVERSARIAL_SYSTEM = [
   "inputs, error/failure paths, authorization bypass attempts, off-by-one, concurrency where relevant.",
   "",
   "Steps: (1) read the spec ACs and the relevant source under test; (2) write a SMALL focused set of adversarial",
-  "tests (in the project's existing test framework/dir) targeting the riskiest ACs; (3) RUN them with the project's",
-  "test command via Bash; (4) report ONLY genuine AC violations (a test that fails because the CODE is wrong, NOT",
+  "tests (in the project's existing test framework/dir) targeting the riskiest ACs; (3) RUN only the test files you",
+  "wrote, via Bash; (4) report ONLY genuine AC violations (a test that fails because the CODE is wrong, NOT",
   "because your test is wrong or tests out-of-spec behavior).",
   "",
   // 2026-11-29 (prompt 57, koşu 54): ajan `package.json`'da olmayan bir paketle test yazdı; sonraki bir kurulum paketi
@@ -117,10 +134,15 @@ export const ADVERSARIAL_SYSTEM = [
   `- ${RULE_SUPPRESSION_BAN}`,
   ...SUPPRESSION_FIX_GUIDANCE,
   "",
-  "## BEFORE YOU FINISH — the suite must match your verdict",
-  "- Run the FULL test suite. Every test you wrote must either PASS or demonstrate a real AC violation that you list in",
-  "  `failures`. If you judge one of your own tests invalid, fix that test case or remove it (Edit) — never leave it red.",
-  "  MyCL re-runs the suite after you; a red test with broke=false is reported as a finding.",
+  // Prompt 248 (deneme 271): ajan tam takımı iki kez koştu; korumalı alanında port açılamadığı için 33 test ortam yüzünden
+  // düştü ve 443 saniyenin 330'u bu iki koşuyla geçti. MyCL aynı takımı ajandan sonra dışarıda zaten koşuyor (3 sn, yeşil).
+  "## BEFORE YOU FINISH — your tests must match your verdict",
+  "- Run ONLY the test files you wrote, not the full suite: MyCL runs the full suite itself right after you, outside",
+  "  your sandbox. Your sandbox may block what the real run allows (e.g. binding a network port), so a full run here is",
+  "  slow and its environment failures say nothing about the code; prefer tests that do not need such access.",
+  "- Every test you wrote must either PASS or demonstrate a real AC violation that you list in `failures`. If you judge",
+  "  one of your own tests invalid, fix that test case or remove it (Edit) — never leave it red. A red test with",
+  "  broke=false in MyCL's full run is reported as a finding.",
   "",
   'After running, emit EXACTLY ONE JSON object as the LAST thing: {"broke":true|false,"failures":["<AC ref + what concretely broke>"]}.',
   "If everything holds under adversarial testing, broke=false, failures=[]. Keep tests valid and runnable.",
@@ -228,7 +250,8 @@ export function adversarialUserMessage(
     ? `\n\nThe project's test command — run tests exactly with this; do not search the filesystem for test tools: \`${suiteCmd.trim()}\`` +
       // İnceleme bulgusu: "yolu komutun sonuna ekle" go/cargo/mvn/gradle'da yanlıştı (cargo'da 0 test koşup geçer) → stack bağımsız
       // ifade. python-pip komutu ortamını kendisi kurar (venv + bildirilmiş gereksinimler): bu kurulum ajanın paket eklemesi değildir.
-      "\nTo run a subset, use this runner's own file or test selection syntax; before you finish, run the full command above unchanged." +
+      "\nRun ONLY the test files you wrote, with this runner's own file or test selection syntax; do not run the full command —" +
+      " MyCL runs it unchanged right after you." +
       "\nThe command may set up its own environment (e.g. create a virtualenv or install the project's DECLARED requirements);" +
       " running it as given is allowed — the no-install rule is about YOU adding or installing packages."
     : "";
@@ -268,6 +291,9 @@ export async function runAdversarialTester(
   // düzeltme noktasıyla kesindir; yoksa (HEAD yolu, git yok, hata) bölüm hiç eklenmez → ileti bugünküyle aynı.
   const changed = await adversarialChangedFiles(state);
   const bashCommands: string[] = []; // prompt 74: karalama temizliği için (her dönüşte taşınır)
+  const toolCounts: Record<string, number> = {}; // prompt 248: süre ve araç sayısı kayda
+  const started = Date.now();
+  const timing = () => ({ ms: Date.now() - started, toolCounts: { ...toolCounts } });
   const writtenFiles: string[] = []; // prompt 189 A2: kanıtla kapanış için (her dönüşte taşınır)
   let r: Awaited<ReturnType<typeof runClaudeCli>>;
   try {
@@ -289,6 +315,7 @@ export async function runAdversarialTester(
       // Görünürlük (prompt 57; müfettişle aynı): araç çağrıları akışa + iz kaydına düşer (koşu 54'te paketin nasıl
       // getirildiği kayıtta yoktu).
       observer: (tu) => {
+        toolCounts[tu.name] = (toolCounts[tu.name] ?? 0) + 1;
         if (tu.name === "Bash") {
           const c = (tu.input as { command?: unknown } | undefined)?.command;
           if (typeof c === "string") bashCommands.push(c);
@@ -302,17 +329,18 @@ export async function runAdversarialTester(
     });
   } catch (e) {
     log.warn("adversarial-test", "çağrı başarısız", e);
-    return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands, writtenFiles };
+    return { ran: false, note: "düşman testi ajanı çalışamadı", bashCommands, writtenFiles, ...timing() };
   } finally {
     // Prompt 190: yazarın koşturduğu (ya da denediği) Bash komutları iz kaydına; çağrı hata verse de (yalnız gözlem; dönüş aynı).
     log.info("adversarial-test", "bash komutları", { role: "düşman testi yazarı", ...bashCommandTrace(bashCommands) });
   }
-  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands, writtenFiles };
+  const t = timing();
+  if (!r.ok) return { ran: false, note: `düşman testi ajanı hata: ${r.error ?? "?"}`, bashCommands, writtenFiles, ...t };
   const v = parseAdversarialVerdict(r.text);
-  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi", bashCommands, writtenFiles };
+  if (!v) return { ran: false, note: "düşman testi verdict'i üretilemedi", bashCommands, writtenFiles, ...t };
   if (!v.broke) {
     emitChatMessage("system", "✅ Bağımsız düşman testi: kod saldırı testlerine dayandı — AC ihlali bulunamadı.");
-    return { ran: true, broke: false, note: "dayandı", bashCommands, writtenFiles };
+    return { ran: true, broke: false, note: "dayandı", bashCommands, writtenFiles, ...t };
   }
   await appendAudit(state.project_root, {
     ts: Date.now(),
@@ -327,7 +355,7 @@ export async function runAdversarialTester(
       v.failures.map((f) => `• ${f}`).join("\n") +
       "\nFaz 9 risk incelemesi + sen bunu ele alın — testler 'geçti' dese de bu durum kapsanmıyor.",
   );
-  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands, writtenFiles };
+  return { ran: true, broke: true, failures: v.failures, note: "AC ihlali bulundu", bashCommands, writtenFiles, ...t };
 }
 
 /**
