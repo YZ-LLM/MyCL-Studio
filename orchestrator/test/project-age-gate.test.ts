@@ -11,9 +11,13 @@ import { estimatePhaseDurations, renderEstimateMessage } from "../src/cost-forec
 import {
   AGE_GATED_PHASES,
   PROJECT_AGE_SKIP_PREFIX,
+  TRIAL_RUN_AGE_GATED_ENV,
+  ageGateDecision,
   mechanicalSkipText,
   projectAgeDecision,
   projectAgeSkipText,
+  trialAgeBypassText,
+  trialRunsAgeGated,
 } from "../src/mechanical-skip-signal.js";
 
 const DAY = 86_400_000;
@@ -122,5 +126,35 @@ describe("akış kablolaması", () => {
     const items = estimatePhaseDurations({ projectCosts: [], currentIteration: 1, shared: [], stack: "node-npm", skip: new Set([11, 17]) });
     expect(items.find((e) => e.phase === 11)).toEqual({ phase: 11, ms: 0, source: "skipped" });
     expect(renderEstimateMessage(items)).toContain("• Atlanacak: Faz 11, 17");
+  });
+});
+
+// Prompt 245 (Ümit, 2026-12-13: "tüm fazlar koşsun."): yalnız deneme için yaş kuralını kaldıran süreç anahtarı.
+describe("deneme anahtarı MYCL_TRIAL_RUN_AGE_GATED — yaş kuralı denemede uygulanmaz", () => {
+  const young = first + 1 * DAY;
+  it("anahtar açık ve genç proje → koşar (görünür işaretle); anahtar kapalı ve genç proje → atlanır (bugünkü gibi)", () => {
+    expect(TRIAL_RUN_AGE_GATED_ENV).toBe("MYCL_TRIAL_RUN_AGE_GATED");
+    expect(ageGateDecision(first, young, { MYCL_TRIAL_RUN_AGE_GATED: "1" })).toEqual({ run: true, ageDays: 1, trialBypass: true });
+    expect(ageGateDecision(first, young, {})).toEqual({ run: false, ageDays: 1, trialBypass: false });
+    // yaş bilinmiyorsa da anahtar koşturur; olgun projede anahtar bir şey değiştirmez (işaret yok)
+    expect(ageGateDecision(undefined, young, { MYCL_TRIAL_RUN_AGE_GATED: "1" })).toEqual({ run: true, ageDays: undefined, trialBypass: true });
+    expect(ageGateDecision(first, first + 400 * DAY, { MYCL_TRIAL_RUN_AGE_GATED: "1" }).trialBypass).toBe(false);
+  });
+  it("yalnız tam \"1\" açar", () => {
+    expect(trialRunsAgeGated({ MYCL_TRIAL_RUN_AGE_GATED: "1" })).toBe(true);
+    for (const v of [undefined, "", "0", "true", "yes", " 1"]) expect(trialRunsAgeGated({ MYCL_TRIAL_RUN_AGE_GATED: v }), String(v)).toBe(false);
+  });
+  it("görünür satır: denetim ayrıntısı ve sohbet iletisi anahtarın adını taşır", () => {
+    const t = trialAgeBypassText(11, 1);
+    expect(t.detail).toBe("phase=11 age=1 trial_switch MYCL_TRIAL_RUN_AGE_GATED=1");
+    expect(t.message).toContain("Deneme anahtarı: yaş kuralı uygulanmıyor (MYCL_TRIAL_RUN_AGE_GATED=1)");
+  });
+  it("akış: yaş kararı tek işlevden (anahtarla), anahtar kaldırınca kayıt ve bir kez ileti; süre tahmini aynı kararı okur", () => {
+    const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
+    expect(src).toContain("return ageGateDecision(firstTs, Date.now(), process.env);");
+    const fn = src.slice(src.indexOf("async function projectAgeSkipFor("), src.indexOf("async function estimateSkipSet("));
+    expect(fn).toContain('event: "age-gate-trial-bypass",');
+    expect(fn).toContain("if (!_trialAgeBypassAnnounced) {");
+    expect(fn.indexOf("if (age.trialBypass) {")).toBeLessThan(fn.indexOf("return age.run ? null : projectAgeSkipText(phase, age.ageDays);"));
   });
 });

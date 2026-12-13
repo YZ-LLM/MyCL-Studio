@@ -302,8 +302,9 @@ import {
   PROJECT_AGE_SKIP_PREFIX,
   mechanicalGateShouldRun,
   mechanicalSkipText,
-  projectAgeDecision,
+  ageGateDecision,
   projectAgeSkipText,
+  trialAgeBypassText,
   realAppStepEligible,
   specSignalMatches,
 } from "./mechanical-skip-signal.js";
@@ -1900,7 +1901,9 @@ async function specAcceptanceCriteriaCount(state: State): Promise<number> {
  * Prompt 152: projenin yaşı (denetim kaydının ilk olayı → şimdi). Kayıt okunamazsa yaş bilinmiyor → genç sayılır (fazlar
  * atlanır; ileti bunu söyler) ve log'a yazılır — sessiz değil (kural 4).
  */
-async function projectAgeStatus(projectRoot: string): Promise<{ run: boolean; ageDays: number | undefined }> {
+async function projectAgeStatus(
+  projectRoot: string,
+): Promise<{ run: boolean; ageDays: number | undefined; trialBypass: boolean }> {
   let firstTs: number | undefined;
   try {
     firstTs = await readFirstAuditTimestamp(projectRoot);
@@ -1908,12 +1911,33 @@ async function projectAgeStatus(projectRoot: string): Promise<{ run: boolean; ag
     log.warn("orchestrator", "proje yaşı: denetim kaydı okunamadı — yaş bilinmiyor, genç sayılıyor", { error: String(e) });
     firstTs = undefined;
   }
-  return projectAgeDecision(firstTs, Date.now());
+  // Prompt 245: deneme anahtarı açıksa genç projede de koşar (`trialBypass`); anahtar yokken karar aynen.
+  return ageGateDecision(firstTs, Date.now(), process.env);
 }
+
+/** Prompt 245: deneme anahtarının sohbet satırı süreç başına bir kez (denetim kaydı her yaşa bağlı faz için yazılır). */
+let _trialAgeBypassAnnounced = false;
 
 /** Prompt 152: yaş nedeniyle atlanacaksa denetim ayrıntısı ve ileti; olgun projede `null` (faz bugünkü gibi koşar). */
 async function projectAgeSkipFor(projectRoot: string, phase: number): Promise<{ detail: string; message: string } | null> {
   const age = await projectAgeStatus(projectRoot);
+  if (age.trialBypass) {
+    // Prompt 245: yaş kuralını deneme anahtarı kaldırdı — görünür kayıt ve (bir kez) sohbet satırı; faz koşar.
+    const t = trialAgeBypassText(phase, age.ageDays);
+    await appendAuditModule(projectRoot, {
+      ts: Date.now(),
+      phase,
+      event: "age-gate-trial-bypass",
+      caller: "mycl-orchestrator",
+      detail: t.detail,
+    }).catch((e) => log.warn("orchestrator", "deneme anahtarı kaydı yazılamadı", { error: String(e) }));
+    if (!_trialAgeBypassAnnounced) {
+      _trialAgeBypassAnnounced = true;
+      emitChatMessage("system", t.message);
+    }
+    log.info("orchestrator", "age gate bypassed (trial switch)", { phase, ageDays: age.ageDays });
+    return null;
+  }
   return age.run ? null : projectAgeSkipText(phase, age.ageDays);
 }
 

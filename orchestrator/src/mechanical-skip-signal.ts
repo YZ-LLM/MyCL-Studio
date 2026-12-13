@@ -150,6 +150,43 @@ export function projectAgeDecision(firstTs: number | undefined, now: number): { 
   return { run: now >= mature, ageDays: Math.max(0, Math.floor((now - firstTs) / 86_400_000)) };
 }
 
+/**
+ * Prompt 245 (Ümit, 2026-12-13: "tüm fazlar koşsun." ve "benim atlimatımla atlanan herşeyi atlamadan test et bundan sonra."):
+ * deneme projeleri hep gençtir, Faz 11 ve 17 denemelerde hiç koşmuyordu. MyCL süreci bu ortam değişkeni "1" iken başlatıldıysa
+ * yaş kuralı uygulanmaz — YALNIZ deneme içindir (`MYCL_TRIAL_SKIP_PHASE_9` düzeninin ikinci anahtarı). Ayarlar ve arayüz bunu
+ * bilmez; anahtar yokken ürün davranışı aynen.
+ */
+export const TRIAL_RUN_AGE_GATED_ENV = "MYCL_TRIAL_RUN_AGE_GATED";
+
+/** SAF (prompt 245): deneme anahtarı açık mı. Yalnız tam "1" açar; yok, boş, "0", "true" kapalı (bugünkü davranış). */
+export function trialRunsAgeGated(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[TRIAL_RUN_AGE_GATED_ENV] === "1";
+}
+
+/**
+ * SAF (prompt 245): yaş kararı ve deneme anahtarı birlikte. Anahtar kapalıysa `projectAgeDecision` aynen. Açıksa ve proje gençse
+ * faz koşar ve `trialBypass` doğru olur (çağıran bunu görünür yazar); olgun projede anahtar bir şey değiştirmez.
+ */
+export function ageGateDecision(
+  firstTs: number | undefined,
+  now: number,
+  env: Readonly<Record<string, string | undefined>>,
+): { run: boolean; ageDays: number | undefined; trialBypass: boolean } {
+  const age = projectAgeDecision(firstTs, now);
+  const trialBypass = !age.run && trialRunsAgeGated(env);
+  return { run: age.run || trialBypass, ageDays: age.ageDays, trialBypass };
+}
+
+/** SAF (prompt 245): anahtar yaş kuralını kaldırdığında denetim ayrıntısı ve tek satırlık sohbet iletisi. */
+export function trialAgeBypassText(phase: number, ageDays: number | undefined): { detail: string; message: string } {
+  return {
+    detail: `phase=${phase} age=${ageDays ?? "unknown"} trial_switch ${TRIAL_RUN_AGE_GATED_ENV}=1`,
+    message:
+      `🧪 Deneme anahtarı: yaş kuralı uygulanmıyor (${TRIAL_RUN_AGE_GATED_ENV}=1) — Faz 11 ve Faz 17 proje genç olsa da ` +
+      "olgun projedeki gibi koşar. Yalnız deneme içindir.",
+  };
+}
+
 /** SAF: yaş nedeniyle atlanan fazın denetim ayrıntısı ve tek satırlık sohbet iletisi. */
 export function projectAgeSkipText(phase: number, ageDays: number | undefined): { detail: string; message: string } {
   const detail = `${PROJECT_AGE_SKIP_PREFIX} age=${ageDays ?? "unknown"}`;
