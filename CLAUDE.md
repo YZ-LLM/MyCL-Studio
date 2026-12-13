@@ -22,11 +22,9 @@ Yeni bir katı kural konuşulduğunda buraya ekle (tek doğruluk kaynağı budur
 7. **Çapraz-platform = macOS + Linux.** Windows kapsam dışı; araç eksikse görünür + fail-closed.
 8. **Faz 5 sonrası uygulama AÇILIR.** UI kurulduktan sonra MyCL uygulamayı ÇALIŞTIRIR (dev server +
    tarayıcı) — inceleme/kullanıcı için ayakta olmalı; sessizce geçmez.
-9. **Faz 6 HER ZAMAN kullanıcıdan inceleme ister — "hiçbir şey sorma" modu DIŞINDA.** UI'lı projede
+9. **Faz 6 HER ZAMAN kullanıcıdan inceleme ister.** UI'lı projede
    (skip_ui_phases=false) Faz 6 ASLA atlanmaz/oto-geçilmez; uygulamayı açıp kullanıcı UI'yi inceleyip
-   karar verene kadar park eder (kullanıcı sürer; spec-keyword heuristiğiyle skip YASAK). TEK İSTİSNA:
-   "hiçbir şey sorma" (tam otonom) modu AÇIKKEN Faz 6 otomatik geçilir (a11y/görsel rapor gösterilir);
-   mod KAPALI varsayılanda bu kural aynen geçerli.
+   karar verene kadar park eder (kullanıcı sürer; spec-keyword heuristiğiyle skip YASAK).
 10. **README güncel kalsın.** Kullanıcıya görünür bir özellik/davranış değiştiğinde README'yi AYNI
     değişiklikte güncelle ve push'la — README hiçbir zaman bayat kalmasın (özellikler tek bakışta doğru
     görünsün). Saf-iç fix'te (test/CI/refactor) README değişmez ama her seferinde "değişti mi?" diye bak.
