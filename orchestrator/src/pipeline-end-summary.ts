@@ -60,6 +60,26 @@ export interface PipelineEndInput {
   scopeQuestions?: ScopeQuestionCounts;
   /** Prompt 247: bu istekte değişen eski testler ve değiştiren yol (`oldTestChanges`; boşsa satır basılmaz). */
   oldTestsChanged?: OldTestChange[];
+  /** Prompt 252: Faz 9 çürütücüsünün yanlış alarm saydığı, geçersiz sayılıp kaldırılan düşman testleri (boşsa satır basılmaz). */
+  removedAdversarialTests?: string[];
+}
+
+/**
+ * SAF (prompt 252): bu istekte kaldırılan düşman testlerinin adları (`adversarial-refuted-test-removed`, ayrıntı JSON {file, test,
+ * reason}); okunamayan satır atlanır, aynı ad bir kez.
+ */
+export function removedAdversarialTests(events: ReadonlyArray<{ event?: string; detail?: unknown }>): string[] {
+  const out = new Set<string>();
+  for (const e of events) {
+    if (e.event !== "adversarial-refuted-test-removed") continue;
+    try {
+      const o = JSON.parse(String(e.detail ?? "")) as { test?: unknown };
+      if (typeof o.test === "string" && o.test) out.add(o.test);
+    } catch {
+      /* okunamayan satır atlanır */
+    }
+  }
+  return [...out];
 }
 
 export interface OldTestChange {
@@ -245,6 +265,14 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
     lines.push(
       `• 📝 Bu istekten önce var olan testlerden değişenler: ${eskiTestler.map((t) => `${t.file} (${t.by})`).join(", ")} — ` +
         "kaybolan beklenti yok ya da onaylandı.",
+    );
+  }
+
+  // Prompt 252: kullanıcı kod okumuyor; test adları olduğu gibi. Bilgi satırı (bulgu çürütüldü, sonucu değiştirmez).
+  const kaldirilan = input.removedAdversarialTests ?? [];
+  if (kaldirilan.length > 0) {
+    lines.push(
+      `• 🧹 Şu düşman testleri geçersiz sayılıp kaldırıldı (Faz 9 çürütücüsü bulguyu yanlış alarm saydı): ${kaldirilan.join("; ")}.`,
     );
   }
 

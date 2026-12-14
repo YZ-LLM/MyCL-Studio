@@ -161,9 +161,9 @@ describe("kablolama: kanıtla kapanış (prompt 189 A2)", () => {
   });
 
   it("Faz 8 ana geçişi: düşman testinden sonraki takım koşusunun kırıkları kayda yazılır (koşamadıysa bilinmiyor)", () => {
-    expect(p8).toContain("await this.recordAdversarialRedTests(suiteCmd, null, adv); return; }");
+    expect(p8).toContain("await this.recordAdversarialRedTests(suiteCmd, null, adv, filesBefore); return; }");
     expect(p8).toContain(
-      "await this.recordAdversarialRedTests( suiteCmd, res.code === 0 ? [] : this.postAdversarialFailures ? [...this.postAdversarialFailures] : null, adv, );",
+      "await this.recordAdversarialRedTests( suiteCmd, res.code === 0 ? [] : this.postAdversarialFailures ? [...this.postAdversarialFailures] : null, adv, filesBefore, );",
     );
     expect(p8).toContain("const files = adversarialProjectFiles(adv.writtenFiles ?? [], root).filter((f) => existsSync(join(root, f)));");
     expect(p8).toContain("event: ADVERSARIAL_RED_TESTS_EVENT,");

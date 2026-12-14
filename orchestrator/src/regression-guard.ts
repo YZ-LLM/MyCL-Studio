@@ -11,7 +11,7 @@ import { resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import { isApiAccountError, isEnvironmentError } from "./claude-api.js";
 import { safeEnv } from "./safe-env.js";
 import { appendAudit, readAuditLog } from "./audit.js";
-import { ADVERSARIAL_RED_TESTS_EVENT, parseAdversarialRedTests } from "./phase-8.js";
+import { ADVERSARIAL_RED_TESTS_EVENT, adversarialRedTestsSince, parseAdversarialRedTests, refutedAdversarialPlan } from "./phase-8.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { REGRESSION_GUARD_GREEN_DETAIL } from "./harness-verdict.js";
@@ -277,7 +277,11 @@ export async function fixWithSuiteReturns(p: {
 }
 
 /** SAF: `FIX_SUITE_EVENT` ayrıntısı (düşman testi kaydıyla aynı biçim; ayrıştırılamayan kırmızıda küme bilinmiyor). */
-export function fixSuiteDetail(run: { cmd: string; code: number; out: string }, tries: number, status: FixSuiteStatus): string {
+export function fixSuiteDetail(
+  run: { cmd: string; code: number; out: string },
+  tries: number,
+  status: FixSuiteStatus | "adversarial-removed",
+): string {
   const base = baselineFromRun(run.code, run.out);
   const failures = run.code === 0 ? [] : base ? [...base.failures] : null;
   const full = JSON.stringify({ cmd: run.cmd, failures, files: [], tries, status });
@@ -342,4 +346,88 @@ export async function recordFixSuiteOutcome(
     emitChatMessage("system", `✅ ${label}: ${o.tries - 1} geri dönüşten sonra düzeltme önceden geçen hiçbir testi kırmıyor.`);
   }
   return undefined;
+}
+
+/** Prompt 252: çürütülen düşman testi bulgusunun kaldırılan her kırmızı testi (ayrıntı JSON {file, test, reason}). */
+export const ADVERSARIAL_REFUTED_REMOVED_EVENT = "adversarial-refuted-test-removed";
+/** Prompt 252: çürütülen bulgunun kırmızı testi kaldırılamadı ya da kaldırılmadı (ayrıntı: neden). */
+export const ADVERSARIAL_REFUTED_KEPT_EVENT = "adversarial-refuted-test-kept";
+
+/**
+ * Prompt 252 (deneme 273): Faz 9 çürütücüsü düşman testi bulgusunu yanlış alarm saydıysa bulgu düşüyor ama kırmızı test diskte kalıp
+ * takımı Faz 14'e kadar kırmızı taşıyordu. Karar saf `refutedAdversarialPlan`'da (yalnız düşman testi ajanının bu istekte yarattığı
+ * dosyalar; dosya bütünüyle, prompt 218 C deseni). Her kaldırma denetim kaydına ve sohbete; sonra takım koşulur ve sonuç isteğin
+ * çapası olur (prompt 251; kırmızı kalan testler Faz 9 düzeltmelerinin temelidir). Çürütülen düşman testi bulgusu yoksa hiçbir şey.
+ */
+export async function removeRefutedAdversarialTests(
+  state: State,
+  events: ReadonlyArray<{ phase: number; event: string; ts?: number; detail?: unknown }>,
+  sinceTs: number,
+  verdicts: { refutedReasons: string[]; other: number },
+): Promise<void> {
+  const root = state.project_root;
+  const audit = (event: string, detail: string) =>
+    appendAudit(root, { ts: Date.now(), phase: 9, event, caller: "mycl-orchestrator", detail: detail.slice(0, 1000) }).catch((e: unknown) =>
+      log.warn("regression-guard", `${event} yazılamadı`, e),
+    );
+  const plan = refutedAdversarialPlan(adversarialRedTestsSince(events, sinceTs), {
+    refuted: verdicts.refutedReasons.length,
+    other: verdicts.other,
+  });
+  if (plan.kind === "none") return;
+  if (plan.kind === "keep") {
+    await audit(ADVERSARIAL_REFUTED_KEPT_EVENT, plan.reason);
+    emitChatMessage(
+      "system",
+      `⚠️ Çürütülen düşman testi bulgusunun kırmızı testi kaldırılmadı: ${plan.reason}. Takım kırmızı kalabilir; Faz 14 yeniden ölçer.`,
+    );
+    return;
+  }
+  const reason = (verdicts.refutedReasons[0]!.split(/(?<=[.!?])\s/)[0] ?? "").trim().slice(0, 300);
+  const { lstat, realpath, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const realRoot = await realpath(root).catch(() => null);
+  const removedTests: string[] = [];
+  const removedFiles: string[] = [];
+  for (const { file, tests } of plan.files) {
+    const abs = join(root, file);
+    let problem: string | null = null;
+    try {
+      const st = await lstat(abs);
+      const real = await realpath(abs);
+      if (!st.isFile() || realRoot === null || !real.startsWith(realRoot + "/")) problem = "normal proje dosyası değil";
+      else await rm(abs);
+    } catch (e) {
+      problem = (e as { code?: string }).code ?? "hata";
+    }
+    if (problem) {
+      await audit(ADVERSARIAL_REFUTED_KEPT_EVENT, `${file}: ${problem}`);
+      emitChatMessage("system", `⚠️ Çürütülen düşman testinin dosyası kaldırılamadı (${file}: ${problem}) — kırmızı test takımda kalıyor.`);
+      continue;
+    }
+    removedFiles.push(file);
+    for (const test of tests) {
+      removedTests.push(test);
+      await audit(ADVERSARIAL_REFUTED_REMOVED_EVENT, JSON.stringify({ file: file.slice(0, 200), test: test.slice(0, 400), reason }));
+    }
+  }
+  if (removedFiles.length === 0) return;
+  emitChatMessage(
+    "system",
+    `🧹 Faz 9 çürütücüsü düşman testi bulgusunu yanlış alarm saydı ("${reason}"). Şu düşman testleri geçersiz sayılıp kaldırıldı: ` +
+      `${removedTests.join("; ")}. Kaldırılan dosya: ${removedFiles.join(", ")} (dosya bütünüyle gitti; içindeki öteki düşman testleri de).`,
+  );
+  const run = await runFixSuite(state);
+  if ("unavailable" in run) {
+    emitChatMessage("system", `ℹ️ Kaldırmadan sonra test takımı koşulamadı (${run.unavailable}) — takımı Faz 14 ölçecek.`);
+    return;
+  }
+  await audit(FIX_SUITE_EVENT, fixSuiteDetail(run, 1, "adversarial-removed"));
+  if (run.code !== 0) {
+    const n = baselineFromRun(run.code, run.out)?.failures.size;
+    emitChatMessage(
+      "system",
+      `ℹ️ Kaldırmadan sonra takımda hâlâ ${n ?? "sayısı okunamayan"} kırık test var — Faz 9 düzeltmeleri bu koşuya göre ölçülür, Faz 14 yeniden ölçer.`,
+    );
+  }
 }

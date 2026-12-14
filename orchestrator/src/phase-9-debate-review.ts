@@ -193,7 +193,8 @@ export interface DebateReviewResult {
    * Prompt 130: çürütülen (ya da çürütücüsü düşen) DIŞ bulgular — ekseniyle ve gerekçesiyle. Faz 9 mercek görüşleri için
    * denetim olayı ve sayım satırı yazar (sessiz düşüş yok). Yoksa boş.
    */
-  refutedExternal?: Array<{ axis: string; risk: string; reason: string }>;
+  /** Prompt 252: `verdict: "unreadable"` = çürütücü koşamadı ya da hükmü okunamadı (gerçek çürütme değil). */
+  refutedExternal?: Array<{ axis: string; risk: string; reason: string; verdict?: "refuted" | "unreadable" }>;
   /**
    * Prompt 174 B: regression merceğinin "şartname bu değişikliği istiyor" dediği eski testler (yalnız `oldTestChanges` içindekiler).
    * Faz 9 bunları denetime yazar; akış sonu emniyeti onay sayar. Yoksa boş.
@@ -1266,7 +1267,7 @@ export async function runDebateReview(
       ? []
       : [...parseOldTestVerdicts(regressionText)].filter(([p, v]) => v.specAsks && askedPaths.has(p)).map(([p]) => p);
   const externalAxes = new Set((ctx.externalFindings ?? []).map((f) => f.axis));
-  const refutedExternal: Array<{ axis: string; risk: string; reason: string }> = [];
+  const refutedExternal: Array<{ axis: string; risk: string; reason: string; verdict?: "refuted" | "unreadable" }> = [];
   const axisOk = wave1.axisOk + wave2.axisOk;
 
   // FAIL-CLOSED (mahkeme, sahte-yeşil yasağı): Dalga 1 (temel eksenler) TÜMÜ patladıysa — ya da hiçbir eksen
@@ -1363,7 +1364,7 @@ export async function runDebateReview(
       });
       unreadableVerdicts.push({ axis: f.axis, risk: f.risk, why: "çürütücü koşamadı" });
       if (externalAxes.has(f.axis)) {
-        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "çürütücü koşamadı — kuşkuda düşürüldü" });
+        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "çürütücü koşamadı — kuşkuda düşürüldü", verdict: "unreadable" });
       }
       return;
     }
@@ -1378,7 +1379,7 @@ export async function runDebateReview(
       });
       unreadableVerdicts.push({ axis: f.axis, risk: f.risk, why: unreadable });
       if (externalAxes.has(f.axis)) {
-        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "hüküm okunamadı — kuşkuda düşürüldü" });
+        refutedExternal.push({ axis: f.axis, risk: f.risk, reason: "hüküm okunamadı — kuşkuda düşürüldü", verdict: "unreadable" });
       }
       return;
     }
@@ -1416,7 +1417,7 @@ export async function runDebateReview(
         risk: f.risk.slice(0, 60),
         reason: why, // prompt 244: 100 → 300 karakter (gerekçe izde kesilmesin)
       });
-      if (externalAxes.has(f.axis)) refutedExternal.push({ axis: f.axis, risk: f.risk, reason: why });
+      if (externalAxes.has(f.axis)) refutedExternal.push({ axis: f.axis, risk: f.risk, reason: why, verdict: "refuted" });
       // Prompt 244: MyCL'in dökümden ürettiği bulgu çürütülünce sessiz düşmez (Faz 9 denetim kaydına ve özete yazar).
       const gen = inv.generatedEntries?.get(f.risk);
       if (gen) generatedRefuted.push({ ...gen, reason: why });

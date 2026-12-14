@@ -445,3 +445,23 @@ describe("iş sonu özeti: bu istekte değişen eski testler (prompt 247)", () =
     expect(lines({ oldTestsChanged: [] })).not.toContain("testlerden değişenler");
   });
 });
+
+// Prompt 252: Faz 9 çürütücüsünün yanlış alarm saydığı düşman testi kaldırılınca iş sonu özetinde adıyla görünür.
+import { removedAdversarialTests } from "../src/pipeline-end-summary.js";
+
+describe("iş sonu özeti: geçersiz sayılıp kaldırılan düşman testleri (prompt 252)", () => {
+  it("kayıttan test adları okunur (aynı ad bir kez, bozuk satır atlanır); satır adları olduğu gibi gösterir", () => {
+    const t = "tests/integration/note-update-adversarial.test.js > AC4 byte-for-byte unchanged";
+    const got = removedAdversarialTests([
+      { event: "adversarial-refuted-test-removed", detail: JSON.stringify({ file: "tests/integration/note-update-adversarial.test.js", test: t, reason: "r" }) },
+      { event: "adversarial-refuted-test-removed", detail: JSON.stringify({ file: "x", test: t, reason: "r" }) },
+      { event: "adversarial-refuted-test-removed", detail: "bozuk" },
+      { event: "adversarial-refuted-test-kept", detail: "neden" },
+    ]);
+    expect(got).toEqual([t]);
+    const out = lines({ removedAdversarialTests: got });
+    expect(out).toContain(`Şu düşman testleri geçersiz sayılıp kaldırıldı (Faz 9 çürütücüsü bulguyu yanlış alarm saydı): ${t}.`);
+    expect(out).toContain("Sonuç: ✅ Tamamlandı");
+    expect(lines({})).not.toContain("geçersiz sayılıp kaldırıldı");
+  });
+});

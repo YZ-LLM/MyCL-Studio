@@ -85,7 +85,7 @@ describe("düşman testi süresi ve araç sayısı (prompt 248)", () => {
   it("kablolama: süre satırı `adversarial-test-ran` ayrıntısına; tam takım ajandan sonra MyCL'de aynı komutla", () => {
     const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
     expect(p8).toContain('`${adv.ran ? "bagimsiz dusman testi kostu" : adv.note}${adversarialTimingDetail(adv)}`');
-    expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);");
+    expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv, filesBefore);");
     expect(p8).toContain("const res = await this.runCmdResult(suiteCmd);");
   });
 });

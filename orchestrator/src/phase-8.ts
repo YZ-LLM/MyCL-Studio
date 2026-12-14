@@ -1628,6 +1628,11 @@ export interface AdversarialRedTests {
   failures: string[] | null;
   /** Düşman testi ajanının `Write`/`Edit` çağrılarındaki, o an proje içinde diskte duran dosyalar (köke göreli). */
   files: string[];
+  /**
+   * Prompt 252: `files` içinden ajanın bu çağrıda YARATTIKLARI (çağrıdan önce projede yoktu; bu istekten önce var olan ya da Faz 8'in
+   * kendi testi olamaz). Çağrı öncesi dosya listesi alınamadıysa alan yok (çürütülen bulgunun testi kaldırılmaz).
+   */
+  created?: string[];
 }
 
 /** Kaydın en uzun ayrıntısı: aşılırsa kırık kümesi bilinmiyor yazılır (kesilmiş liste kanıt sayılmaz; satır tek parça kalır). */
@@ -1646,7 +1651,7 @@ export function parseAdversarialRedTests(detail: unknown): AdversarialRedTests |
     const { cmd, failures, files } = o;
     const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
     if (typeof cmd !== "string" || !strings(files) || !(failures === null || strings(failures))) return null;
-    return { cmd, failures, files };
+    return { cmd, failures, files, ...(strings(o.created) ? { created: o.created } : {}) };
   } catch {
     return null;
   }
@@ -1676,7 +1681,46 @@ export function adversarialRedTestsSince(
     cmd,
     failures: known ? [...new Set(recs.flatMap((r) => r.failures ?? []))] : null,
     files: [...new Set(recs.flatMap((r) => r.files))],
+    // Prompt 252: yaratılan dosyalar yalnız her koşu bildiriyorsa bilinir.
+    ...(recs.every((r) => r.created) ? { created: [...new Set(recs.flatMap((r) => r.created ?? []))] } : {}),
   };
+}
+
+/** Prompt 252: çürütülen düşman testi bulgusunun kırmızı testleri için kaldırma kararı. */
+export type RefutedAdversarialPlan =
+  | { kind: "none" }
+  | { kind: "keep"; reason: string }
+  | { kind: "remove"; files: Array<{ file: string; tests: string[] }>; unmatched: number };
+
+/**
+ * SAF (prompt 252, deneme 273): Faz 9 çürütücüsü düşman testi bulgusunu yanlış alarm saydıysa kırmızı testi diskte kalmasın. Prompt
+ * 218 C'nin geçersiz test deseni: dosya bütünüyle kaldırılır (test dosyasının içinden tek test çıkarmak dile bağlı olurdu, kural 1).
+ * Yalnız düşman testi ajanının bu çağrıda YARATTIĞI ve kırık test adında yolu geçen dosyalar; doğrulanan ya da hükmü okunamayan
+ * başka bir düşman testi bulgusu varsa hiçbir şey kaldırılmaz (hangi testin hangi bulguya ait olduğu ayrılamaz).
+ */
+export function refutedAdversarialPlan(
+  rec: AdversarialRedTests | null,
+  verdicts: { refuted: number; other: number },
+): RefutedAdversarialPlan {
+  if (verdicts.refuted === 0) return { kind: "none" };
+  if (verdicts.other > 0) {
+    return { kind: "keep", reason: "aynı incelemede doğrulanan ya da hükmü okunamayan bir düşman testi bulgusu da var; kırmızı testlerin hangi bulguya ait olduğu ayrılamıyor" };
+  }
+  if (!rec || rec.failures === null) return { kind: "keep", reason: "düşman testinden sonraki kırık test listesi bilinmiyor" };
+  if (rec.failures.length === 0) return { kind: "none" };
+  if (!rec.created) return { kind: "keep", reason: "düşman testi ajanının yarattığı dosyalar bilinmiyor" };
+  const failures = rec.failures;
+  const files = rec.created
+    .map((file) => ({ file, tests: failures.filter((t) => t.includes(file)) }))
+    .filter((f) => f.tests.length > 0);
+  if (files.length === 0) {
+    return {
+      kind: "keep",
+      reason: "kırık testler düşman testi ajanının yarattığı dosyalarda bulunamadı (başka dosyadaki ya da bu istekten önce var olan test bu yolla kaldırılmaz)",
+    };
+  }
+  const matched = new Set(files.flatMap((f) => f.tests));
+  return { kind: "remove", files, unmatched: failures.filter((t) => !matched.has(t)).length };
 }
 
 /**
@@ -4732,7 +4776,7 @@ export class Phase8Controller {
         // Prompt 248: süre ve araç sayısı (ajan çağrısı koştuysa).
         `${adv.ran ? "bagimsiz dusman testi kostu" : adv.note}${adversarialTimingDetail(adv)}`,
       );
-      if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);
+      if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv, filesBefore);
       if (!adv.ran) {
         // audit event YAZILMAZ (yukarıdaki !checked ile aynı gerekçe: tdd-green sonrası phase-8 tanı-event'i gate'i kırar).
         // Görünürlük chat mesajıyla (KATI#4). API-modda adversarial CLI gerektirir → ran:false yaygın; sessiz kalmasın.
@@ -4859,12 +4903,12 @@ export class Phase8Controller {
    * dese bile yazdığı testler kırmızıysa bu bir bulgudur: `adversarial-test-fail` (MyCL gözlemi) + görünür ileti; Faz 9 ele
    * alır. Faz 8 kapısının son test sonucuna (`tdd-*`) DOKUNMAZ (çapa yeşildi; bulgunun yeri Faz 9).
    */
-  private async checkSuiteAfterAdversarial(suiteCmd: string, adv: AdversarialResult): Promise<void> {
+  private async checkSuiteAfterAdversarial(suiteCmd: string, adv: AdversarialResult, filesBefore: readonly string[] | null): Promise<void> {
     const res = await this.runCmdResult(suiteCmd);
     if (testRunnerMissing(suiteCmd, res) || isSpawnEnvFailure(res)) {
       log.warn("phase-8", "düşman testi sonrası takım koşulamadı", { cmd: suiteCmd.slice(0, 60), code: res.code });
       emitChatMessage("system", `ℹ️ Düşman testinden sonra test takımı koşulamadı (\`${suiteCmd.slice(0, 60)}\`) — ajanın beyanı ölçülemedi.`);
-      await this.recordAdversarialRedTests(suiteCmd, null, adv); // prompt 189 A2: küme bilinmiyor → kanıtla kapanış olmaz
+      await this.recordAdversarialRedTests(suiteCmd, null, adv, filesBefore); // prompt 189 A2: küme bilinmiyor → kanıtla kapanış olmaz
       return;
     }
     // Prompt 115: düşman testinin bıraktığı kırıklar (hüküm türünden bağımsız) uygulama düzeltmesinin temelidir.
@@ -4874,6 +4918,7 @@ export class Phase8Controller {
       suiteCmd,
       res.code === 0 ? [] : this.postAdversarialFailures ? [...this.postAdversarialFailures] : null,
       adv,
+      filesBefore,
     );
     const v = adversarialSuiteVerdict({
       claimedBroke: adv.broke === true,
@@ -4896,15 +4941,23 @@ export class Phase8Controller {
    * Prompt 189 A2: düşman testinden hemen sonraki takım koşusunun kırıkları ve ajanın (karalama temizliğinden sonra) diskte duran
    * dosyaları yinelemenin denetim kaydına. Bugün bu küme yalnız bu nesnede duruyordu; Faz 9 dağıtımı kanıtla kapanışta okur.
    */
-  private async recordAdversarialRedTests(cmd: string, failures: string[] | null, adv: AdversarialResult): Promise<void> {
+  private async recordAdversarialRedTests(
+    cmd: string,
+    failures: string[] | null,
+    adv: AdversarialResult,
+    filesBefore: readonly string[] | null,
+  ): Promise<void> {
     const root = this.state.project_root;
     const files = adversarialProjectFiles(adv.writtenFiles ?? [], root).filter((f) => existsSync(join(root, f)));
+    // Prompt 252: ajandan önce olmayan dosyalar (çürütülen bulgunun testi yalnız bunlardan kaldırılabilir).
+    const before = filesBefore ? new Set(filesBefore) : null;
+    const created = before ? files.filter((f) => !before.has(f)) : undefined;
     await appendAudit(root, {
       ts: Date.now(),
       phase: 8,
       event: ADVERSARIAL_RED_TESTS_EVENT,
       caller: "mycl-orchestrator",
-      detail: adversarialRedTestsDetail({ cmd, failures, files }),
+      detail: adversarialRedTestsDetail({ cmd, failures, files, ...(created ? { created } : {}) }),
     }).catch((e: unknown) => log.warn("phase-8", "adversarial-red-tests yazılamadı", e));
   }
 

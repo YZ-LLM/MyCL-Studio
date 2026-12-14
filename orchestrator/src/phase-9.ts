@@ -53,6 +53,7 @@ import {
   type ScopeQuestionRecord,
 } from "./phase-9-debate-review.js";
 import { recordRegressionOldTestApprovals } from "./gate-autofix.js";
+import { removeRefutedAdversarialTests } from "./regression-guard.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { clearActiveAskq, emitAskq, emitAskqResolved, emitChatMessage, emitError } from "./ipc.js";
 import { randomUUID } from "node:crypto";
@@ -559,6 +560,19 @@ export class Phase9Controller {
       }
       if (refutedLens.length > 0) {
         emitChatMessage("system", `🔎 Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi (gerekçeler denetim kaydında).`);
+      }
+      // Prompt 252 (deneme 273): çürütücünün yanlış alarm saydığı düşman testi bulgusunun kırmızı testi diskte kalmaz (yalnız gerçek
+      // çürütme; hükmü okunamayan ya da doğrulanan düşman testi bulgusu varsa kaldırılmaz). Doğrulanan bulguda bugünkü yol aynen.
+      const advRefuted = (review.refutedExternal ?? []).filter((r) => r.axis === ADVERSARIAL_TEST_AXIS);
+      const advRefutedReasons = advRefuted.filter((r) => r.verdict === "refuted").map((r) => r.reason);
+      if (advRefutedReasons.length > 0) {
+        await removeRefutedAdversarialTests(this.state, iterAudit, iterSince, {
+          refutedReasons: advRefutedReasons,
+          other: advRefuted.length - advRefutedReasons.length + review.findings.filter((f) => f.axis === ADVERSARIAL_TEST_AXIS).length,
+        }).catch((e: unknown) => {
+          log.warn("phase-9", "çürütülen düşman testi kaldırılamadı", e);
+          emitChatMessage("system", `⚠️ Çürütülen düşman testi bulgusunun kırmızı testi kaldırılamadı (${String(e).slice(0, 120)}) — takım kırmızı kalabilir.`);
+        });
       }
       // Prompt 244: MyCL'in yinelenen istek dökümünden ürettiği bulgu çürütülünce de sessiz düşmez — giriş noktası ve gerekçe
       // denetim kaydına (sayım phase-9-complete ayrıntısında, adlar Faz 9 özet satırında).

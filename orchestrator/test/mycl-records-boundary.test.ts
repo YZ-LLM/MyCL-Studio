@@ -137,7 +137,7 @@ describe("(b) C — düşman testinin `.mycl/` okuyan yeni dosyası geçersiz te
       "await this.removeAdversarialScratch( filesBefore, attemptedRemovals(adv.bashCommands ?? [], this.state.project_root), " +
       "await adversarialMyclReaders(this.state.project_root, adv.writtenFiles ?? []), );";
     expect(p8.split(call).length - 1).toBe(1);
-    expect(p8.indexOf(call)).toBeLessThan(p8.indexOf("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);"));
+    expect(p8.indexOf(call)).toBeLessThan(p8.indexOf("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv, filesBefore);"));
     expect(p8).toContain(
       "const step = adversarialScratchStep(filesBefore, await listProjectFilesStrict(root), [...attempted, ...myclReaders]);",
     );

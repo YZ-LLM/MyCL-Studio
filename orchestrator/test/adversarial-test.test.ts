@@ -110,7 +110,7 @@ describe("düşman testi ajanına MyCL'in test komutu verilir; proje dışında 
   it("kablolama ve davranış regresyonu: aynı komut ajana ve takım sonrası koşuya gider; düzeltme geçişinde koşmaz", () => {
     const p8 = readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
     expect(p8).toContain("const adv = await runAdversarialTester(this.state, this.config, suiteCmd).catch(");
-    expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv);");
+    expect(p8).toContain("if (adv.ran) await this.checkSuiteAfterAdversarial(suiteCmd, adv, filesBefore);");
     expect(p8).toContain('await this.recordProbeTrace("adversarial-test-not-run", "duzeltme gecisi (yalniz ana Faz 8 gecisinde kosar)");');
     const at = codeText(readFileSync(new URL("../src/adversarial-test.ts", import.meta.url), "utf-8"));
     expect(at).toContain("userMessage: adversarialUserMessage(spec, suiteCmd, changed),");

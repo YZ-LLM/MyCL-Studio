@@ -86,7 +86,7 @@ import {
   type HarnessVerdict,
 } from "./harness-verdict.js";
 import { classifyOpenedFolder, hasDeliverable, buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
-import { buildPipelineEndLines, oldTestChanges, type OldTestChange } from "./pipeline-end-summary.js";
+import { buildPipelineEndLines, oldTestChanges, removedAdversarialTests, type OldTestChange } from "./pipeline-end-summary.js";
 import { adversarialTimingDetail } from "./adversarial-test.js"; // prompt 249: süre ve araç sayısı biçimi (aynı satır biçimi)
 import {
   computeMidPipeline,
@@ -14576,6 +14576,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
     let featureVerified = false;
     let scopeQuestions: ScopeQuestionCounts | undefined; // prompt 224
     let oldTestsChanged: OldTestChange[] = []; // prompt 247
+    let adversarialRemoved: string[] = []; // prompt 252
     try {
       // SARI-GATE KÖK FIX (YZLLM 2026-06-20, canlı remax_BO iter#2 bulgusu): verdict YALNIZ BU İTERASYONUN
       // olaylarına baksın. audit.jsonl append-only + tüm iterasyonları tutar → eski computeVerdict TÜM log'u
@@ -14661,6 +14662,8 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
       scopeQuestions = scopeQuestionCounts(scopeQuestionRecords(iterEvents, 0));
       // Prompt 247: bu istekte değişen eski testler (kapı düzeltmesi ve Faz 9 onayı).
       oldTestsChanged = oldTestChanges(iterEvents);
+      // Prompt 252: bu istekte geçersiz sayılıp kaldırılan düşman testleri.
+      adversarialRemoved = removedAdversarialTests(iterEvents);
     } catch (err) {
       // Pipeline-sonu hüküm (sessiz-fallback denetimi): audit okunamazsa verdict null kalır → özet hükümsüz.
       // log.warn→log.error + GÖRÜNÜR (kullanıcı gate sonuçlarını elle kontrol etsin).
@@ -14685,6 +14688,7 @@ async function emitPipelineEndSummary(state: State): Promise<HarnessVerdict | nu
         ...(verificationGaps ? { verificationGaps, featureVerified } : {}),
         ...(scopeQuestions && scopeQuestions.total > 0 ? { scopeQuestions } : {}),
         ...(oldTestsChanged.length > 0 ? { oldTestsChanged } : {}),
+        ...(adversarialRemoved.length > 0 ? { removedAdversarialTests: adversarialRemoved } : {}),
       }).join("\n"),
     );
     // Frontend'e yapılandırılmış hüküm — sidebar başarısız gate'lere ⚠️ bassın,
