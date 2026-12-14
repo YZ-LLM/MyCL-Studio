@@ -278,8 +278,10 @@ export function composeStackFingerprint(baseStack: string, specText: string): st
   };
   add("typescript", /\btypescript\b|\.tsx?\b/);
   // Ön-yüz
-  add("react", /\breact\b|\bnext(?:\.?js)?\b/);
-  add("next", /\bnext(?:\.?js)?\b/);
+  // Prompt 253 (deneme 274): düz İngilizce "next" sözcüğü Next.js sayılıyordu (projede Next yokken `…react_next_express`); yalnız
+  // "Next.js" / "nextjs" biçimi.
+  add("react", /\breact\b|\bnext\.?js\b/);
+  add("next", /\bnext\.?js\b/);
   add("vue", /\bvue(?:\.?js)?\b|\bnuxt\b/);
   add("angular", /\bangular\b/);
   add("svelte", /\bsvelte(?:kit)?\b/);

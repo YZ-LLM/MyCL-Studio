@@ -173,6 +173,9 @@ import {
   trialSkipsPhase9,
   TRIAL_SKIP_PHASE_9_ENV,
   TRIAL_SKIP_PHASE_9_REASON,
+  requestBaseGate,
+  resumeOpensNewRequest,
+  stoppedTasksToClose,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
 import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence } from "./task-completion.js";
@@ -2270,18 +2273,21 @@ async function maybeReopenUiReview(state: State): Promise<boolean> {
  * iteration-base`; HEAD, dallar, kullanıcının indeksi ve dosyaları değişmez). Bu isteğe ait taban zaten varsa dokunmaz
  * (sürdürme). Kaydedilemezse bugünkü yol çalışır, nedeni görünür yazılır (istek başına bir kez).
  */
-async function ensureIterationBase(): Promise<void> {
+async function ensureIterationBase(): Promise<{ ok: true } | { ok: false; reason: string }> {
   const st = runtime.state;
-  if (!st || st.iteration_started_at === undefined) return;
-  if (st.iteration_base_ref && st.iteration_base_ts === st.iteration_started_at) return;
+  if (!st) return { ok: false, reason: "aktif proje yok" };
+  if (st.iteration_started_at === undefined) return { ok: false, reason: "istek başlangıcı yok" };
+  if (st.iteration_base_ref && st.iteration_base_ts === st.iteration_started_at) return { ok: true };
   const r = await recordIterationBase(st.project_root, st.iteration_started_at);
   if (!r.ok) {
     await noteIterationBaseMissing(st.project_root, st.iteration_started_at, r.reason);
-    return;
+    return { ok: false, reason: r.reason };
   }
   // Kayıt sürerken durum başka yoldan değişmiş olabilir → en güncel durumun üstüne yaz (inceleme bulgusu); istek değiştiyse yazma.
   const cur = runtime.state;
-  if (!cur || cur.project_root !== st.project_root || cur.iteration_started_at !== st.iteration_started_at) return;
+  if (!cur || cur.project_root !== st.project_root || cur.iteration_started_at !== st.iteration_started_at) {
+    return { ok: false, reason: "kayıt sürerken istek değişti" };
+  }
   runtime.state = { ...cur, iteration_base_ref: r.ref, iteration_base_ts: st.iteration_started_at, updated_at: Date.now() };
   await saveState(runtime.state);
   await appendAuditModule(st.project_root, {
@@ -2291,6 +2297,7 @@ async function ensureIterationBase(): Promise<void> {
     caller: "mycl-orchestrator",
     detail: `ref=${r.ref.slice(0, 12)} files=${r.files}`,
   }).catch((e) => log.warn("orchestrator", "iteration-base-recorded yazılamadı", e));
+  return { ok: true };
 }
 
 /**
@@ -4140,6 +4147,46 @@ async function handleTaskQueueAdd({ text }: { text: string }): Promise<void> {
   } catch (err) {
     log.warn("task-queue", "add failed", err);
     emitError("İş eklenemedi", String(err));
+  }
+}
+
+/**
+ * Prompt 253 (deneme 274): "devam" denince sürdürülecek canlı istek yoksa iş kuyruktan, sohbetten yazılan yeni istekle aynı
+ * yoldan açılır (`startNextPendingTask`: iş parçası başı, istek başlangıcı ve tabanı, kapı derlemesi, Faz 1; akış sonunda iş
+ * parçası sonu ve hüküm). Koşabilir bekleyen iş varsa o başlar. Yoksa yer tutucu niyetle yeni iş eklenir (Faz 1 ne yapılacağını
+ * bugünkü sorusuyla sorar); otomatik deneme hakları dolmuş durmuş işler kapatılır, akıbetleri sohbete ve denetim kaydına yazılır.
+ */
+async function openRequestFromResume(placeholderIntent: string): Promise<void> {
+  if (!runtime.state) return;
+  const root = runtime.state.project_root;
+  const items = await readTasks(root);
+  if (!nextPendingTask(items)) {
+    const task: TaskQueueItem = { id: randomUUID(), ts: Date.now(), text: placeholderIntent, status: "pending", source: "auto" };
+    await appendTask(root, task);
+    const closed = stoppedTasksToClose(items, MAX_TASK_AUTO_RETRIES);
+    for (const t of closed) {
+      await patchTask(root, t.id, { status: "dropped", completed_at: Date.now(), last_fail: `kapatıldı: yerine yeni iş açıldı (${task.id})` });
+      await appendAuditModule(root, {
+        ts: Date.now(),
+        phase: 1,
+        event: "task-closed-replaced",
+        caller: "mycl-orchestrator",
+        detail: `task=${t.id} yerine=${task.id} metin="${t.text.replace(/\s+/g, " ").slice(0, 120)}"`,
+      }).catch((e) => log.warn("orchestrator", "task-closed-replaced yazılamadı", e));
+    }
+    emitChatMessage(
+      "system",
+      closed.length > 0
+        ? `📕 Durmuş iş kapatıldı (otomatik deneme hakları dolmuştu): ${closed.map((t) => `«${t.text.slice(0, 90)}»`).join(", ")}. ` +
+            "Yerine yeni bir iş açıldı; ne yapılacağını Faz 1 soracak (durmuş işi sürdürmek istersen cevabında onu yaz)."
+        : "🆕 Sürdürülecek bir istek yok; yeni bir iş açıldı, ne yapılacağını Faz 1 soracak.",
+    );
+    const after = await readTasks(root);
+    emit("task_queue_changed", { items: after });
+    await pieceLogSafe(() => writeTaskLogs(root, after));
+  }
+  if (!(await startNextPendingTask())) {
+    emitChatMessage("system", "⚠️ İş kuyruğa eklendi ama başlatılamadı (çalışan başka bir akış var) — o akış bitince kuyruktan sürecek.");
   }
 }
 
@@ -6161,6 +6208,18 @@ async function executeDispatchedIntent(
     // `pipeline_end` yazdı; Faz 2-17 hiç çalışmadı ama özet "tamamlandı" göründü.
     const giris = resumeEntryPoint(runtime.state.current_phase);
     if (giris.kind === "phase1") {
+      // Prompt 253 (deneme 274): sürdürülecek canlı istek yoksa (durmuş işten sonra durum sıfırlanmış) iş kuyruktan, sohbetten
+      // yazılan yeni istekle aynı yoldan açılır; Faz 1'de yarıda kalan istek bugünkü gibi sürer.
+      if (
+        resumeOpensNewRequest({
+          iterationStartedAt: runtime.state.iteration_started_at,
+          hasIntent: Boolean(runtime.state.intent_summary),
+          hasCurrentTask: Boolean(runtime.currentTaskId),
+        })
+      ) {
+        await openRequestFromResume("(devam: niyet tekrar açıklanacak)");
+        return;
+      }
       const intentForResume =
         runtime.state.intent_summary ?? "(devam: niyet tekrar açıklanacak)";
       await restartPhase1WithIntent(intentForResume);
@@ -10270,6 +10329,28 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     }
     // Prompt 180: spec onaylandı, kod yazılmadan önce değişecek ve yeni açılacak dosyalar planlanır (soru yok).
     if (cur === 4 && next === 5) {
+      // Prompt 253: kod yazılmadan önce istek tabanı. Kurulamıyorsa (taban olabilecekken) akış Faz 5'e girmeden görünür durur.
+      // Rötuş ve Faz 0 düzeltmesi (`pending_ui_tweak`, Faz 4'ten Faz 5'e döner) istek başlatmaz; onlarda bugünkü yol.
+      const baseGate = state.pending_ui_tweak
+        ? ({ kind: "go" } as const)
+        : requestBaseGate({ iterationStartedAt: state.iteration_started_at, base: await ensureIterationBase() });
+      if (baseGate.kind === "stop") {
+        await appendAuditModule(state.project_root, {
+          ts: Date.now(),
+          phase: 5,
+          event: "request-base-stop",
+          caller: "mycl-orchestrator",
+          detail: baseGate.reason.slice(0, 200),
+        }).catch((e) => log.warn("orchestrator", "request-base-stop yazılamadı", e));
+        await failPhase(5 as PhaseId, {
+          lastFailReason:
+            `Faz 5'e girilmedi: ${baseGate.reason}. Bu istekte değişenler, eski test ve susturma korumaları, kapsam ölçümü ve ` +
+            "gerileme girdileri bu tabana bakar; tabansız kod yazılmaz.",
+          lastFailEscalatable: false,
+        });
+        return;
+      }
+      state = runtime.state ?? state;
       await runStructureCheckpoint(cfg);
       state = runtime.state ?? state;
     }

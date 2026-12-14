@@ -1,5 +1,23 @@
 ## 2026-11-28
 
+- **Durmuş işten sonra "devam" denince iş kuyruktan yeni istek olarak açılır; istek tabanı yoksa akış Faz 5'e girmez (prompt 253, deneme 274).**
+  - Neden: deneme 273'te iş Faz 14'te durdu, durum sıfırlandı (`iteration-state-reset terminal_fail`). 274'te "Kaldığın yerden devam et" orkestratörde `resume_pipeline` oldu. Faz 1 girişi Faz 1'i kuyruk dışında yer tutucu niyetle (`restartPhase1WithIntent`) başlattı. İstek başlangıcı (`iteration_started_at`), istek tabanı, kuyruk işi, iş parçası başı ve sonu hiç kurulmadı. Sonuç: yedi "ölçülemedi" satırı, dilim yolu kapalı, durmuş iş kuyrukta "bekliyor" diye yetim.
+  - Yazılan (`resume-decision.ts`, yeni modül yok): saf `resumeOpensNewRequest`, `stoppedTasksToClose`, `requestBaseImpossible`, `requestBaseGate`.
+    - `index.ts`: devam yolunda canlı istek yoksa `openRequestFromResume`. Koşabilir bekleyen iş varsa o başlar; yoksa yer tutucu niyetle yeni kuyruk işi eklenir, deneme hakları dolmuş durmuş işler `dropped` ile kapatılır (`task-closed-replaced`, sohbet satırı). İş, sohbetteki yeni istekle aynı başlatıcıdan (`startNextPendingTask`) koşar.
+    - `ensureIterationBase` sonucunu döndürür. Faz 4 → Faz 5 geçişinde `requestBaseGate`: başlangıç yoksa ya da taban git varken kaydedilemediyse `request-base-stop` yazılır ve `failPhase(5)` ile görünür durulur. Git yoksa bugünkü "ölçülemedi, devam" yolu kalır. Rötuş ve Faz 0 düzeltmesi (`pending_ui_tweak`) muaf.
+    - `structure-plan.ts`: istek başlangıcı yokken neden "istek başlangıcı yok" (eskiden "kabul ölçütü adı okunamadı").
+    - `prototype-cache.ts`: stack adında `next` yalnız "Next.js" ya da "nextjs" yazılınca (düz İngilizce "next" sözcüğü sayılıyordu).
+  - Davranış regresyonu (kural 14):
+    - Sohbetten yazılan yeni istek, `--yineleme` ve kuyruk işleri değişmedi; bu yollar istek başlangıcını ve tabanı kuruyor, Faz 5 denetimi geçer.
+    - Faz 1'de yarıda kalan, başlangıcı olan istek bugünkü gibi `restartPhase1WithIntent` ile sürer.
+    - Kaldığı fazdan sürdürme (başlangıcı ve tabanı korunur) değişmedi.
+    - İlk kurulum da istek başlangıcını ve tabanı kurar (git deposu proje açılışında kurulur). Git yoksa bugünkü yol.
+    - "Sırada hangi iş" sorusu Faz 1 modelinin sorusudur, değişmedi; Faz 1'e giden yer tutucu niyet aynı metin.
+    - Next.js yazılı projelerin stack adı aynı.
+  - Testler: `test/resume-new-request.test.ts` (saf kararlar, stack adı, kablolama). İğne: `structure-plan`.
+  - Kırılma riski: orta. Taban kaydı git varken düşerse (git komut hatası) akış artık Faz 5'ten önce durur. "Devam" deneme hakları dolmuş işleri kapatır; kullanıcı onu yeniden isterse Faz 1'in sorusuna cevap olarak yazar.
+  - Kural 15: yeni mekanizma yok; var olan kuyruk başlatıcısı, taban kaydı ve faz düşürme yolu kullanıldı.
+
 - **Faz 9 çürütücüsünün yanlış alarm saydığı düşman testinin kırmızı testi kaldırılır (prompt 252, deneme 273).**
   - Neden: deneme 273'te çürütücü düşman testi bulgusunu "testin kendisi yanlış" diye eledi, bulgu düştü ama kırmızı test dosyası diskte kaldı; takım Faz 14'e kadar kırmızı taşındı.
   - Yazılan: `phase-8.ts` — `AdversarialRedTests.created` (düşman testi ajanının o çağrıda yarattığı dosyalar, ajandan önceki dosya listesine göre; liste yoksa alan yok), `adversarialRedTestsSince` bunu birleştirir; saf `refutedAdversarialPlan`. `phase-9-debate-review.ts` — `refutedExternal` girdisine `verdict` ("refuted" ya da hükmü okunamayan, koşamayan için "unreadable"). `regression-guard.ts` — `removeRefutedAdversarialTests`: prompt 218 C'nin geçersiz test deseniyle dosya bütünüyle kaldırılır (yalnız normal proje dosyası, kök içinde), her test `adversarial-refuted-test-removed` olayı (JSON: dosya, test, çürütücünün ilk cümlesi) ve sohbet satırı; sonra takım koşulur, sonuç `risk-fix-suite` çapası olur (prompt 251; kırmızı kalırsa görünür satır). Kaldırılmayan durum `adversarial-refuted-test-kept` ve sohbet satırı. `phase-9.ts` çağırır. `pipeline-end-summary.ts` — `removedAdversarialTests` ve iş sonu özetinde "Şu düşman testleri geçersiz sayılıp kaldırıldı" satırı (test adları olduğu gibi).

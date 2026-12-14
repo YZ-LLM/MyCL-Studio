@@ -449,8 +449,10 @@ describe("kablolama (kaynak metni)", () => {
   const idx = read("../src/index.ts");
   const sp = read("../src/structure-plan.ts");
   it("Faz 4 → Faz 5 geçişinde, etki denetiminden sonra; adımın koştuğu ve mühür kaydedilir", () => {
-    const hook = idx.indexOf("if (cur === 4 && next === 5) { await runStructureCheckpoint(cfg); state = runtime.state ?? state; }");
+    // Prompt 253: adımdan önce istek tabanı kararı (taban yoksa akış burada durur).
+    const hook = idx.indexOf("if (cur === 4 && next === 5) {");
     expect(hook).toBeGreaterThan(idx.indexOf("if (cur === 3 && next === 4) {"));
+    expect(idx.indexOf("state = runtime.state ?? state; await runStructureCheckpoint(cfg); state = runtime.state ?? state; }", hook)).toBeGreaterThan(hook);
     expect(idx).toContain("const patch = await runStructurePlanStep(st, cfg, { aborted: () => step.stop })");
     expect(idx).toContain("runtime.state = { ...(runtime.state ?? st), ...patch }; await saveState(runtime.state);");
   });

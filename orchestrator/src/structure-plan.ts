@@ -770,7 +770,9 @@ export async function runStructurePlanStep(
   if (pre) return none(pre);
   const spec = await readApprovedSpec(state).catch(() => null);
   const acIds = spec === null ? [] : [...new Set(parseAcIds(spec))];
-  if (spec === null || acIds.length === 0 || state.iteration_started_at === undefined) return none("kabul ölçütü adı okunamadı");
+  // Prompt 253: istek başlangıcı yokken neden ayrı yazılır (deneme 274'te "kabul ölçütü adı okunamadı" diye yanlış görünüyordu).
+  if (state.iteration_started_at === undefined) return none("istek başlangıcı yok");
+  if (spec === null || acIds.length === 0) return none("kabul ölçütü adı okunamadı");
   // Prompt 233: Faz 8 yerel yazarı seçiliyse proje kuralları (dosya yoksa bir kez yazılır) ve planda iş tanımı alanları.
   // Kurallar yoksa (yazılamadı, kaydedilmedi) plan bugünkü gibi çıkar; Faz 8 görünür iletiyle uzak yazara düşer.
   const rules = isLocalWriterSelected(config)

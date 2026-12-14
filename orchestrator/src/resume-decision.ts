@@ -498,3 +498,41 @@ export const TRIAL_SKIP_PHASE_9_REASON = `trial_switch ${TRIAL_SKIP_PHASE_9_ENV}
 export function trialSkipsPhase9(env: Readonly<Record<string, string | undefined>>): boolean {
   return env[TRIAL_SKIP_PHASE_9_ENV] === "1";
 }
+
+/**
+ * SAF (prompt 253, deneme 274): "devam" Faz 1 girişine düştüğünde sürdürülecek canlı bir istek var mı. Durmuş işten sonra durum
+ * sıfırlanmıştı (`iteration-state-reset terminal_fail`): istek başlangıcı, niyet ve çalışan kuyruk işi yoktu; akış Faz 1'i kuyruk
+ * dışında yer tutucu niyetle başlatıyordu → istek tabanı, kuyruk işi, iş parçası başı ve sonu hiç kurulmadı. Canlı istek yoksa iş
+ * sohbetten yazılan yeni istekle aynı yoldan (kuyruk) açılır; Faz 1'de yarıda kalan bir istek (başlangıcı var) bugünkü gibi sürer.
+ */
+export function resumeOpensNewRequest(p: { iterationStartedAt?: number; hasIntent: boolean; hasCurrentTask: boolean }): boolean {
+  return p.iterationStartedAt === undefined && !p.hasIntent && !p.hasCurrentTask;
+}
+
+/**
+ * SAF (prompt 253): yeni iş açılınca kapatılan durmuş işler — kuyrukta bekleyen ama otomatik deneme hakları dolduğu için hiç
+ * seçilmeyecek işler ("bekliyor"). Kapatılmazsa sessiz yetim kayıt kalır (kural 4).
+ */
+export function stoppedTasksToClose<T extends { status?: string; attempts?: number }>(items: readonly T[], maxRetries: number): T[] {
+  return items.filter((t) => (t.status ?? "pending") === "pending" && (t.attempts ?? 0) >= maxRetries);
+}
+
+/** Prompt 253: istek tabanının gerçekten kurulamayacağı nedenler (proje git deposu değil ya da git okunamıyor). */
+export function requestBaseImpossible(reason: string): boolean {
+  return reason === "git deposu değil" || reason.startsWith("git durumu okunamadı");
+}
+
+/**
+ * SAF (prompt 253): kod yazılmadan önce (Faz 4 → Faz 5) istek tabanı kararı. İstek başlangıcı yoksa ya da taban kaydı tabanın
+ * olabileceği bir nedenle düştüyse akış durur (eski test koruması, susturma koruması, kapsam ölçümü ve gerileme girdileri bu
+ * tabana bakar; bugün körken iş "geçti" diyordu). Taban gerçekten olamıyorsa (git yok) bugünkü "ölçülemedi, devam" yolu kalır.
+ */
+export function requestBaseGate(p: {
+  iterationStartedAt?: number;
+  base: { ok: true } | { ok: false; reason: string };
+}): { kind: "go" } | { kind: "unmeasured"; reason: string } | { kind: "stop"; reason: string } {
+  if (p.iterationStartedAt === undefined) return { kind: "stop", reason: "istek başlangıcı yok (akış bir istek açılmadan başladı)" };
+  if (p.base.ok) return { kind: "go" };
+  if (requestBaseImpossible(p.base.reason)) return { kind: "unmeasured", reason: p.base.reason };
+  return { kind: "stop", reason: `istek tabanı kaydedilemedi: ${p.base.reason}` };
+}
