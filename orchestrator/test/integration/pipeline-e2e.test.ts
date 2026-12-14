@@ -19,6 +19,12 @@ import { spawnSync } from "node:child_process";
 
 // --- mock'lar (vitest hoist eder) ---
 const runTurnMock = vi.fn();
+// Prompt 253: bu düzenek Faz 1'i tamamlanmış varsayıp kuyruk başlatıcısını atlar (istek başlangıcı yok); gerçek akışta başlangıç
+// ve taban kuyruk başlatıcısında kurulur. Faz 5 öncesi taban kararı burada "geç" (kararın kendisi resume-new-request testinde).
+vi.mock("../../src/resume-decision.js", async (orig) => ({
+  ...(await orig<typeof import("../../src/resume-decision.js")>()),
+  requestBaseGate: () => ({ kind: "go" as const }),
+}));
 vi.mock("../../src/claude-api.js", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   runTurn: (...a: unknown[]) => runTurnMock(...a),
@@ -276,8 +282,6 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     const state = await loadOrInit(projectRoot);
     state.current_phase = 1;
     state.intent_summary = "Build a small backend utility function.";
-    // Prompt 253: gerçek akışta istek başlangıcı kuyruk başlatıcısında kurulur; yoksa akış Faz 5'e girmeden durur.
-    state.iteration_started_at = Date.now() - 1;
     await saveState(state);
     await appendAudit(projectRoot, { ts: Date.now(), phase: 1, event: "phase-1-complete", caller: "mycl-orchestrator" });
 
