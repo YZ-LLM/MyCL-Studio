@@ -126,7 +126,7 @@ describe("e2eSetupRecheckStep — Faz 16 hazırlığı bildirimi değiştirince"
     expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: true, alreadyRechecked: false })).toBe("recheck");
     expect(e2eSetupRecheckStep({ manifestChanged: true, gateLoop: true, alreadyRechecked: true })).toBe("note");
   });
-  it("kablolama: hazırlık yalnız `installed`te bildirim değişikliği döndürür; döngü Faz 10'dan sürer, öteki üç yol yalnız not", () => {
+  it("kablolama: hazırlık yalnız `installed`te bildirim değişikliği döndürür; döngü Faz 10'dan sürer, öteki iki yol yalnız not", () => {
     const code = oneLine(codeText(src));
     expect(code).toContain(
       'return ensureRes.action === "installed" ? { proceed: true, manifestChanged: true, installMessage: ensureRes.message } : { proceed: true, manifestChanged: false };',
@@ -138,7 +138,8 @@ describe("e2eSetupRecheckStep — Faz 16 hazırlığı bildirimi değiştirince"
     expect(code.split("e2eSetupRechecked = true;").length - 1).toBe(1);
     // ret dalı yok: Faz 16 bu yolda düşürülmez
     expect(code).not.toContain("failPhase(16,");
-    expect(code.split("await e2eSetupRecheck(state, pre, false);").length - 1).toBe(1);
+    // Prompt 256: tek faz koşusunun (`runPhaseOnce`) not yolu onunla birlikte silindi; kalan iki not yolu bulgu kuyruğunda.
+    expect(code.split("await e2eSetupRecheck(state, pre, false);").length - 1).toBe(0);
     expect(code.split("await e2eSetupRecheck(st, pre, false);").length - 1).toBe(2);
     // prompt 133'ün damgası yalnız kendi yolunda okunur ve yazılır
     expect(code.split("state.late_fix_recheck_iter === iter").length - 1).toBe(1);

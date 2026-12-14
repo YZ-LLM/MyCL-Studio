@@ -151,7 +151,8 @@ describe("kablolama (kaynak metni)", () => {
 
   it("yeni iş, düşen iş ve vazgeçilen niyet sayıyı sıfırlar", () => {
     expect(idx).toContain("if (!opts?.resumePaused) runtime.state = { ...runtime.state, fix_return: undefined, closed_through: 0 };");
-    expect(fnBody("droppedIterationReset")).toContain("closed_through: 0,");
+    const dropped = idx.slice(idx.indexOf("function droppedIterationReset(): Partial<State> {"));
+    expect(dropped.slice(0, dropped.indexOf("};") + 2)).toContain("closed_through: 0,");
     expect(idx.split("current_phase: 1, closed_through: 0,").length - 1).toBe(3); // yeni yineleme, düşen iş, vazgeçilen niyet
   });
 
