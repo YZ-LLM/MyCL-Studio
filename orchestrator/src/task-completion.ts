@@ -18,7 +18,7 @@
 // harness-verdict.ts'in kardeşi: aynı audit olay girdisi, aynı "yalnız bu iterasyon" pencere sözleşmesi.
 
 import { allBlindspotLensTasks } from "./task-queue/system-task.js";
-import { lastOutcomeByPhase } from "./harness-verdict.js";
+import { lastOutcomeByPhase, type GateFailure } from "./harness-verdict.js";
 import type { AuditEvent } from "./types.js";
 import { hasSourceExt, isBuildConfigFile, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
 import { DENY_SEGMENTS } from "./prototype-cache.js";
@@ -316,4 +316,49 @@ export function oldTestGuardStopReason(files: readonly string[]): string {
     `daha önce var olan testin beklentisi onaysız değişti (${which}); bu eski davranışın değişmesi isteniyorsa bunu yeni bir ` +
     "istekte açıkça yaz, istenmiyorsa işi yeniden dene"
   );
+}
+
+/** Kullanıcının soruya cevap vererek bilerek kabul ettiği bulgu (tamamlanma ayrıntısı); MyCL'in kendi kabulü bunlardan değildir. */
+function userAcceptedDetail(detail: string | undefined): boolean {
+  const d = String(detail ?? "");
+  return d === "security_accepted_by_user" || d.startsWith("finding_accepted_permanently");
+}
+
+/**
+ * SAF (prompt 255; 254'ün genel hâli): hüküm PASS değilken iş "Tamamlandı" damgalanmaz. Bu yinelemede açık kalan her kapı düşüşü
+ * (`lastOutcomeByPhase`, hükmün kendi hesabı) işi durdurur. Kullanıcının soruya cevap vererek bilerek kabul ettiği kapı durdurmaz
+ * (son tamamlanması `security_accepted_by_user` ya da `finding_accepted_permanently…`). Durdurmayan durumda null.
+ * Akış sonu eski test emniyetinin düşüşü (Faz 17'de `old-test-guard-fail`) bu kuralın bir hâlidir; nedeni eski test cümlesidir.
+ */
+type LooseEvent = { event?: string; detail?: string; phase?: number; ts?: number };
+
+/**
+ * SAF (prompt 255): hükmün açık saydığı kapı düşüşleri iki kümede — kullanıcının soruya cevap vererek kabul ettikleri ve ötekiler
+ * (işi durduranlar). Doğrulama özeti ve iş sonu kararı aynı ayrımı kullanır.
+ */
+export function openGateSplit(loose: ReadonlyArray<LooseEvent>): { blocking: GateFailure[]; userAccepted: GateFailure[] } {
+  // Denetim kaydı satırları (okuyucunun tipi gevşek); hüküm hesabı tam olay tipini ister.
+  const events = loose as ReadonlyArray<AuditEvent>;
+  const lastComplete = new Map<number, string | undefined>();
+  for (const e of events) if (e.event === `phase-${e.phase}-complete`) lastComplete.set(e.phase, e.detail);
+  const all = lastOutcomeByPhase([...events]).gateFailures;
+  const accepted = (f: GateFailure) => f.event !== "old-test-guard-fail" && userAcceptedDetail(lastComplete.get(f.phase));
+  return { blocking: all.filter((f) => !accepted(f)), userAccepted: all.filter(accepted) };
+}
+
+export function verdictTaskStop(loose: ReadonlyArray<LooseEvent>): { phases: number[]; reason: string } | null {
+  const events = loose as ReadonlyArray<AuditEvent>;
+  const open = openGateSplit(loose).blocking;
+  if (open.length === 0) return null;
+  const oldTest = open.some((f) => f.event === "old-test-guard-fail") ? oldTestGuardFailFiles(events) : null;
+  const others = open.filter((f) => f.event !== "old-test-guard-fail");
+  const parts: string[] = [];
+  if (others.length > 0) {
+    parts.push(
+      `hüküm KISMÎ, düşük kalan kapı: ${others.map((f) => `Faz ${f.phase} (${f.event})`).join(", ")}; nedenini doğrulama ` +
+        "özetinde gör, düzeltilmesini istiyorsan işi yeniden dene",
+    );
+  }
+  if (oldTest !== null) parts.push(oldTestGuardStopReason(oldTest));
+  return { phases: open.map((f) => f.phase), reason: parts.join("; ") };
 }

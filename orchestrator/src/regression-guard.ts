@@ -431,3 +431,77 @@ export async function removeRefutedAdversarialTests(
     );
   }
 }
+
+// ───────── Prompt 255: kapı onarımı gerileme yaratırsa geri al ve aynı onarıma dön ─────────
+
+/** Prompt 255: gerileme yaratan kapı onarımı geri alındı, aynı onarıma dönülüyor. */
+export const GATE_FIX_REGRESSION_RETURN_EVENT = "gate-fix-regression-return";
+/** Prompt 255: dönüş hakkı bitti ya da geri alma yapılamadı; onarım geri alınmış (ya da alınamamış) hâlde akış durur. */
+export const GATE_FIX_REGRESSION_STOP_EVENT = "gate-fix-regression-stop";
+export const GATE_FIX_ASK_RETRY = "Onarımı 3 kez daha dene";
+export const GATE_FIX_ASK_STOP = "Dur — kapı düşmüş kalsın";
+
+/**
+ * Prompt 255 (deneme 277): kapı içi onarım kapıyı geçirdi ama önceden geçen testleri kırdı (`regression-guard-fail`). Onarım geri
+ * alınır (ilk onarımdan önceki yedek) ve AYNI onarım kırılan testlerin çıktısıyla yeniden koşar, en çok `FIX_SUITE_MAX_RETURNS`
+ * kez (prompt 246, 251, 254 deseni). Kırık testle sonraki faza geçilmez:
+ * - "resolved": yeniden onarım kapıyı geçirdi ve takım temele göre yeni kırılma göstermedi (ya da takım koşulamadı: bugünkü
+ *   "doğrulanamadı" yolu, görünür satırı `runRegressionGuard` yazar).
+ * - "gate-fail": yeniden onarım tutmadı ya da kapı yine düştü (kod onarımdan sonraki hâlinde; çağıranın bugünkü hata yolu).
+ * - "stopped": hak bitti (ve kullanıcı durdurdu ya da soru verilmedi) ya da geri alma yapılamadı → onarım geri alınmış hâlde,
+ *   kapı düşmüş kalır; çağıran görünür durur.
+ * Kayıt ve ileti bu işlevde; geri alma, onarım, kapı ve takım koşusu çağırandan.
+ */
+export async function gateFixRegressionReturns(p: {
+  phase: number;
+  label: string;
+  failureText: string;
+  restore: () => Promise<boolean>;
+  retryFix: (returnNote: string) => Promise<"gate-pass" | "gate-fail" | "not-held">;
+  guard: () => Promise<{ ran: boolean; pass?: boolean; failureText?: string }>;
+  record: (event: string, detail: string) => Promise<void>;
+  /** Verilirse hak bitince sorulur ("tekrar dene" yeni bir 3 dönüş açar); verilmezse doğrudan "stopped" (çağıran sorar). */
+  ask?: (question: string, options: string[]) => Promise<string>;
+}): Promise<{ kind: "resolved" | "gate-fail"; returns: number } | { kind: "stopped"; returns: number; failureText: string; restored: boolean }> {
+  let text = p.failureText;
+  let returns = 0;
+  let round = 0;
+  for (;;) {
+    const restored = await p.restore();
+    if (!restored) {
+      await p.record(GATE_FIX_REGRESSION_STOP_EVENT, `phase=${p.phase} returns=${returns} restored=false`);
+      emitChatMessage(
+        "error",
+        `🛑 ${p.label}: onarım önceden geçen testleri kırdı ve onarım GERİ ALINAMADI (yedek yok ya da geri yükleme düştü) — akış duruyor, elle bak.\n\n${text.slice(0, 700)}`,
+      );
+      return { kind: "stopped", returns, failureText: text, restored: false };
+    }
+    if (round >= FIX_SUITE_MAX_RETURNS) {
+      emitChatMessage("system", `🛑 ${p.label}: ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da onarım önceden geçen testleri kırıyor; onarım geri alındı.`);
+      const pick = p.ask
+        ? await p.ask(
+            `${p.label}: kapı onarımı ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da önceden geçen testleri kırıyor. Onarım geri alındı, ` +
+              `kapı düşmüş durumda. Kırık testler ve çıktının sonu:\n\n${text.slice(0, 900)}\n\nNe yapalım?`,
+            [GATE_FIX_ASK_RETRY, GATE_FIX_ASK_STOP],
+          )
+        : GATE_FIX_ASK_STOP;
+      if (pick !== GATE_FIX_ASK_RETRY) {
+        await p.record(GATE_FIX_REGRESSION_STOP_EVENT, `phase=${p.phase} returns=${returns} restored=true`);
+        return { kind: "stopped", returns, failureText: text, restored: true };
+      }
+      round = 0;
+    }
+    round++;
+    returns++;
+    await p.record(GATE_FIX_REGRESSION_RETURN_EVENT, `phase=${p.phase} return=${round}/${FIX_SUITE_MAX_RETURNS} | ${text.slice(0, 200)}`);
+    emitChatMessage(
+      "system",
+      `↩️ ${p.label}: onarım önceden geçen testleri kırdı; onarım geri alındı, aynı onarıma kırık testlerle dönülüyor (${round}/${FIX_SUITE_MAX_RETURNS}).`,
+    );
+    const r = await p.retryFix(fixSuiteReturnNote(text, round));
+    if (r !== "gate-pass") return { kind: "gate-fail", returns };
+    const g = await p.guard();
+    if (!g.ran || g.pass !== false) return { kind: "resolved", returns };
+    text = g.failureText ?? "";
+  }
+}

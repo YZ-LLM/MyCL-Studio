@@ -1002,3 +1002,14 @@ export function securityAcceptanceRecord(
         message: `⚠️ Faz ${phase} güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).`,
       };
 }
+
+/** Prompt 255: güvenlik kapısının otomatik kabulü reddedildi (çözümleme okunamadı; kapı düşmüş kalır, kullanıcıya sorulur). */
+export const SECURITY_AUTO_ACCEPT_REFUSED_EVENT = "security-auto-accept-refused";
+
+/**
+ * SAF (prompt 255): Faz 13'te hata çözümlemesi koştu ama sonucu yok (null) → okunamadı. Çözümleme hiç koşmadıysa (yakınsama
+ * kırıcının otomatik kabul yolu) okunamadı sayılmaz.
+ */
+export function securityAnalysisUnreadable(p: { analysisRan: boolean; pending: unknown }): boolean {
+  return p.analysisRan && (p.pending === null || p.pending === undefined);
+}

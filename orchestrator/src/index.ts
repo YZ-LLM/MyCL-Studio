@@ -178,7 +178,7 @@ import {
   stoppedTasksToClose,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence, oldTestGuardFailFiles, oldTestGuardStopReason } from "./task-completion.js";
+import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence, oldTestGuardFailFiles, openGateSplit, verdictTaskStop } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   askqWaitTotalMs,
@@ -222,6 +222,8 @@ import {
   emitBlockingFindingAskq,
   askqOffersAcceptOverride,
   securityAcceptanceRecord,
+  securityAnalysisUnreadable,
+  SECURITY_AUTO_ACCEPT_REFUSED_EVENT,
 } from "./error-analysis.js";
 import {
   type FindingQueue,
@@ -287,6 +289,8 @@ import {
   runRegressionGuard,
   captureFixSuiteBase,
   fixWithSuiteReturns,
+  FIX_SUITE_MAX_RETURNS,
+  gateFixRegressionReturns,
   recordFixSuiteOutcome,
   runFixSuite,
   type FixSuiteBase,
@@ -419,6 +423,7 @@ import {
   describeSnapshot,
   disarmRollback,
   armFixSeriesRollback,
+  type FixSnapshot,
 } from "./fix-snapshot.js";
 import {
   armLlmOutageWait,
@@ -1215,10 +1220,14 @@ async function emitVerificationSummary(state: State): Promise<void> {
   const installable: Array<{ n: number; dim: string; detail: string }> = [];
   // Projede ÇÖZÜLEMEZ boşluklar (MyCL'in kendi kaynağı gerekiyor) — aşağıda prompta çevrilir.
   const sourceGaps: SourceGap[] = [];
+  // Prompt 255: hükmün kendi hesabı (`lastOutcomeByPhase`) — özet hükümle aynı şeyi söyler.
+  const { blocking: openGates, userAccepted } = openGateSplit(thisIter);
+  const openGatePhases = new Set([...openGates, ...userAccepted].map((f) => f.phase));
   for (const [nStr, dim] of Object.entries(GATE_DIMS)) {
     const n = Number(nStr);
     const skip = thisIter.find((e) => e.event === `phase-${n}-skipped`);
-    const done = thisIter.some((e) => e.event === `phase-${n}-complete`);
+    // Prompt 255: hükmün açık saydığı kapı (ör. otomatik kabulle geçilen güvenlik) "✅ Doğrulandı" listesine girmez; aşağıda ❌ satırı.
+    const done = thisIter.some((e) => e.event === `phase-${n}-complete`) && !openGatePhases.has(n);
     // 2026-08-03 (mahkeme bulgusu): ana komut yoktu AMA stack bağımsız alt taramalar gerçekten koştuysa
     // bu boyut ÖLÇÜLDÜ — "DOĞRULANMADI" demek ve "aracı kur" işi açmak yanlış alarm olurdu (node
     // projelerinde `npm run perf` script'i yok; ölçümü bundle-budget + sayfa skoru yapıyor).
@@ -1280,8 +1289,19 @@ async function emitVerificationSummary(state: State): Promise<void> {
   }
   const lines = [`🔎 **Doğrulama özeti**`];
   if (passed.length) lines.push(`✅ Doğrulandı: ${passed.join(", ")}`);
-  // Prompt 254: akış sonu eski test emniyeti düştüyse özet de hükümle aynı şeyi söyler.
-  const guardFiles = oldTestGuardFailFiles(thisIter);
+  // Prompt 254 + 255: hükmün açık saydığı kapılar (akış sonu eski test emniyeti dahil) — özet hükümle aynı şeyi söyler.
+  const failedDims = openGates
+    .filter((f) => f.event !== "old-test-guard-fail" && f.event !== "realapp-verify-fail")
+    .map((f) => `${GATE_DIMS[f.phase] ?? `Faz ${f.phase}`} (Faz ${f.phase}, ${f.event})`);
+  if (failedDims.length > 0) {
+    lines.push(`❌ **Düşük kalan kapı**: ${failedDims.join(", ")} — bu koşu YEŞİL DEĞİL, iş tamamlandı sayılmadı.`);
+  }
+  if (userAccepted.length > 0) {
+    lines.push(
+      `⚠️ **Senin kabulünle geçildi (doğrulanmadı)**: ${userAccepted.map((f) => `${GATE_DIMS[f.phase] ?? `Faz ${f.phase}`} (Faz ${f.phase})`).join(", ")}.`,
+    );
+  }
+  const guardFiles = openGates.some((f) => f.event === "old-test-guard-fail") ? oldTestGuardFailFiles(thisIter) : null;
   if (guardFiles !== null) {
     lines.push(
       `❌ **Eski test koruması düştü** — daha önce var olan testin beklentisi onaysız değişti` +
@@ -8379,19 +8399,21 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
     auditReadable = false;
     log.warn("orchestrator", "tamamlanma kanıtı için audit okunamadı", { error: String(e) });
   }
-  // Prompt 254: akış sonu eski test emniyeti düştüyse (hüküm PASS değil) iş "Tamamlandı" damgalanmaz: kuyrukta görünür bekler
-  // (otomatik yeniden koşmaz), iş sonu kaydı "stopped", son ileti neyin eksik olduğunu ve kullanıcının ne yapabileceğini söyler.
-  const guardFiles = oldTestGuardFailFiles(iterEvents);
-  if (guardFiles !== null) {
-    const why = oldTestGuardStopReason(guardFiles);
+  // Prompt 254 + 255: hüküm PASS değilse (bu yinelemede açık kalan kapı düşüşü; akış sonu eski test emniyeti de) iş "Tamamlandı"
+  // damgalanmaz: kuyrukta görünür bekler (otomatik yeniden koşmaz), iş sonu kaydı "stopped", son ileti neyin eksik olduğunu ve
+  // kullanıcının ne yapabileceğini söyler. Kullanıcının soruya cevap vererek kabul ettiği kapı durdurmaz. Pencere bilinmiyorsa
+  // (kayıt okunamadı) karar aşağıdaki bugünkü yoldadır.
+  const verdictStop = auditReadable && windowComplete ? verdictTaskStop(iterEvents) : null;
+  if (verdictStop !== null) {
+    const why = verdictStop.reason;
     await appendAuditModule(projectRoot, {
       ts: Date.now(),
       phase: (runtime.state?.current_phase ?? 17) as PhaseId,
       event: "task-completion-refused",
       caller: "mycl-orchestrator",
-      detail: `old-test-guard-fail ${guardFiles.join(", ")}`.slice(0, 300),
+      detail: `verdict-not-pass phases=${verdictStop.phases.join(",")} | ${why}`.slice(0, 300),
     }).catch(() => {});
-    await returnTaskToPending(projectRoot, doneId, `eski test koruması: ${why}`, { noAutoRetry: why, lastFailMax: 400 });
+    await returnTaskToPending(projectRoot, doneId, `hüküm PASS değil: ${why}`, { noAutoRetry: why, lastFailMax: 400 });
     await emitQueueChangedFor(projectRoot);
     return;
   }
@@ -11355,6 +11377,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       if (next === 13) {
         emitPhaseChanged(13, 13, "error");
         markPhaseRowFailed(state.project_root, 13, Date.now()); // prompt 194: faz satırı "düştü"
+        // Prompt 255: onarım gerileme yarattı ve 3 dönüşte düzelmedi (onarım geri alındı) → analiz ve otomatik kabul yok, kullanıcıya sorulur.
+        let sec13RegressionStopped = false;
         // YZLLM 2026-06-11 ("Faz 11/13'teydim niye Faz 8'e döndü"): Faz 13 güvenlik bulgusunu ÖNCE FAZIN İÇİNDE
         // odaklı-minimal düzelt + Faz 13'ü YENİDEN doğrula (diğer mekanik gate'ler gibi). Çözülürse Faz 8'e/codegen'e
         // HİÇ dönmez (8→9→…→13 yeniden-koşma yok). Yalnız Oto-cevap açıkken + bir kez (gateAutofixTried).
@@ -11388,9 +11412,14 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
           const rgBase13 = await captureRegressionBaseline(state, 13);
           // Prompt 69: tüm denemelerin değiştirdiği dosyalar (kapı geçince uygulama güncel hâliyle yeniden başlatılır).
           const sec13Edited = new Set<string>();
+          // Prompt 255: ilk onarımdan önceki yedek ve kapının o andaki hatası — onarım gerileme yaratırsa buraya geri alınır ve
+          // aynı onarım bu hatayla yeniden koşar.
+          let sec13FirstSnap: FixSnapshot | undefined;
+          const sec13OrigErr = outcome.stderr;
           // İlk düşüşte her zaman bir deneme (bugünkü davranış); sonrakiler securityAutofixNext'e bağlı.
           for (;;) {
             const fix13 = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), outcome.stderr);
+            sec13FirstSnap ??= fix13.snapshot;
             sec13Attempts++;
             for (const f of fixChangedFiles(fix13)) sec13Edited.add(f); // prompt 221: Edit kaydı ∪ dosya durumu
             // Düzeltme manifesti değiştirdiyse kapıdan ÖNCE kurulum (kilit dosyası + kurulu paketler eşleşsin).
@@ -11448,14 +11477,49 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             _securityNoProgress = 0;
             // Güvenlik düzeltmesi kodu değiştirdi → testleri bozmuş olabilir; regresyon guard (YZLLM 2026-06-12).
             const rg13 = await runRegressionGuard(state, cfg, 13, rgBase13);
-            if (rg13.ran && rg13.pass === false) {
-              // Prompt 58: düşüş nedeni kırılan testlerin adını ve çıktı özetini taşır (mahkeme ve hata analizi görsün).
-              outcome = {
-                kind: "fail",
-                rescans: 0,
-                stderr: `regression-guard: security fix broke tests${rg13.failureText ? `\n\n${rg13.failureText}` : ""}`,
-              };
-              // continue ETME — aşağıdaki analiz/accept-continue regresyonu ele alsın.
+            // Prompt 255: gerileme → onarım geri alınır, aynı onarıma kırık testlerle en çok 3 dönüş; kırık testle Faz 14'e geçilmez.
+            const ret13 =
+              rg13.ran && rg13.pass === false
+                ? await gateFixRegressionReturns({
+                    phase: 13,
+                    label: "Faz 13 (Güvenlik) onarımı",
+                    failureText: rg13.failureText ?? "",
+                    restore: async () => (sec13FirstSnap ? (await restoreSnapshotWithReport(sec13FirstSnap, state.project_root).catch(() => null))?.ok === true : false),
+                    retryFix: async (note) => {
+                      const again = await runGateAutofix(state, cfg, 13, phaseLabelTR(13, spec), `${sec13OrigErr}${note}`);
+                      for (const f of fixChangedFiles(again)) sec13Edited.add(f);
+                      const instAgain = again.ran ? await installAfterFixIfNeeded(state, fixChangedFiles(again)) : null;
+                      if (!fixHeld(again, instAgain)) return "not-held";
+                      const re = await new MechanicalRunnerBase({
+                        tag: "phase-13",
+                        displayLabel: phaseLabelTR(13, spec),
+                        phaseId: 13,
+                        state,
+                        mechanical: spec.mechanical_config,
+                        pass_event: passEvent,
+                        fail_event: failEvent,
+                        changedScope: state.changed_scope?.files,
+                      }).run();
+                      if (re.kind === "pass" || re.kind === "skipped") return "gate-pass";
+                      outcome = re;
+                      return "gate-fail";
+                    },
+                    guard: () => runRegressionGuard(state, cfg, 13, rgBase13),
+                    record: (event, detail) =>
+                      appendAuditModule(state.project_root, { ts: Date.now(), phase: 13, event, caller: "mycl-orchestrator", detail }).catch(() => {}),
+                  })
+                : null;
+            if (ret13 && ret13.kind !== "resolved") {
+              if (ret13.kind === "stopped") {
+                // Onarım geri alındı (kapı yine düşük): kullanıcıya sorulur — otomatik kabul ya da yeni analiz yok.
+                sec13RegressionStopped = true;
+                outcome = {
+                  kind: "fail",
+                  rescans: 0,
+                  stderr: `${sec13OrigErr}\n\nregression-guard: security fix broke tests ${FIX_SUITE_MAX_RETURNS} times and was rolled back\n\n${ret13.failureText}`,
+                };
+              }
+              // "gate-fail": yeniden onarım kapıyı geçirmedi → güncel çıktıyla aşağıdaki analiz yolu (bugünkü).
             } else {
               await restartAppAfterInPhaseFix(state, 13, [...sec13Edited], false);
               // Prompt 133: Faz 13'ün düzeltmesi ürün dosyasına dokunduysa önceki kesin kapılar yeniden koşar (bir kez).
@@ -11501,7 +11565,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         }
         // Prompt 146: karar noktası — Faz 13'ün kendi analiz yolu failPhase'den geçmez; bütçe aşıldıysa analiz başlamaz.
         if (await failIfPhaseBudgetExceeded(13 as PhaseId, outcome.stderr)) return;
-        if (runtime.state && runtime.config && !secMaxedOut) {
+        if (runtime.state && runtime.config && !secMaxedOut && !sec13RegressionStopped) {
           const analysis13 = await analyzeAndAskError(
             runtime.state,
             runtime.config,
@@ -11552,9 +11616,36 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             `🔎 Güvenlik taraması ${pending.findings.length} ayrı sorun buldu — her birini ayrı ayrı soracağım (bu 1.'si; çözünce sonrakine geçeceğim).`,
           );
         }
+        // Prompt 255 (deneme 277): hata çözümlemesi koştu ama sonucu okunamadı (`analyzeAndAskError` null: model çıktısında geçerli
+        // blok yok, CLI ya da API hatası) → kapı model çıktısı okunamadığı için kendiliğinden KABUL edilmez. Görünür hata, kapı düşmüş
+        // kalır, aşağıdaki kullanıcı sorusu açılır (yalnız kullanıcı cevaplar). Yakınsama kırıcının bilinçli otomatik kabulü
+        // (`secMaxedOut`, bulgular azalmıyor) ayrı bir yoldur, değişmedi.
+        const analysisUnreadable = securityAnalysisUnreadable({
+          analysisRan: !secMaxedOut && !sec13RegressionStopped && Boolean(runtime.state && runtime.config),
+          pending,
+        });
+        if (analysisUnreadable) {
+          await appendAuditModule(state.project_root, {
+            ts: Date.now(),
+            phase: 13,
+            event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT,
+            caller: "mycl-orchestrator",
+            detail: "analysis-unreadable",
+          }).catch(() => {});
+          emitChatMessage(
+            "error",
+            "🔴 Faz 13: güvenlik kapısı düştü ve hata çözümlemesi okunamadı — kapı kendiliğinden kabul EDİLMİYOR, düşmüş kalıyor; nasıl ilerleneceğine sen karar ver.",
+          );
+        }
         // Emin-fix dalında FOREIGN'de emitSecurityFixImpact ile dokunulan davranış GÖSTERİLİR (kör değil). Non-foreign davranış
         // BİREBİR (emin-fix VEYA otomatik accept-continue).
-        if (auto) {
+        if (sec13RegressionStopped) {
+          emitChatMessage(
+            "error",
+            "🔴 Faz 13: güvenlik onarımı üç dönüşte de önceden geçen testleri kırdı ve geri alındı — kapı düşmüş kalıyor, kendiliğinden kabul EDİLMİYOR; nasıl ilerleneceğine sen karar ver.",
+          );
+        }
+        if (auto && !analysisUnreadable && !sec13RegressionStopped) {
           // ELLE DÜZELTME YOK (YZLLM 2026-06-14): otomatik fix varsa uygula; yoksa OTOMATİK "kabul et + devam" (LOUD).
           if (pending?.auto_selected_solution) {
             runtime.pendingErrorAnalysis = pending;
@@ -11864,16 +11955,55 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             // Regresyon guard: tüm testleri yeniden koş; kırmızıysa bu faz fail'e döner (sessiz bozulma engellenir).
             if (next >= 9) {
               const rg = await runRegressionGuard(state, cfg, next, rgBase);
-              if (rg.ran && rg.pass === false) {
-                // Prompt 58: düşüş nedeni kırılan testlerin adını ve çıktı özetini taşır (mahkeme ve hata analizi görsün).
-                outcome = {
-                  kind: "fail",
-                  rescans: 0,
-                  stderr: `regression-guard: fix broke tests${rg.failureText ? `\n\n${rg.failureText}` : ""}`,
-                };
-                // continue ETME — aşağıdaki investigate+solve bu regresyonu ele alsın.
-                // Mahkeme yönlendirmeli denemede: değişiklik geri alınır, bugünkü yol (escalate kabulü) sürer.
-                await reportCourtFix(false, "gerileme koruması testleri kırmızı buldu");
+              // Prompt 255 (deneme 277): onarım önceden geçen testleri kırdı → onarım geri alınır, aynı onarıma kırık testlerin
+              // çıktısıyla en çok 3 dönüş, sonra sorulur; kırık testle sonraki faza geçilmez.
+              const firstSnap = courtFix?.snapshot;
+              const origErr = outcomeBeforeCourtFix.stderr;
+              const ret =
+                rg.ran && rg.pass === false
+                  ? await gateFixRegressionReturns({
+                      phase: next,
+                      label: `Faz ${next} (${phaseLabelTR(next, spec)}) onarımı`,
+                      failureText: rg.failureText ?? "",
+                      restore: async () => (firstSnap ? (await restoreSnapshotWithReport(firstSnap, state.project_root).catch(() => null))?.ok === true : false),
+                      retryFix: async (note) => {
+                        const again = await runGateAutofix(state, cfg, next, phaseLabelTR(next, spec), `${origErr}${note}`);
+                        const instAgain = again.ran ? await installAfterFixIfNeeded(state, fixChangedFiles(again)) : null;
+                        if (!fixHeld(again, instAgain)) return "not-held";
+                        courtFix = again;
+                        gateFixInstallFailed = instAgain?.kind === "failed";
+                        const re = await new MechanicalRunnerBase({
+                          tag: `phase-${next}`,
+                          displayLabel: phaseLabelTR(next, spec),
+                          phaseId: next,
+                          state,
+                          mechanical: spec.mechanical_config,
+                          pass_event: passEvent,
+                          fail_event: failEvent,
+                          changedScope: state.changed_scope?.files,
+                        }).run();
+                        if (re.kind === "pass" || re.kind === "skipped") return "gate-pass";
+                        outcome = re;
+                        return "gate-fail";
+                      },
+                      guard: () => runRegressionGuard(state, cfg, next, rgBase),
+                      record: (event, detail) =>
+                        appendAuditModule(state.project_root, { ts: Date.now(), phase: next, event, caller: "mycl-orchestrator", detail }).catch(() => {}),
+                      ask: askConsentChoice,
+                    })
+                  : null;
+              if (ret?.kind === "stopped") {
+                await failPhase(next, {
+                  lastFailReason:
+                    `Faz ${next} onarımı önceden geçen testleri kırdı; ${FIX_SUITE_MAX_RETURNS} geri dönüşte düzelmedi, onarım ` +
+                    `${ret.restored ? "geri alındı" : "GERİ ALINAMADI"} ve kapı düşük kaldı.\n\n${ret.failureText.slice(0, 800)}`,
+                  lastFailEscalatable: false,
+                });
+                return;
+              }
+              if (ret?.kind === "gate-fail") {
+                // Yeniden onarım kapıyı geçirmedi → güncel çıktıyla aşağıdaki investigate+solve (bugünkü hata yolu).
+                await reportCourtFix(false, "gerileme sonrası yeniden onarım kapıyı geçirmedi");
               } else {
                 await reportCourtFix(true, "gate-pass");
                 await restartAppAfterInPhaseFix(state, next, courtFix ? fixChangedFiles(courtFix) : [], gateFixInstallFailed);

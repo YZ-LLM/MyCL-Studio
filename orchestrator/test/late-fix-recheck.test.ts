@@ -69,7 +69,8 @@ describe("kablolama", () => {
   it("davranış regresyonu: dönüş kararı gerileme koruması YEŞİLKEN verilir (kırmızıyken bugünkü yol önce gelir)", () => {
     const i = src.indexOf("const rg = await runRegressionGuard(state, cfg, next, rgBase);");
     const late = src.indexOf("const late = await lateFixRecheck(state, next, courtFix ? fixChangedFiles(courtFix) : []);");
-    const rgFail = src.indexOf("if (rg.ran && rg.pass === false) {", i);
+    // Prompt 255: kırmızıda önce geri alıp aynı onarıma dönüş; dönüş tutmazsa bugünkü yol.
+    const rgFail = src.indexOf('if (ret?.kind === "gate-fail") {', i);
     expect(i).toBeGreaterThan(0);
     expect(rgFail).toBeGreaterThan(i);
     expect(late).toBeGreaterThan(rgFail);

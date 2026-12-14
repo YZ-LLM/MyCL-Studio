@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **Okunamayan güvenlik çözümlemesi kapıyı kabul ettirmez; gerileme yaratan kapı onarımı geri alınıp aynı onarıma en çok 3 kez dönülür; hüküm PASS değilse iş "tamamlandı" yazılmaz (prompt 255, deneme 277).**
+  - Neden: deneme 277'de Faz 13'ün onarımı semgrep'i geçirdi ama iki eski testi kırdı (`regression-guard-fail`). Geri alma yoktu; hata çözümlemesi okunamadı (`error-analysis-failed`) ve Oto-cevap dalı bunu "çözüm yok" sayıp `security_accepted_auto` yazdı. Kırık testler Faz 14'e taşındı; hüküm `PARTIAL gateFailures=[13]` iken iş kaydı "tamamlandı", son ileti "✅ bitti".
+  - Yazılan (yeni modül yok):
+    - `error-analysis.ts`: saf `securityAnalysisUnreadable`, olay adı `security-auto-accept-refused`. `index.ts` Faz 13: çözümleme koştu ve sonucu yoksa görünür 🔴, kayıt, otomatik kabul dalına girilmez, bugünkü kullanıcı sorusu açılır.
+    - `regression-guard.ts`: `gateFixRegressionReturns` (251'in `fixWithSuiteReturns` desenini kapı onarımına taşır): ilk onarımdan önceki yedeğe geri al, aynı onarımı kırık testlerin çıktısıyla yeniden koş, kapı ve takım yeniden; en çok 3 dönüş, sonra sor. `index.ts`: Faz 13 ve Faz 9 sonrası genel kapı dalına bağlandı; durunca genel kapıda `failPhase` (tırmanma yok), Faz 13'te kullanıcı sorusu.
+    - `task-completion.ts`: `openGateSplit` ve `verdictTaskStop` (hükmün kendi `lastOutcomeByPhase` hesabı). `onTaskMaybeComplete` 254'ün eski test dalının yerine bunu kullanır (tek yol); doğrulama özeti düşük kapıyı ✅ listesinden çıkarır, "❌ Düşük kalan kapı" satırı yazar.
+  - Davranış regresyonu (kural 14):
+    - PASS hükümlü istekte iş kaydı, son ileti ve özet aynı (açık düşüş yoksa `verdictTaskStop` null).
+    - Kullanıcının soruya cevap vererek kabul ettiği güvenlik bulgusu (`security_accepted_by_user`, `finding_accepted_permanently`) işi durdurmaz; özette ⚠️ satırında görünür. Kabul sorusu ve seçenekleri değişmedi.
+    - Yakınsama kırıcının otomatik kabulü (bulgular azalmıyor, çözümleme koşmaz) değişmedi.
+    - Gerileme yaratmayan kapı onarımı tek geçişte kapanır (Faz 10 lint, Faz 16 uçtan uca); dönüş yalnız `regression-guard-fail` ile açılır.
+    - Faz 14 mahkeme yönlendirmeli onarım yolu değişmedi; gerileme dönüşü tutmazsa `reportCourtFix(false)` bugünkü gibi geri alır.
+    - 254'ün eski test durma nedeni, kaydı ve özet satırı aynı metinle sürer.
+  - Testler: `gate-fix-regression-returns.test.ts` (dönüş, 3 dönüş sonra sor, tekrar dene, geri alma yapılamaz, kapı düşer, okunamayan çözümleme), `old-test-guard-task-end.test.ts` (277 olayları → iş durur; PASS → durmaz; kullanıcı kabulü durdurmaz; eski test hâli), `late-fix-recheck.test.ts` iğnesi güncellendi.
+  - Kırılma riski: hükmü PARTIAL olan ama bugün "tamamlandı" yazılan işler (ör. döngü kırıcının yumuşak geçişi) artık kuyrukta "⏸️ Bekliyor" kalır; kullanıcı yeniden dener ya da siler.
+  - Kural 15: yeni mekanizma yok; dönüş yardımcısı var olan `regression-guard.ts` modülünde, iş sonu kuralı 254'ün dalını genelleştirir.
+
 - **Eski test kaybı Faz 8 diliminin sonunda yakalanır; akış sonu emniyeti düşen iş "tamamlandı" yazılmaz (prompt 254, deneme 276).**
   - Neden: deneme 276'da Faz 8'in ilk dilimi önceki isteğin uçtan uca testini değiştirdi (dört yer). Faz 9'da eski davranış merceği bu dosya için hüküm vermedi; MyCL'in açtığı "eski test değişti" bulgusunu çürütücü "yalnız düzenleme" diye eledi. Kayıp ancak akış sonunda yakalandı (`old-test-guard-fail`, hüküm PARTIAL). Yine de iş "tamamlandı", son ileti "✅ bitti" oldu.
   - Yazılan (yeni modül yok):
