@@ -407,7 +407,8 @@ describe("prompt 194 ikinci kısım: akışa bağlantı (index.ts)", () => {
   });
 
   it("iki CSV kuyruk her değiştiğinde ve proje açılınca yazılır; yazım hatası sohbette görünür", () => {
-    expect(count("writeTaskLogs(")).toBe(4);
+    // Prompt 253: beşinci yer — "devam" yeni iş açıp durmuş işleri kapatınca.
+    expect(count("writeTaskLogs(")).toBe(5);
     expect(src).toContain("⚠️ İş parçası kaydı (CSV) yazılamadı: ");
   });
 

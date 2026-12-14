@@ -276,6 +276,8 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     const state = await loadOrInit(projectRoot);
     state.current_phase = 1;
     state.intent_summary = "Build a small backend utility function.";
+    // Prompt 253: gerçek akışta istek başlangıcı kuyruk başlatıcısında kurulur; yoksa akış Faz 5'e girmeden durur.
+    state.iteration_started_at = Date.now() - 1;
     await saveState(state);
     await appendAudit(projectRoot, { ts: Date.now(), phase: 1, event: "phase-1-complete", caller: "mycl-orchestrator" });
 
