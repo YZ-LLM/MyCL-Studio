@@ -101,6 +101,11 @@ export function computeRegression(baseline: Set<string>, after: Set<string>): Re
 export interface RegressionBaseline {
   failures: Set<string>;
   green: boolean;
+  /**
+   * Prompt 251: düzeltmeden hemen önce kırık olan ama bu isteğin son kabul edilen takım durumunda (çapa) geçen testler. Temelden
+   * çıkarılmıştır (önceden var olan sayılmaz); düzeltmeden sonra da kırıksa yeni kırılma sayılır, metin nedenini söyler.
+   */
+  brokenInRequest?: string[];
 }
 
 /**
@@ -198,7 +203,13 @@ export const REGRESSION_FAILURE_TEXT_MAX = 1400;
  * gerisi sayıyla), önceden kırık sayısı, temelde geçtikleri; temel yoksa ya da çıktı ayrıştırılamadıysa bunu söyleyen satır;
  * ardından `testFailureDigest`. Yeşil / yeni kırık yok → boş.
  */
-export function regressionFailureText(v: RegressionVerdict, hasBaseline: boolean, output: string): string {
+export function regressionFailureText(
+  v: RegressionVerdict,
+  hasBaseline: boolean,
+  output: string,
+  /** Prompt 251: temelden çıkarılan, bu istekte daha önce kırılmış testler (`RegressionBaseline.brokenInRequest`). */
+  brokenInRequest: readonly string[] = [],
+): string {
   if (v.kind === "green" || v.kind === "no-new") return "";
   const lines: string[] = [];
   if (v.kind === "new") {
@@ -210,7 +221,13 @@ export function regressionFailureText(v: RegressionVerdict, hasBaseline: boolean
         (v.regressed.length > shown.length ? ` (+${v.regressed.length - shown.length} more)` : ""),
     );
     lines.push(`Already broken before the fix (not caused by it): ${v.preExisting}.`);
-    lines.push("The newly broken tests PASSED in the baseline taken right before the fix — this fix broke them.");
+    const earlier = v.regressed.filter((t) => brokenInRequest.includes(t)).length;
+    lines.push(
+      earlier === 0
+        ? "The newly broken tests PASSED in the baseline taken right before the fix — this fix broke them."
+        : `${earlier} of them were already failing right before this fix, but PASSED at this request's last accepted test run — they ` +
+            "were broken earlier in THIS request (not pre-existing) and must pass again; the rest PASSED right before the fix.",
+    );
   } else {
     lines.push(
       hasBaseline

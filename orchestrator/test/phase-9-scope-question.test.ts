@@ -396,7 +396,7 @@ describe("bağlantı: dağıtım dönüşmüş bulguyu alır", () => {
     expect(apiFinal).toBeGreaterThan(api);
     expect(p9.indexOf("this.riskDecisions = decisions;", apiFinal)).toBeGreaterThan(apiFinal);
     const index = src("../src/index.ts");
-    expect(index).toContain("state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);");
+    expect(index).toContain("const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions);");
   });
   it("soru yanıtı koşan Faz 9 denetleyicisine düşer (önek index.ts dallarından hiçbirine takılmaz)", () => {
     expect(src("../src/index.ts")).not.toContain(SCOPE_ASKQ_ID_PREFIX);

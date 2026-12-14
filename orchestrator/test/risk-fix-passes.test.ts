@@ -262,7 +262,7 @@ describe("kablolama (prompt 170)", () => {
     );
   });
   it("kod geçişine kip verilir ve geçiş bitince temizlenir; güçlendirme işareti geçiş düşse de taşınır", () => {
-    expect(fn).toContain("probe_strengthen_mode: pass.kind === \"fix\" && \"strengthen\" in pass ? pass.strengthen : \"defer\"");
+    expect(fn).toContain("probe_strengthen_mode: \"strengthen\" in fixPass ? fixPass.strengthen : \"defer\"");
     expect(fn).toContain("else state = { ...state, pending_backend_fix: undefined, probe_strengthen_mode: undefined };");
     expect(fn).toContain("state = { ...state, probe_strengthen: (p8 as Phase8Controller).statePatch.probe_strengthen };");
     expect(fn).toContain("await runController(ctrl, () => ctrl.runDeferredTestStrengthening(), \"Testler güçlendiriliyor — Faz 8\");");

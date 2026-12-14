@@ -45,6 +45,7 @@ import {
   askImpactDecision,
   impactAlreadyApproved,
   recordImpactApprovals,
+  askConsentChoice,
 } from "./behavior-consent-gate.js";
 import { readBehaviorConsent } from "./behavior-consent.js";
 import {
@@ -278,8 +279,16 @@ import {
   sumSecurityFindings,
 } from "./security-convergence.js";
 import { runQualityAudit, DEFAULT_QUALITY_QUESTIONS } from "./quality-audit.js";
-import { captureRegressionBaseline, runRegressionGuard } from "./regression-guard.js";
-import { withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
+import {
+  captureRegressionBaseline,
+  runRegressionGuard,
+  captureFixSuiteBase,
+  fixWithSuiteReturns,
+  recordFixSuiteOutcome,
+  runFixSuite,
+  type FixSuiteBase,
+} from "./regression-guard.js";
+import { baselineFromRun, withoutTestNamesLine, type RegressionBaseline } from "./regression-diff.js";
 import { isApiAccountError, isEnvironmentError, environmentErrorAdvice, osBlockOf, isTimeoutHangOnly, overlayCompileFailureStep } from "./claude-api.js";
 import { decideTimeoutDivert, runTimeoutMultiAngle, TIMEOUT_DIVERT_MAX } from "./timeout-diagnosis.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
@@ -9287,7 +9296,7 @@ async function dispatchRiskFixes(
   stateIn: State,
   cfg: MyclConfig,
   decisions: { risk: string; decision: string; detail?: string; fix_phase?: string; axis?: string }[],
-): Promise<State> {
+): Promise<{ state: State; stop?: string }> {
   let state = stateIn;
   const fixesAll = (decisions ?? []).filter(
     (d) => String(d.decision).trim().toLowerCase() === "fix",
@@ -9391,6 +9400,8 @@ async function dispatchRiskFixes(
   let earlierPassFixedCount = 0;
   let closedCount = 0;
   let finalStrengthenOwed = false;
+  // Prompt 251: ilk düzeltme geçişinde alınan takım temeli (sonraki geçişlerde bir önceki kabul edilen koşu).
+  let fixSuite: FixSuiteBase | undefined;
   for (let k = 0; k <= passes.length; k++) {
     let pass: RiskFixPass | undefined = passes[k];
     if (pass === undefined) {
@@ -9477,84 +9488,113 @@ async function dispatchRiskFixes(
         : `${phaseName} <= ${items[0].detail.slice(0, 120)}`,
     }).catch(() => {});
 
-    // Hedefli-fix alanını set et — faz controller'ı bunu okuyup tüm-yeniden-yazma yerine hedefli düzeltme yapar.
-    if (target === 5) state = { ...state, pending_ui_tweak: fixText };
-    else if (target === 7) state = { ...state, pending_db_fix: fixText };
-    else state = { ...state, pending_backend_fix: fixText, probe_strengthen_mode: pass.kind === "fix" && "strengthen" in pass ? pass.strengthen : "defer" };
-    runtime.state = state;
+    // Prompt 251 (deneme 273): geçiş kapanışa sarılır. Geçişten sonra MyCL tam takımı koşar; düzeltmeden önceki temele göre yeni
+    // kırılma varsa aynı geçişe kesilmiş hata çıktısıyla döner (en çok 3), sonra sorar. Kırmızı takımla sessizce Faz 10'a geçilmez.
+    const fixPass = pass;
+    const runOnce = async (returnNote: string): Promise<"changed" | "unchanged"> => {
+      // Hedefli-fix alanını set et — faz controller'ı bunu okuyup tüm-yeniden-yazma yerine hedefli düzeltme yapar.
+      const passText = fixText + returnNote;
+      if (target === 5) state = { ...state, pending_ui_tweak: passText };
+      else if (target === 7) state = { ...state, pending_db_fix: passText };
+      else state = { ...state, pending_backend_fix: passText, probe_strengthen_mode: "strengthen" in fixPass ? fixPass.strengthen : "defer" };
+      runtime.state = state;
 
-    let p8: Phase8Controller | null = null;
-    try {
-      const ctrl =
-        target === 5
-          ? new Phase5Controller({ state, config: cfg, spec: fixSpec })
-          : target === 7
-            ? new Phase7Controller({ state, config: cfg, spec: fixSpec })
-            : (p8 = new Phase8Controller({ state, config: cfg, spec: fixSpec }));
-      // Prompt 189 A2: bütün bulguları düşman testi kaynaklı kod geçişine kanıtla kapanış adayı verilir (karar Faz 8'de, geçiş öncesi
-      // test temeli alındıktan sonra ve ajandan önce). Kayıt okunamazsa küme bilinmiyor sayılır, geçiş bugünkü gibi koşar.
-      const p8c = p8 as Phase8Controller | null;
-      if (p8c && items.every((it) => adversarialIdx.has(it.index))) {
-        const events = await readAuditLog(state.project_root).catch((e: unknown) => {
-          log.warn("orchestrator", "risk-fix: kanıtla kapanış için denetim kaydı okunamadı", e);
-          return [];
-        });
-        p8c.setEvidenceClosureCandidate({
-          red: adversarialRedTestsSince(events, state.iteration_started_at ?? 0),
-          earlierPassFixedCount,
-        });
-      }
-      const r = await runController(ctrl, () => ctrl.run(), `Risk düzeltiliyor — ${phaseName}`);
-      if (r === "complete") {
-        state = { ...state, ...ctrl.statePatch };
-        if (p8c?.closedByEvidence) {
-          // Prompt 189 A2: ajan koşmadı, düzeltilmiş sayılır. Kapanan geçiş son kod geçişiyse güçlendirme turu sona borçlu kalır.
-          closedCount += items.length;
-          if ("strengthen" in pass && pass.strengthen === "final") finalStrengthenOwed = true;
-          emitChatMessage("system", `✅ Risk ${counter} önceki düzeltme geçişinde giderildi (bağımsız düşman testi artık geçiyor).`);
-          await appendAuditModule(state.project_root, {
-            ts: Date.now(),
-            phase: 9,
-            event: "risk-fix-closed-by-evidence",
-            caller: "mycl-orchestrator",
-            detail: `risk ${counter}: ${items.map((it) => it.detail.slice(0, 60)).join(" | ")}`.slice(0, 300),
-          }).catch(() => {});
+      let p8: Phase8Controller | null = null;
+      let closed = false;
+      try {
+        const ctrl =
+          target === 5
+            ? new Phase5Controller({ state, config: cfg, spec: fixSpec })
+            : target === 7
+              ? new Phase7Controller({ state, config: cfg, spec: fixSpec })
+              : (p8 = new Phase8Controller({ state, config: cfg, spec: fixSpec }));
+        // Prompt 189 A2: bütün bulguları düşman testi kaynaklı kod geçişine kanıtla kapanış adayı verilir (karar Faz 8'de, geçiş öncesi
+        // test temeli alındıktan sonra ve ajandan önce). Kayıt okunamazsa küme bilinmiyor sayılır, geçiş bugünkü gibi koşar.
+        const p8c = p8 as Phase8Controller | null;
+        if (p8c && items.every((it) => adversarialIdx.has(it.index))) {
+          const events = await readAuditLog(state.project_root).catch((e: unknown) => {
+            log.warn("orchestrator", "risk-fix: kanıtla kapanış için denetim kaydı okunamadı", e);
+            return [];
+          });
+          p8c.setEvidenceClosureCandidate({
+            red: adversarialRedTestsSince(events, state.iteration_started_at ?? 0),
+            earlierPassFixedCount,
+          });
+        }
+        const r = await runController(ctrl, () => ctrl.run(), `Risk düzeltiliyor — ${phaseName}`);
+        if (r === "complete") {
+          state = { ...state, ...ctrl.statePatch };
+          if (p8c?.closedByEvidence) {
+            closed = true;
+            // Prompt 189 A2: ajan koşmadı, düzeltilmiş sayılır. Kapanan geçiş son kod geçişiyse güçlendirme turu sona borçlu kalır.
+            closedCount += items.length;
+            if ("strengthen" in fixPass && fixPass.strengthen === "final") finalStrengthenOwed = true;
+            emitChatMessage("system", `✅ Risk ${counter} önceki düzeltme geçişinde giderildi (bağımsız düşman testi artık geçiyor).`);
+            await appendAuditModule(state.project_root, {
+              ts: Date.now(),
+              phase: 9,
+              event: "risk-fix-closed-by-evidence",
+              caller: "mycl-orchestrator",
+              detail: `risk ${counter}: ${items.map((it) => it.detail.slice(0, 60)).join(" | ")}`.slice(0, 300),
+            }).catch(() => {});
+          } else {
+            // Prompt 189 A2: kapılarını geçen kod geçişinin "temelde kırık olup yeşile dönen" test sayısı (kanıtla kapanışın 3. koşulu).
+            if (p8c) earlierPassFixedCount += p8c.baselineFixedCount;
+            emitChatMessage(
+              "system",
+              many ? `✅ Risk ${counter} düzeltildi (${phaseName}, ${items.length} bulgu tek geçişte).` : `✅ Risk ${counter} düzeltildi (${phaseName}).`,
+            );
+          }
         } else {
-          // Prompt 189 A2: kapılarını geçen kod geçişinin "temelde kırık olup yeşile dönen" test sayısı (kanıtla kapanışın 3. koşulu).
-          if (p8c) earlierPassFixedCount += p8c.baselineFixedCount;
           emitChatMessage(
             "system",
-            many ? `✅ Risk ${counter} düzeltildi (${phaseName}, ${items.length} bulgu tek geçişte).` : `✅ Risk ${counter} düzeltildi (${phaseName}).`,
+            many
+              ? `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — geçişteki ${items.length} bulgunun hepsi açık bırakıldı, sonraki geçişe geçiyorum.`
+              : `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — açık bırakıldı, sonraki riske geçiyorum.`,
           );
         }
-      } else {
+      } catch (err) {
+        log.error("orchestrator", "risk-fix dispatch hata", err);
         emitChatMessage(
           "system",
           many
-            ? `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — geçişteki ${items.length} bulgunun hepsi açık bırakıldı, sonraki geçişe geçiyorum.`
-            : `⚠️ Risk ${counter} düzeltilemedi (${phaseName}) — açık bırakıldı, sonraki riske geçiyorum.`,
+            ? `⚠️ Risk ${counter} düzeltme hata verdi — geçişteki ${items.length} bulgunun hepsi açık bırakıldı: ${String(err).slice(0, 120)}`
+            : `⚠️ Risk ${counter} düzeltme hata verdi — açık bırakıldı: ${String(err).slice(0, 120)}`,
         );
+      } finally {
+        // Prompt 170: güçlendirme işareti geçiş düşse de taşınır (açılan tur sürdürmede ikinci kez açılmasın).
+        if (p8 && (p8 as Phase8Controller).statePatch.probe_strengthen) {
+          state = { ...state, probe_strengthen: (p8 as Phase8Controller).statePatch.probe_strengthen };
+        }
+        // Tek-seferlik tüketim: set ettiğim alanı her halükarda temizle (controller atlasa/patlasa bile sızmasın).
+        if (target === 5) state = { ...state, pending_ui_tweak: undefined };
+        else if (target === 7) state = { ...state, pending_db_fix: undefined };
+        else state = { ...state, pending_backend_fix: undefined, probe_strengthen_mode: undefined };
+        runtime.state = state;
+        await saveState(state).catch((e) => log.warn("orchestrator", "risk-fix saveState fail", e));
       }
-    } catch (err) {
-      log.error("orchestrator", "risk-fix dispatch hata", err);
-      emitChatMessage(
-        "system",
-        many
-          ? `⚠️ Risk ${counter} düzeltme hata verdi — geçişteki ${items.length} bulgunun hepsi açık bırakıldı: ${String(err).slice(0, 120)}`
-          : `⚠️ Risk ${counter} düzeltme hata verdi — açık bırakıldı: ${String(err).slice(0, 120)}`,
-      );
-    } finally {
-      // Prompt 170: güçlendirme işareti geçiş düşse de taşınır (açılan tur sürdürmede ikinci kez açılmasın).
-      if (p8 && (p8 as Phase8Controller).statePatch.probe_strengthen) {
-        state = { ...state, probe_strengthen: (p8 as Phase8Controller).statePatch.probe_strengthen };
-      }
-      // Tek-seferlik tüketim: set ettiğim alanı her halükarda temizle (controller atlasa/patlasa bile sızmasın).
-      if (target === 5) state = { ...state, pending_ui_tweak: undefined };
-      else if (target === 7) state = { ...state, pending_db_fix: undefined };
-      else state = { ...state, pending_backend_fix: undefined, probe_strengthen_mode: undefined };
-      runtime.state = state;
-      await saveState(state).catch((e) => log.warn("orchestrator", "risk-fix saveState fail", e));
+      return closed ? "unchanged" : "changed";
+    };
+    fixSuite ??= await captureFixSuiteBase(state);
+    const fs9 = fixSuite;
+    if ("unavailable" in fs9) {
+      // Takım koşulamıyor (temelde görünür satır yazıldı): geçiş bugünkü gibi tek kez koşar, doğrulama Faz 14'te.
+      await runOnce("");
+      continue;
     }
+    const suiteLabel = `Risk ${counter} (${phaseName})`;
+    const outcome = await fixWithSuiteReturns({
+      label: suiteLabel,
+      baseline: fs9.baseline,
+      runFix: runOnce,
+      runSuite: () => runFixSuite(state),
+      ask: askConsentChoice,
+    });
+    const stop = await recordFixSuiteOutcome(state, suiteLabel, outcome);
+    if (stop) return { state, stop };
+    // Kabul edilen koşu sonraki geçişin temelidir; takım koşulamadıysa öteki geçişler de koşmaz (görünür satır bir kez).
+    if (outcome.status === "unverified") fixSuite = { unavailable: outcome.unavailable ?? "takım koşulamadı" };
+    else if (outcome.run) fixSuite = { baseline: baselineFromRun(outcome.run.code, outcome.run.out) };
   }
   if (fixes.length > 0) {
     emitChatMessage(
@@ -9565,7 +9605,7 @@ async function dispatchRiskFixes(
         `). Kalite kapıları (Faz 10+) değişiklikleri doğrulayacak.`,
     );
   }
-  return state;
+  return { state };
 }
 
 /** Prompt 200: akış sonunda Faz 9'dan sonraki düzeltmelerin farkını inceleyen tur sınırı (bir istekte). */
@@ -9709,8 +9749,14 @@ async function runPostReviewCheck(stateIn: State, cfg: MyclConfig): Promise<"con
     emitChatMessage("system", "✅ Faz 9'dan sonra yapılan düzeltmelerin farkı incelendi — yeni düzeltme gerekmedi.");
     return "continue";
   }
-  state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
+  const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
+  state = dispatched.state;
   runtime.state = state;
+  if (dispatched.stop) {
+    // Prompt 251: düzeltme üç geri dönüşten sonra da testleri kırıyor ve kullanıcı durdurdu.
+    await failPhase(9, { lastFailReason: dispatched.stop, lastFailEscalatable: false });
+    return "stopped";
+  }
   state = await recordRiskReviewBaseFor(state, round);
   await note(`fixing round=${round} fixes=${fixes.length} | diff=${diff}`);
   emitChatMessage("system", "🔁 Odaklı incelemenin düzeltmeleri yapıldı — kesin kapılar Faz 10'dan yeniden koşuyor, sonra fark yeniden ölçülecek.");
@@ -10912,8 +10958,14 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         // YZLLM 2026-06-13: Faz 9 "fix" kararlarını ilgili faza (5/7/8) yönlendirip otomatik düzelt,
         // sonra Faz 9'a dön (mini-döngü; current_phase 9'da kalır, Faz 6 araya girmez). Düzeltmeler
         // state'i değiştirebilir (codegen sonuçları, dev-server pid) → dönen state'i kullan.
-        state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
+        const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions);
+        state = dispatched.state;
         runtime.state = state;
+        if (dispatched.stop) {
+          // Prompt 251: düzeltme üç geri dönüşten sonra da testleri kırıyor ve kullanıcı durdurdu → kırmızı takımla Faz 10'a geçilmez.
+          await failPhase(9, { lastFailReason: dispatched.stop, lastFailEscalatable: false });
+          return;
+        }
         // Prompt 200: incelemenin gördüğü ağaç (dağıtımın düzeltmeleri dahil) kaydedilir; akış sonunda bundan sonraki düzeltmelerin
         // farkı odaklı incelemeye girer.
         state = await recordRiskReviewBaseFor(state);

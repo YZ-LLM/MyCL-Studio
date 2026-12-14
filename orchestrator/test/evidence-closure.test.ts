@@ -200,7 +200,7 @@ describe("kablolama: kanıtla kapanış (prompt 189 A2)", () => {
 
   it("Faz 9 dağıtımı: kapanış iletisi, kaydı ve düzeltilmiş sayımı; kapılarını geçen geçişin kanıtı biriktirilir", () => {
     expect(fn).toContain(
-      'if (p8c?.closedByEvidence) { closedCount += items.length; if ("strengthen" in pass && pass.strengthen === "final") finalStrengthenOwed = true; ' +
+      'if (p8c?.closedByEvidence) { closed = true; closedCount += items.length; if ("strengthen" in fixPass && fixPass.strengthen === "final") finalStrengthenOwed = true; ' +
         'emitChatMessage("system", `✅ Risk ${counter} önceki düzeltme geçişinde giderildi (bağımsız düşman testi artık geçiyor).`);',
     );
     expect(fn).toContain('event: "risk-fix-closed-by-evidence",');

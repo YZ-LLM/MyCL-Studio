@@ -10,13 +10,63 @@ import { exec } from "node:child_process";
 import { resolveMechanicalCmd } from "./base/mechanical-runner.js";
 import { isApiAccountError, isEnvironmentError } from "./claude-api.js";
 import { safeEnv } from "./safe-env.js";
-import { appendAudit } from "./audit.js";
+import { appendAudit, readAuditLog } from "./audit.js";
+import { ADVERSARIAL_RED_TESTS_EVENT, parseAdversarialRedTests } from "./phase-8.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { REGRESSION_GUARD_GREEN_DETAIL } from "./harness-verdict.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
 import { baselineFromRun, regressionFailureText, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
+
+/**
+ * Prompt 251: Faz 9 düzeltmesinden sonra MyCL'in kabul ettiği takım durumu (yeşil, yeni kırılma yok ya da kullanıcı kırmızıyla
+ * devam dedi). Ayrıntı düşman testi kaydıyla aynı JSON (`{cmd, failures, files}`); isteğin test çapası olarak okunur.
+ */
+export const FIX_SUITE_EVENT = "risk-fix-suite";
+
+type AnchorEvent = { phase: number; event: string; ts?: number; detail?: unknown };
+
+/**
+ * SAF (prompt 251, deneme 273): bu isteğin son kabul edilen test durumu (çapa): yinelemenin son düşman testi kaydı (Faz 8 sonu) ya da
+ * son Faz 9 düzeltme kaydı (`FIX_SUITE_EVENT`), hangisi sonraysa; ikisi de yoksa ve Faz 8 tam takım yeşille kapandıysa (`suite=true`)
+ * boş küme. Kayıt okunamıyor, kümesi bilinmiyor ya da başka komutla alınmışsa null (çapa yok: temel bugünkü gibi).
+ */
+export function requestSuiteAnchor(events: ReadonlyArray<AnchorEvent>, sinceTs: number, cmd: string): Set<string> | null {
+  let last: AnchorEvent | null = null;
+  let suiteGreen = false;
+  for (const e of events) {
+    if ((e.ts ?? 0) < sinceTs) continue;
+    if ((e.phase === 8 && e.event === ADVERSARIAL_RED_TESTS_EVENT) || (e.phase === 9 && e.event === FIX_SUITE_EVENT)) last = e;
+    if (e.phase === 8 && e.event === "phase-8-complete" && /(?:^|\s)suite=true(?:\s|$)/.test(String(e.detail ?? ""))) suiteGreen = true;
+  }
+  if (!last) return suiteGreen ? new Set() : null;
+  const r = parseAdversarialRedTests(last.detail);
+  if (!r || r.failures === null || r.cmd !== cmd) return null;
+  return new Set(r.failures);
+}
+
+/**
+ * SAF (prompt 251): düzeltme öncesi temelden, isteğin çapasında geçen testleri çıkarır. Deneme 273: Faz 9'un arayüz düzeltmesi on
+ * testi kırdı; Faz 10'un lint düzeltmesinden önce alınan temel onları "önceden var olan" saydı, kırmızı takım Faz 14'e kadar yürüdü.
+ * Çapa yoksa ya da temel yeşilse temel aynen.
+ */
+export function withRequestAnchor(base: RegressionBaseline, anchor: Set<string> | null): RegressionBaseline {
+  if (!anchor || base.green) return base;
+  const broken = [...base.failures].filter((t) => !anchor.has(t));
+  if (broken.length === 0) return base;
+  return { failures: new Set([...base.failures].filter((t) => anchor.has(t))), green: false, brokenInRequest: broken };
+}
+
+/** Çapayı denetim kaydından okur; okunamazsa null (temel bugünkü gibi, görünür log). */
+async function anchorFor(state: State, cmd: string): Promise<Set<string> | null> {
+  try {
+    return requestSuiteAnchor(await readAuditLog(state.project_root), state.iteration_started_at ?? 0, cmd);
+  } catch (e) {
+    log.warn("regression-guard", "istek çapası okunamadı — temel düzeltme öncesi koşuya göre", { error: String(e) });
+    return null;
+  }
+}
 
 const execAsync = promisify(exec);
 
@@ -49,14 +99,19 @@ export async function captureRegressionBaseline(state: State, afterPhase: PhaseI
   emitChatMessage("system", `📋 Faz ${afterPhase} düzeltmesi öncesi test temeli alınıyor (önceden kırık testleri yeni kırılmalardan ayırmak için)…`);
   const { code, out } = await runSuite(cmd, state.project_root);
   if (code !== 0 && (isApiAccountError(out) || isEnvironmentError(out))) return null;
-  const base = baselineFromRun(code, out);
+  const raw = baselineFromRun(code, out);
+  const base = raw === null ? null : withRequestAnchor(raw, await anchorFor(state, cmd));
+  const earlier = base?.brokenInRequest?.length ?? 0;
   emitChatMessage(
     "system",
     base === null
       ? "📋 Test temeli: takım kırmızı ama kırık testler ayrıştırılamadı — düzeltme sonrası kırmızı, regresyon sayılacak."
       : base.green
         ? "📋 Test temeli YEŞİL — düzeltme sonrası herhangi bir kırık regresyon sayılır."
-        : `📋 Test temeli: ${base.failures.size} test düzeltmeden ÖNCE de kırık. Düzeltme sonrası yalnız YENİ kırılma regresyon sayılır.`,
+        : `📋 Test temeli: ${base.failures.size} test düzeltmeden ÖNCE de kırık. Düzeltme sonrası yalnız YENİ kırılma regresyon sayılır.` +
+          (earlier > 0
+            ? ` ${earlier} kırık test bu istekte daha önce kırıldı (isteğin son kabul edilen test koşusunda geçiyordu) — önceden var olan sayılmadı.`
+            : ""),
   );
   return base;
 }
@@ -143,6 +198,148 @@ export async function runRegressionGuard(
     ran: true,
     pass,
     note: pass ? (v.kind === "no-new" ? "yeni kırılma yok" : "geçti") : "regresyon",
-    ...(pass ? {} : { failureText: regressionFailureText(v, baseline !== null, out) }),
+    ...(pass ? {} : { failureText: regressionFailureText(v, baseline !== null, out, baseline?.brokenInRequest) }),
   };
+}
+
+// ───────────────── Prompt 251: Faz 9 düzeltmesinden sonra tam takım ve aynı düzeltmeye geri dönüş ─────────────────
+
+/** Bir düzeltmeye en çok kaç kez geri dönülür (prompt 246'daki dilim döngüsüyle aynı sınır). */
+export const FIX_SUITE_MAX_RETURNS = 3;
+export const FIX_SUITE_ASK_NEXT = "Faz 10'a geç (kırık testler Faz 14'te yeniden ölçülür)";
+export const FIX_SUITE_ASK_STOP = "Akışı durdur";
+
+/** Takım koşusu: koştu (komut, çıkış kodu, çıktı) ya da koşulamadı (görünür neden). */
+export type FixSuiteRun = { cmd: string; code: number; out: string } | { unavailable: string };
+
+/** Stack profilinin `test` komutuyla tam takımı koşar. Komut yok, çözümlenemiyor ya da ortam/hesap hatası: koşulamadı (neden). */
+export async function runFixSuite(state: State): Promise<FixSuiteRun> {
+  let cmd: string | null;
+  try {
+    cmd = await resolveMechanicalCmd({ type: "profile_key", key: "test" }, state);
+  } catch (e) {
+    return { unavailable: `test komutu çözümlenemedi (${String(e).slice(0, 80)})` };
+  }
+  if (!cmd) return { unavailable: "stack profilinde test komutu yok" };
+  const r = await runSuite(cmd, state.project_root);
+  if (r.code !== 0 && (isApiAccountError(r.out) || isEnvironmentError(r.out))) {
+    return { unavailable: `test koşusu ortam ya da hesap hatası verdi (${r.out.trim().slice(0, 80)})` };
+  }
+  return { cmd, code: r.code, out: r.out };
+}
+
+/** SAF: geri dönüşte düzeltmeye eklenen bölüm (MyCL'in koştuğu takımın kesilmiş hata çıktısı). */
+export function fixSuiteReturnNote(failureText: string, returnNo: number): string {
+  return (
+    `\n\n## MyCL ran the full test suite after your fix — it broke tests (return ${returnNo}/${FIX_SUITE_MAX_RETURNS})\n` +
+    "These tests passed before your fix. Make them pass again while keeping the fix; do not delete or skip a test to get green.\n\n" +
+    failureText
+  );
+}
+
+export type FixSuiteStatus = "green" | "unchanged" | "unverified" | "red-continued" | "red-stopped";
+
+/**
+ * Prompt 251 (deneme 273): Faz 9 düzeltmesinden sonra MyCL tam takımı koşar; düzeltmeden önceki temele göre yeni kırılma varsa aynı
+ * düzeltmeye kesilmiş hata çıktısıyla geri döner (en çok `FIX_SUITE_MAX_RETURNS`), sonra kullanıcıya sorar. `runFix` düzeltme
+ * geçişini koşar ("unchanged": kanıtla kapandı, kod değişmedi → takım koşulmaz). Takım koşulamazsa "unverified" (çağıran görünür
+ * yazar, akış bugünkü gibi sürer). Kayıt ve ileti çağıranın.
+ */
+export async function fixWithSuiteReturns(p: {
+  label: string;
+  baseline: RegressionBaseline | null;
+  runFix: (returnNote: string) => Promise<"changed" | "unchanged">;
+  runSuite: () => Promise<FixSuiteRun>;
+  ask: (question: string, options: string[]) => Promise<string>;
+}): Promise<{ status: FixSuiteStatus; tries: number; run?: { cmd: string; code: number; out: string }; unavailable?: string; failureText?: string }> {
+  let note = "";
+  let tries = 0;
+  for (;;) {
+    tries++;
+    if ((await p.runFix(note)) === "unchanged") return { status: "unchanged", tries };
+    const run = await p.runSuite();
+    if ("unavailable" in run) return { status: "unverified", tries, unavailable: run.unavailable };
+    const v = regressionVerdict(p.baseline, run.code, run.out);
+    if (v.kind === "green" || v.kind === "no-new") return { status: "green", tries, run };
+    const failureText = regressionFailureText(v, p.baseline !== null, run.out, p.baseline?.brokenInRequest);
+    if (tries > FIX_SUITE_MAX_RETURNS) {
+      emitChatMessage("system", `🛑 ${p.label}: ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da düzeltme testleri kırıyor.`);
+      const pick = await p.ask(
+        `${p.label}, ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da önceden geçen testleri kırıyor (\`${run.cmd}\`). ` +
+          `Kırık testler ve çıktının sonu:\n\n${failureText.slice(0, 900)}\n\nNe yapalım?`,
+        [FIX_SUITE_ASK_NEXT, FIX_SUITE_ASK_STOP],
+      );
+      return { status: pick === FIX_SUITE_ASK_NEXT ? "red-continued" : "red-stopped", tries, run, failureText };
+    }
+    note = fixSuiteReturnNote(failureText, tries);
+    emitChatMessage("system", `↩️ ${p.label}: düzeltme önceden geçen testleri kırdı, aynı düzeltmeye geri dönülüyor (${tries}/${FIX_SUITE_MAX_RETURNS}).`);
+  }
+}
+
+/** SAF: `FIX_SUITE_EVENT` ayrıntısı (düşman testi kaydıyla aynı biçim; ayrıştırılamayan kırmızıda küme bilinmiyor). */
+export function fixSuiteDetail(run: { cmd: string; code: number; out: string }, tries: number, status: FixSuiteStatus): string {
+  const base = baselineFromRun(run.code, run.out);
+  const failures = run.code === 0 ? [] : base ? [...base.failures] : null;
+  const full = JSON.stringify({ cmd: run.cmd, failures, files: [], tries, status });
+  return full.length <= 3_500 ? full : JSON.stringify({ cmd: run.cmd, failures: null, files: [], tries, status });
+}
+
+/** Faz 9 düzeltmelerinin takım temeli: düzeltmeden önceki koşu (isteğin çapasına göre) ya da koşulamama nedeni. */
+export type FixSuiteBase = { baseline: RegressionBaseline | null } | { unavailable: string };
+
+/**
+ * Prompt 251: Faz 9 dağıtımının ilk düzeltme geçişinden önce takım bir kez koşulur (temel). Koşulamazsa görünür satır ve kayıt;
+ * düzeltmeler bugünkü gibi sürer (prompt 246'nın `unverified` deseni), Faz 14 takımı yine koşar.
+ */
+export async function captureFixSuiteBase(state: State): Promise<FixSuiteBase> {
+  const run = await runFixSuite(state);
+  if ("unavailable" in run) {
+    emitChatMessage(
+      "system",
+      `⚠️ Faz 9 düzeltmeleri test takımıyla doğrulanamıyor: ${run.unavailable} — düzeltmeler bugünkü gibi sürüyor, takımı Faz 14 koşacak.`,
+    );
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: 9,
+      event: "risk-fix-suite-unverified",
+      caller: "mycl-orchestrator",
+      detail: run.unavailable.slice(0, 200),
+    }).catch((e: unknown) => log.warn("regression-guard", "risk-fix-suite-unverified yazılamadı", e));
+    return run;
+  }
+  const raw = baselineFromRun(run.code, run.out);
+  return { baseline: raw === null ? null : withRequestAnchor(raw, await anchorFor(state, run.cmd)) };
+}
+
+/**
+ * Prompt 251: bir düzeltme geçişinin takım sonucunu yazar. Kabul edilen durum (yeşil, yeni kırılma yok, kullanıcı kırmızıyla devam)
+ * `FIX_SUITE_EVENT` olur ve isteğin yeni çapasıdır. Kullanıcı durdurduysa durma nedeni döner (çağıran Faz 9'u düşürür).
+ */
+export async function recordFixSuiteOutcome(
+  state: State,
+  label: string,
+  o: Awaited<ReturnType<typeof fixWithSuiteReturns>>,
+): Promise<string | undefined> {
+  const audit = (event: string, detail: string) =>
+    appendAudit(state.project_root, { ts: Date.now(), phase: 9, event, caller: "mycl-orchestrator", detail }).catch((e: unknown) =>
+      log.warn("regression-guard", `${event} yazılamadı`, e),
+    );
+  if (o.status === "unchanged") return undefined;
+  if (o.status === "unverified") {
+    emitChatMessage("system", `⚠️ ${label}: test takımı koşulamadı (${o.unavailable ?? "bilinmeyen neden"}) — düzeltme doğrulanamadı, akış sürüyor.`);
+    await audit("risk-fix-suite-unverified", `${label}: ${(o.unavailable ?? "").slice(0, 160)}`);
+    return undefined;
+  }
+  if (!o.run) return undefined;
+  if (o.status === "red-stopped") {
+    await audit("risk-fix-suite-red-stopped", `${label} tries=${o.tries}`.slice(0, 200));
+    return `Faz 9 düzeltmesi (${label}) ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da testleri kırıyor; kullanıcı durdurdu`;
+  }
+  await audit(FIX_SUITE_EVENT, fixSuiteDetail(o.run, o.tries, o.status));
+  if (o.status === "red-continued") {
+    emitChatMessage("system", `⚠️ ${label}: kırık testlerle devam ediliyor (senin kararın) — Faz 14 takımı yeniden ölçecek.`);
+  } else if (o.tries > 1) {
+    emitChatMessage("system", `✅ ${label}: ${o.tries - 1} geri dönüşten sonra düzeltme önceden geçen hiçbir testi kırmıyor.`);
+  }
+  return undefined;
 }

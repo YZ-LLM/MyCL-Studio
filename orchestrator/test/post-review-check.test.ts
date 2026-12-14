@@ -191,7 +191,7 @@ describe("bağlantılar", () => {
 
   it("Faz 9 incelemesi ve dağıtımı bitince ağaç kaydedilir, sonra faz tamamlanır", () => {
     const p9 = index.indexOf("const p9 = new Phase9Controller({ state, config: cfg, spec });");
-    const dispatch = index.indexOf("state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);", p9);
+    const dispatch = index.indexOf("const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions);", p9);
     const rec = index.indexOf("state = await recordRiskReviewBaseFor(state);", p9);
     const complete = index.indexOf("await recordPhaseComplete(9);", p9);
     expect(p9).toBeGreaterThan(0);
@@ -220,7 +220,7 @@ describe("bağlantılar", () => {
     expect(fn).toContain("if (base.rounds >= POST_REVIEW_MAX_ROUNDS) {");
     expect(fn).toContain('await note("none");');
     expect(fn).toContain('if (isUserInitiatedAbort()) { await failPhase(9, p9); return "stopped"; }');
-    const dispatch = fn.indexOf("state = await dispatchRiskFixes(state, cfg, p9.riskDecisions);");
+    const dispatch = fn.indexOf("const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions);");
     const rebase = fn.indexOf("state = await recordRiskReviewBaseFor(state, round);", dispatch);
     const fixing = fn.indexOf("await note(`fixing round=${round} fixes=${fixes.length} | diff=${diff}`);", rebase);
     expect(dispatch).toBeGreaterThan(0);
