@@ -11478,6 +11478,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             // Güvenlik düzeltmesi kodu değiştirdi → testleri bozmuş olabilir; regresyon guard (YZLLM 2026-06-12).
             const rg13 = await runRegressionGuard(state, cfg, 13, rgBase13);
             // Prompt 255: gerileme → onarım geri alınır, aynı onarıma kırık testlerle en çok 3 dönüş; kırık testle Faz 14'e geçilmez.
+            const mech13 = spec.mechanical_config; // kapanış içinde daraltma kaybolmasın
             const ret13 =
               rg13.ran && rg13.pass === false
                 ? await gateFixRegressionReturns({
@@ -11495,7 +11496,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
                         displayLabel: phaseLabelTR(13, spec),
                         phaseId: 13,
                         state,
-                        mechanical: spec.mechanical_config,
+                        mechanical: mech13,
                         pass_event: passEvent,
                         fail_event: failEvent,
                         changedScope: state.changed_scope?.files,
@@ -11959,6 +11960,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               // çıktısıyla en çok 3 dönüş, sonra sorulur; kırık testle sonraki faza geçilmez.
               const firstSnap = courtFix?.snapshot;
               const origErr = outcomeBeforeCourtFix.stderr;
+              const mechGate = spec.mechanical_config; // kapanış içinde daraltma kaybolmasın
               const ret =
                 rg.ran && rg.pass === false
                   ? await gateFixRegressionReturns({
@@ -11977,7 +11979,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
                           displayLabel: phaseLabelTR(next, spec),
                           phaseId: next,
                           state,
-                          mechanical: spec.mechanical_config,
+                          mechanical: mechGate,
                           pass_event: passEvent,
                           fail_event: failEvent,
                           changedScope: state.changed_scope?.files,
