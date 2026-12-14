@@ -27,7 +27,7 @@ import { heatGuardNotice, readThermalLevel } from "./heat-guard.js";
 import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
@@ -55,7 +55,7 @@ import {
   isRuntimeProdFile,
 } from "./file-classify.js";
 import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
-import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef, lineDeltaBetweenTrees, snapshotWorkTree } from "./git.js";
+import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef, lineDeltaBetweenTrees, readFileAtRef, snapshotWorkTree } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -105,7 +105,7 @@ import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope, requestChangedFiles, resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import {
   fixChangedFiles,
   fixHeld,
@@ -115,8 +115,12 @@ import {
   integrityLines,
   changedFilesSinceFixSnapshot,
   integrityOf,
+  measureOldTestLosses,
   measureRequestIntegrity,
   OLD_TEST_FIX_NOTE,
+  OLD_TEST_OBSOLETE_MARKER,
+  oldTestGuardContext,
+  type IntegrityViolation,
   parseOldTestObsoleteMarkers,
   reportIntegrityGaps,
   reportIntegrityMeasureGaps,
@@ -2294,13 +2298,20 @@ export function sliceMessage(p: {
   acTexts: ReadonlyMap<string, string>;
   earlierChanged: readonly string[];
   notes: string;
-  failure?: { cmd: string; output: string; returnNo: number };
+  failure?: { cmd: string; output: string; returnNo: number; oldTests?: readonly string[] };
 }): string {
   const { slice } = p;
   const acs = slice.acs.map((a) => `- ${a}: ${p.acTexts.get(a) ?? "(text not found in the spec)"}`).join("\n");
   const files = slice.files.map((f) => `- ${f.path} (${f.action}) — ${f.purpose}`).join("\n");
   const earlier = p.earlierChanged.length > 0 ? p.earlierChanged.map((f) => `- ${f}`).join("\n") : "- none";
-  const failure = p.failure
+  const failure = p.failure?.oldTests
+    ? `\n\n## Return ${p.failure.returnNo}/${SLICE_MAX_RETURNS}: the previous session of this slice changed a test that existed BEFORE this request\n` +
+      p.failure.oldTests.map((r) => `- ${r}`).join("\n") +
+      "\nThe old test is the contract: restore its old expectation in that file (adding a NEW test or a NEW expectation is fine) " +
+      "and make the production code satisfy it. ONLY if this request's spec genuinely requires the old behavior to change, leave " +
+      `it and print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior> — MyCL then ` +
+      "asks the user. Do not start work on other acceptance criteria."
+    : p.failure
     ? `\n\n## Return ${p.failure.returnNo}/${SLICE_MAX_RETURNS}: the tests failed after the previous session of this slice\n` +
       `MyCL ran \`${p.failure.cmd}\`. End of its output:\n\`\`\`\n${p.failure.output.slice(-SLICE_FAILURE_TAIL)}\n\`\`\`\n` +
       "Fix this failure within this slice. Do not start work on other acceptance criteria."
@@ -2313,9 +2324,34 @@ export function sliceMessage(p: {
     `## Files changed by earlier slices (names only; open one only if you need its interface)\n${earlier}\n\n` +
     "Write the tests for these criteria first (put the AC id in each test name), then the code that makes them pass. Run the " +
     "tests and finish when they are green. MyCL runs the test command itself after this session." +
+    SLICE_OLD_TEST_NOTE +
     p.notes +
     failure
   );
+}
+
+/** Prompt 254: önceden söylenir — eski test sözleşmedir; dilim sonunda MyCL ölçer. */
+export const SLICE_OLD_TEST_NOTE =
+  "\n\nOLD TEST PROTECTION: tests that existed BEFORE this request are the contract. Do not change or delete their expectations " +
+  "(adding a NEW test or a NEW expectation is fine); MyCL compares them with the request start when this session ends and " +
+  "sends the slice back otherwise.";
+/** Prompt 254: dilim eski testte beklenti kaybettirdi, aynı dilime dönülüyor. */
+export const PHASE8_OLD_TEST_RETURN_EVENT = "phase-8-old-test-return";
+/** Prompt 254: kullanıcı eski davranışın değişmesini istemedi; eski test istek tabanındaki hâline geri getirildi. */
+export const PHASE8_OLD_TEST_RESTORED_EVENT = "phase-8-old-test-restored";
+
+/** SAF (prompt 254): eski test ihlalinin kimliği (dosya ve kayıplar) — dilimden önce de var olan ihlal o dilime yüklenmez. */
+export function oldTestLossKey(v: Pick<IntegrityViolation, "file" | "lost">): string {
+  return `${v.file}\u0000${(v.lost ?? []).join("\u0001")}`;
+}
+
+/**
+ * SAF (prompt 254): dilim sonunda yeni eski test kaybı varken ne yapılır. Ajan her dosya için "şartname istiyor" bildirdiyse ya da
+ * geri dönüş hakkı bittiyse kullanıcıya sorulur; yoksa aynı dilime dönülür.
+ */
+export function sliceOldTestStep(p: { files: readonly string[]; reported: ReadonlySet<string>; tries: number }): "return" | "ask" {
+  if (p.files.every((f) => p.reported.has(f))) return "ask";
+  return p.tries > SLICE_MAX_RETURNS ? "ask" : "return";
 }
 
 /** SAF: dilim sonu denetim ayrıntısı (sıra, plan, ölçüt, satır, deneme, durum, süre). */
@@ -2580,7 +2616,8 @@ export class Phase8Controller {
       const t0 = Date.now();
       const before = await snapshotWorkTree(root);
       const label = `Dilim ${slice.index}/${total} (${slice.acs.join(", ")})`;
-      let failure: { cmd: string; output: string; returnNo: number } | undefined;
+      const oldBefore = await this.oldTestLossKeys();
+      let failure: { cmd: string; output: string; returnNo: number; oldTests?: readonly string[] } | undefined;
       let tries = 0;
       let status = "green" as "green" | "red-continued" | "red-stopped" | "unverified";
       for (;;) {
@@ -2598,6 +2635,30 @@ export class Phase8Controller {
           }),
         });
         if (!(await this.settleCodegen(await this.base.run()))) return false;
+        // Prompt 254: dilimin bu istekten önce var olan testte bıraktığı onaysız beklenti kaybı dilim bitince ölçülür (akış sonu
+        // emniyetiyle aynı ölçü); varsa aynı dilime kesin iletiyle dönülür, hak bitince ya da ajan bildirince kullanıcıya sorulur.
+        const lost = await this.newOldTestLosses(oldBefore);
+        if (lost.length > 0) {
+          const files = [...new Set(lost.map((v) => v.file))];
+          const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
+          if (sliceOldTestStep({ files, reported: new Set(reports.keys()), tries }) === "return") {
+            failure = { cmd: "", output: "", returnNo: tries, oldTests: lost.map((v) => v.reason) };
+            await appendAudit(root, {
+              ts: Date.now(),
+              phase: 8,
+              event: PHASE8_OLD_TEST_RETURN_EVENT,
+              caller: "mycl-orchestrator",
+              detail: `slice=${slice.index}/${total} return=${tries}/${SLICE_MAX_RETURNS} | ${lost.map((v) => v.reason).join(" | ")}`.slice(0, 400),
+            });
+            emitChatMessage(
+              "system",
+              `↩️ ${label}: daha önce var olan testi değiştirdi (${files.join(", ").slice(0, 200)}); eski beklentiyi geri getirmesi için ` +
+                `aynı dilime dönülüyor (${tries}/${SLICE_MAX_RETURNS}).`,
+            );
+            continue;
+          }
+          await this.settleSliceOldTests(lost, files, reports, label);
+        }
         const cmd = await this.sliceTestCmd();
         const r = cmd ? await this.runCmdResult(cmd) : null;
         if (!cmd || !r || isMissingCommand(r)) {
@@ -2660,6 +2721,59 @@ export class Phase8Controller {
       );
     }
     return true;
+  }
+
+  /**
+   * Prompt 254: şu anki onaysız eski test kayıplarının kimlikleri. Ölçülemezse (istek tabanı yok, git okunamadı) null: dilim
+   * ölçüsü koşmaz; akış sonu emniyeti aynı durumu görünür "hesaplanamadı" diye yazar.
+   */
+  private async oldTestLossKeys(): Promise<Set<string> | null> {
+    const m = await measureOldTestLosses(this.state).catch(() => null);
+    return m && m.ok ? new Set(m.violations.map(oldTestLossKey)) : null;
+  }
+
+  /** Prompt 254: dilimden önce olmayan onaysız eski test kayıpları (ölçülemezse boş). */
+  private async newOldTestLosses(before: Set<string> | null): Promise<IntegrityViolation[]> {
+    if (before === null) return [];
+    const m = await measureOldTestLosses(this.state).catch(() => null);
+    return m && m.ok ? m.violations.filter((v) => !before.has(oldTestLossKey(v))) : [];
+  }
+
+  /**
+   * Prompt 254: geri dönüşle düzelmeyen ya da ajanın "şartname istiyor" dediği eski test kaybı kullanıcıya davranış diliyle sorulur
+   * (var olan eski test sorusu; "evet" onay kaydıdır, akış sonu emniyeti onu çıkarır). "Hayır" → test istek tabanındaki hâline
+   * geri getirilir (görünür satır ve kayıt); üretim kodu onu karşılamıyorsa dilimin testi ve Faz 8 kapıları düşer.
+   */
+  private async settleSliceOldTests(
+    lost: readonly IntegrityViolation[],
+    files: readonly string[],
+    reports: ReadonlyMap<string, { oldExpectation: string; newBehavior: string }>,
+    label: string,
+  ): Promise<void> {
+    const root = this.state.project_root;
+    const baseRef = (await oldTestGuardContext(this.state)).baseRef;
+    for (const f of files) {
+      const approvedLoss = lost.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
+      const rep = reports.get(f);
+      const d = await askOldTestChangeConsent(this.state, this.config, {
+        file: f,
+        oldExpectation: rep?.oldExpectation ?? `the old test checked: ${approvedLoss.slice(0, 3).join(" | ").slice(0, 300)}`,
+        newBehavior:
+          rep?.newBehavior ?? `this request's Phase 8 changed or removed these checks and did not restore them after ${SLICE_MAX_RETURNS} returns`,
+        approvedLoss,
+      });
+      await appendAudit(root, { ts: Date.now(), phase: 8, event: "phase-8-old-test-consent", caller: "mycl-orchestrator", detail: `${d} ${f}`.slice(0, 300) });
+      if (d === "yes") continue;
+      const base = baseRef !== null ? await readFileAtRef(root, baseRef, f) : undefined;
+      if (typeof base !== "string") {
+        emitChatMessage("system", `⚠️ ${label}: ${f} istekten önceki hâline geri getirilemedi (tabandaki hâli okunamadı); akış sonu emniyeti bunu yine yazacak.`);
+        continue;
+      }
+      await mkdir(dirname(join(root, f)), { recursive: true });
+      await writeFile(join(root, f), base, "utf-8");
+      await appendAudit(root, { ts: Date.now(), phase: 8, event: PHASE8_OLD_TEST_RESTORED_EVENT, caller: "mycl-orchestrator", detail: f.slice(0, 300) });
+      emitChatMessage("system", `↩️ ${label}: ${f} istekten önceki hâline geri getirildi; eski davranış korunuyor.`);
+    }
   }
 
   /** Kod yazan ajanın sonucu: durdurulduysa ya da düştüyse kayıt, geri alma ve false (prompt 233 C: iki geçiş aynı yolu kullanır). */

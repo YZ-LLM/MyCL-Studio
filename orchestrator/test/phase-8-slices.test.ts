@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   cmd: "npm test" as string | null,
   cmdArgs: [] as unknown[],
   ask: vi.fn(async (_q: string, _o: string[]) => ""),
+  oldAsk: vi.fn(async (_s: unknown, _c: unknown, _q: { file: string }) => "no" as "yes" | "no"),
   spec: "",
 }));
 vi.mock("../src/ipc.js", async (orig) => ({
@@ -47,6 +48,7 @@ vi.mock("../src/base/mechanical-runner.js", async (orig) => ({
 vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
   ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
   askConsentChoice: h.ask,
+  askOldTestChangeConsent: h.oldAsk,
 }));
 vi.mock("../src/phase-artifacts.js", async (orig) => ({
   ...(await orig<typeof import("../src/phase-artifacts.js")>()),
@@ -55,6 +57,8 @@ vi.mock("../src/phase-artifacts.js", async (orig) => ({
 
 import { readAuditLog } from "../src/audit.js";
 import {
+  PHASE8_OLD_TEST_RESTORED_EVENT,
+  PHASE8_OLD_TEST_RETURN_EVENT,
   PHASE8_SLICE_END_EVENT,
   PHASE8_SLICE_OFF_EVENT,
   PHASE8_SLICES_EVENT,
@@ -64,8 +68,10 @@ import {
   doneSliceIndexes,
   parseAcTexts,
   sliceEndDetail,
+  oldTestLossKey,
   sliceMessage,
   sliceOffReason,
+  sliceOldTestStep,
 } from "../src/phase-8.js";
 import { phase8Slices, type SealedStructurePlan, type StructurePlan, type StructurePlanFile } from "../src/structure-plan.js";
 import { sumNumstat } from "../src/git.js";
@@ -184,8 +190,8 @@ const git = (dir: string, ...args: string[]) => execFileSync("git", args, { cwd:
 let dir = "";
 let runs: Run[] = [];
 const ran: string[] = [];
-function controller(): SliceCtl {
-  const state = { project_root: dir, iteration_count: 1, iteration_started_at: 1000, stack: "node-npm" } as unknown as State;
+function controller(extra: Partial<State> = {}): SliceCtl {
+  const state = { project_root: dir, iteration_count: 1, iteration_started_at: 1000, stack: "node-npm", ...extra } as unknown as State;
   const c = new Phase8Controller({ state, config: {} as MyclConfig, spec: {} as never });
   vi.spyOn(c as unknown as { runCmdResult(cmd: string): Promise<Run> }, "runCmdResult").mockImplementation(async (cmd: string) => {
     ran.push(cmd);
@@ -212,6 +218,8 @@ beforeEach(async () => {
   h.cmd = "npm test";
   h.cmdArgs.length = 0;
   h.ask.mockReset();
+  h.oldAsk.mockReset();
+  h.oldAsk.mockResolvedValue("no");
   h.spec = "## Kabul ölçütleri\n- **AC1**: toplam görünür\n- **AC2**: ücret boş kalamaz\n";
   runs = [];
   ran.length = 0;
@@ -306,5 +314,89 @@ describe("plan yokken bugünkü yol", () => {
     expect(p8).toContain('} else { const outcome = await this.base.run(); if (!(await this.settleCodegen(outcome))) return "fail"; }');
     expect(p8).toContain("if (!this.isFixMode && !slicing) {");
     expect(p8.indexOf("const ok = await this.runSlices(slicing, backendOpts, {")).toBeLessThan(p8.indexOf("await this.runIntegrityAnchor();"));
+  });
+});
+
+// ───────── Prompt 254 (deneme 276): dilim eski testte beklenti kaybettirirse dilim sonunda yakalanır ─────────
+describe("runSlices — eski test ölçüsü dilim sonunda (prompt 254)", () => {
+  const OLD = "tests/old.test.js";
+  const OLD_TEXT = "test('x', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n";
+  const BROKEN = "test('x', () => {\n  expect(a).toBe(1);\n});\n";
+  async function withBase(): Promise<Partial<State>> {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(dir, "tests"), { recursive: true });
+    await writeFile(join(dir, OLD), OLD_TEXT);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "old test");
+    const { recordIterationBase } = await import("../src/git.js");
+    const b = await recordIterationBase(dir, 1000);
+    if (!b.ok) throw new Error(b.reason);
+    return { iteration_base_ref: b.ref, iteration_base_ts: 1000 } as Partial<State>;
+  }
+  const events = async (ev: string) => (await readAuditLog(dir)).filter((e) => e.event === ev).map((e) => String(e.detail));
+
+  it("dilim eski testin beklentisini siler → aynı dilime kesin iletiyle dönülür; geri getirince sürer, soru yok", async () => {
+    const extra = await withBase();
+    h.effects.push(async () => writeFile(join(dir, OLD), BROKEN));
+    h.effects.push(async () => writeFile(join(dir, OLD), OLD_TEXT));
+    runs = [green /* temel */, green, green];
+    const c = controller(extra);
+    expect(await c.runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
+    expect(h.messages).toHaveLength(3); // dilim 1: 1 + 1 geri dönüş; dilim 2: 1
+    expect(h.messages[0]).toContain("OLD TEST PROTECTION: tests that existed BEFORE this request are the contract.");
+    expect(h.messages[1]).toContain("## Return 1/3: the previous session of this slice changed a test that existed BEFORE this request");
+    expect(h.messages[1]).toContain(OLD);
+    expect(h.messages[1]).toContain("MYCL_OLD_TEST_OBSOLETE:");
+    expect(ran).toEqual(["npm test", "npm test", "npm test"]); // eski test kaybında testler koşulmadan dönülür
+    expect(await events(PHASE8_OLD_TEST_RETURN_EVENT)).toHaveLength(1);
+    expect(h.oldAsk).not.toHaveBeenCalled();
+    expect(h.chat.some((t) => t.includes("daha önce var olan testi değiştirdi") && t.includes("(1/3)"))).toBe(true);
+  });
+
+  it("üç geri dönüşte düzelmez → kullanıcıya sorulur; «hayır» → eski test istek tabanındaki hâline geri getirilir", async () => {
+    const extra = await withBase();
+    for (let i = 0; i < 4; i++) h.effects.push(async () => writeFile(join(dir, OLD), BROKEN));
+    runs = [green, green, green];
+    const c = controller(extra);
+    expect(await c.runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
+    expect(h.messages).toHaveLength(5); // dilim 1: 1 + 3 geri dönüş; dilim 2: 1
+    expect(h.messages[3]).toContain("## Return 3/3: the previous session of this slice changed a test");
+    expect(h.oldAsk).toHaveBeenCalledTimes(1);
+    expect(h.oldAsk.mock.calls[0]![2].file).toBe(OLD);
+    expect(readFileSync(join(dir, OLD), "utf-8")).toBe(OLD_TEXT);
+    expect(await events(PHASE8_OLD_TEST_RESTORED_EVENT)).toEqual([OLD]);
+    expect(await events("phase-8-old-test-consent")).toEqual([`no ${OLD}`]);
+    expect(h.chat.some((t) => t.includes("istekten önceki hâline geri getirildi"))).toBe(true);
+  });
+
+  it("ajan «şartname istiyor» bildirirse geri dönülmeden sorulur; «evet» → dosya olduğu gibi kalır", async () => {
+    const extra = await withBase();
+    const c = controller(extra);
+    h.effects.push(async () => {
+      await writeFile(join(dir, OLD), BROKEN);
+      (c as unknown as { agentText: string }).agentText += `MYCL_OLD_TEST_OBSOLETE: ${OLD} :: b is 2 :: b is gone\n`;
+    });
+    h.oldAsk.mockResolvedValue("yes");
+    runs = [green, green, green];
+    expect(await c.runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
+    expect(h.messages).toHaveLength(2);
+    expect(h.oldAsk).toHaveBeenCalledTimes(1);
+    expect(h.oldAsk.mock.calls[0]![2]).toMatchObject({ file: OLD, oldExpectation: "b is 2", newBehavior: "b is gone" });
+    expect(readFileSync(join(dir, OLD), "utf-8")).toBe(BROKEN);
+    expect(await events(PHASE8_OLD_TEST_RETURN_EVENT)).toEqual([]);
+  });
+
+  it("dilimden önce de var olan kayıp o dilime yüklenmez; taban yoksa ölçü koşmaz (bugünkü yol)", async () => {
+    const extra = await withBase();
+    await writeFile(join(dir, OLD), BROKEN); // dilimlerden önce (ör. Faz 5) değişmiş
+    runs = [green, green, green];
+    expect(await controller(extra).runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
+    expect(h.messages).toHaveLength(2);
+    expect(h.oldAsk).not.toHaveBeenCalled();
+    expect(oldTestLossKey({ file: "a", lost: ["x", "y"] })).not.toBe(oldTestLossKey({ file: "a", lost: ["x"] }));
+    expect(sliceOldTestStep({ files: ["a"], reported: new Set(), tries: 1 })).toBe("return");
+    expect(sliceOldTestStep({ files: ["a"], reported: new Set(), tries: 4 })).toBe("ask");
+    expect(sliceOldTestStep({ files: ["a", "b"], reported: new Set(["a", "b"]), tries: 1 })).toBe("ask");
+    expect(sliceOldTestStep({ files: ["a", "b"], reported: new Set(["a"]), tries: 1 })).toBe("return");
   });
 });

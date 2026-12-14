@@ -178,7 +178,7 @@ import {
   stoppedTasksToClose,
 } from "./resume-decision.js";
 import { collectSchemaFiles } from "./db-schema-rules.js";
-import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence } from "./task-completion.js";
+import { decideTaskCompletion, e2eSetupRecheckStep, fileStateEvidenceFiles, lateFixRecheckStep, needsFileStateEvidence, oldTestGuardFailFiles, oldTestGuardStopReason } from "./task-completion.js";
 import { WRITE_EVENTS } from "./fix/scope.js";
 import {
   askqWaitTotalMs,
@@ -1280,6 +1280,14 @@ async function emitVerificationSummary(state: State): Promise<void> {
   }
   const lines = [`🔎 **Doğrulama özeti**`];
   if (passed.length) lines.push(`✅ Doğrulandı: ${passed.join(", ")}`);
+  // Prompt 254: akış sonu eski test emniyeti düştüyse özet de hükümle aynı şeyi söyler.
+  const guardFiles = oldTestGuardFailFiles(thisIter);
+  if (guardFiles !== null) {
+    lines.push(
+      `❌ **Eski test koruması düştü** — daha önce var olan testin beklentisi onaysız değişti` +
+        `${guardFiles.length > 0 ? ` (${guardFiles.join(", ")})` : ""}; bu koşu YEŞİL DEĞİL, iş tamamlandı sayılmadı.`,
+    );
+  }
   if (realappFail) {
     lines.push(
       `❌ **Gerçek uygulama doğrulaması BAŞARISIZ** — bildirilen sorun çalışan uygulamada hâlâ görülüyor; bu koşu YEŞİL DEĞİL (iş kuyruğa geri kondu).`,
@@ -8370,6 +8378,22 @@ async function onTaskMaybeComplete(projectRoot: string): Promise<void> {
   } catch (e) {
     auditReadable = false;
     log.warn("orchestrator", "tamamlanma kanıtı için audit okunamadı", { error: String(e) });
+  }
+  // Prompt 254: akış sonu eski test emniyeti düştüyse (hüküm PASS değil) iş "Tamamlandı" damgalanmaz: kuyrukta görünür bekler
+  // (otomatik yeniden koşmaz), iş sonu kaydı "stopped", son ileti neyin eksik olduğunu ve kullanıcının ne yapabileceğini söyler.
+  const guardFiles = oldTestGuardFailFiles(iterEvents);
+  if (guardFiles !== null) {
+    const why = oldTestGuardStopReason(guardFiles);
+    await appendAuditModule(projectRoot, {
+      ts: Date.now(),
+      phase: (runtime.state?.current_phase ?? 17) as PhaseId,
+      event: "task-completion-refused",
+      caller: "mycl-orchestrator",
+      detail: `old-test-guard-fail ${guardFiles.join(", ")}`.slice(0, 300),
+    }).catch(() => {});
+    await returnTaskToPending(projectRoot, doneId, `eski test koruması: ${why}`, { noAutoRetry: why, lastFailMax: 400 });
+    await emitQueueChangedFor(projectRoot);
+    return;
   }
   // Prompt 124: mercek doğrulama işi kuralı için işin tekrar anahtarı (okunamazsa undefined → bugünkü kurallar).
   const dedupKey = (await readTasks(projectRoot).catch(() => [])).find((t) => t.id === doneId)?.dedup_key;

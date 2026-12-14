@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **Eski test kaybı Faz 8 diliminin sonunda yakalanır; akış sonu emniyeti düşen iş "tamamlandı" yazılmaz (prompt 254, deneme 276).**
+  - Neden: deneme 276'da Faz 8'in ilk dilimi önceki isteğin uçtan uca testini değiştirdi (dört yer). Faz 9'da eski davranış merceği bu dosya için hüküm vermedi; MyCL'in açtığı "eski test değişti" bulgusunu çürütücü "yalnız düzenleme" diye eledi. Kayıp ancak akış sonunda yakalandı (`old-test-guard-fail`, hüküm PARTIAL). Yine de iş "tamamlandı", son ileti "✅ bitti" oldu.
+  - Yazılan (yeni modül yok):
+    - `gate-autofix.ts`: akış sonu emniyetinin ölçüsü yan etkisiz `measureOldTestLosses` olarak ayrıldı; `runOldTestGuard` onu kullanıyor (davranış aynı).
+    - `phase-8.ts` dilim döngüsü: her dilim oturumundan sonra bu ölçü koşar; dilimden önce de var olan kayıp o dilime yüklenmez (`oldTestLossKey`). Yeni kayıpta dosya ve yerleri söyleyen kesin iletiyle aynı dilime dönülür (`phase-8-old-test-return`), en çok 3 kez. Hak bitince ya da ajan bildirim satırı yazınca var olan eski test sorusu (`askOldTestChangeConsent`) sorulur. "Hayır" → test istek tabanındaki hâline geri getirilir (`phase-8-old-test-restored`). Dilim iletisine önceden uyarı (`SLICE_OLD_TEST_NOTE`). Saf `sliceOldTestStep`.
+    - `task-completion.ts`: saf `oldTestGuardFailFiles`, `oldTestGuardStopReason`. `index.ts`: düşüş varsa iş `returnTaskToPending(…, { noAutoRetry })` ile durur (iş sonu `stopped`, `task-completion-refused`). Doğrulama özetine "❌ Eski test koruması düştü" satırı.
+  - Davranış regresyonu (kural 14):
+    - Eski testi değiştirmeyen ya da değişikliği onaylı dilimde yol aynı; ek maliyet dilim başına iki git farkı okuması.
+    - Taban yoksa dilim ölçüsü koşmaz (bugünkü yol).
+    - Faz 9 onay kayıtları ve Faz 16 onarımı görünürlüğü (247) değişmedi.
+    - Gerçek uygulama doğrulamasının yeni test dosyası yazması ölçülmez (ölçü yalnız istek tabanında olan testlere bakar).
+    - Hüküm PASS ise `old-test-guard-fail` yoktur; iş kaydı ve son ileti aynı.
+    - `runOldTestGuard` olayları, iletileri ve sırası aynı.
+  - Testler: `test/phase-8-slices.test.ts` (geri dönüşle düzelme, üç dönüşte soru ve geri getirme, bildirimle hemen soru, önceden var olan kayıp, saf adım); `test/old-test-guard-task-end.test.ts`.
+  - Kırılma riski: orta. Akış sonu emniyeti düşen iş artık kuyrukta bekler, sıradaki iş başlar. Dilimsiz ana Faz 8 geçişi, Faz 5 ve gerçek uygulama doğrulaması adım sonunda ölçülmüyor; onlarda yalnız akış sonu emniyeti var.
+  - Kural 15: yeni mekanizma yok; var olan eski test ölçüsü, eski test sorusu ve dilim geri dönüşü kullanıldı.
+
 - **Durmuş işten sonra "devam" denince iş kuyruktan yeni istek olarak açılır; istek tabanı yoksa akış Faz 5'e girmez (prompt 253, deneme 274).**
   - Neden: deneme 273'te iş Faz 14'te durdu, durum sıfırlandı (`iteration-state-reset terminal_fail`). 274'te "Kaldığın yerden devam et" orkestratörde `resume_pipeline` oldu. Faz 1 girişi Faz 1'i kuyruk dışında yer tutucu niyetle (`restartPhase1WithIntent`) başlattı. İstek başlangıcı (`iteration_started_at`), istek tabanı, kuyruk işi, iş parçası başı ve sonu hiç kurulmadı. Sonuç: yedi "ölçülemedi" satırı, dilim yolu kapalı, durmuş iş kuyrukta "bekliyor" diye yetim.
   - Yazılan (`resume-decision.ts`, yeni modül yok): saf `resumeOpensNewRequest`, `stoppedTasksToClose`, `requestBaseImpossible`, `requestBaseGate`.

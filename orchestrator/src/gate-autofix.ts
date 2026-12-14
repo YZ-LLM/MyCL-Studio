@@ -2624,25 +2624,19 @@ const OLD_TEST_GUARD_PHASE = 17;
  * "evet"i, Faz 9 gerileme merceğinin "şartname istiyor" hükmü). Onaysız kalan varsa görünür liste + `old-test-guard-fail`
  * (hüküm PASS olamaz). Taban yoksa ya da fark okunamazsa "hesaplanamadı" görünür yazılır, düşüş üretilmez.
  */
-export async function runOldTestGuard(
+/**
+ * Prompt 254: istek tabanına göre onaysız eski test beklenti kayıpları — akış sonu emniyetinin ölçüsü, yan etkisiz (kayıt ve
+ * sohbet yazmaz). Faz 8 dilim sonu ve akış sonu emniyeti aynı ölçüyü kullanır. Taban yoksa ya da fark okunamazsa `ok: false`.
+ * `unknown`: istek tabanındaki hâli okunamayan dosyalar (ölçülemedi).
+ */
+export async function measureOldTestLosses(
   state: State,
-): Promise<{ status: "ok" | "fail" | "unverified"; files: string[]; reason?: string }> {
+): Promise<{ ok: true; violations: IntegrityViolation[]; unknown: string[] } | { ok: false; reason: string }> {
   const root = state.project_root;
-  const unverified = async (reason: string) => {
-    await appendAudit(root, {
-      ts: Date.now(),
-      phase: OLD_TEST_GUARD_PHASE,
-      event: "old-test-guard-unverified",
-      caller: "mycl-orchestrator",
-      detail: reason.slice(0, 300),
-    }).catch((e) => log.warn("gate-autofix", "eski test emniyeti iz kaydı yazılamadı", e));
-    emitChatMessage("system", `ℹ️ Eski test emniyeti hesaplanamadı (${reason.slice(0, 160)}) — bu istekte eski testlerin değişip değişmediği denetlenemedi.`);
-    return { status: "unverified" as const, files: [], reason };
-  };
   const ctx = await oldTestGuardContext(state);
-  if (ctx.baseRef === null) return unverified(ctx.reason ?? "istek tabanı yok");
+  if (ctx.baseRef === null) return { ok: false, reason: ctx.reason ?? "istek tabanı yok" };
   const r = await statusChangesSinceIterationBase(root, ctx.baseRef);
-  if (!r.ok) return unverified(r.reason);
+  if (!r.ok) return { ok: false, reason: r.reason };
   const changes: { rel: string; before: string | null; after: string | null }[] = [];
   const unknown: string[] = [];
   const old = new Set<string>();
@@ -2667,6 +2661,28 @@ export async function runOldTestGuard(
     const after = c.status === "D" ? null : await readFile(join(root, c.path), "utf-8").catch(() => null);
     changes.push({ rel: c.path, before, after });
   }
+  const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
+  return { ok: true, violations, unknown };
+}
+
+export async function runOldTestGuard(
+  state: State,
+): Promise<{ status: "ok" | "fail" | "unverified"; files: string[]; reason?: string }> {
+  const root = state.project_root;
+  const unverified = async (reason: string) => {
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: OLD_TEST_GUARD_PHASE,
+      event: "old-test-guard-unverified",
+      caller: "mycl-orchestrator",
+      detail: reason.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "eski test emniyeti iz kaydı yazılamadı", e));
+    emitChatMessage("system", `ℹ️ Eski test emniyeti hesaplanamadı (${reason.slice(0, 160)}) — bu istekte eski testlerin değişip değişmediği denetlenemedi.`);
+    return { status: "unverified" as const, files: [], reason };
+  };
+  const m = await measureOldTestLosses(state);
+  if (!m.ok) return unverified(m.reason);
+  const { violations, unknown } = m;
   if (unknown.length > 0) {
     await appendAudit(root, {
       ts: Date.now(),
@@ -2677,7 +2693,6 @@ export async function runOldTestGuard(
     }).catch((e) => log.warn("gate-autofix", "eski test emniyeti iz kaydı yazılamadı", e));
     emitChatMessage("system", `ℹ️ Eski test emniyeti şu dosyaların istekten önceki hâlini okuyamadı: ${unknown.join(", ").slice(0, 200)}.`);
   }
-  const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
   if (violations.length === 0) return { status: "ok", files: [] };
   const files = [...new Set(violations.map((v) => v.file))];
   await appendAudit(root, {

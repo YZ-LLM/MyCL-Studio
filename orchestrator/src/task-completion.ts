@@ -295,3 +295,25 @@ export function e2eSetupRecheckStep(p: {
   if (!p.gateLoop || p.alreadyRechecked) return "note";
   return "recheck";
 }
+
+/**
+ * SAF (prompt 254): bu yinelemede akış sonu eski test emniyeti düştüyse onaysız değişen eski testler (son `old-test-guard-fail`
+ * kaydının dosyaları); düşmediyse null. Düşen işte iş "Tamamlandı" damgalanmaz: hüküm PASS değildir, iş kaydı ve son ileti de
+ * aynı şeyi söyler.
+ */
+export function oldTestGuardFailFiles(events: ReadonlyArray<{ event?: string; detail?: string }>): string[] | null {
+  let last: { detail?: string } | undefined;
+  for (const e of events) if (e.event === "old-test-guard-fail") last = e;
+  if (!last) return null;
+  const m = /^files=\d+\s+(.*)$/.exec(String(last.detail ?? ""));
+  return m?.[1] ? m[1].split(",").map((s) => s.trim()).filter(Boolean) : [];
+}
+
+/** SAF (prompt 254): eski test emniyeti düşen işin durma nedeni — neyin eksik olduğu ve kullanıcının ne yapabileceği tek cümle. */
+export function oldTestGuardStopReason(files: readonly string[]): string {
+  const which = files.length > 0 ? files.join(", ") : "bir eski test";
+  return (
+    `daha önce var olan testin beklentisi onaysız değişti (${which}); bu eski davranışın değişmesi isteniyorsa bunu yeni bir ` +
+    "istekte açıkça yaz, istenmiyorsa işi yeniden dene"
+  );
+}
