@@ -214,7 +214,7 @@ describe("kör nokta merceği görüşleri Faz 9 çürütücüsüne (prompt 130)
     wire({ verdicts: { "Spec assumes": { is_real: false } } });
     const r = await runDebateReview("/p", "m", undefined, ctx(lensDebateFindings(LENS, 100)));
     expect(r.findings).toEqual([]);
-    expect(r.refutedExternal).toEqual([{ axis: "blindspot-lens", risk: NOTE, reason: "is_real!=true" }]);
+    expect(r.refutedExternal).toEqual([{ axis: "blindspot-lens", risk: NOTE, reason: "is_real!=true", verdict: "refuted" }]);
     const p9 = readFileSync(new URL("../src/phase-9.ts", import.meta.url), "utf-8");
     expect(p9).toContain('event: "blindspot-lens-refuted",');
     expect(p9).toContain("Kör nokta merceğinin ${refutedLens.length} görüşü kodda doğrulanmadı ve elendi");
