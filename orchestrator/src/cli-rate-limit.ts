@@ -157,6 +157,8 @@ export function detectCliRateLimit(text: string): string | null {
   // YZLLM 2026-07-17 (canlı cave donması): yeni claude CLI metni "You've hit your session limit ·
   // resets 6pm" — eski imzalar bunu KAÇIRIYORDU → limit hiç kaydedilmiyor, reset saati bilinmiyordu.
   if (/session[ _-]?limit/.test(t)) return "usage-limit";
+  // Prompt 256 (deneme 281): "You've hit your weekly limit · resets 10pm" de aynı abonelik sınırıdır.
+  if (/weekly[ _-]?limit/.test(t)) return "usage-limit";
   // NOT: çıplak "429" eklenmedi — satır no ("file.ts:429") yanlış-pozitifi; "too many requests" gerçek 429'u kapsar.
   if (/rate[ _-]?limit|too many requests/.test(t)) return "rate-limit";
   return null;
@@ -175,10 +177,12 @@ export function detectCliRateLimit(text: string): string | null {
 export function isCliUsageLimitError(text: string): boolean {
   const t = (text ?? "").toLowerCase();
   if (!t) return false;
-  if (/you'?ve hit your (session|usage)[ _-]?limit/.test(t)) return true; // claude 2.1.x canlı metni
+  // claude 2.1.x canlı metni. Prompt 256 (deneme 281): genel biçim "you've hit your … limit" — "weekly limit" de sınırdır
+  // ("You've hit your weekly limit · resets 10pm"); eskiden yalnız session ve usage tanınıyor, düşüş proje hatası sanılıyordu.
+  if (/you['’]?ve hit your [a-z _-]{0,40}?limit/.test(t)) return true;
   if (/claude( ai)? usage limit (reached|exceeded)/.test(t)) return true; // eski claude metni
   // cli-run/cli-session hata sarmalayıcısı: "claude exit=N :: <CLI hata metni>" — limit imzası bu çapanın yakınında.
-  if (/claude exit=\d+[\s\S]{0,300}?(session|usage)[ _-]?limit/.test(t)) return true;
+  if (/claude exit=\d+[\s\S]{0,300}?(session|usage|weekly)[ _-]?limit/.test(t)) return true;
   return false;
 }
 

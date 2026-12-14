@@ -1,5 +1,22 @@
 ## 2026-11-28
 
+- **Fazlar sırayla yürür: tek sıra kapısı; haftalık limit bekle ve devam yolunda (prompt 256, deneme 281).**
+  - Neden: deneme 281'de Faz 2 "You've hit your weekly limit" ile düştü; metin limit sayılmadı. Hata çözümlemesinin seçtiği `backend-only` düzeltme göstergeyi 7'ye yazıp Faz 8'i başlattı (Faz 3–7 hiç koşmadı); Faz 8 "spec.md missing" ile üç kez düştü. Ümit: fazlar kod satırları gibi sırayla yürür.
+  - Yazılan (yeni modül yok):
+    - Durumda `closed_through` ("şu faza kadar kapandı", 0 = hiçbiri). Saf kurallar `resume-decision.ts`'te: `phaseEntryDecision` (Faz N ancak N ≤ sayı + 1 ise başlar; Faz 0 dışarıda), `closedThroughAfter`, `deriveClosedThrough`, `fixRouteGate`.
+    - `index.ts`: iki giriş. `advanceToNextPhase(X)` yalnız "X kapandı" anlamında (sıradan ileri kapanış da kapıya takılır); yeni `startPhase(N)` "N'yi çalıştır". Takılan istek sohbete neden yazar, `phase-order-redirect` kaydı düşer, akış kapanmamış ilk fazdan sürer (Faz 1 ise devam yolunun Faz 1 koşucusu). Sayı akış döngüsünün başında, sıradaki faz kapanınca artar; geri dönüş düşürmez.
+    - Yönlendirici: hedef (ui-only 5, backend-only 8) kapanmamış fazın ötesindeyse checkpoint, iz kaydı ve yükler kurulmaz; `fix-route-refused`, düşen faz yeniden koşar. Hatırlanan cevap ve otomatik seçim aynı dala gelir.
+    - Ortadan başlayanlar göstergeyi ileri yazmaz: tohumlanan iş ve iş parçası Faz 1–2'yi, paralel küme Faz 1–8'i sırayla atlama kaydıyla kapatır (`seeded_intent`, `parallel_batch`). Açılıştaki entegre Faz 6 parkı Faz 6'yı kapıdan başlatır; atlamayı döngünün var olan dalı yazar.
+    - Sürdürme yolları (bekle ve devam, API→CLI, açılış, kuyruk, "Kaldığın yerden devam et", hata ayıklama iptali, arayüz değişikliği isteği, Faz 13 bulgu kuyruğu) `startPhase`'ten geçer; kayıtlı gösterge sayının ilerisindeyse kapı düzeltir.
+    - Kenar çubuğu ve modelin `run_phase` kararı: ileri istek kapanmamış ilk faza düşer (Mayıs 2026 "tıkladığım faz current faz olsun" isteğinin yerine; Ümit onayı). Çalışan akış ya da bekleyen cevap varken hiçbir şey durdurulmaz. Faz sınırına ertelenen istek de kapıdan geçer.
+    - Çağrısı olmayan "yalnız çalıştır" kipi ve `runPhaseOnce` silindi.
+    - Göç v6: sayı bir kez türetilir (kuşkuda `current_phase − 1`), `closed-through-derived` kaydı. Sıfırlama: yeni iş, yeni yineleme, düşen iş, vazgeçilen niyet.
+    - `cli-rate-limit.ts`: "you've hit your … limit" genel biçimi ve `weekly limit` limit sayılır.
+  - Davranış regresyonu (kural 14): normal akış 1→17, sırası gelince atlanan fazlar (aynı kayıt ve ileti), Faz 6 parkı ve onayı, Faz 9→10 arayüz yeniden incelemesi, kapı onarımı dönüşü, Faz 9 risk düzeltmeleri (gösterge 9'da), inceleme sonrası ikinci tur, Faz 16 dönüşü, Faz 13 ve mahkeme geç düzeltmesi, akış bittikten sonra bildirilen hatanın Faz 8 ya da 5'e gitmesi, kesinti sürdürmeleri ve kabul yolları değişmedi (hepsi geri dönüş ya da sıradaki kapanış). Bilerek değişen: Faz 1–7 düşüşünün düzeltmesi Faz 8 ya da 5'i başlatmaz, düşen faz yeniden koşar; ileri kenar çubuğu ya da model isteği kapanmamış ilk fazı koşar; tohumlanan iş ve paralel küme atlama kaydı yazar; haftalık limit bekler ve devam eder.
+  - Testler: `phase-order-gate.test.ts` (giriş tablosu, deneme 281 senaryosu, 14→8 dönüşü serbest, tohumlanan iş, paralel küme, kenar çubuğu, sıfırlamalar), `state-migrations.test.ts` (v6 ve görünür kayıt), `cli-rate-limit-detect.test.ts` (haftalık limit; eski metinler); tek seferlik koşuya bakan sabitlemeler güncellendi.
+  - Kırılma riski: sayısı göçle geride türetilen eski projede kenar çubuğundan ileri faza tıklama artık o fazı değil, kapanmamış ilk fazı çalıştırır.
+  - Kural 15: yeni mekanizma yok; var olan faz geçiş girişi kapıya bağlandı, saf kurallar var olan `resume-decision.ts`'te, ölü kod silindi.
+
 - **Okunamayan güvenlik çözümlemesi kapıyı kabul ettirmez; gerileme yaratan kapı onarımı geri alınıp aynı onarıma en çok 3 kez dönülür; hüküm PASS değilse iş "tamamlandı" yazılmaz (prompt 255, deneme 277).**
   - Neden: deneme 277'de Faz 13'ün onarımı semgrep'i geçirdi ama iki eski testi kırdı (`regression-guard-fail`). Geri alma yoktu; hata çözümlemesi okunamadı (`error-analysis-failed`) ve Oto-cevap dalı bunu "çözüm yok" sayıp `security_accepted_auto` yazdı. Kırık testler Faz 14'e taşındı; hüküm `PARTIAL gateFailures=[13]` iken iş kaydı "tamamlandı", son ileti "✅ bitti".
   - Yazılan (yeni modül yok):

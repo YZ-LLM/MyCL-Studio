@@ -18,10 +18,11 @@ import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { log } from "./logger.js";
 import { detectStack } from "./intent-router/handlers/command.js";
+import { deriveClosedThrough } from "./resume-decision.js";
 import type { PhaseId, State } from "./types.js";
 
 /** Mevcut şema versiyonu. Yeni migrator eklendiğinde bump. */
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 /** Saf migrator imzası — input state'in shallow copy'sini döndürür. */
 type Migrator = (state: Partial<State>, projectRoot: string) => Partial<State>;
@@ -116,6 +117,16 @@ const MIGRATORS: Record<number, Migrator> = {
     stack: state.stack === "dart" ? detectStack(projectRoot) : state.stack,
     schema_version: 5,
   }),
+  /**
+   * v5 → v6 (prompt 256): faz sırası kapısının sayısı `closed_through`. Eski durumda yok → bir kez türetilir, kuşkuda geride
+   * kalınır (`current_phase − 1`; akışın bitip bitmediği durum dosyasından bilinemez). Görünür kayıt `loadOrInit` yazar
+   * (`closed-through-derived`); burada günlük satırı.
+   */
+  6: (state, projectRoot) => {
+    const closed = typeof state.closed_through === "number" ? state.closed_through : deriveClosedThrough(state.current_phase);
+    log.info("state-migration", "closed_through türetildi", { project_root: projectRoot, current_phase: state.current_phase, closed_through: closed });
+    return { ...state, closed_through: closed, schema_version: 6 };
+  },
 };
 
 /**

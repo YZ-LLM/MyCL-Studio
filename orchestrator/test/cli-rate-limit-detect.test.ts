@@ -54,3 +54,24 @@ describe("isCliUsageLimitError — CLAUDE'A ÇAPALI imza (MAHKEME 2026-07-23: fa
     expect(isCliUsageLimitError("")).toBe(false);
   });
 });
+
+describe("haftalık sınır (prompt 256, deneme 281: Faz 2 'You've hit your weekly limit' ile düştü, sınır sayılmadı)", () => {
+  const live = "Faz 2: Error: claude exit=1 :: You've hit your weekly limit · resets 10pm (Europe/Istanbul)";
+  it("canlı metin her iki tanıyıcıda da sınırdır (bekle ve devam yolu)", () => {
+    expect(isCliUsageLimitError(live)).toBe(true);
+    expect(isCliUsageLimitError("You've hit your weekly limit · resets 10pm (Europe/Istanbul)")).toBe(true);
+    expect(isCliUsageLimitError("You’ve hit your Opus weekly limit")).toBe(true); // genel biçim, kıvrık kesme işareti
+    expect(isCliUsageLimitError("claude exit=1 :: weekly_limit reached")).toBe(true);
+    expect(detectCliRateLimit(live)).toBe("usage-limit");
+    expect(detectCliRateLimit("weekly limit reached")).toBe("usage-limit");
+  });
+  it("bugün tanınan metinler tanınmaya devam eder", () => {
+    expect(isCliUsageLimitError("You've hit your session limit · resets 6pm")).toBe(true);
+    expect(isCliUsageLimitError("You've hit your usage limit.")).toBe(true);
+    expect(isCliUsageLimitError("Claude AI usage limit reached|1780504200")).toBe(true);
+    expect(detectCliRateLimit("You've hit your session limit · resets 6pm")).toBe("usage-limit");
+  });
+  it("projenin kendi haftalık kota metni (Claude çapası yok) sınır sayılmaz", () => {
+    expect(isCliUsageLimitError("MyApp: weekly limit exceeded for tenant acme")).toBe(false);
+  });
+});

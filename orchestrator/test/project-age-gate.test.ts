@@ -99,8 +99,8 @@ describe("akış kablolaması", () => {
     expect(src.lastIndexOf("await runRealAppGateFailClosed(state, { allowPhase16Return: true });", end)).toBeGreaterThan(0);
   });
   it("elle koşturma etkilenmez: kenar çubuğundan bilerek başlatılan yaşa bağlı faz bir kez, aynı yinelemede koşar", () => {
-    const once = src.slice(src.indexOf("async function runPhaseOnce("));
-    expect(once.slice(0, once.indexOf("\nasync function ", 10))).not.toContain("AGE_GATED_PHASES");
+    // Prompt 256: çağrısı olmayan tek seferlik faz koşucusu (`runPhaseOnce`) silindi.
+    expect(src).not.toContain("async function runPhaseOnce(");
     // akış döngüsü + süre tahmini + kenar çubuğu isteği (handleRunPhase advance)
     expect(src.match(/AGE_GATED_PHASES\.has\(/g)?.length).toBe(3);
     const run = src.slice(src.indexOf("async function handleRunPhase("));

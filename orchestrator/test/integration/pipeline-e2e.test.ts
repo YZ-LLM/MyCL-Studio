@@ -679,6 +679,7 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
   it("güvenlik Unit 2: 'Kabul et, devam et' → phase-13-complete(security_accepted_by_user) + akış ilerler", async () => {
     const state = await loadOrInit(projectRoot);
     state.current_phase = 13;
+    state.closed_through = 12; // prompt 256: Faz 13'e gelen akışta Faz 1–12 kapanmıştır (sıra kapısı)
     state.stack = "node-npm"; // mekanik faz 14 komutu çözülsün (mocked exec → pass)
     await saveState(state);
     __initRuntimeForTest(state, apiConfig());

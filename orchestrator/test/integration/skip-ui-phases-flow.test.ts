@@ -49,8 +49,8 @@ describe("has_ui Faz 5 skip flow (2026-06-24 sistemik fix: OR→AND, kuşkuda KO
 });
 
 describe("Faz 6 entegre-mod skip (YZLLM cave5: foreign-origin → UI incelemesi atlanır)", () => {
-  // index.ts üç noktada aynı kuralı uygular: advanceToNextPhaseInner (next===6), runPhaseOnce (phaseId===6),
-  // ve boot-guard. Karar: skip = state.origin === "foreign". KATI #9 ("Faz 6 ASLA atlanmaz") foreign-origin
+  // index.ts iki noktada aynı kuralı uygular: advanceToNextPhaseInner (next===6) ve boot-guard (prompt 256'dan beri
+  // boot-guard Faz 6'yı sıra kapısından başlatır, atlama kaydını döngü yazar; tek seferlik koşucu silindi). Karar: skip = state.origin === "foreign". KATI #9 ("Faz 6 ASLA atlanmaz") foreign-origin
   // ENTEGRE projeye uygulanmaz — kullanıcının açık istisnası (gap-işleri UI-yapımı değil; mevcut projede
   // dev-server çoğu zaman yok). MyCL'in KENDİ yarattığı (origin="mycl"/undefined) projede Faz 6 normal.
   it("foreign-origin → Faz 6 atlanır; mycl/undefined-origin → koşar", () => {

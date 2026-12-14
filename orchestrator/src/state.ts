@@ -13,9 +13,13 @@ import {
   applyMigrations,
 } from "./state-migrations.js";
 import { LockError, withFileLockRetry } from "./state-lock.js";
+import { appendAudit } from "./audit.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import type { State } from "./types.js";
+
+/** Prompt 256: eski durum dosyasında faz sırası sayısı bir kez türetildi. */
+export const CLOSED_THROUGH_DERIVED_EVENT = "closed-through-derived";
 
 const STATE_FILE = "state.json";
 const MYCL_DIR = ".mycl";
@@ -36,6 +40,7 @@ function defaultState(projectRoot: string): State {
     project_type: "unknown",
     skip_ui_phases: false,
     current_phase: 1,
+    closed_through: 0, // prompt 256: hiçbir faz kapanmadı
     session_id: randomUUID(),
     spec_approved: false,
     spec_hash: undefined,
@@ -64,6 +69,21 @@ export async function loadOrInit(projectRoot: string): Promise<State> {
     // sonraki yüklemede migrator zinciri no-op olur.
     if ((parsed.schema_version ?? 0) < CURRENT_SCHEMA_VERSION) {
       await save(merged);
+    }
+    // Prompt 256: faz sırası sayısı bu yüklemede türetildiyse (eski durum dosyası) görünür kayıt — bir kez (sonraki yüklemede
+    // alan durum dosyasında vardır).
+    if (typeof parsed.closed_through !== "number" && typeof migrated.closed_through === "number") {
+      try {
+        await appendAudit(projectRoot, {
+          ts: Date.now(),
+          phase: merged.current_phase,
+          event: CLOSED_THROUGH_DERIVED_EVENT,
+          caller: "mycl-orchestrator",
+          detail: `closed_through=${merged.closed_through} current_phase=${merged.current_phase} (eski durum dosyası; kuşkuda geride)`,
+        });
+      } catch (e: unknown) {
+        log.warn("state", "closed-through-derived kaydı yazılamadı", e); // kayıt yazılamaması durumu yüklemeyi bozmaz
+      }
     }
     return merged;
   } catch (err: unknown) {

@@ -550,6 +550,13 @@ export interface State {
    */
   requested_language?: RequestedLanguage;
   current_phase: PhaseId;
+  /**
+   * Prompt 256: bu işte "şu faza kadar kapandı" (0 = hiçbir faz kapanmadı). Faz N ancak `N ≤ closed_through + 1` ise başlar
+   * (`phaseEntryDecision`). Yalnız gerçek kapanış artırır (denetçi tamam, sırası gelince kayıtla atlama, kabul edip geçme,
+   * Faz 6 onayı, Faz 3 kapsam cevabı, Faz 1 bitişi); geri dönüş düşürmez; yeni iş başında 0. Eski durum dosyasında yoksa
+   * göç bir kez türetir (`deriveClosedThrough`).
+   */
+  closed_through?: number;
   session_id: string;                 // UUIDv4
   spec_approved: boolean;
   spec_hash?: string;

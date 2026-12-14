@@ -144,7 +144,35 @@ describe("state-migrations", () => {
   it("getMigratorVersions v4 + v5 migrator'larını içerir", () => {
     expect(getMigratorVersions()).toContain(4);
     expect(getMigratorVersions()).toContain(5);
-    expect(CURRENT_SCHEMA_VERSION).toBe(5);
+    expect(getMigratorVersions()).toContain(6); // prompt 256: faz sırası sayısı
+    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+  });
+
+  it("v5 → v6 (prompt 256): closed_through bir kez türetilir, kuşkuda geride kalınır; var olan değer korunur", async () => {
+    const base = { schema_version: 5, stack: "node-npm" as const, session_id: "s", project_root: projectRoot, created_at: 1, updated_at: 1 };
+    const mid = await applyMigrations({ ...base, current_phase: 7 as const }, projectRoot, statePath, undefined);
+    expect(mid.schema_version).toBe(6);
+    expect(mid.closed_through).toBe(6);
+    expect((await applyMigrations({ ...base, current_phase: 1 as const }, projectRoot, statePath, undefined)).closed_through).toBe(0);
+    // Akışın bitip bitmediği durum dosyasından bilinemez → Faz 17'deki proje 16 sayılır.
+    expect((await applyMigrations({ ...base, current_phase: 17 as const }, projectRoot, statePath, undefined)).closed_through).toBe(16);
+    expect((await applyMigrations({ ...base, current_phase: 9 as const, closed_through: 3 }, projectRoot, statePath, undefined)).closed_through).toBe(3);
+  });
+
+  it("v5 → v6: loadOrInit eski durum dosyasında sayıyı türetince görünür kayıt yazar (bir kez)", async () => {
+    await fs.mkdir(join(projectRoot, ".mycl"), { recursive: true });
+    await fs.writeFile(
+      statePath,
+      JSON.stringify({ schema_version: 5, current_phase: 9, stack: "node-npm", session_id: "s", project_root: projectRoot, created_at: 1, updated_at: 1 }),
+    );
+    const st = await loadOrInit(projectRoot);
+    expect(st.closed_through).toBe(8);
+    const auditRaw = await fs.readFile(join(projectRoot, ".mycl", "audit.log"), "utf-8").catch(() => "");
+    expect(auditRaw).toContain("closed-through-derived");
+    // İkinci yükleme: alan dosyada → kayıt yeniden yazılmaz.
+    await loadOrInit(projectRoot);
+    const again = await fs.readFile(join(projectRoot, ".mycl", "audit.log"), "utf-8").catch(() => "");
+    expect(again.split("closed-through-derived").length - 1).toBe(1);
   });
 
   it("v4 → v5: stack 'dart' + Flutter pubspec → 'flutter' olarak yeniden algılanır", async () => {
@@ -161,7 +189,7 @@ describe("state-migrations", () => {
       updated_at: 1,
     };
     const migrated = await applyMigrations(v4State, projectRoot, statePath, undefined);
-    expect(migrated.schema_version).toBe(5);
+    expect(migrated.schema_version).toBe(6); // v5 ardından v6 (prompt 256) da uygulanır
     expect(migrated.stack).toBe("flutter");
   });
 

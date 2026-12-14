@@ -181,6 +181,77 @@ export function resumeEntryPoint(currentPhase: number): ResumeEntry {
   return { kind: "advance", from: currentPhase - 1 };
 }
 
+// ───────── Prompt 256: faz sırası kapısı ─────────
+// Ümit (2026-12-14): "fazları deterministik kod satırları gibi düşün. 2. satır çalışmadan 3. satır çalışamaz." Deneme 281'de
+// Faz 2 düştü; seçilen düzeltme Faz 8'i başlattı (Faz 3-7 hiç koşmadı). İşin durumu "şu faza kadar kapandı" sayısını
+// (`closed_through`) taşır; bir faz ancak sırası geldiyse başlar. Faz 0 (hata ayıklama) sıranın dışındadır.
+
+/** Kapıya takılan faz isteği (istenen faz, kapanan son faz, düşülen faz, çağıran). */
+export const PHASE_ORDER_REDIRECT_EVENT = "phase-order-redirect";
+/** Hata onarım yönlendiricisi düzeltmeyi kapanmamış bir fazın ötesinde başlatmadı; düşen faz yeniden çalışır. */
+export const FIX_ROUTE_REFUSED_EVENT = "fix-route-refused";
+
+/** Faz girişi: "şu fazı çalıştır" (`start`) ya da "şu faz kapandı, sıradakine geç" (`closed`). */
+export type PhaseEntryRequest = { kind: "start" | "closed"; phase: number };
+export type PhaseEntryDecision =
+  /** Geçer: akış döngüsü `from` fazından sonrakini çalıştırır (PHASE_TRANSITIONS[from]). */
+  | { ok: true; from: number }
+  /** Takılır: istenen faz sırası gelmemiş; akış kapanmamış ilk fazdan (`start`) sürer. */
+  | { ok: false; start: number };
+
+/** SAF: kapanan son faz sayısını güvenli aralığa çeker (0 = hiçbir faz kapanmadı, 17 = akış sonu). */
+export function clampClosedThrough(n: number | undefined): number {
+  if (typeof n !== "number" || !Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(17, Math.floor(n)));
+}
+
+/**
+ * SAF (prompt 256): giriş kuralı — Faz N ancak `N ≤ closed_through + 1` ise başlar. "X kapandı" çağrısı da sırayı atlayamaz
+ * (`X ≤ closed_through + 1`). Geri dönüş (`N ≤ closed_through`) serbesttir. Takılan istek akışı `closed_through + 1`'den
+ * yürütür. Faz 0 ve altı sıranın dışındadır (bugünkü davranış: dokunulmaz).
+ */
+export function phaseEntryDecision(req: PhaseEntryRequest, closedThrough: number | undefined): PhaseEntryDecision {
+  const ct = clampClosedThrough(closedThrough);
+  if (req.phase <= 0) return { ok: true, from: 0 };
+  if (req.phase <= ct + 1) return { ok: true, from: req.kind === "start" ? req.phase - 1 : req.phase };
+  return { ok: false, start: ct + 1 };
+}
+
+/**
+ * SAF (prompt 256): akış döngüsü `cur` fazından sonrakine geçerken sayının yeni değeri. Döngünün başında `cur` kapanmış fazdır
+ * (denetçi tamam döndü, sırası gelince kayıtla atlandı ya da kabul edilip geçildi); sıradakinden ileri bir değer sayıyı
+ * büyütmez (kapı onu zaten girişte durdurur). Geri dönüş sayıyı düşürmez.
+ */
+export function closedThroughAfter(closedThrough: number | undefined, cur: number): number {
+  const ct = clampClosedThrough(closedThrough);
+  return cur >= 1 && cur === ct + 1 ? Math.min(17, cur) : ct;
+}
+
+/**
+ * SAF (prompt 256): durum dosyasında sayı yoksa (eski proje) bir kez türetilir. Kuşkuda geride kalınır: gösterge fazından bir
+ * önceki faz kapanmış sayılır (akışın bittiği durum dosyasından bilinemez; Faz 17'deki proje 16 sayılır, Faz 17 sırası gelince
+ * yeniden ölçülür).
+ */
+export function deriveClosedThrough(currentPhase: number | undefined): number {
+  if (typeof currentPhase !== "number" || !Number.isFinite(currentPhase)) return 0;
+  return clampClosedThrough(currentPhase - 1);
+}
+
+/**
+ * SAF (prompt 256): hata onarım yönlendiricisinin hedef fazı (`ui-only` Faz 5 rötuşu, `backend-only` Faz 8 düzeltme kipi;
+ * öteki planlar yeni istektir, hedef faz yoktur). Hedef kapanmamış bir fazın ötesindeyse (`hedef > closed_through + 1`) düzeltme
+ * yükü kurulmaz; düşen faz (`closed_through + 1`) yeniden çalışır.
+ */
+export function fixRouteGate(
+  kind: string,
+  closedThrough: number | undefined,
+): { ok: true; target: number | null } | { ok: false; target: number; rerun: number } {
+  const target = kind === "ui-only" ? 5 : kind === "backend-only" ? 8 : null;
+  if (target === null) return { ok: true, target: null };
+  const d = phaseEntryDecision({ kind: "start", phase: target }, closedThrough);
+  return d.ok ? { ok: true, target } : { ok: false, target, rerun: d.start };
+}
+
 /**
  * SAF (2026-11-28, ekransız deneme koşusu 32): bir faz düştüğünde kurulu kullanıcı durdurması bu düşüşe mi ait?
  *

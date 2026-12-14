@@ -142,18 +142,14 @@ describe("bağlantı: Faz 9'u başlatan bütün yollar anahtara bakar (sözdizim
       for (let p: TsNode | undefined = n.parent; p; p = p.parent) if (ts.isIfStatement(p)) return p;
       return undefined;
     };
-    const enclosingCase = (n: TsNode): TsNode | undefined => {
-      for (let p: TsNode | undefined = n.parent; p; p = p.parent) if (ts.isCaseClause(p)) return p;
-      return undefined;
-    };
 
-    // Faz 9 denetleyicisi yalnız bu üç yerde kurulur; dördüncü bir yol eklenirse bu test onu anahtara bağlamayı hatırlatır.
-    expect(news.map(enclosingFn).sort()).toEqual(["advanceToNextPhaseInner", "runPhaseOnce", "runPostReviewCheck"]);
+    // Faz 9 denetleyicisi yalnız bu iki yerde kurulur; üçüncü bir yol eklenirse bu test onu anahtara bağlamayı hatırlatır.
+    // (Prompt 256: çağrısı olmayan tek seferlik faz koşucusu `runPhaseOnce` silindi.)
+    expect(news.map(enclosingFn).sort()).toEqual(["advanceToNextPhaseInner", "runPostReviewCheck"]);
     expect(checks.every((c) => flat(c) === "trialSkipsPhase9(process.env)")).toBe(true);
     expect(checks.map(enclosingFn).sort()).toEqual([
       "advanceToNextPhaseInner",
       "estimateSkipSet",
-      "runPhaseOnce",
       "runPostReviewCheck",
     ]);
 
@@ -161,7 +157,6 @@ describe("bağlantı: Faz 9'u başlatan bütün yollar anahtara bakar (sözdizim
     const exitKind: Record<string, import("typescript").SyntaxKind> = {
       advanceToNextPhaseInner: ts.SyntaxKind.ContinueStatement,
       runPostReviewCheck: ts.SyntaxKind.ReturnStatement,
-      runPhaseOnce: ts.SyntaxKind.BreakStatement,
     };
     for (const n of news) {
       const fn = enclosingFn(n)!;
@@ -173,7 +168,6 @@ describe("bağlantı: Faz 9'u başlatan bütün yollar anahtara bakar (sözdizim
       expect(ts.isBlock(then)).toBe(true);
       const stmts = (then as import("typescript").Block).statements;
       expect(stmts[stmts.length - 1]?.kind, `${fn}: koşul yolu kesmeli`).toBe(exitKind[fn]);
-      if (fn === "runPhaseOnce") expect(enclosingCase(guard!)).toBe(enclosingCase(n)); // aynı `case 9`
     }
 
     // Akış döngüsü: Faz 9 dalı ve spec okuması anahtardan SONRA; atlama tek kapıdan, cur = next (9) → PHASE_TRANSITIONS → Faz 10.
@@ -201,10 +195,12 @@ describe("bağlantı: Faz 9'u başlatan bütün yollar anahtara bakar (sözdizim
     expect(skipFn).not.toContain("recordRiskReviewBaseFor");
     expect(skipFn).not.toContain("dispatchRiskFixes");
 
-    // (c) Sürdürme: yarıda kalan Faz 9 → resumeInterruptedPhase → advanceToNextPhase(8) → aynı döngü → next = 9 → atlama.
+    // (c) Sürdürme: yarıda kalan Faz 9 → resumeInterruptedPhase → startPhase(9) (sıra kapısı, prompt 256) → advanceToNextPhase(8)
+    // → aynı döngü → next = 9 → atlama.
     const resume = fns.get("resumeInterruptedPhase")!;
     const resumeStmts = resume.body!.statements;
-    expect(flat(resumeStmts[resumeStmts.length - 1]!)).toBe("await advanceToNextPhase((resolvedPhase - 1) as PhaseId);");
+    expect(flat(resumeStmts[resumeStmts.length - 1]!)).toBe('await startPhase(resolvedPhase, "boot-resume");');
+    expect(flat(fns.get("startPhase")!)).toContain("await advanceToNextPhase(g.from, via, true);");
     expect(flat(fns.get("advanceToNextPhase")!)).toContain("advanceToNextPhaseInner(from)");
     expect(PHASE_TRANSITIONS[8]).toBe(9);
   }, 30_000);

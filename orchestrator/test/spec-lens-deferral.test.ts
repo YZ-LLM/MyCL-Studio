@@ -486,13 +486,8 @@ describe("kablolama (kaynak metni)", () => {
     expect(branch8).toBeGreaterThan(settle);
   });
 
-  it("tek faz koşusu Faz 8 ve Faz 9'dan önce yazar; yerel durum yeni nesneye bağlanır", () => {
-    const fn = idx.indexOf("async function runPhaseOnce(");
-    const settle = idx.indexOf("if (phaseId === 8 || phaseId === 9) state = await settleSpecLensBeforeCode(state);", fn);
-    const sw = idx.indexOf("switch (phaseId) {", fn);
-    expect(fn).toBeGreaterThan(0);
-    expect(settle).toBeGreaterThan(fn);
-    expect(sw).toBeGreaterThan(settle);
+  it("yerel durum yeni nesneye bağlanır (tek faz koşusu prompt 256'da silindi; Faz 8/9 tek giriş akış döngüsü)", () => {
+    expect(idx).not.toContain("async function runPhaseOnce(");
     expect(idx).toContain(
       "async function settleSpecLensBeforeCode(state: State): Promise<State> { const patch = await settleDeferredSpecLens(state); " +
         "if (Object.keys(patch).length === 0) return state; const cur = runtime.state ?? state; " +
