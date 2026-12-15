@@ -227,23 +227,31 @@ patterns.md gives the backend + frontend pattern. You MUST implement:
    then opens or creates the SQLite DB with the schema below, exports a
    `recordError({ error_code, location, description_tr, stack })` helper.
 2. **Backend**: Express (or stack) error middleware that calls
-   `recordError(...)` for every uncaught exception + 4xx/5xx response.
-   Endpoint path is the `location`. Plus a `POST /api/log-error` endpoint
-   the frontend can call. Plus `GET /api/errors` returning the rows for
-   the UI's Hata Kodları page.
+   `recordError(...)` for every uncaught exception and every 5xx response.
+   Endpoint path is the `location`. A 4xx response (validation, not found,
+   conflict, auth) is an expected answer, not a fault: do NOT call
+   `recordError` for it (the app's ordinary logger may log it at warning
+   level). The catalog is a fault record — expected answers would fill its
+   row cap and evict the genuine fault records. Plus a `POST /api/log-error`
+   endpoint the frontend can call. Plus `GET /api/errors` returning the rows
+   for the UI's Hata Kodları page.
 3. **Frontend**: a global `fetch` wrapper that POSTs to `/api/log-error`
-   on non-2xx responses, and a React ErrorBoundary that calls the same
+   ONLY on a 5xx response or a network error (the request got no response);
+   it does NOT POST on a 4xx response. A React ErrorBoundary calls the same
    endpoint on render errors. (Phase 5 builds the Hata Kodları page itself
    that reads from `/api/errors`.)
 4. `.gitignore` must include `error_folder/`.
 5. Write TDD tests for: (a) `recordError` writes a row; (b) error middleware
    catches a thrown error from a dummy route; (c) `/api/errors` returns
-   the inserted rows; (d) frontend fetch wrapper POSTs on 4xx (mock backend);
+   the inserted rows; (d) the frontend fetch wrapper POSTs on a 5xx response
+   and does NOT POST on a 4xx response (mock backend);
    and for the safe defaults below: (e) an over-long field is truncated; (f) past
    the row cap the oldest rows are deleted; (g) the `/api/errors` response has
    NO `stack` field; (h) when `recordError` throws, the error middleware still
    sends the original error response; (i) with `error_folder/` absent, the app
-   starts and the first `recordError` writes a row (the directory is created).
+   starts and the first `recordError` writes a row (the directory is created);
+   (j) a route that answers 4xx writes NO catalog row, while a route that
+   answers 500 writes one.
 
 **Safe defaults — MANDATORY (any stack; Express examples in parentheses).** Without them
 the risk review flags these same endpoints in every run (no size limit, unbounded growth,
@@ -328,9 +336,11 @@ When a backend exists, treat these as ACs and TDD them (RED first):
    failure — but the minimum is 200/ok.)
 
 3. **Central error handler → reuse the error catalog, do not duplicate.** The
-   single error middleware/handler from the Error catalog section above must
-   (a) call `recordError(...)`, (b) log via the structured `logger` at `error`
-   level, and (c) return a generic 500 — the stack trace / internal message MUST
+   single error middleware/handler from the Error catalog section above must,
+   for an uncaught exception or a 5xx, (a) call `recordError(...)`, (b) log via
+   the structured `logger` at `error` level, and (c) return a generic 500 (an
+   intentional 4xx keeps its own status and writes no catalog row; the logger
+   may note it at `warn`) — the stack trace / internal message MUST
    NOT leak to the client (`res.send(err.stack)` / `res.json({error: err.message})`
    are forbidden). One place, not two systems.
 

@@ -44,6 +44,22 @@ export interface ErrorRow {
   stack?: string | null;
 }
 
+/**
+ * SAF (prompt 262): hata kataloğu ARIZA kaydıdır. Durum kodu arıza mı? 400–499 uygulamanın bilerek döndürdüğü olağan yanıttır
+ * (doğrulama, bulunamadı, çakışma, yetki) → arıza değil; 500–599 arıza. Kod yoksa ya da başka bir sayıysa kuşkuda görünür
+ * taraf: arıza sayılır. Tarayıcı eklentisinin ucu ve geliştirme sunucusu izleyicisi bu tek kararı kullanır.
+ * (Deneme 284: bilerek denenen çakışma senaryosunun 409'u kataloğa girip "🔴" diye gösterildi; satır sınırında beklenen
+ * yanıtlar gerçek arıza kayıtlarını siler.)
+ */
+export function isFaultStatus(status: number | null | undefined): boolean {
+  return !(typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 499);
+}
+
+/** SAF (prompt 262): kataloğa yazılmayan 4xx yanıtın sohbet satırı (sessizce yutulmasın; kural 4). */
+export function expectedResponseLine(where: string, status: number): string {
+  return `ℹ️ İstek 4xx ile yanıtlandı: \`${where}\` → ${status} (arıza sayılmadı; beklenmiyorsa söyle)`;
+}
+
 export interface EnsureResult {
   /** Klasör veya DB yeni oluşturuldu mu (UI mesajı bu flag'e bağlı). */
   created: boolean;

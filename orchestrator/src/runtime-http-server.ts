@@ -1,7 +1,8 @@
 // runtime-http-server — MyCL'in localhost'ta dinlediği küçük HTTP endpoint'i.
 // Kullanıcı projesinin tarayıcı tarafından `POST /__mycl/runtime-error` ile
 // gelen JSON payload'ları mycl_errors.db'ye yazar. Bu sayede `window.onerror`,
-// `unhandledrejection` ve fetch-wrap 4xx/5xx hataları MyCL'e ulaşır.
+// `unhandledrejection`, ağ hatası ve fetch-wrap 5xx hataları MyCL'e ulaşır. Prompt 262: 4xx yanıtlar da gelir ama
+// arıza değildir — kataloğa yazılmaz, yalnız yansız bir sohbet satırı olur (karar `isFaultStatus`).
 //
 // Port: 9273 (Vite 5173, Next 3000, backend 5000/8000/3001'lerle çakışmaz).
 // CORS: localhost'tan gelen tüm origin'lere izin (dev mode).
@@ -10,7 +11,7 @@
 
 import { createServer, type Server } from "node:http";
 import { createHash } from "node:crypto";
-import { insertErrors } from "./errors-db.js";
+import { expectedResponseLine, insertErrors, isFaultStatus } from "./errors-db.js";
 import { emit, emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 
@@ -232,6 +233,14 @@ async function handleIncoming(
     }
     dbDebounce.set(dedupeKey, now);
 
+    // Prompt 262: hata kataloğu arıza kaydıdır. 4xx uygulamanın bilerek verdiği olağan yanıt → katalog satırı, `runtime_error`
+    // olayı ve "🔴" yok; aynı tekrar sınırlarıyla tek yansız satır (sessizce yutulmaz). Kod yoksa bugünkü gibi arıza.
+    if (status !== null && !isFaultStatus(status)) {
+      chatOnce(dedupeKey, now, expectedResponseLine(browserRequestLabel(message, source), status));
+      writeCors(res, 204);
+      return;
+    }
+
     // description_tr: TR çeviri yapmıyoruz (translate spam riski). Browser
     // hatalarının mesajı zaten i18n'siz teknik — DB'de orijinal saklıyoruz.
     const description_tr = message || "(no message)";
@@ -259,20 +268,40 @@ async function handleIncoming(
       description_tr,
     });
 
-    const lastToast = toastDebounce.get(dedupeKey);
-    if (!lastToast || now - lastToast >= TOAST_DEBOUNCE_MS) {
-      toastDebounce.set(dedupeKey, now);
-      emitChatMessage(
-        "system",
-        `🔴 **UI runtime hata**: \`${source}\` — ${description_tr}`,
-      );
-    }
+    chatOnce(dedupeKey, now, `🔴 **UI runtime hata**: \`${source}\` — ${description_tr}`);
 
     writeCors(res, 204);
   } catch (err) {
     log.warn("runtime-http-server", "handle error", err);
     writeCors(res, 500);
   }
+}
+
+/**
+ * Sohbet satırı ileti sınırıyla: aynı kod ve yer 10 sn içinde bir kez. "🔴" satırı da prompt 262'nin yansız 4xx satırı da
+ * bu tek sınırdan geçer.
+ */
+function chatOnce(dedupeKey: string, now: number, line: string): void {
+  const lastToast = toastDebounce.get(dedupeKey);
+  if (lastToast && now - lastToast < TOAST_DEBOUNCE_MS) return;
+  toastDebounce.set(dedupeKey, now);
+  emitChatMessage("system", line);
+}
+
+/**
+ * SAF (prompt 262): tarayıcı isteğinin kısa adı — eklentinin iletisinin başındaki yöntem ve yol ("POST /api/x"). Mutlak
+ * adresin yalnız yolu alınır; yöntem okunamazsa yalnız yol.
+ */
+export function browserRequestLabel(message: string, source: string): string {
+  let path = source;
+  try {
+    const u = new URL(source);
+    path = `${u.pathname}${u.search}`;
+  } catch {
+    // göreli yol: olduğu gibi
+  }
+  const method = /^([A-Z]+)\s/.exec(message)?.[1];
+  return method ? `${method} ${path}` : path;
 }
 
 function parsePayload(body: string): IncomingPayload | null {

@@ -75,10 +75,17 @@ Your job:
          solution_tr TEXT               -- Turkish fix summary (NULL until resolved)
        );
        ```
-     - **AC: backend error middleware** logs every uncaught exception +
-       4xx/5xx response to `mycl_errors.db` with location = endpoint path.
-     - **AC: frontend error boundary** logs caught React errors + failed
-       fetch responses to `mycl_errors.db` (via a `/api/log-error` endpoint).
+     - **AC: backend error middleware** logs every uncaught exception and
+       every 5xx response to `mycl_errors.db` with location = endpoint path.
+       A 4xx response (validation, not found, conflict, auth) is an expected
+       answer, not a fault: it is NOT written to `mycl_errors.db` (the app's
+       ordinary logger may log it at warning level). The catalog is a fault
+       record — expected answers would fill its row cap and evict the genuine
+       fault records.
+     - **AC: frontend error boundary** logs caught React errors, plus fetch
+       requests that got a 5xx response or no response at all (network
+       error), to `mycl_errors.db` (via a `/api/log-error` endpoint). A 4xx
+       fetch response is NOT sent.
      - **AC: error codes page** — every project with a UI MUST have a
        "Hata Kodları" page/route showing all rows from `mycl_errors.db` in a
        readable table (ts, code, location, description, resolved status).

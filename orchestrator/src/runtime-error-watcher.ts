@@ -1,6 +1,7 @@
 // runtime-error-watcher — dev server'ın stdout/stderr stream'lerini okur,
-// HTTP 4xx/5xx, runtime exception, Vite proxy error gibi sinyalleri yakalar
+// HTTP 5xx, runtime exception, Vite proxy error gibi sinyalleri yakalar
 // ve `error_folder/mycl_errors.db`'ye RUNTIME_ prefix'li satır olarak yazar.
+// Prompt 262: HTTP 4xx satırı da yakalanır ama arıza değildir — kataloğa yazılmaz, yalnız yansız sohbet satırı olur.
 //
 // Amaç: kullanıcı tarayıcıda "Forbidden" gibi bir hata gördüğünde MyCL'in
 // bunu canlı görmesi. Static scan eksik kalan yerin tamamlayıcısı.
@@ -23,7 +24,7 @@ import { stripAnsi } from "./strip-ansi.js";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import type { MyclConfig } from "./config.js";
-import { insertErrors } from "./errors-db.js";
+import { expectedResponseLine, insertErrors, isFaultStatus } from "./errors-db.js";
 import { emit, emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { appendAudit } from "./audit.js";
@@ -53,6 +54,8 @@ interface CategoryDef {
   readonly extractLocation: (m: RegExpMatchArray) => string;
   /** error_code üretmek için kullanılan tip kısaltması. */
   readonly typeCode: string;
+  /** Prompt 262: satırdaki HTTP durum kodu (yalnız `http` kategorisi; okunamazsa null → arıza sayılır). */
+  readonly extractStatus?: (m: RegExpMatchArray) => number | null;
 }
 
 const CATEGORIES: CategoryDef[] = [
@@ -69,6 +72,11 @@ const CATEGORIES: CategoryDef[] = [
       return m[2] ?? "unknown";
     },
     typeCode: "HTTP",
+    // Pattern 1: kod m[3]; Pattern 2: kod m[1].
+    extractStatus: (m) => {
+      const n = Number(m[1] && m[2] && m[3] ? m[3] : m[1]);
+      return Number.isInteger(n) ? n : null;
+    },
   },
   {
     key: "vite",
@@ -241,6 +249,18 @@ export function attachRuntimeErrorWatcher(opts: AttachOpts): RuntimeErrorWatcher
       return;
     }
     dbDebounce.set(dedupeKey, now);
+
+    // Prompt 262: hata kataloğu arıza kaydıdır. 4xx olağan yanıt → çeviri, katalog satırı, `runtime_error` olayı, denetim
+    // kaydı ve "🔴" yok; aynı tekrar sınırlarıyla tek yansız satır. Kod okunamazsa bugünkü gibi arıza.
+    const status = category.extractStatus?.(e.match) ?? null;
+    if (status !== null && !isFaultStatus(status)) {
+      const lastNote = toastDebounce.get(dedupeKey);
+      if (!lastNote || now - lastNote >= TOAST_DEBOUNCE_MS) {
+        toastDebounce.set(dedupeKey, now);
+        emitChatMessage("system", expectedResponseLine(location, status));
+      }
+      return;
+    }
 
     // TR translate — pattern cache (translate spam'i engelle).
     let descriptionTR = e.line;

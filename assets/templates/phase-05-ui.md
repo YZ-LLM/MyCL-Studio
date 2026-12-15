@@ -699,7 +699,8 @@ render all three states explicitly:
    blank region that looks broken.
 2. **Error** — on failure show a human message AND a retry affordance ("Tekrar
    dene" that re-fires the request); don't strand the user on a spinner. (The
-   fetch wrapper records to `/api/log-error`; this is the recovery.)
+   fetch wrapper records a 5xx or a network error to `/api/log-error` — never a
+   4xx, which is an expected answer, not a fault; this is the recovery.)
    - **The message MUST match WHAT failed — never reuse a "content/data failed to
      load" string for a form-SUBMIT / ACTION error.** A failed *action* (login, save,
      delete, submit) shows an action-context message (e.g. "Giriş yapılamadı, tekrar
