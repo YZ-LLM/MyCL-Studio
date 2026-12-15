@@ -21,7 +21,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 | 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar; yapı planı varsa kabul ölçütü başına ayrı oturumlarda, her dilimin testini ve eski testlerin korunduğunu MyCL ölçer. |
 | 9 | Risk İncelemesi | Riskleri inceler, düzeltilmesi gerekenleri hemen düzeltir. |
 | 10 | Lint | Projenin lint aracını ve MyCL'in kod kalitesi denetimlerini koşturur. |
-| 11 | Sadeleştirme | Ürün kodundaki kopyayı ölçer (proje 6 aylık olunca devreye girer). |
+| 11 | Sadeleştirme | Ürün kodundaki kopyayı ölçer. |
 | 12 | Performans | Projeyi derler, performansı ölçer. |
 | 13 | Güvenlik | Güvenlik taramalarını koşturur. |
 | 14 | Birim Testler | Birim testlerini koşturur. |

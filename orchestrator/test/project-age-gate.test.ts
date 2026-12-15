@@ -1,5 +1,6 @@
 // Prompt 152 (Ümit'in kararı: "11 ve 17 koşullu olsun. proje yaşı 6 ay olduğunda devreye girsinler."): Faz 11 (Sadeleştirme) ve
 // Faz 17 (Sızma Testi) proje MyCL'deki ilk kaydından 6 takvim ayı geçince koşar. Yaş kaynağı denetim kaydının ilk olayı.
+// Prompt 265: Faz 11 yaş kuralından çıktı (ilk istekten koşar); Faz 17 kuralda kalır.
 
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -19,13 +20,25 @@ import {
   trialAgeBypassText,
   trialRunsAgeGated,
 } from "../src/mechanical-skip-signal.js";
+import { decideSimplify, nextSimplifyBaseline } from "../src/simplify-rules.js";
 
 const DAY = 86_400_000;
 const first = Date.UTC(2026, 0, 15, 10, 0, 0); // 15 Ocak 2026
 
 describe("projectAgeDecision — 6 takvim ayı sınırı", () => {
-  it("yalnız Faz 11 ve 17 yaşa bağlı", () => {
-    expect([...AGE_GATED_PHASES].sort((a, b) => a - b)).toEqual([11, 17]);
+  it("prompt 265: yalnız Faz 17 yaşa bağlı; Faz 11 her projede ilk istekten koşar", () => {
+    expect([...AGE_GATED_PHASES].sort((a, b) => a - b)).toEqual([17]);
+    expect(AGE_GATED_PHASES.has(11)).toBe(false);
+  });
+  it("prompt 265: genç projede Faz 11'in ilk koşusu temel kaydeder ve düşmez; sonraki koşu yalnız belirgin büyümede düşer", () => {
+    const m = (dup: number) => ({ filesScanned: 5, totalLines: 1000, duplicateLines: dup, duplicates: [], orphanCandidates: [] });
+    // temel kaydı yok (genç ya da var olan proje) → ilk koşu "baseline" (düşmez)
+    expect(decideSimplify(m(400), undefined).kind).toBe("baseline");
+    const base = nextSimplifyBaseline(m(400), undefined);
+    expect(base.duplicateLines).toBe(400);
+    // küçük büyüme geçer, belirgin büyüme düşer
+    expect(decideSimplify(m(405), base).kind).toBe("pass");
+    expect(decideSimplify(m(1000), base).kind).toBe("fail");
   });
   it("sınırın iki yanı: 6 aydan bir an önce genç, tam 6 ayda ve sonra olgun", () => {
     const mature = Date.UTC(2026, 6, 15, 10, 0, 0); // 15 Temmuz 2026
@@ -154,9 +167,12 @@ describe("deneme anahtarı MYCL_TRIAL_RUN_AGE_GATED — yaş kuralı denemede uy
     for (const v of [undefined, "", "0", "true", "yes", " 1"]) expect(trialRunsAgeGated({ MYCL_TRIAL_RUN_AGE_GATED: v }), String(v)).toBe(false);
   });
   it("görünür satır: denetim ayrıntısı ve sohbet iletisi anahtarın adını taşır", () => {
-    const t = trialAgeBypassText(11, 1);
-    expect(t.detail).toBe("phase=11 age=1 trial_switch MYCL_TRIAL_RUN_AGE_GATED=1");
+    const t = trialAgeBypassText(17, 1);
+    expect(t.detail).toBe("phase=17 age=1 trial_switch MYCL_TRIAL_RUN_AGE_GATED=1");
     expect(t.message).toContain("Deneme anahtarı: yaş kuralı uygulanmıyor (MYCL_TRIAL_RUN_AGE_GATED=1)");
+    // prompt 265: anahtar yalnız Faz 17'yi anar
+    expect(t.message).toContain("Faz 17 proje genç olsa da");
+    expect(t.message).not.toContain("Faz 11");
   });
   it("akış: yaş kararı tek işlevden (anahtarla), anahtar kaldırınca kayıt ve bir kez ileti; süre tahmini aynı kararı okur", () => {
     const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");

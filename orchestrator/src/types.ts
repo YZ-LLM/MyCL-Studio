@@ -835,6 +835,9 @@ export interface State {
          * etiketinden bağımsız olarak Faz 5'ten yeniden koşar (kapı: CSP taraması, kurulum, uygulamanın açılması).
          */
         from_failed_phase?: number;
+        /** Prompt 265: soru kullanıcıya ait (ajan teşhisten emin değil) — açılışta yeniden sorulurken de `protected` kalır,
+         *  otomatik onay cevaplamaz. Eski state.json'da yok → bugünkü gibi korumasız. */
+        user_only?: boolean;
         options: Array<{
           label: string;
           description: string;

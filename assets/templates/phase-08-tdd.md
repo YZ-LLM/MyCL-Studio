@@ -124,6 +124,12 @@ fixture/setup'ı paylaşır.
    pytest/go test…) yaz, AYRI bir BDD runner KURMA. Önce KIRMIZI gör (davranış henüz
    yok). Feature ↔ test 1:1 (feature başındaki `# test:` yorumu bağlar); **ekstra
    test YOK — davranış testi = bu grup testi**.
+   **Yetki ölçütü (spec'te "sahibi olmayan ya da yetkisiz istek reddedilir" anlamında bir AC varsa):** o AC'nin
+   testi ÇALIŞAN sunucuya gerçek istek atan bir integration testidir — birim taklidi (sahte istek nesnesi, taklit
+   edilmiş yetki katmanı) bu AC'yi KARŞILAMAZ. Test iki ayrı kullanıcı kurar: A kaydı oluşturur; B (oturum açmış
+   ama sahibi değil ya da rolü yok) aynı kaydı okumaya, değiştirmeye ya da silmeye çalışır. Assert: B'nin isteği
+   reddedilir ve kayıt B'ye görünmez, değişmez. Testin adında o AC'nin adı geçer (yukarıdaki KAPSAMA ÖLÇÜSÜ).
+   Spec'te böyle bir AC yoksa bu testi yazma.
 3. **Production kodu yaz**, integration test'i koş (BDD dış döngüyü yeşile taşı).
 4. **Hata çıkarsa (TDD iç döngü)**: hatanın hangi katmandan geldiğini belirle (DB?
    handler? validation? auth?). SADECE o noktayı izole eden bir unit test yaz (RED),

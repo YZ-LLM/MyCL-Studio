@@ -129,8 +129,10 @@ export function mechanicalGateShouldRun(input: {
  * (Sadeleştirme) genç projede yalnız testlerdeki kasıtlı tekrarı yakaladı (koşu 133, 143); Faz 17'nin sızma taraması her koşuda
  * ~1,5 dk sürüp 108-143 arasında hiç bulgu vermedi. Yaş = projenin MyCL'deki İLK kaydı (denetim kaydının ilk olayı) ile şimdi
  * arasındaki süre. Kullanıcının kenar çubuğundan bilerek başlattığı faz ve güvenlik taraması düğmesi bundan etkilenmez.
+ * Prompt 265 (Ümit'in onayı, 2026-12-15): Faz 11 yaş kuralından ÇIKTI — her projede ilk istekten koşar. Yaşa bağlı başlasaydı
+ * altı ayda biriken kopya, ölçümün ilk koşusunda temel olarak kabul edilirdi (temel çizgi ilk koşuda düşmez). Faz 17 kuralda kalır.
  */
-export const AGE_GATED_PHASES: ReadonlySet<number> = new Set([11, 17]);
+export const AGE_GATED_PHASES: ReadonlySet<number> = new Set([17]);
 export const PROJECT_MATURE_MONTHS = 6;
 /** Atlama ayrıntısının öneki (hüküm ve özet bu önekle tanır). */
 export const PROJECT_AGE_SKIP_PREFIX = "project_age<6mo";
@@ -154,7 +156,7 @@ export function projectAgeDecision(firstTs: number | undefined, now: number): { 
  * Prompt 245 (Ümit, 2026-12-13: "tüm fazlar koşsun." ve "benim atlimatımla atlanan herşeyi atlamadan test et bundan sonra."):
  * deneme projeleri hep gençtir, Faz 11 ve 17 denemelerde hiç koşmuyordu. MyCL süreci bu ortam değişkeni "1" iken başlatıldıysa
  * yaş kuralı uygulanmaz — YALNIZ deneme içindir (`MYCL_TRIAL_SKIP_PHASE_9` düzeninin ikinci anahtarı). Ayarlar ve arayüz bunu
- * bilmez; anahtar yokken ürün davranışı aynen.
+ * bilmez; anahtar yokken ürün davranışı aynen. Prompt 265: Faz 11 artık yaşa bağlı değil; anahtar yalnız Faz 17'yi etkiler.
  */
 export const TRIAL_RUN_AGE_GATED_ENV = "MYCL_TRIAL_RUN_AGE_GATED";
 
@@ -182,7 +184,7 @@ export function trialAgeBypassText(phase: number, ageDays: number | undefined): 
   return {
     detail: `phase=${phase} age=${ageDays ?? "unknown"} trial_switch ${TRIAL_RUN_AGE_GATED_ENV}=1`,
     message:
-      `🧪 Deneme anahtarı: yaş kuralı uygulanmıyor (${TRIAL_RUN_AGE_GATED_ENV}=1) — Faz 11 ve Faz 17 proje genç olsa da ` +
+      `🧪 Deneme anahtarı: yaş kuralı uygulanmıyor (${TRIAL_RUN_AGE_GATED_ENV}=1) — Faz 17 proje genç olsa da ` +
       "olgun projedeki gibi koşar. Yalnız deneme içindir.",
   };
 }

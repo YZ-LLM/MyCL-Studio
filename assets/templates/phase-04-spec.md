@@ -98,6 +98,16 @@ Your job:
      2026-06-15): do NOT INVENT a perf budget for a task with no stated perf need** — a bug-fix / wiring /
      persistence / display change has none. For such a task, write "no perf budget — out of scope" and move
      on. A fabricated "p95<200ms @50RPS" on an unrelated bug-fix is scope-creep, not rigor.
+   - **Access control (ONLY when THIS request adds or changes records that belong to a user or a role)**: if the
+     request introduces or changes data that has an owner (a record created by or assigned to one user), a role
+     (only some users may read or change it) or a signed-in session (only the session holder may act), include ONE
+     separate acceptance criterion stating that a request from someone who does not own the record, or who lacks
+     the role, is REJECTED and the record is neither returned nor changed. Shape it as G/W/T, e.g. _Given_ a
+     record owned by user A, _When_ user B (signed in, not the owner) reads, updates or deletes it, _Then_ the
+     request is rejected and the record stays unchanged and unseen. **HARD: if the request has no owned, role
+     limited or session bound record, do NOT write this criterion** — inventing an access rule for data that has
+     no owner is scope-creep. On an existing project, add it only for the records THIS request adds or changes;
+     do not rewrite earlier iterations' acceptance criteria.
    - **Dev Workflow & Scripts (ILK KURULUMDA / dev script'leri yoksa)**: State how `npm run dev` (or stack
      equivalent) MUST behave. **HARD (YZLLM 2026-06-15): if the project ALREADY has working `dev`/`dev:backend`/
      `dev:frontend` scripts (existing iteration), they are DONE — do NOT re-spec them as ACs for this

@@ -37,14 +37,14 @@ const EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"
 // İlk tavanlar bu betiğin `0ad9813` sürümündeki ölçümüdür.
 const FROZEN = [
   [1436, "orchestrator/src/index.ts", "advanceToNextPhaseInner"],
-  [1050, "orchestrator/src/index.ts", "handleAskqAnswer"],
+  [1048, "orchestrator/src/index.ts", "handleAskqAnswer"],
   [520, "orchestrator/src/index.ts", "failPhase"],
   [402, "orchestrator/src/index.ts", "executeAgentDecision"],
-  [345, "orchestrator/src/index.ts", "handleOpenProjectInner"],
+  [342, "orchestrator/src/index.ts", "handleOpenProjectInner"],
   [270, "orchestrator/src/index.ts", "dispatchRiskFixes"],
   [260, "orchestrator/src/index.ts", "runRealAppGateAtPipelineEnd"],
   [841, "orchestrator/src/phase-5.ts", "Phase5Controller.runInner"],
-  [484, "orchestrator/src/phase-0.ts", "Phase0Controller.runD1"],
+  [481, "orchestrator/src/phase-0.ts", "Phase0Controller.runD1"],
   [441, "orchestrator/src/phase-8.ts", "Phase8Controller.runAttempt"],
   [401, "orchestrator/src/gate-autofix.ts", "runGateAutofix"],
   [301, "orchestrator/src/phase-9.ts", "Phase9Controller.run"],

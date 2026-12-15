@@ -1171,7 +1171,7 @@ let _resumePhaseAfterAbort: PhaseId | null = null;
  */
 let _userRedirectPending: PhaseId | null = null;
 /**
- * Prompt 152 (inceleme bulgusu): kullanıcının kenar çubuğundan bilerek başlattığı yaşa bağlı faz (11/17) genç projede de koşar —
+ * Prompt 152 (inceleme bulgusu): kullanıcının kenar çubuğundan bilerek başlattığı yaşa bağlı faz (prompt 265'ten beri yalnız 17) genç projede de koşar —
  * kapsam dışı faza tıklamanın kapsama eklenmesiyle aynı ilke (kullanıcı niyeti). Yalnız aynı yinelemede ve bir kez geçerli.
  */
 let _userRequestedAgeGatedPhase: { phase: number; iterKey: string } | null = null;
@@ -2005,7 +2005,7 @@ async function projectAgeSkipFor(projectRoot: string, phase: number): Promise<{ 
 async function estimateSkipSet(state: State): Promise<Set<number>> {
   const scope = state.needed_phases ?? state.needed_phases_proposed;
   const skip = new Set<number>();
-  // Prompt 152: genç projede Faz 11 ve 17 atlanır → tahminde 0 ve "Atlanacak" satırında (akışın kendi kararıyla aynı işlev).
+  // Prompt 152: genç projede yaşa bağlı faz (prompt 265'ten beri yalnız Faz 17) atlanır → tahminde 0 ve "Atlanacak" satırında (akışın kendi kararıyla aynı işlev).
   const age = await projectAgeStatus(state.project_root);
   // Prompt 194: iş parçası Faz 3'ten başlar (Faz 1-2 üst işte yapıldı) → parçanın tahmininde başlangıç fazından öncekiler 0.
   // Prompt 198: ileti girişinin parçası Faz 1'den başlar (`from_phase` yok) → tahmini bölünmeyen işinki gibidir.
@@ -3652,12 +3652,11 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
           `🔍 **Önceki debug oturumu**\n\n${pendingDiag.rootCauseTR}\n\n(Bir çözüm seç veya Vazgeç.)`,
           { persist: false },
         );
-        emit("askq", {
-          id: pendingDiag.askq_id,
-          question: "Hangi çözümü uygulayalım?",
-          options: askqOptions,
-          allow_other: false,
-        });
+        const restoredAskq = { id: pendingDiag.askq_id, question: "Hangi çözümü uygulayalım?", options: askqOptions, allow_other: false };
+        // Prompt 265: emin olmayan teşhisin sorusu açılışta da kullanıcıya ait kalır — korunan soru yığına girer, otomatik onay
+        // cevaplamaz. Öteki eski kayıtlar bugünkü gibi düz olayla.
+        if (pendingDiag.user_only) emitAskq({ ...restoredAskq, protected: true });
+        else emit("askq", restoredAskq);
       }
     }
 
@@ -6219,7 +6218,7 @@ async function executeDispatchedIntent(
   // user_selected (YZLLM 2026-07-03 "aynı şeyi 2 kere sordu"): kullanıcının error-analysis'te SEÇTİĞİ çözüm →
   // Faz 0 D2 tekrar SORMAZ, D1 bu yönü onurladıysa doğrudan uygular (çift-soru kesilir).
   // ANA KURAL: priorAnalysis YALNIZ İNGİLİZCE taşır (main'e gider — Faz 0 D1 promptuna gömülür).
-  priorAnalysis?: { solutions: string[]; user_selected?: string; failed_phase?: number },
+  priorAnalysis?: { solutions: string[]; user_selected?: string; failed_phase?: number; selected_by_mycl?: boolean },
 ): Promise<void> {
   if (!runtime.state || !runtime.config) {
     emitError("Aktif proje yok", null);
@@ -11329,7 +11328,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // projede arayüz kurduysa (uiBuiltByPipeline) ya da (has_web_target'ta) proje türü web/api ise faz koşar.
       // Şartname sözcükleri yalnız ek olumlu işaret: tek başına atlatmaz. Karar saf işlevde (mechanicalGateShouldRun).
       const skipUnless = spec.mechanical_config.skip_unless;
-      // Prompt 152 (Ümit'in kararı): Faz 11 ve Faz 17 proje 6 aylık olunca devreye girer. Genç projede bugünkü atlama yolu
+      // Prompt 152 (Ümit'in kararı): Faz 17 proje 6 aylık olunca devreye girer (Faz 11 prompt 265'ten beri ilk istekten koşar). Genç projede bugünkü atlama yolu
       // (atlama + tamamlanma olayı, tek satır) kullanılır; Faz 17'de atlanan yalnız sızma taramasıdır — akış sonu işleri
       // (gerçek uygulama doğrulaması, özet, `pipeline_end`) döngüden çıkınca bugünkü gibi koşar.
       const userAsked =
@@ -13762,10 +13761,7 @@ export async function handleAskqAnswer(
     const fakeOutcome: DispatchOutcome = {
       handled: false,
       action: "debug_triage",
-      intent: {
-        kind: "debug",
-        reasoning: "(error-analysis) kullanıcı çözüm seçti",
-      },
+      intent: { kind: "debug", reasoning: "(error-analysis) kullanıcı çözüm seçti" },
     };
     // Orkestratörün ZATEN bulduğu çözümleri + kullanıcının SEÇTİĞİNİ yapılandırılmış taşı → Faz 0 D1
     // yeniden türetmez DOĞRULAR + D2 tekrar SORMAZ (çift-soru fix'i, YZLLM 2026-07-03).
@@ -13773,6 +13769,8 @@ export async function handleAskqAnswer(
       solutions: solutionsEn,
       user_selected: selEn,
       failed_phase: cached.phase,
+      // Prompt 265: seçimi MyCL kendisi yaptıysa (otomatik cevap) bu kullanıcının seçimi sayılmaz — emin olmayan teşhis sorulur.
+      ...(_autoAnsweredAskqIds.has(id) ? { selected_by_mycl: true } : {}),
     });
     return;
   }
@@ -14517,7 +14515,7 @@ async function handleRunPhase(
 /**
  * Kullanıcının bilerek istediği faz (kenar çubuğu ya da modelin `run_phase` kararı; prompt 257'den beri kapının kapanmamış ilk
  * faza düşürdüğü ileri istek de):
- * - Prompt 152: yaşa bağlı faz (11/17) genç projede de koşar — bir kez, bu yinelemede. İstek yeni bir iş açacaksa (`opensNew`)
+ * - Prompt 152: yaşa bağlı faz (prompt 265'ten beri yalnız 17) genç projede de koşar — bir kez, bu yinelemede. İstek yeni bir iş açacaksa (`opensNew`)
  *   istisna o işin yinelemesine bağlanır (`bindAgeGateToNewRequest`; yinelemenin damgası ancak iş başlarken kesinleşir).
  * - v15.7 (2026-05-26): kapsam dışı faz kapsama eklenir; yoksa sırası gelince kapsam dışı diye atlanırdı (kullanıcı niyetine aykırı).
  */

@@ -157,6 +157,32 @@ export type Phase0Outcome =
   | { kind: "failed"; reason: string }
   | { kind: "aborted" };
 
+/** Hata çözümleme yolundan gelen teşhis bağlamı (YALNIZ İngilizce). Prompt 265: `selected_by_mycl` = seçimi otomatik cevap yaptı. */
+export type PriorAnalysis = { solutions: string[]; user_selected?: string; failed_phase?: number; selected_by_mycl?: boolean };
+
+/** Prompt 265: emin olmayan teşhiste kullanıcıya giden açıklama (sade Türkçe; seçimi kullanıcı yapar). */
+export const UNCERTAIN_DIAGNOSIS_TR =
+  "Ajan bu teşhisten emin değil. Bu yüzden çözümü kendiliğinden uygulamıyorum; hangi seçeneğin uygulanacağını sen seç.";
+
+/**
+ * SAF: D2 sorusundan önceki neden iletisi. Mahkeme K1: ayrı sebep iletileri. userDirectionRejected → "seçtiğin yön uygulanamaz"
+ * (yanıltıcı "oto-cevap kapalı" DEĞİL); restartsPipeline → büyük karar; prompt 265: emin olmayan teşhis → kullanıcı seçer;
+ * aksi → otomatik cevap kapalı, sen seç.
+ */
+export function debugAskReasonMessage(
+  chosen: { label: string; description: string },
+  why: { restartsPipeline: boolean; userDirectionRejected: boolean; uncertainAsk: boolean },
+): string {
+  if (why.restartsPipeline) {
+    return `🤔 Önerilen çözüm tüm pipeline'ı yeniden başlatmayı gerektiriyor (kapsamlı): **${chosen.label}**\nBu büyük bir karar — otomatik uygulamıyorum, onayını istiyorum.`;
+  }
+  if (why.userDirectionRejected) {
+    return `🔍 Araştırma, seçtiğin yönü uygulanamaz buldu — bunun yerine öneriyorum: **${chosen.label}**\n${chosen.description}\n\nOnaylıyor musun, yoksa başka bir seçenek mi?`;
+  }
+  const tail = why.uncertainAsk ? UNCERTAIN_DIAGNOSIS_TR : "(Otomatik cevap kapalı — otomatik uygulamıyorum; sen seç.)";
+  return `🔍 **Tespit + önerilen çözüm:** ${chosen.label}\n${chosen.description}\n\n${tail}`;
+}
+
 /**
  * D2 kararı (SAF, test edilebilir): D1 önerisini kullanıcıya SOR mu yoksa OTO-UYGULA mı.
  * Çift-soru fix (YZLLM 2026-07-03): `userChoiceHonored` = kullanıcı error-analysis'te bir yön SEÇTİ **ve** D1
@@ -164,14 +190,18 @@ export type Phase0Outcome =
  * "auto" (tekrar sorma). Mahkeme (çapraz-aile) EXPLICIT-TRUE dayattı: undefined/false → honored=false → re-ask
  * (D1 sessizce farklı/infeasible öneri yaparsa yanlış çözüm oto-uygulanmaz). pipeline-restart (Edge 3b, büyük
  * karar) her hâlde re-ask. Kullanıcı seçmediyse eski davranış: oto-cevap açık→auto, kapalı→ask.
+ * Prompt 265: ajan teşhisten emin değilse (`confidence: "uncertain"`) ve kullanıcı bu çözümü kendisi seçmediyse "ask";
+ * bu soru korunur (`protected`), otomatik onay cevaplamaz.
  */
 export function decideDebugFixApplication(opts: {
   restartsPipeline: boolean;
   otoCevap: boolean;
   userChoiceHonored: boolean;
+  confidence: "high" | "uncertain";
 }): "ask" | "auto" {
   const appliedPriorSelection = opts.userChoiceHonored && !opts.restartsPipeline;
-  if ((opts.restartsPipeline || !opts.otoCevap) && !appliedPriorSelection) return "ask";
+  if (appliedPriorSelection) return "auto";
+  if (opts.restartsPipeline || !opts.otoCevap || opts.confidence === "uncertain") return "ask";
   return "auto";
 }
 
@@ -188,13 +218,14 @@ export class Phase0Controller {
    *  Set'liyse D1 sıfırdan araştırmaz; bunları DOĞRULAYIP yapılandırılmış fix_options'a
    *  çevirir (1-2 tur). Yoksa (doğrudan kullanıcı debug'ı) normal D1 araştırması.
    *  user_selected: kullanıcının error-analysis'te SEÇTİĞİ çözüm → D1 bu yönü onurladıysa
-   *  D2 tekrar SORMAZ, doğrudan uygular (çift-soru fix'i, YZLLM 2026-07-03). */
+   *  D2 tekrar SORMAZ, doğrudan uygular (çift-soru fix'i, YZLLM 2026-07-03).
+   *  selected_by_mycl (prompt 265): o seçimi otomatik cevap yaptıysa kullanıcının seçimi SAYILMAZ (D1 yine o yönü doğrular). */
   /** ANA KURAL (2026-07-18): bu alan YALNIZ İNGİLİZCE taşır — D1 (main) promptuna gömülür. */
-  private readonly priorAnalysis?: { solutions: string[]; user_selected?: string; failed_phase?: number };
+  private readonly priorAnalysis?: PriorAnalysis;
   constructor(
     deps: PhaseDeps & {
       bugReport: string;
-      priorAnalysis?: { solutions: string[]; user_selected?: string; failed_phase?: number };
+      priorAnalysis?: PriorAnalysis;
     },
   ) {
     this.state = deps.state;
@@ -615,7 +646,8 @@ export class Phase0Controller {
     // recommended_index'i AÇIKÇA o yöne kilitlediyse (user_choice_feasible === TRUE) → D2 tekrar sormaz,
     // doğrudan uygular. Mahkeme (çapraz-aile) EXPLICIT-TRUE dayattı: undefined/eksik → SORMA yerine SOR (D1
     // sessizce farklı öneri yaparsa yanlış çözüm oto-uygulanmasın). feasible===false → D1 yönü çürüttü → sor.
-    const userPreChose = !!this.priorAnalysis?.user_selected;
+    // Prompt 265: MyCL'in kendi otomatik seçimi kullanıcının seçimi değildir (emin olmayan teşhis yine sorulur).
+    const userPreChose = !!this.priorAnalysis?.user_selected && !this.priorAnalysis.selected_by_mycl;
     const userChoiceHonored = userPreChose && data.user_choice_feasible === true;
     const userDirectionRejected = userPreChose && data.user_choice_feasible === false;
     const fixOptionsRaw = Array.isArray(data.fix_options)
@@ -765,15 +797,12 @@ export class Phase0Controller {
       restartsPipeline,
       otoCevap,
       userChoiceHonored,
+      confidence,
     });
+    // Prompt 265: emin olmayan teşhiste seçimi kullanıcı yapar; soru korunur (otomatik onay cevaplamaz).
+    const uncertainAsk = confidence === "uncertain" && !appliedPriorSelection;
     if (debugDecision === "ask") {
-      // Mahkeme K1: 3 ayrı sebep-mesajı. userDirectionRejected → "seçtiğin yön uygulanamaz" (yanıltıcı
-      // "oto-cevap kapalı" DEĞİL); restartsPipeline → büyük-karar; aksi → normal seç.
-      const reasonMsg = restartsPipeline
-        ? `🤔 Önerilen çözüm tüm pipeline'ı yeniden başlatmayı gerektiriyor (kapsamlı): **${chosen.label}**\nBu büyük bir karar — otomatik uygulamıyorum, onayını istiyorum.`
-        : userDirectionRejected
-          ? `🔍 Araştırma, seçtiğin yönü uygulanamaz buldu — bunun yerine öneriyorum: **${chosen.label}**\n${chosen.description}\n\nOnaylıyor musun, yoksa başka bir seçenek mi?`
-          : `🔍 **Tespit + önerilen çözüm:** ${chosen.label}\n${chosen.description}\n\n(Otomatik cevap kapalı — otomatik uygulamıyorum; sen seç.)`;
+      const reasonMsg = debugAskReasonMessage(chosen, { restartsPipeline, userDirectionRejected, uncertainAsk });
       emitChatMessage("system", reasonMsg + (alternatives ? `\n\nDiğer seçenekler:\n${alternatives}` : ""));
       const askqId = randomUUID();
       emitAskq({
@@ -783,6 +812,7 @@ export class Phase0Controller {
           : "Hangi çözümü uygulayalım?",
         options: [...optionsTR.map((o) => o.label), "Vazgeç"],
         allow_other: false,
+        ...(uncertainAsk ? { protected: true } : {}),
       });
       this.statePatch = {
         pending_diagnostic: {
@@ -792,6 +822,7 @@ export class Phase0Controller {
           bug_report_tr: this.bugReport, // gerçek-app doğrulama repro hedefi (kullanıcının orijinal şikayeti)
           from_error_analysis: !!this.priorAnalysis, // error-analysis gate-fix → gerçek-app kapısı kurulmasın
           ...(this.priorAnalysis?.failed_phase !== undefined ? { from_failed_phase: this.priorAnalysis.failed_phase } : {}),
+          ...(uncertainAsk ? { user_only: true } : {}),
           options: optionsTR,
           affected,
           ts: Date.now(),
@@ -805,10 +836,7 @@ export class Phase0Controller {
       (appliedPriorSelection
         ? `🤖 **Seçtiğin çözüm uygulanıyor:** ${chosen.label}\n${chosen.description}`
         : `🤖 **En iyi çözüm otomatik seçildi:** ${chosen.label}\n${chosen.description}`) +
-        (alternatives ? `\n\nDeğerlendirilen alternatifler:\n${alternatives}` : "") +
-        (confidence === "uncertain" && !appliedPriorSelection
-          ? "\n\n⚠️ Ajan emin değil — en güvenli doğru seçenek tercih edildi."
-          : ""),
+        (alternatives ? `\n\nDeğerlendirilen alternatifler:\n${alternatives}` : ""),
     );
     const askqId = randomUUID();
     this.statePatch = {
