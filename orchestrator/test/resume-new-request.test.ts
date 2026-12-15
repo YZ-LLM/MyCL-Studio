@@ -56,11 +56,15 @@ describe("kablolama (kaynak metni)", () => {
   const read = (f: string) => oneLine(codeText(readFileSync(new URL(f, import.meta.url), "utf-8")));
   const idx = read("../src/index.ts");
   it("devam yolu: canlı istek yoksa kuyruktan açılır (Faz 1 kuyruk dışında koşmaz)", () => {
-    const at = idx.indexOf("const giris = resumeEntryPoint(runtime.state.current_phase); if (giris.kind === \"phase1\") {");
+    // Prompt 257: devam Faz 1'i tek yoldan başlatır (`startPhase(1)` → `runPhase1InOrder`).
+    expect(idx).toContain(
+      'const giris = resumeEntryPoint(runtime.state.current_phase); await startPhase((giris.kind === "phase1" ? 1 : giris.from + 1) as PhaseId, "resume_pipeline");',
+    );
+    const at = idx.indexOf("async function runPhase1InOrder(");
     expect(at).toBeGreaterThan(0);
-    const open = idx.indexOf('await openRequestFromResume("(devam: niyet tekrar açıklanacak)"); return; }', at);
+    const open = idx.indexOf("await openRequestFromResume(PHASE1_TEXT_PLACEHOLDER); return; }", at);
     expect(open).toBeGreaterThan(at);
-    expect(open).toBeLessThan(idx.indexOf("await restartPhase1WithIntent(intentForResume);", at));
+    expect(open).toBeLessThan(idx.indexOf("await restartPhase1WithIntent(text);", at));
   });
   it("yeni iş sohbetteki istekle aynı başlatıcıdan; durmuş işin akıbeti kayda ve sohbete", () => {
     const fn = idx.slice(idx.indexOf("async function openRequestFromResume("), idx.indexOf("async function handleTaskQueueRemove("));

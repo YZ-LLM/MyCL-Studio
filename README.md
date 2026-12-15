@@ -29,7 +29,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 | 16 | E2E Testler | Tarayıcıda uçtan uca testleri koşturur. |
 | 17 | Sızma Testi | Çalışan uygulamada hızlı sızma taraması yapar (proje 6 aylık olunca devreye girer). |
 
-Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; kapanmış bir faza geri dönmek serbesttir ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
+Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; istek saklanır ve faz sırası gelince koşar. Kapanmış bir faza geri dönmek serbesttir. Faz 1 her zaman tek yoldan başlar; akış sonu (hüküm, özet) yalnız Faz 17 kapanınca koşar ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
 
 ## Kurulum ve ilk çalıştırma
 

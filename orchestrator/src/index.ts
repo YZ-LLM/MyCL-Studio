@@ -180,7 +180,9 @@ import {
   closedThroughAfter,
   fixRouteGate,
   FIX_ROUTE_REFUSED_EVENT,
+  FLOW_END_REFUSED_EVENT,
   phaseEntryDecision,
+  PHASE_ADVANCE_REFUSED_EVENT,
   PHASE_ORDER_REDIRECT_EVENT,
   type PhaseEntryRequest,
 } from "./resume-decision.js";
@@ -1174,6 +1176,13 @@ let _userRedirectPending: PhaseId | null = null;
 let _userRequestedAgeGatedPhase: { phase: number; iterKey: string } | null = null;
 function ageGateIterKey(st: State): string {
   return `${st.project_root}|${st.iteration_count ?? 1}|${st.iteration_started_at ?? 0}`;
+}
+/** Prompt 257: yeni iş açacak ileri istekte istisnanın geçici anahtarı — iş başlarken o işin yinelemesine bağlanır. */
+const AGE_GATE_NEXT_REQUEST = "next-request";
+/** Prompt 257: bekleyen istisnayı yeni başlayan işin yinelemesine bağlar (yinelemenin damgası kesinleştikten sonra çağrılır). */
+function bindAgeGateToNewRequest(): void {
+  if (_userRequestedAgeGatedPhase?.iterKey !== AGE_GATE_NEXT_REQUEST || !runtime.state) return;
+  _userRequestedAgeGatedPhase = { phase: _userRequestedAgeGatedPhase.phase, iterKey: ageGateIterKey(runtime.state) };
 }
 
 /** Hata imzası: faz + lastFailReason'ın ilk ~160 char'ı (sayılar normalize → port/pid/ts gürültüsü eşleşmeyi bozmasın). */
@@ -5069,8 +5078,10 @@ async function takeBoundaryRedirect(): Promise<boolean> {
   if (target === null) return false;
   _boundaryRedirect = null;
   // Prompt 256: sırası gelmemiş faza sınırda da geçilmez; akış zaten kapanmamış ilk fazdan sürüyor (ileti ve kayıt kapıdan).
+  // Prompt 257: akış sürerken gelen ileri istek izinli yolun iki işini korur; faz sırası gelince koşar.
   if (!phaseEntryDecision({ kind: "start", phase: target }, runtime.state?.closed_through).ok) {
     phaseOrderGate({ kind: "start", phase: target }, "boundary-redirect");
+    await keepForwardPhaseRequest(target);
     return false;
   }
   if (await phaseMissingRequiredSpec(target)) {
@@ -6248,26 +6259,9 @@ async function executeDispatchedIntent(
     // 2026-09-15): kullanıcı "devam et" dedi, log aynı saniyede "Akış Faz 1'ten devam ediyor" ve
     // `pipeline_end` yazdı; Faz 2-17 hiç çalışmadı ama özet "tamamlandı" göründü.
     const giris = resumeEntryPoint(runtime.state.current_phase);
-    if (giris.kind === "phase1") {
-      // Prompt 253 (deneme 274): sürdürülecek canlı istek yoksa (durmuş işten sonra durum sıfırlanmış) iş kuyruktan, sohbetten
-      // yazılan yeni istekle aynı yoldan açılır; Faz 1'de yarıda kalan istek bugünkü gibi sürer.
-      if (
-        resumeOpensNewRequest({
-          iterationStartedAt: runtime.state.iteration_started_at,
-          hasIntent: Boolean(runtime.state.intent_summary),
-          hasCurrentTask: Boolean(runtime.currentTaskId),
-        })
-      ) {
-        await openRequestFromResume("(devam: niyet tekrar açıklanacak)");
-        return;
-      }
-      const intentForResume =
-        runtime.state.intent_summary ?? "(devam: niyet tekrar açıklanacak)";
-      await restartPhase1WithIntent(intentForResume);
-      return;
-    }
-    // Prompt 256: saklı gösterge sıra kapısından geçer (gösterge sayının ilerisindeyse kapanmamış ilk faz çalışır).
-    await startPhase((giris.from + 1) as PhaseId, "resume_pipeline");
+    // Prompt 256: saklı gösterge sıra kapısından geçer (gösterge sayının ilerisindeyse kapanmamış ilk faz çalışır). Prompt 257: Faz 1
+    // tek yoldan (`runPhase1InOrder`): canlı istek yoksa iş kuyruktan açılır (prompt 253), varsa Faz 1 isteğin kendi metniyle koşar.
+    await startPhase((giris.kind === "phase1" ? 1 : giris.from + 1) as PhaseId, "resume_pipeline");
     return;
   }
 
@@ -6991,6 +6985,7 @@ async function runDevelopIteration(
     };
     await saveState(runtime.state);
     await beginRequestIdentity(opts.task); // prompt 232: istek kimliği; prompt 165: istek tabanı (bu istekte değişenler)
+    bindAgeGateToNewRequest(); // prompt 257: yeni iş açan ileri istekteki yaşa bağlı faz istisnası bu yinelemeye
     await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
       log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
     );
@@ -7035,6 +7030,7 @@ async function runDevelopIteration(
   // Prompt 165: istek tabanı — iterasyon damgası kesinleştiği anda (yeni iterasyon ve ilk-ever iterasyon buradan geçer).
   // Prompt 232: önce denemenin istek kimliği (kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası ve tabanı).
   await beginRequestIdentity(opts?.task);
+  bindAgeGateToNewRequest(); // prompt 257: yeni iş açan ileri istekteki yaşa bağlı faz istisnası bu yinelemeye
   await ensurePendingIterationDir(runtime.state.project_root, iterTs).catch((e) =>
     log.warn("devs", "_pending iterasyon dizini açılamadı (non-fatal)", e),
   );
@@ -9337,13 +9333,14 @@ function isPhaseSkippedByScope(state: State, phaseId: number): boolean {
 /**
  * Prompt 256: faz sırası kapısının akış tarafı. İstek (`start`: "şu fazı çalıştır", `closed`: "şu faz kapandı") saf kurala
  * (`phaseEntryDecision`) sorulur. Takılırsa görünür ileti ve `phase-order-redirect` kaydı düşer; akış kapanmamış ilk fazdan
- * yürür. Dönüş: döngünün başlayacağı `from` ya da Faz 1 (döngü Faz 1'i çalıştıramaz: `PHASE_TRANSITIONS[0] = null`).
+ * yürür. Dönüş: döngünün başlayacağı `from` ya da Faz 1 (döngü Faz 1'i çalıştıramaz: `PHASE_TRANSITIONS[0] = null`; prompt 257:
+ * Faz 1 başlatma isteği de buraya düşer).
  */
 // SENKRON (bilerek): `advanceToNextPhase` sayaç artışına kadar senkron kalmalı (round-5 #1); kayıt yazımı beklenmez.
 function phaseOrderGate(req: PhaseEntryRequest, via: string): { from: PhaseId } | { phase1: true } {
   const ct = clampClosedThrough(runtime.state?.closed_through);
   const d = phaseEntryDecision(req, ct);
-  if (d.ok) return { from: d.from as PhaseId };
+  if (d.ok) return "phase1" in d ? { phase1: true } : { from: d.from as PhaseId };
   const what = req.kind === "closed" ? `"Faz ${req.phase} kapandı" bildirimi` : `Faz ${req.phase} isteği`;
   emitChatMessage(
     "system",
@@ -9361,9 +9358,13 @@ function phaseOrderGate(req: PhaseEntryRequest, via: string): { from: PhaseId } 
   return d.start <= 1 ? { phase1: true } : { from: (d.start - 1) as PhaseId };
 }
 
+/** Prompt 257: yeniden başlayan Faz 1'in istek metni bulunamazsa Faz 1 bununla başlar (isteği kullanıcıdan yeniden ister). */
+const PHASE1_TEXT_PLACEHOLDER = "(devam: niyet tekrar açıklanacak)";
+
 /**
- * Prompt 256: Faz 1'i sırası gelince çalıştırır (kapının Faz 1'e düşürdüğü istek ve "devam"). Canlı istek yoksa iş kuyruktan
- * yeni istek olarak açılır (prompt 253); varsa Faz 1 bugünkü sürdürme yoluyla yeniden koşar.
+ * Prompt 256/257: Faz 1'in tek giriş yolu — `startPhase(1)` (kapının Faz 1'e düşürdüğü istek, "devam", kenar çubuğu, düzeltme
+ * yönlendiricisinin Faz 1'i yeniden çalıştırması). Canlı istek yoksa iş kuyruktan yeni istek olarak açılır (prompt 253); varsa
+ * Faz 1 isteğin kendi metniyle yeniden koşar ve sayı 0'a iner (Faz 1 yeniden başladı: hiçbir faz kapanmamış sayılır).
  */
 async function runPhase1InOrder(): Promise<void> {
   if (!runtime.state) return;
@@ -9374,10 +9375,31 @@ async function runPhase1InOrder(): Promise<void> {
       hasCurrentTask: Boolean(runtime.currentTaskId),
     })
   ) {
-    await openRequestFromResume("(devam: niyet tekrar açıklanacak)");
+    await openRequestFromResume(PHASE1_TEXT_PLACEHOLDER);
     return;
   }
-  await restartPhase1WithIntent(runtime.state.intent_summary ?? "(devam: niyet tekrar açıklanacak)");
+  const text = await phase1RestartText(runtime.state);
+  runtime.state = { ...runtime.state, current_phase: 1, closed_through: 0, updated_at: Date.now() };
+  await saveState(runtime.state);
+  await restartPhase1WithIntent(text);
+}
+
+/**
+ * Prompt 257: yeniden başlayan Faz 1'in istek metni — sırayla niyet özeti, yürüyen kuyruk işinin metni (iş başlarken Faz 1'e
+ * verilen `taskIntentText`), yarıda kalan Faz 1'in kayıttaki metni (`detectInterruptedPhase1`, ilk 100 karakter); hiçbiri yoksa
+ * yer tutucu ve görünür ileti.
+ */
+async function phase1RestartText(st: State): Promise<string> {
+  if (st.intent_summary) return st.intent_summary;
+  const taskText = await currentTaskIntentText(st.project_root);
+  if (taskText) return taskText;
+  const interrupted = await detectInterruptedPhase1({ ...st, current_phase: 1 });
+  if (interrupted) return interrupted.intentText;
+  emitChatMessage(
+    "system",
+    "⚠️ Yarım kalan isteğin metni bulunamadı (niyet özeti, yürüyen iş ve kayıt boş). Faz 1 isteği senden yeniden isteyecek.",
+  );
+  return PHASE1_TEXT_PLACEHOLDER;
 }
 
 /**
@@ -9404,7 +9426,7 @@ async function skipPhasesInOrder(upTo: number, reason: string, why: string): Pro
 /**
  * Prompt 256: "şu fazı çalıştır" girişi — sırası gelmiş (`N ≤ closed_through + 1`) ya da geri dönüş olan faz başlar; ileri bir
  * faz kapıya takılır, akış kapanmamış ilk fazdan yürür. Göstergeyi ileri taşımaz (döngü fazı sırası gelince yazar). `via`
- * çağıranın adıdır (yönlendirme kaydına girer).
+ * çağıranın adıdır (yönlendirme kaydına girer). Prompt 257: Faz 1 isteği her zaman `runPhase1InOrder`'a gider.
  */
 async function startPhase(phase: PhaseId, via: string): Promise<void> {
   const g = phaseOrderGate({ kind: "start", phase }, via);
@@ -9413,6 +9435,26 @@ async function startPhase(phase: PhaseId, via: string): Promise<void> {
     return;
   }
   await advanceToNextPhase(g.from, via, true);
+}
+
+/**
+ * Prompt 257: "Faz 0 ya da altı kapandı, sıradakine geç" isteğinin reddi (SENKRON: `advanceToNextPhase` sayaç artışına kadar
+ * senkron kalır). Görünür ileti ve `phase-advance-refused` kaydı (çağıranın adıyla); akış sonu koşmaz, iş kapanmaz.
+ */
+function refuseAdvanceFromPhase0(from: number, via: string): void {
+  emitChatMessage(
+    "system",
+    `⛔ "Faz ${from} kapandı, sıradakine geç" isteği reddedildi (${via}): Faz ${from} sıranın dışında, ardından gelen faz yok. ` +
+      "Akış sonu çalışmadı, iş kapanmadı.",
+  );
+  if (!runtime.state) return;
+  void appendAuditModule(runtime.state.project_root, {
+    ts: Date.now(),
+    phase: 0,
+    event: PHASE_ADVANCE_REFUSED_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `from=${from} via=${via}`.slice(0, 300),
+  }).catch((e: unknown) => log.warn("orchestrator", "phase-advance-refused yazılamadı", e));
 }
 
 /**
@@ -9438,6 +9480,12 @@ export async function advanceToNextPhase(fromIn: PhaseId, via = "phase-closed", 
       depth: _pipelineDepth,
     });
     emitChatMessage("system", flowAlreadyRunningMessage(runningFlowPhase()));
+    return;
+  }
+  // Prompt 257: Faz 0 ve altından sonra sıradaki faz yok (`PHASE_TRANSITIONS[0] = null`) — döngüye girilseydi akış sonu (hüküm,
+  // özet, iş kapanışı) koşardı. Görünür ret ve kayıt; Faz 1'in yolu `startPhase(1)`.
+  if (from <= 0) {
+    refuseAdvanceFromPhase0(from, via);
     return;
   }
   // Prompt 256: faz sırası kapısı (senkron; tek akış kuralından SONRA — ikinci akış yönlendirilmez, reddedilir).
@@ -10355,6 +10403,40 @@ async function cancelCurrentWork(): Promise<void> {
   }
 }
 
+/**
+ * Prompt 256: akış döngüsünün başında `cur` kapanmış fazdır (giriş kapıdan geçti; döngü içindeki `cur = N; continue` yalnız fazın
+ * denetçisi tamam döndüğünde, faz sırası gelince kayıtla atlandığında ya da kabul edilip geçildiğinde yazılır). Sıradaki faz
+ * kapandıysa sayı bir artar (`closedThroughAfter`); geri dönüşte değişmez. Döngünün yerel durumunu güncellenmiş döndürür.
+ */
+async function recordClosedThrough(state: State, cur: PhaseId): Promise<State> {
+  const ctNow = clampClosedThrough((runtime.state ?? state).closed_through);
+  const ctNext = closedThroughAfter(ctNow, cur);
+  if (ctNext === ctNow) return state;
+  const local: State = { ...state, closed_through: ctNext };
+  if (runtime.state) runtime.state = { ...runtime.state, closed_through: ctNext };
+  await saveState(runtime.state ?? local);
+  return local;
+}
+
+/**
+ * Prompt 257: akış döngüsü Faz 17 dışında bir fazdan sonra sıradaki fazı bulamadı (Faz 0 girişi `advanceToNextPhase`'te zaten
+ * reddedilir; bu son savunmadır). Akış sonu (hüküm, özet, iş kapanışı) koşmaz; görünür hata ve `flow-end-refused` kaydı.
+ */
+async function refuseFlowEnd(state: State, cur: PhaseId): Promise<void> {
+  emitChatMessage(
+    "error",
+    `⛔ Akış sonu çalışmadı: Faz ${cur} kapandıktan sonra sıradaki faz bulunamadı. Akış sonu yalnız Faz 17 kapanınca koşar; ` +
+      "hüküm ve özet yazılmadı, iş kapanmadı.",
+  );
+  await appendAuditModule(state.project_root, {
+    ts: Date.now(),
+    phase: cur,
+    event: FLOW_END_REFUSED_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `cur=${cur}`,
+  }).catch((e: unknown) => log.warn("orchestrator", "flow-end-refused yazılamadı", e));
+}
+
 async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   if (!runtime.state || !runtime.config) return;
   // Narrowing — döngü içinde runtime.state assignments TS'in null-check'ini bozar.
@@ -10380,18 +10462,9 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   // tüm fazları sırayla ziyaret eder. Bu kural deterministik.
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    // Prompt 256: döngünün başında `cur` kapanmış fazdır (giriş kapıdan geçti; döngü içindeki `cur = N; continue` yalnız fazın
-    // denetçisi tamam döndüğünde, faz sırası gelince kayıtla atlandığında ya da kabul edilip geçildiğinde yazılır). Sıradaki faz
-    // kapandıysa sayı bir artar; geri dönüşte değişmez. Yönlendirmeden (aşağıda) ÖNCE: istenen faz yeni sayıyla ölçülsün.
-    {
-      const ctNow = clampClosedThrough((runtime.state ?? state).closed_through);
-      const ctNext = closedThroughAfter(ctNow, cur);
-      if (ctNext !== ctNow) {
-        state = { ...state, closed_through: ctNext };
-        if (runtime.state) runtime.state = { ...runtime.state, closed_through: ctNext };
-        await saveState(runtime.state ?? state);
-      }
-    }
+    // Prompt 256: döngünün başında `cur` kapanmış fazdır; sayı burada güncellenir (`recordClosedThrough`). Yönlendirmeden (aşağıda)
+    // ÖNCE: istenen faz yeni sayıyla ölçülsün.
+    state = await recordClosedThrough(state, cur);
     // Faz sınırında bekleyen yönlendirme (deferPhaseRequestToBoundary): akışın KENDİ zincirinde hedef fazdan sür
     // (iç içe çağrı → tek akış kuralına takılmaz), bu döngü biter. Önceki fazın maliyet kaydını içteki döngü yazar.
     if (await takeBoundaryRedirect()) return;
@@ -10401,6 +10474,11 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
 
     const next = PHASE_TRANSITIONS[cur];
     if (next === null || next === undefined) {
+      // Prompt 257: akış sonu (hüküm, özet, iş kapanışı) yalnız Faz 17 kapanınca koşar.
+      if (cur !== 17) {
+        await refuseFlowEnd(state, cur);
+        return;
+      }
       // Prompt 200: hükümden önce Faz 9'dan sonraki düzeltmelerin farkı odaklı risk incelemesinden geçer (fark boşsa koşmaz). Yeni
       // düzeltme çıkarsa kesin kapılar Faz 10'dan yeniden koşar ve akış buraya yeniden gelir (bir istekte en çok iki tur).
       const postReview = await runPostReviewCheck(state, cfg);
@@ -12851,6 +12929,29 @@ async function handleRunMaintenanceRequest(): Promise<void> {
   });
 }
 
+/**
+ * Faz 0 düzeltme planını yeni istek olarak açar: kapsamlı plan (full-stack, new-iteration) ve prompt 257'den beri hiçbir faz
+ * kapanmamış, canlı istek yokken yönlendiricinin reddettiği plan. `headline` sohbete, `reason` karar kaydına gider.
+ * GUARDRAIL 2 (YZLLM 2026-06-10): bu MyCL'in KENDİ otomatik düzeltmesi — KULLANICI feature isteği DEĞİL. Eskiden fixPayload
+ * "Fix request: ..." Faz 1'e gidip "Kullanıcı X istiyor" diye FABRİKLENİYORDU. Artık intent açıkça işaretli: ajan bunu
+ * "uygulanan düzeltme" diye betimler, asla "kullanıcı istiyor" demez.
+ */
+async function openFixAsNewRequest(headline: string, reason: string, fixPayload: string): Promise<void> {
+  if (!runtime.state) return;
+  emitChatMessage("system", headline);
+  runtime.state = {
+    ...runtime.state,
+    pending_diagnostic: undefined,
+    fix_return: undefined,
+    updated_at: Date.now(),
+  };
+  await saveState(runtime.state);
+  const autoFixIntent =
+    `[MyCL AUTOMATED FIX — NOT a user feature request. Describe this as a fix being applied to resolve a ` +
+    `failed pipeline phase; NEVER phrase it as "the user wants ...".]\n\n${fixPayload}`;
+  await executeAgentDecision({ action: "develop_new_or_iter", reason, topic_slug: "debug-full-stack-fix" }, autoFixIntent);
+}
+
 export async function handleAskqAnswer(
   id: string,
   selected: string | string[],
@@ -13943,6 +14044,9 @@ export async function handleAskqAnswer(
     // arka uç isteği, dönüş işareti, gerçek uygulama doğrulaması); düşen faz (kapanmamış ilk faz) yeniden çalışır. Hatırlanan cevap
     // ve otomatik seçim de bu dala gelir (aynı yönlendirici). Faz 5 düşüşünün rötuşa çevrilmesi (hedef 5) sırası geldiği için geçer.
     const routeGate = fixRouteGate(kind, runtime.state.closed_through);
+    // #3: Faz 0'ın deterministik bağımlılık etki-alanını fix payload'ına ekle → Faz 8 codegen AI
+    // blast-radius'u grep'siz görür (token + kaçırma). pending.affected Faz 0 D1'de hesaplandı.
+    const fixPayload = `Fix request: ${selected.label}\n\nPlan:\n${selected.planSummary}${formatBlastRadius(pending.affected ?? [])}`;
     if (!routeGate.ok) {
       await appendAuditModule(runtime.state.project_root, {
         ts: Date.now(),
@@ -13951,6 +14055,21 @@ export async function handleAskqAnswer(
         caller: "mycl-orchestrator",
         detail: `kind=${kind} target=${routeGate.target} closed_through=${clampClosedThrough(runtime.state.closed_through)} rerun=${routeGate.rerun} failed=${pending.from_failed_phase ?? "?"} label="${selected.label.slice(0, 80)}"`,
       }).catch((e: unknown) => log.warn("orchestrator", "fix-route-refused yazılamadı", e));
+      // Prompt 257: hiçbir faz kapanmamış ve canlı istek yokken düşen faz Faz 1'dir; Faz 1'i yeniden çalıştırmak yer tutucu bir
+      // iş açıp düzeltme metnini kaybederdi → düzeltme, kapsamlı düzeltmenin yolundan metnini taşıyan yeni istek olarak açılır.
+      const noLiveRequest = resumeOpensNewRequest({
+        iterationStartedAt: runtime.state.iteration_started_at,
+        hasIntent: Boolean(runtime.state.intent_summary),
+        hasCurrentTask: Boolean(runtime.currentTaskId),
+      });
+      if (routeGate.rerun === 1 && noLiveRequest) {
+        await openFixAsNewRequest(
+          `🔧 Faz 1 henüz kapanmadı ve açık bir istek yok; düzeltme (**${selected.label}**) yeni bir istek olarak açılıyor.`,
+          `MyCL kendi düzeltmesini (${kind}) yeni istek olarak açıyor: Faz 1 kapanmadı ve açık istek yok (kullanıcı isteği değil).`,
+          fixPayload,
+        );
+        return;
+      }
       emitChatMessage(
         "system",
         `Faz ${routeGate.rerun} henüz kapanmadı; düzeltme sonraki bir fazda uygulanamaz. Faz ${routeGate.rerun} yeniden çalıştırılıyor.`,
@@ -14015,9 +14134,6 @@ export async function handleAskqAnswer(
       caller: autoSelected ? "mycl-orchestrator" : "user",
       detail: `label="${selected.label}" kind=${kind}${planKindMissing ? " (defaulted)" : ""}${autoSelected ? " (auto)" : ""} plan_len=${selected.planSummary.length}`,
     });
-    // #3: Faz 0'ın deterministik bağımlılık etki-alanını fix payload'ına ekle → Faz 8 codegen AI
-    // blast-radius'u grep'siz görür (token + kaçırma). pending.affected Faz 0 D1'de hesaplandı.
-    const fixPayload = `Fix request: ${selected.label}\n\nPlan:\n${selected.planSummary}${formatBlastRadius(pending.affected ?? [])}`;
     // v15.10: fix-güvenlik katmanı TÜM kod fix'lerine (backend + UI). Kod
     // değişiminden ÖNCE checkpoint al → regresyonda rollback hedefi + scoped-gate
     // (fix_checkpoint_ref shouldComputeScope'u tetikler; mekanik gate'ler yalnız
@@ -14105,31 +14221,11 @@ export async function handleAskqAnswer(
       await saveState(runtime.state);
       await startPhase(8 as PhaseId, "fix-backend-only"); // prompt 256: sırası geldi (yukarıdaki kapı)
     } else {
-      // full-stack veya new-iteration — kapsamlı değişiklik, yeni iterasyon.
-      // GUARDRAIL 2 (YZLLM 2026-06-10): bu MyCL'in KENDİ otomatik düzeltmesi — KULLANICI feature isteği DEĞİL.
-      // Eskiden fixPayload "Fix request: ..." Faz 1'e gidip "Kullanıcı X istiyor" diye FABRİKLENİYORDU. Artık
-      // intent açıkça işaretli: ajan bunu "uygulanan düzeltme" diye betimler, asla "kullanıcı istiyor" demez.
-      emitChatMessage(
-        "system",
+      // full-stack veya new-iteration — kapsamlı değişiklik, yeni iterasyon (GUARDRAIL 2: `openFixAsNewRequest`).
+      await openFixAsNewRequest(
         `🔧 Kapsamlı düzeltme (MyCL — pipeline hatasını gidermek için): **${selected.label}**\n\nYeni iterasyon olarak uygulanıyor.`,
-      );
-      runtime.state = {
-        ...runtime.state,
-        pending_diagnostic: undefined,
-        fix_return: undefined,
-        updated_at: Date.now(),
-      };
-      await saveState(runtime.state);
-      const autoFixIntent =
-        `[MyCL AUTOMATED FIX — NOT a user feature request. Describe this as a fix being applied to resolve a ` +
-        `failed pipeline phase; NEVER phrase it as "the user wants ...".]\n\n${fixPayload}`;
-      await executeAgentDecision(
-        {
-          action: "develop_new_or_iter",
-          reason: `MyCL kendi düzeltmesini kapsamlı (${kind}) olduğu için yeni iterasyon olarak uyguluyor (kullanıcı isteği değil).`,
-          topic_slug: "debug-full-stack-fix",
-        },
-        autoFixIntent,
+        `MyCL kendi düzeltmesini kapsamlı (${kind}) olduğu için yeni iterasyon olarak uyguluyor (kullanıcı isteği değil).`,
+        fixPayload,
       );
     }
     return;
@@ -14209,13 +14305,16 @@ async function emitPhaseRunAskq(phaseId: number, directRun = false): Promise<voi
   }
   // Prompt 256: ileri bir faz isteği (kenar çubuğu ya da modelin `run_phase` kararı) kapanmamış ilk faza düşer. Çalışan akış
   // ya da bekleyen cevap varken hiçbir şey durdurulmaz/başlatılmaz: yalnız neden söylenir (akış zaten o fazdan sürüyor).
+  // Prompt 257: bekleyen cevap dışında istek izinli yolun iki işini korur (`keepForwardPhaseRequest`); faz sırası gelince koşar.
   if (!phaseEntryDecision({ kind: "start", phase: phaseId }, runtime.state.closed_through).ok) {
     const busy = Boolean(runtime.controller) || flowRunningElsewhere();
     if (busy || runtime.state.pending_diagnostic || runtime.pendingPhaseRun) {
       phaseOrderGate({ kind: "start", phase: phaseId }, "run_phase-busy");
-      if (!busy) emitChatMessage("system", "Bekleyen bir cevap var. Önce mevcut askq'yu sonuçlandır.");
+      if (busy) await keepForwardPhaseRequest(phaseId as PhaseId);
+      else emitChatMessage("system", "Bekleyen bir cevap var. Önce mevcut askq'yu sonuçlandır.");
       return;
     }
+    await keepForwardPhaseRequest(phaseId as PhaseId);
     await startPhase(phaseId as PhaseId, "run_phase");
     return;
   }
@@ -14369,7 +14468,9 @@ async function handleRunPhase(
 
   // Prompt 256 (Ümit onayı; Mayıs 2026 "tıkladığım faz current faz olsun" isteğinin yerine geçer): ileri bir faz isteği
   // (kenar çubuğu ya da modelin `run_phase` kararı) kapanmamış ilk faza düşer, nedeni sohbette ve kayıtta söylenir. Geri dönüş bugünkü gibi.
+  // Prompt 257: izinli yolun iki işi (yaşa bağlı faz istisnası, kapsama ekleme) korunur; istenen faz sırası gelince koşar.
   if (!phaseEntryDecision({ kind: "start", phase: phaseId }, runtime.state.closed_through).ok) {
+    await keepForwardPhaseRequest(phaseId);
     await startPhase(phaseId, "run_phase");
     return;
   }
@@ -14390,52 +14491,12 @@ async function handleRunPhase(
       "system",
       `🚀 **Faz ${phaseId}** başlatılıyor — akış ilerleyecek.`,
     );
-    // Prompt 152: kullanıcının bilerek başlattığı yaşa bağlı faz genç projede de koşar (bir kez, bu yinelemede).
-    _userRequestedAgeGatedPhase = AGE_GATED_PHASES.has(phaseId)
-      ? { phase: phaseId, iterKey: ageGateIterKey(runtime.state) }
-      : null;
-    // v15.7 (2026-05-26): Kullanıcı tıkladığı faz scope dışındaysa scope'a
-    // ekle. Aksi takdirde isPhaseSkippedByScope true döner ve faz otomatik
-    // atlanır — kullanıcı niyetine aykırı. Önceki zorunlu faz kontrolü
-    // yapılmaz: kullanıcı zaten advanceToNextPhase(phaseId-1) ile bu noktadan
-    // başlatıyor; daha öncekilere bakılmaz.
-    if (
-      runtime.state.needed_phases &&
-      !runtime.state.needed_phases.includes(phaseId)
-    ) {
-      const updatedScope = [...runtime.state.needed_phases, phaseId].sort(
-        (a, b) => a - b,
-      );
-      runtime.state = {
-        ...runtime.state,
-        needed_phases: updatedScope,
-        updated_at: Date.now(),
-      };
-      await saveState(runtime.state);
-      syncNeededPhases(); // kullanıcı faz ekledi → kapsam vurgusu güncellensin
-      log.info("orchestrator", "user-clicked phase added to scope", {
-        phaseId,
-        scope: updatedScope,
-      });
-    }
-    // v15.7 (2026-05-25) BUG FIX: Phase 0 standalone — PHASE_TRANSITIONS[0]=null.
-    // phaseId=1 için prevPhase=0 → advanceToNextPhase(0) loop break ederdi.
-    // Faz 1'i ayrı handle et: state'i 1'e koy, advanceToNextPhase'i 0'dan
-    // çağırmak yerine "Faz 1 zaten current_phase, advance Faz 1'den başlayıp
-    // tek tek ilerlesin" demek için phaseId=1 → prevPhase=null, manuel başlat.
+    await markUserRequestedPhase(phaseId, false);
+    // v15.7 (2026-05-25) BUG FIX: Phase 0 standalone — PHASE_TRANSITIONS[0]=null; phaseId=1 için prevPhase=0 → advanceToNextPhase(0)
+    // loop break ederdi. Prompt 257: Faz 1 tek yoldan (`runPhase1InOrder`): canlı istek yoksa iş kuyruktan açılır, varsa isteğin
+    // kendi metniyle yeniden koşar.
     if (phaseId === 1) {
-      // Faz 1 inline — restartPhase1WithIntent helper'ı zaten benzer iş yapıyor
-      // ama intent_summary boş olabilir (yeni iter). Spec'ten intent_summary
-      // yoksa kullanıcıdan beklenir — Phase 1 controller bunu yönetir.
-      const intentForResume =
-        runtime.state.intent_summary ?? "(devam: niyet tekrar açıklanacak)";
-      runtime.state = {
-        ...runtime.state,
-        current_phase: 1,
-        updated_at: Date.now(),
-      };
-      await saveState(runtime.state);
-      await restartPhase1WithIntent(intentForResume);
+      await runPhase1InOrder();
       return;
     }
     // state.current_phase = phaseId - 1 → advanceToNextPhase ardışık olarak
@@ -14450,6 +14511,45 @@ async function handleRunPhase(
     await advanceToNextPhase(prevPhase, "run_phase", true); // kapıdan yukarıda geçti
     return;
   }
+}
+
+/**
+ * Kullanıcının bilerek istediği faz (kenar çubuğu ya da modelin `run_phase` kararı; prompt 257'den beri kapının kapanmamış ilk
+ * faza düşürdüğü ileri istek de):
+ * - Prompt 152: yaşa bağlı faz (11/17) genç projede de koşar — bir kez, bu yinelemede. İstek yeni bir iş açacaksa (`opensNew`)
+ *   istisna o işin yinelemesine bağlanır (`bindAgeGateToNewRequest`; yinelemenin damgası ancak iş başlarken kesinleşir).
+ * - v15.7 (2026-05-26): kapsam dışı faz kapsama eklenir; yoksa sırası gelince kapsam dışı diye atlanırdı (kullanıcı niyetine aykırı).
+ */
+async function markUserRequestedPhase(phaseId: PhaseId, opensNew: boolean): Promise<void> {
+  if (!runtime.state) return;
+  _userRequestedAgeGatedPhase = AGE_GATED_PHASES.has(phaseId)
+    ? { phase: phaseId, iterKey: opensNew ? AGE_GATE_NEXT_REQUEST : ageGateIterKey(runtime.state) }
+    : null;
+  if (runtime.state.needed_phases && !runtime.state.needed_phases.includes(phaseId)) {
+    const updatedScope = [...runtime.state.needed_phases, phaseId].sort((a, b) => a - b);
+    runtime.state = { ...runtime.state, needed_phases: updatedScope, updated_at: Date.now() };
+    await saveState(runtime.state);
+    syncNeededPhases(); // kullanıcı faz ekledi → kapsam vurgusu güncellensin
+    log.info("orchestrator", "user-clicked phase added to scope", { phaseId, scope: updatedScope });
+  }
+}
+
+/**
+ * Prompt 257: sıra kapısının kapanmamış ilk faza düşürdüğü ileri istek izinli yolun iki işini korur (`markUserRequestedPhase`) ve
+ * sohbette istenen fazın sırası gelince koşacağı söylenir. Kapı isteği Faz 1'e düşürür ve canlı istek yoksa iş kuyruktan yeni
+ * istek olarak açılır (`runPhase1InOrder`) → istisna o işe bağlanır.
+ */
+async function keepForwardPhaseRequest(phaseId: PhaseId): Promise<void> {
+  if (!runtime.state) return;
+  const opensNew =
+    clampClosedThrough(runtime.state.closed_through) === 0 &&
+    resumeOpensNewRequest({
+      iterationStartedAt: runtime.state.iteration_started_at,
+      hasIntent: Boolean(runtime.state.intent_summary),
+      hasCurrentTask: Boolean(runtime.currentTaskId),
+    });
+  await markUserRequestedPhase(phaseId, opensNew);
+  emitChatMessage("system", `ℹ️ Faz ${phaseId} isteğin saklandı: fazlar sırayla yürür, Faz ${phaseId} sırası gelince koşacak.`);
 }
 
 /**

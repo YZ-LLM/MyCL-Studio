@@ -57,6 +57,12 @@ açılışı yaşayan doküman üretimini de tetiklediği için küçük bir LLM
 koşmaz, elle koşulur**. Birim testleri çekirdeği kanıtlar; bu betik farklı bir şeyi kanıtlar:
 paketlenmiş yolun çözüldüğünü ve sonucun kullanıcıya göründüğünü.
 
+**Bu betik bugün çalışmıyor (prompt 256'dan beri).** Betik boş projede kenar çubuğundaki Faz 11'e
+çift tıklayıp "Faz 11 … çalıştırılsın mı" onay sorusunu bekler. Fazlar artık sırayla yürüdüğü için
+hiçbir fazı kapanmamış projede bu soru açılmaz: Faz 11 isteği saklanır ve akış Faz 1'den başlar.
+Betik onay sorusunu bulamayıp 60 saniye sonra düşer. Betik değiştirilmedi; akıbeti henüz karara
+bağlanmadı.
+
 Tarayıcıda proje açmak: `http://localhost:1420/?project=/mutlak/proje/yolu`
 (veya Splash'ta klasör yolunu gir). Native klasör seçici tarayıcıda gerçek yol
 döndüremez; Playwright `window.__MYCL_PICK_PATH` enjekte eder.

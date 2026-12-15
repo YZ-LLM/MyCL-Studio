@@ -190,12 +190,18 @@ export function resumeEntryPoint(currentPhase: number): ResumeEntry {
 export const PHASE_ORDER_REDIRECT_EVENT = "phase-order-redirect";
 /** Hata onarım yönlendiricisi düzeltmeyi kapanmamış bir fazın ötesinde başlatmadı; düşen faz yeniden çalışır. */
 export const FIX_ROUTE_REFUSED_EVENT = "fix-route-refused";
+/** Prompt 257: "Faz 0 ya da altı kapandı, sıradakine geç" isteği reddedildi (döngüye girilmedi, akış sonu koşmadı). */
+export const PHASE_ADVANCE_REFUSED_EVENT = "phase-advance-refused";
+/** Prompt 257: akış döngüsü Faz 17 dışında bir fazdan sonra sıradaki fazı bulamadı; akış sonu koşmadı. */
+export const FLOW_END_REFUSED_EVENT = "flow-end-refused";
 
 /** Faz girişi: "şu fazı çalıştır" (`start`) ya da "şu faz kapandı, sıradakine geç" (`closed`). */
 export type PhaseEntryRequest = { kind: "start" | "closed"; phase: number };
 export type PhaseEntryDecision =
   /** Geçer: akış döngüsü `from` fazından sonrakini çalıştırır (PHASE_TRANSITIONS[from]). */
   | { ok: true; from: number }
+  /** Prompt 257: Faz 1 başlatma isteği — döngü Faz 1'i çalıştıramaz (`PHASE_TRANSITIONS[0] = null`); Faz 1 kendi yolundan koşar. */
+  | { ok: true; phase1: true }
   /** Takılır: istenen faz sırası gelmemiş; akış kapanmamış ilk fazdan (`start`) sürer. */
   | { ok: false; start: number };
 
@@ -208,11 +214,13 @@ export function clampClosedThrough(n: number | undefined): number {
 /**
  * SAF (prompt 256): giriş kuralı — Faz N ancak `N ≤ closed_through + 1` ise başlar. "X kapandı" çağrısı da sırayı atlayamaz
  * (`X ≤ closed_through + 1`). Geri dönüş (`N ≤ closed_through`) serbesttir. Takılan istek akışı `closed_through + 1`'den
- * yürütür. Faz 0 ve altı sıranın dışındadır (bugünkü davranış: dokunulmaz).
+ * yürütür. Faz 0 ve altı sıranın dışındadır (bugünkü davranış: dokunulmaz). Prompt 257: Faz 1 başlatma isteği her zaman Faz 1'i
+ * çalıştırır (`phase1`); 1 ve üstü bir faz için karar hiçbir zaman `from: 0` değildir.
  */
 export function phaseEntryDecision(req: PhaseEntryRequest, closedThrough: number | undefined): PhaseEntryDecision {
   const ct = clampClosedThrough(closedThrough);
   if (req.phase <= 0) return { ok: true, from: 0 };
+  if (req.kind === "start" && req.phase === 1) return { ok: true, phase1: true };
   if (req.phase <= ct + 1) return { ok: true, from: req.kind === "start" ? req.phase - 1 : req.phase };
   return { ok: false, start: ct + 1 };
 }

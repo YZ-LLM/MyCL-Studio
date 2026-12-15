@@ -112,10 +112,20 @@ vi.mock("../../src/vite-runtime-injector.js", async (orig) => ({
 
 // ipc: emitAskq dışında GERÇEK (beginPhaseCost/takePhaseCost/recordTokenUsage gerçek kalmalı).
 const askqQueue: Array<{ id: string; options: string[] }> = [];
+// Prompt 257: `emit` ve `emitChatMessage` gerçeğe geçer; çağrılar yalnız gözlenir (`pipeline_end` ve görünür ret iletileri).
+const { emitSpy, chatSpy } = vi.hoisted(() => ({ emitSpy: vi.fn(), chatSpy: vi.fn() }));
 vi.mock("../../src/ipc.js", async (orig) => {
   const actual = await orig<Record<string, unknown>>();
   return {
     ...actual,
+    emit: (...a: unknown[]) => {
+      emitSpy(...a);
+      return (actual.emit as (...x: unknown[]) => unknown)(...a);
+    },
+    emitChatMessage: (...a: unknown[]) => {
+      chatSpy(...a);
+      return (actual.emitChatMessage as (...x: unknown[]) => unknown)(...a);
+    },
     emitAskq: vi.fn((o: { id: string; options: string[] }) => {
       askqQueue.push({ id: o.id, options: o.options.map(String) });
     }),
@@ -140,7 +150,14 @@ import { recordTokenUsage } from "../../src/ipc.js";
 import { computeVerdict, POST_REVIEW_CHECK_EVENT, RISK_REVIEW_BASE_EVENT } from "../../src/harness-verdict.js";
 import { OPT_ACCEPT_CONTINUE, OPT_QUEUE, OPT_REANALYZE } from "../../src/error-analysis.js";
 import { appendTask, readTasks } from "../../src/task-queue/store.js";
-import { TRIAL_SKIP_PHASE_9_ENV, TRIAL_SKIP_PHASE_9_REASON } from "../../src/resume-decision.js";
+import {
+  FIX_ROUTE_REFUSED_EVENT,
+  FLOW_END_REFUSED_EVENT,
+  PHASE_ADVANCE_REFUSED_EVENT,
+  TRIAL_SKIP_PHASE_9_ENV,
+  TRIAL_SKIP_PHASE_9_REASON,
+} from "../../src/resume-decision.js";
+import { translate } from "../../src/translator.js";
 import type { MyclConfig } from "../../src/config.js";
 import type { AuditEvent } from "../../src/types.js";
 
@@ -706,4 +723,111 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
     // (b) advanceToNextPhase(13) tetiklendi → akış Faz 14'e ilerledi (takılma yok).
     expect(events.some((e) => e.phase === 14), "Faz 14'e ilerlemeli").toBe(true);
   });
+
+  // Prompt 257: Faz 1 tek yerden başlar, akış sonu yalnız Faz 17 kapanınca koşar. Faz 1 testte ilk adımında (çeviri) abonelik
+  // limiti hatasıyla durur: `failPhase` görünür limit yolunda bekleme kurar ve döner (bekleme `afterEach` içinde iptal edilir).
+  const USAGE_LIMIT = "You've hit your session limit · resets 6:20am";
+  const passThroughTranslate = async (_cfg: unknown, text: string) => ({ text });
+  const chatTexts = (from: number) => chatSpy.mock.calls.slice(from).map((c) => String(c[1] ?? ""));
+  const pipelineEnded = (from: number) => emitSpy.mock.calls.slice(from).some((c) => c[0] === "pipeline_end");
+  async function waitForAudit(ev: string): Promise<AuditEvent | undefined> {
+    const until = Date.now() + 3000;
+    for (;;) {
+      const hit = (await readAuditLog(projectRoot)).find((e) => e.event === ev);
+      if (hit || Date.now() > until) return hit;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+  const d2Pending = (askqId: string) => ({
+    phase: "D2_WAITING" as const,
+    askq_id: askqId,
+    rootCauseTR: "Faz 1 düştü (test)",
+    options: [{ label: "Arka ucu düzelt", description: "test", planSummary: "Fix the backend handler.", planKind: "backend-only" as const }],
+    from_error_analysis: true,
+    from_failed_phase: 1,
+    ts: Date.now(),
+  });
+
+  it("prompt 257: advanceToNextPhase(0) döngüye girmez — pipeline_end yok, iş kapanmaz, görünür ret ve kayıt", async () => {
+    await appendTask(projectRoot, { id: "t257a", ts: Date.now(), text: "kargo takibi", status: "running" });
+    const state = await loadOrInit(projectRoot);
+    state.current_phase = 1;
+    await saveState(state);
+    __initRuntimeForTest(state, apiConfig());
+    __setCurrentTaskForTest("t257a", projectRoot);
+    try {
+      const emitMark = emitSpy.mock.calls.length;
+      const chatMark = chatSpy.mock.calls.length;
+      await advanceToNextPhase(0, "test-257");
+      expect(pipelineEnded(emitMark)).toBe(false);
+      expect(chatTexts(chatMark).some((t) => t.includes('"Faz 0 kapandı, sıradakine geç" isteği reddedildi (test-257)'))).toBe(true);
+      expect((await readTasks(projectRoot)).find((t) => t.id === "t257a")?.status).toBe("running");
+      expect((await waitForAudit(PHASE_ADVANCE_REFUSED_EVENT))?.detail).toBe("from=0 via=test-257");
+      const audit = await readAuditLog(projectRoot);
+      expect(audit.some((e) => e.event === "phase-17-complete" || e.event === FLOW_END_REFUSED_EVENT)).toBe(false);
+    } finally {
+      __setCurrentTaskForTest(null, null);
+    }
+  });
+
+  it("prompt 257: sayı 0 iken reddedilen düzeltme — açık istek varken Faz 1 isteğin kendi metniyle başlar, pipeline_end yok", async () => {
+    await appendTask(projectRoot, { id: "t257b", ts: Date.now(), text: "kargo takibi ekle", status: "running" });
+    const state = await loadOrInit(projectRoot);
+    state.current_phase = 1;
+    state.closed_through = 0;
+    state.iteration_started_at = Date.now();
+    state.pending_diagnostic = d2Pending("d2_257b");
+    await saveState(state);
+    __initRuntimeForTest(state, apiConfig());
+    __setCurrentTaskForTest("t257b", projectRoot);
+    const tr = vi.mocked(translate);
+    tr.mockImplementation(async () => {
+      throw new Error(USAGE_LIMIT);
+    });
+    try {
+      const emitMark = emitSpy.mock.calls.length;
+      const trMark = tr.mock.calls.length;
+      await handleAskqAnswer("d2_257b", "Arka ucu düzelt");
+      expect(tr.mock.calls.slice(trMark)[0]?.[1]).toBe("kargo takibi ekle");
+      expect(pipelineEnded(emitMark)).toBe(false);
+      const refused = (await readAuditLog(projectRoot)).find((e) => e.event === FIX_ROUTE_REFUSED_EVENT);
+      expect(refused?.detail).toContain("rerun=1");
+      const tasks = await readTasks(projectRoot);
+      expect(tasks).toHaveLength(1); // yeni istek açılmadı
+      const after = await loadOrInit(projectRoot);
+      expect(after.closed_through).toBe(0);
+      expect(after.current_phase).toBe(1);
+    } finally {
+      tr.mockImplementation(passThroughTranslate);
+      __setCurrentTaskForTest(null, null);
+    }
+  }, 30_000);
+
+  it("prompt 257: sayı 0 iken reddedilen düzeltme — açık istek yokken düzeltme metnini taşıyan yeni istek açılır", async () => {
+    const state = await loadOrInit(projectRoot);
+    state.current_phase = 1;
+    state.closed_through = 0;
+    state.pending_diagnostic = d2Pending("d2_257c");
+    await saveState(state);
+    __initRuntimeForTest(state, apiConfig());
+    const tr = vi.mocked(translate);
+    tr.mockImplementation(async () => {
+      throw new Error(USAGE_LIMIT);
+    });
+    try {
+      const emitMark = emitSpy.mock.calls.length;
+      const chatMark = chatSpy.mock.calls.length;
+      await handleAskqAnswer("d2_257c", "Arka ucu düzelt");
+      expect(pipelineEnded(emitMark)).toBe(false);
+      expect(
+        chatTexts(chatMark).some((t) => t.includes("Faz 1 henüz kapanmadı ve açık bir istek yok; düzeltme (**Arka ucu düzelt**) yeni bir istek olarak açılıyor.")),
+      ).toBe(true);
+      expect((await readAuditLog(projectRoot)).some((e) => e.event === FIX_ROUTE_REFUSED_EVENT)).toBe(true);
+      const tasks = await readTasks(projectRoot);
+      expect(tasks.some((t) => t.text.includes("Fix request: Arka ucu düzelt") && t.text.includes("MyCL AUTOMATED FIX"))).toBe(true);
+      expect(tasks.some((t) => t.text.includes("niyet tekrar açıklanacak"))).toBe(false);
+    } finally {
+      tr.mockImplementation(passThroughTranslate);
+    }
+  }, 60_000);
 });

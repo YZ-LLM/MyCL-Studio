@@ -103,8 +103,17 @@ describe("akış kablolaması", () => {
     expect(src).not.toContain("async function runPhaseOnce(");
     // akış döngüsü + süre tahmini + kenar çubuğu isteği (handleRunPhase advance)
     expect(src.match(/AGE_GATED_PHASES\.has\(/g)?.length).toBe(3);
+    // Prompt 257: izinli yol ve kapının ileri isteği aynı işlevle (yeni iş açan istekte istisna o işin yinelemesine bağlanır).
     const run = src.slice(src.indexOf("async function handleRunPhase("));
-    expect(run).toContain("_userRequestedAgeGatedPhase = AGE_GATED_PHASES.has(phaseId)\n      ? { phase: phaseId, iterKey: ageGateIterKey(runtime.state) }");
+    expect(run).toContain("await markUserRequestedPhase(phaseId, false);");
+    const mark = src.slice(src.indexOf("async function markUserRequestedPhase("));
+    expect(mark).toContain(
+      "_userRequestedAgeGatedPhase = AGE_GATED_PHASES.has(phaseId)\n    ? { phase: phaseId, iterKey: opensNew ? AGE_GATE_NEXT_REQUEST : ageGateIterKey(runtime.state) }",
+    );
+    expect(src).toContain(
+      "_userRequestedAgeGatedPhase = { phase: _userRequestedAgeGatedPhase.phase, iterKey: ageGateIterKey(runtime.state) };",
+    );
+    expect(src.match(/bindAgeGateToNewRequest\(\); \/\/ prompt 257/g)?.length).toBe(2); // tohumlanan ve taze Faz 1 yolu
     const loop = src.slice(src.indexOf("const userAsked ="), src.indexOf("// v15.9 SCOPED MEKANİK GATE"));
     expect(loop).toContain("_userRequestedAgeGatedPhase.iterKey === ageGateIterKey(state);");
     expect(loop).toContain("if (userAsked) _userRequestedAgeGatedPhase = null;");

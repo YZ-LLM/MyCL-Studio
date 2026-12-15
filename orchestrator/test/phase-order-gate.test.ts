@@ -16,7 +16,8 @@ describe("giriş kuralı (saf): Faz N ancak N ≤ closed_through + 1 ise başlar
   it("tablo: başlat", () => {
     const rows: Array<[number, number, ReturnType<typeof phaseEntryDecision>]> = [
       // [istenen faz, kapanan son faz, karar]
-      [1, 0, { ok: true, from: 0 }],
+      [1, 0, { ok: true, phase1: true }], // prompt 257: Faz 1 isteği Faz 1'i çalıştırır (döngü Faz 1'i çalıştıramaz)
+      [1, 9, { ok: true, phase1: true }], // geri dönüş de Faz 1'in kendi yolundan
       [2, 0, { ok: false, start: 1 }],
       [2, 1, { ok: true, from: 1 }],
       [8, 1, { ok: false, start: 2 }], // deneme 281
@@ -29,6 +30,16 @@ describe("giriş kuralı (saf): Faz N ancak N ≤ closed_through + 1 ise başlar
     ];
     for (const [phase, ct, want] of rows) {
       expect(phaseEntryDecision({ kind: "start", phase }, ct), `start ${phase} @ct=${ct}`).toEqual(want);
+    }
+  });
+  it("prompt 257: 1 ve üstü bir faz için karar hiçbir zaman `from: 0` değildir (başlat ya da kapandı)", () => {
+    for (let phase = 1; phase <= 17; phase++) {
+      for (let ct = 0; ct <= 17; ct++) {
+        for (const kind of ["start", "closed"] as const) {
+          const d = phaseEntryDecision({ kind, phase }, ct);
+          expect(d.ok && "from" in d ? d.from : 1, `${kind} ${phase} @ct=${ct}`).not.toBe(0);
+        }
+      }
     }
   });
   it("tablo: kapandı bildirimi de sırayı atlayamaz", () => {
@@ -103,6 +114,16 @@ describe("kablolama (kaynak metni)", () => {
     expect(refused).toContain('await startPhase(routeGate.rerun as PhaseId, "fix-route-refused"); return; }');
     expect(refused).not.toContain("fix_return");
     expect(refused).not.toContain("buildRealAppVerifyMarker");
+    // Prompt 257: hiçbir faz kapanmamış ve canlı istek yokken düzeltme metnini taşıyan yeni istek açılır (kapsamlı düzeltmenin yolu).
+    const asNew = refused.indexOf("if (routeGate.rerun === 1 && noLiveRequest) { await openFixAsNewRequest(");
+    expect(asNew).toBeGreaterThan(0);
+    expect(refused.indexOf("fixPayload, ); return; }", asNew)).toBeLessThan(refused.indexOf('await startPhase(routeGate.rerun as PhaseId, "fix-route-refused");'));
+    expect(idx.indexOf("const fixPayload = `Fix request: ${selected.label}", kind)).toBeLessThan(gate + 200);
+    const full = fnBody("openFixAsNewRequest");
+    expect(full).toContain("[MyCL AUTOMATED FIX — NOT a user feature request.");
+    expect(full).toContain("pending_diagnostic: undefined, fix_return: undefined,");
+    expect(full).toContain('await executeAgentDecision({ action: "develop_new_or_iter", reason, topic_slug: "debug-full-stack-fix" }, autoFixIntent);');
+    expect(idx).toContain("await openFixAsNewRequest( `🔧 Kapsamlı düzeltme (MyCL — pipeline hatasını gidermek için): **${selected.label}**");
   });
 
   it("tohumlanan iş Faz 1/2'yi sırayla atlama kaydıyla kapatır, göstergeyi ileri yazmaz; Faz 3 sırası gelince koşar", () => {
@@ -127,7 +148,9 @@ describe("kablolama (kaynak metni)", () => {
 
   it("kenar çubuğu ve model isteği: ileri faz kapanmamış ilk faza düşer (spec denetiminden önce); çalışan akış durdurulmaz", () => {
     const run = fnBody("handleRunPhase");
-    const gate = run.indexOf('if (!phaseEntryDecision({ kind: "start", phase: phaseId }, runtime.state.closed_through).ok) { await startPhase(phaseId, "run_phase"); return; }');
+    const gate = run.indexOf(
+      'if (!phaseEntryDecision({ kind: "start", phase: phaseId }, runtime.state.closed_through).ok) { await keepForwardPhaseRequest(phaseId); await startPhase(phaseId, "run_phase"); return; }',
+    );
     expect(gate).toBeGreaterThan(0);
     expect(gate).toBeLessThan(run.indexOf("if (await phaseMissingRequiredSpec(phaseId)) {"));
     const ask = fnBody("emitPhaseRunAskq");
@@ -138,6 +161,22 @@ describe("kablolama (kaynak metni)", () => {
     expect(phaseEntryDecision({ kind: "start", phase: 9 }, 3)).toEqual({ ok: false, start: 4 });
   });
 
+  it("prompt 257: kapının ileri isteği izinli yolun iki işini korur (bekleyen cevap hariç); sırası gelince koşacağı söylenir", () => {
+    const ask = fnBody("emitPhaseRunAskq");
+    expect(ask).toContain(
+      'if (busy) await keepForwardPhaseRequest(phaseId as PhaseId); else emitChatMessage("system", "Bekleyen bir cevap var. Önce mevcut askq\'yu sonuçlandır."); return; }',
+    );
+    expect(ask).toContain('await keepForwardPhaseRequest(phaseId as PhaseId); await startPhase(phaseId as PhaseId, "run_phase"); return; }');
+    expect(idx).toContain('phaseOrderGate({ kind: "start", phase: target }, "boundary-redirect"); await keepForwardPhaseRequest(target); return false; }');
+    const keep = fnBody("keepForwardPhaseRequest");
+    expect(keep).toContain("const opensNew = clampClosedThrough(runtime.state.closed_through) === 0 && resumeOpensNewRequest({");
+    expect(keep).toContain("await markUserRequestedPhase(phaseId, opensNew);");
+    expect(keep).toContain("sırası gelince koşacak.");
+    const mark = fnBody("markUserRequestedPhase");
+    expect(mark).toContain("needed_phases: updatedScope,");
+    expect(mark).toContain("syncNeededPhases();");
+  });
+
   it("giriş: kapı tek akış kuralından sonra; döngü başında sıradaki faz kapanınca sayı artar", () => {
     const adv = idx.slice(idx.indexOf("export async function advanceToNextPhase("), idx.indexOf("async function advanceToNextPhaseInner("));
     expect(adv.indexOf('const g = phaseOrderGate({ kind: "closed", phase: from }, via);')).toBeGreaterThan(
@@ -145,15 +184,57 @@ describe("kablolama (kaynak metni)", () => {
     );
     const inner = idx.slice(idx.indexOf("async function advanceToNextPhaseInner("));
     const loop = inner.indexOf("while (true) {");
-    expect(inner.indexOf("const ctNext = closedThroughAfter(ctNow, cur);", loop)).toBeGreaterThan(loop);
-    expect(inner.indexOf("const ctNext = closedThroughAfter(ctNow, cur);", loop)).toBeLessThan(inner.indexOf("if (await takeBoundaryRedirect()) return;", loop));
+    const rec = inner.indexOf("state = await recordClosedThrough(state, cur);", loop);
+    expect(rec).toBeGreaterThan(loop);
+    expect(rec).toBeLessThan(inner.indexOf("if (await takeBoundaryRedirect()) return;", loop));
+    expect(fnBody("recordClosedThrough")).toContain("const ctNext = closedThroughAfter(ctNow, cur); if (ctNext === ctNow) return state;");
+  });
+
+  it("prompt 257: Faz 0 ve altından ilerleme döngüye girmeden reddedilir; akış sonu yalnız Faz 17 kapanınca", () => {
+    const adv = idx.slice(idx.indexOf("export async function advanceToNextPhase("), idx.indexOf("async function advanceToNextPhaseInner("));
+    const refuse = adv.indexOf("if (from <= 0) { refuseAdvanceFromPhase0(from, via); return; }");
+    expect(refuse).toBeGreaterThan(adv.indexOf("emitChatMessage(\"system\", flowAlreadyRunningMessage(runningFlowPhase()));"));
+    expect(refuse).toBeLessThan(adv.indexOf("_pipelineDepth++;"));
+    expect(refuse).toBeLessThan(adv.indexOf('const g = phaseOrderGate({ kind: "closed", phase: from }, via);'));
+    const refuser = idx.slice(idx.indexOf("function refuseAdvanceFromPhase0("), idx.indexOf("export async function advanceToNextPhase("));
+    expect(refuser).toContain("event: PHASE_ADVANCE_REFUSED_EVENT,");
+    expect(refuser).toContain("detail: `from=${from} via=${via}`");
+    const inner = idx.slice(idx.indexOf("async function advanceToNextPhaseInner("));
+    const end = inner.indexOf("if (next === null || next === undefined) {");
+    expect(inner.indexOf("if (cur !== 17) { await refuseFlowEnd(state, cur); return; }", end)).toBe(end + "if (next === null || next === undefined) { ".length);
+    expect(fnBody("refuseFlowEnd")).toContain("event: FLOW_END_REFUSED_EVENT,");
+  });
+
+  it("prompt 257: Faz 1 tek yoldan — devam, kenar çubuğu ve kapı `runPhase1InOrder`; yarım istek kendi metniyle, sayı 0", () => {
+    expect(fnBody("startPhase")).toContain('if ("phase1" in g) { await runPhase1InOrder(); return; }');
+    expect(idx).toContain('await startPhase((giris.kind === "phase1" ? 1 : giris.from + 1) as PhaseId, "resume_pipeline");');
+    expect(fnBody("handleRunPhase")).toContain("if (phaseId === 1) { await runPhase1InOrder(); return; }");
+    // tanım, `runPhase1InOrder` ve açılıştaki yarım Faz 1 (kendi kayıt metniyle; değişmedi)
+    expect(idx.split("restartPhase1WithIntent(").length - 1).toBe(3);
+    expect(idx).toContain("void restartPhase1WithIntent(interrupted.intentText)");
+    const p1 = fnBody("runPhase1InOrder");
+    expect(p1).toContain("await openRequestFromResume(PHASE1_TEXT_PLACEHOLDER); return; }");
+    expect(p1).toContain(
+      "const text = await phase1RestartText(runtime.state); runtime.state = { ...runtime.state, current_phase: 1, closed_through: 0, updated_at: Date.now() }; await saveState(runtime.state); await restartPhase1WithIntent(text);",
+    );
+    const txt = fnBody("phase1RestartText");
+    const order = [
+      "if (st.intent_summary) return st.intent_summary;",
+      "const taskText = await currentTaskIntentText(st.project_root); if (taskText) return taskText;",
+      "const interrupted = await detectInterruptedPhase1({ ...st, current_phase: 1 }); if (interrupted) return interrupted.intentText;",
+      "Faz 1 isteği senden yeniden isteyecek.",
+      "return PHASE1_TEXT_PLACEHOLDER;",
+    ].map((s) => txt.indexOf(s));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
   it("yeni iş, düşen iş ve vazgeçilen niyet sayıyı sıfırlar", () => {
     expect(idx).toContain("if (!opts?.resumePaused) runtime.state = { ...runtime.state, fix_return: undefined, closed_through: 0 };");
     const dropped = idx.slice(idx.indexOf("function droppedIterationReset(): Partial<State> {"));
     expect(dropped.slice(0, dropped.indexOf("};") + 2)).toContain("closed_through: 0,");
-    expect(idx.split("current_phase: 1, closed_through: 0,").length - 1).toBe(3); // yeni yineleme, düşen iş, vazgeçilen niyet
+    // yeni yineleme, düşen iş, vazgeçilen niyet; prompt 257: yeniden başlayan Faz 1 (`runPhase1InOrder`)
+    expect(idx.split("current_phase: 1, closed_through: 0,").length - 1).toBe(4);
   });
 
   it("çağrısı olmayan tek seferlik faz koşusu silindi", () => {

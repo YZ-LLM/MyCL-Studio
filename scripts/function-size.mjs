@@ -36,14 +36,13 @@ const EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"
 // Her giriş: [tavan, dosya, ad]. Eşleşme dosya yolu ve adla yapılır, satır numarasıyla değil.
 // İlk tavanlar bu betiğin `0ad9813` sürümündeki ölçümüdür.
 const FROZEN = [
-  [1440, "orchestrator/src/index.ts", "advanceToNextPhaseInner"],
-  [1054, "orchestrator/src/index.ts", "handleAskqAnswer"],
+  [1436, "orchestrator/src/index.ts", "advanceToNextPhaseInner"],
+  [1050, "orchestrator/src/index.ts", "handleAskqAnswer"],
   [520, "orchestrator/src/index.ts", "failPhase"],
   [402, "orchestrator/src/index.ts", "executeAgentDecision"],
   [345, "orchestrator/src/index.ts", "handleOpenProjectInner"],
   [270, "orchestrator/src/index.ts", "dispatchRiskFixes"],
   [260, "orchestrator/src/index.ts", "runRealAppGateAtPipelineEnd"],
-  [205, "orchestrator/src/index.ts", "executeDispatchedIntent"],
   [841, "orchestrator/src/phase-5.ts", "Phase5Controller.runInner"],
   [484, "orchestrator/src/phase-0.ts", "Phase0Controller.runD1"],
   [441, "orchestrator/src/phase-8.ts", "Phase8Controller.runAttempt"],
@@ -74,7 +73,7 @@ const FROZEN = [
 // inen giriş silinir. Dosya taşınır ya da adı değişirse yolu güncellenir; tavan yükselmez.
 // Her giriş: [tavan, dosya]; tavan o dosyadaki büyük birim sayısıdır. İlk tavanlar bu betiğin `d6fb676` ölçümüdür.
 const FROZEN_UNITS = [
-  [22, "orchestrator/src/index.ts"],
+  [21, "orchestrator/src/index.ts"],
   [4, "orchestrator/src/gate-autofix.ts"],
   [3, "orchestrator/src/code-map.ts"],
   [2, "orchestrator/osv-scan.mjs"],
