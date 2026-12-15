@@ -162,11 +162,20 @@ describe("A: onay sorusunun belge alanı", () => {
 
 describe("protokol ve kaynak bağları", () => {
   it("iki taraftaki tipler aynı alanları taşır (src/types/events.ts ↔ orchestrator/src/ipc.ts)", () => {
-    const ui = codeText(src("../../src/types/events.ts"));
-    const orch = codeText(src("../src/ipc.ts"));
+    // Yalnız arayüz bloğu ayıklanır: `codeText` düzenli ifade değişmezlerini tanımaz ve ipc.ts'teki ters tırnaklı
+    // düzenli ifadeler (ör. /`[^`\n]+`/) dosyanın tamamında dize izlemesini kaydırır.
+    const block = (text: string, name: string): string => {
+      const start = text.indexOf(`export interface ${name} {`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return codeText(text.slice(start, text.indexOf("\n}", start) + 2)).trim();
+    };
+    const ui = src("../../src/types/events.ts");
+    const orch = src("../src/ipc.ts");
     for (const text of [ui, orch]) {
-      expect(text).toContain("export interface ApprovalDocument { title: string; text: string; revise_option: string; }");
-      expect(text).toContain("export interface ReviseNote { quote?: string; note: string; }");
+      expect(block(text, "ApprovalDocument")).toBe(
+        "export interface ApprovalDocument { title: string; text: string; revise_option: string; }",
+      );
+      expect(block(text, "ReviseNote")).toBe("export interface ReviseNote { quote?: string; note: string; }");
       expect(text).toContain("approval_document?: ApprovalDocument;");
     }
     expect(ui).toContain("revise_notes?: ReviseNote[]");
