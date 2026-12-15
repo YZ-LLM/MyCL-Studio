@@ -18,10 +18,18 @@ import { localizeOptionLabels, t } from "../i18n.js";
 import { appendHistory } from "../history-loader.js";
 import { recordClarify } from "../clarify-log.js";
 import { autoAnswerSuggested, classifyQaAskq } from "../auto-answer.js";
-import { emitAskq, emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
+import { emitAskq, emitChatMessage, emitClaudeStream, emitError, type ApprovalDocument, type ReviseNote } from "../ipc.js";
 import { log } from "../logger.js";
+import {
+  ReviseRound,
+  buildReviseMessage,
+  collectReviseNotes,
+  makeApprovalDocument,
+  summaryDocumentTitle,
+} from "../revise-notes.js";
 import { translate } from "../translator.js";
 import type { AskqConfig, State } from "../types.js";
+import { sha256 } from "./production-schema-controller.js";
 
 export interface QaAskqRunOpts {
   /** Çağırıcının log etiketi (örn. "phase-1"). */
@@ -99,6 +107,13 @@ export const IMPACT_OPTION_TR_MAP: Record<string, string> = {
 
 // Impact override için paylaşımlı IMPACT_OPTION_TR_MAP kullanılır (yukarıda).
 
+/** Ajanın önerdiği EN seçeneğin TR karşılığı (UI vurgular); öneri yoksa ya da seçeneklerde yoksa undefined. */
+function suggestedOptionTr(suggested_en: string | null, options_en: string[], options_tr: string[]): string | undefined {
+  if (!suggested_en) return undefined;
+  const idx = options_en.indexOf(suggested_en);
+  return idx >= 0 && idx < options_tr.length ? options_tr[idx] : undefined;
+}
+
 interface PendingAskq {
   tool_use_id: string;
   options_en: string[];
@@ -114,6 +129,8 @@ export class QaAskqBaseController implements QaAskqBackend {
   private pendingRejecter: ((reason: unknown) => void) | null = null;
   private currentAskqId: string | null = null;
   private aborted = false;
+  /** Prompt 260 (F): revize turunun belge izi — revizeden sonra özet aynıysa onay sorusu sessizce gelmez. */
+  private readonly reviseRound = new ReviseRound();
 
   constructor(private readonly opts: QaAskqRunOpts) {}
 
@@ -369,8 +386,9 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
 
         let question_tr: string;
         let options_tr: string[];
+        let approvalDoc: ApprovalDocument | undefined; // prompt 260 (A): onayda belge = soruda gösterilen özet
         try {
-          ({ question_tr, options_tr } = await this.localize(
+          ({ question_tr, options_tr, approvalDoc } = await this.localize(
             question_en,
             options_en,
             isApproval,
@@ -411,13 +429,9 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
         // v15.7 (2026-05-26): suggested_answer (Faz 1/2 ana ajan önerisi) —
         // options_en içinden EN match'i bulunup options_tr'daki TR karşılığı
         // UI'a gönderilir. UI bu seçeneği highlight eder.
-        let suggested_option_tr: string | undefined;
-        if (suggested_en) {
-          const idx = options_en.indexOf(suggested_en);
-          if (idx >= 0 && idx < options_tr.length) {
-            suggested_option_tr = options_tr[idx];
-          }
-        }
+        const suggested_option_tr = suggestedOptionTr(suggested_en, options_en, options_tr);
+        // Prompt 260 (F): revizeden sonra özet bayt bayt aynıysa onay sorusu sessizce gelmez (görünür satır + kayıt).
+        if (approvalDoc) await this.reviseRound.reportIfUnchanged(sha256(approvalDoc.text), opts.state.project_root, opts.state.current_phase);
 
         // YZLLM 2026-06-13: auto_conclude (Faz 9) → sonuç-onayını AÇMA, otomatik onayla.
         // Risk-kararları zaten yanıtlandı (clarifying askq'lar) → ayrı "Onaylıyor musunuz?"
@@ -468,6 +482,7 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
             options: options_tr,
             allow_other: !isApproval,
             suggested_option: suggested_option_tr,
+            approval_document: approvalDoc,
           });
           try {
             selected_tr = await new Promise<string>((resolve, reject) => {
@@ -514,12 +529,10 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
           if (/^cancel$/i.test(selected_en.trim())) {
             return { kind: "cancelled" };
           }
-          // Revise — Claude'a "kullanıcı revize istedi" mesajı geri verilir.
-          toolResults.push({
-            type: "tool_result",
-            tool_use_id: tu.id,
-            content: "User asked to revise. Update and call the tool again.",
-          });
+          // Revise (prompt 260) — kullanıcının notlarından kurulan ileti ajana döner; not yoksa "Ne değişsin?" sorulur.
+          const revised = await this.reviseToolResult(tu.id, askqId, approvalDoc);
+          if (revised === null) return { kind: "aborted" };
+          toolResults.push(revised);
         } else {
           toolResults.push({
             type: "tool_result",
@@ -573,16 +586,19 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
     isApproval: boolean,
     input: Record<string, unknown>,
     suffixKey: string,
-  ): Promise<{ question_tr: string; options_tr: string[] }> {
+  ): Promise<{ question_tr: string; options_tr: string[]; approvalDoc?: ApprovalDocument }> {
     // Translate fail durumunda fallback YOK (YZLLM'in kuralı). Translate
     // başarısızsa throw eder ve run() catch'inde "failed" outcome'a dönüşür.
     // Karışık dilli askq metni göstermek kullanıcıyı yanıltır.
     if (isApproval) {
       const summary = String(input[this.opts.askq.approval_summary_field ?? "summary"] ?? "");
       const r = await translate(this.opts.config, summary, "en-to-tr");
+      const options_tr = localizeOptionLabels(options_en, "tr");
       return {
         question_tr: `${r.text}${t(`askq.approval_suffix.${suffixKey}`, "tr")}`,
-        options_tr: localizeOptionLabels(options_en, "tr"),
+        options_tr,
+        // Prompt 260 (A): Faz 1/2'de ayrı belge yok; belge soruda gösterilen özettir (aynı çeviri, ek çeviri çağrısı yok).
+        approvalDoc: makeApprovalDocument(summaryDocumentTitle(this.opts.tag), r.text, options_en, options_tr),
       };
     }
     // Clarifying: question + options dinamik. Bilinen impact classification
@@ -607,6 +623,54 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
       question_tr: qRes.text,
       options_tr: oRes.map((r) => r.text),
     };
+  }
+
+  /**
+   * Prompt 260 (D+E+F): revize cevabının ajana dönen sonucu — kullanıcının notlarından kurulan ileti. Not yoksa "Ne değişsin?"
+   * aynı tur içinde sorulur (ajan turu harcanmaz). Belgenin (özetin) o anki sha'sı saklanır: sonraki onayda değişmediyse
+   * görünür. Soru iptal edilirse null.
+   */
+  private async reviseToolResult(
+    toolUseId: string,
+    approvalAskqId: string,
+    approvalDoc: ApprovalDocument | undefined,
+  ): Promise<Anthropic.ToolResultBlockParam | null> {
+    let notes: ReviseNote[];
+    try {
+      notes = await collectReviseNotes(approvalAskqId, (q) => this.askFreeText(toolUseId, q));
+    } catch (err) {
+      if (err === ABORT_SENTINEL) return null;
+      throw err;
+    }
+    this.reviseRound.revised(approvalDoc ? sha256(approvalDoc.text) : null);
+    return {
+      type: "tool_result",
+      tool_use_id: toolUseId,
+      content: buildReviseMessage(notes, "Then call the tool again with the whole updated content."),
+    };
+  }
+
+  /**
+   * Prompt 260 (E): onayın "Ne değişsin?" sorusu — run()'daki soru tesisatıyla aynı (bekleyen soru alanları, geçmişe yazım).
+   * Seçeneği yok, serbest metin; onayın parçasıdır (netleştirme kaydına yazılmaz) ve oto-cevaplanmaz.
+   */
+  private askFreeText(toolUseId: string, question_tr: string): Promise<string> {
+    const askqId = randomUUID();
+    this.currentAskqId = askqId;
+    this.pendingAskq = { tool_use_id: toolUseId, options_en: [], options_tr: [], is_approval: true, question_tr };
+    appendHistory(this.opts.state.project_root, {
+      ts: Date.now(),
+      kind: "chat_message",
+      data: { role: "system", text: question_tr },
+    }).catch((err) => log.warn(this.opts.tag, "askq question history fail", err));
+    emitAskq({ id: askqId, question: question_tr, options: [], allow_other: true });
+    return new Promise<string>((resolve, reject) => {
+      this.pendingResolver = resolve;
+      this.pendingRejecter = reject;
+    }).finally(() => {
+      this.pendingAskq = null;
+      this.currentAskqId = null;
+    });
   }
 
   private async handleStreamEvent(

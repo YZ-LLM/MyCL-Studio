@@ -409,6 +409,28 @@ export interface RuntimeErrorEvent {
   };
 }
 
+/**
+ * Prompt 260: onay sorusunun (Onayla / Revize / İptal) belgesi — `askq` olayının isteğe bağlı `approval_document` alanı.
+ * Orkestratör aynası: orchestrator/src/ipc.ts `ApprovalDocument` (alanlar birebir; eşleşme orchestrator/test/revise-notes.test.ts'te).
+ */
+export interface ApprovalDocument {
+  /** Belgenin başlığı: Faz 3/4/7'de proje köküne göre dosya yolu, Faz 1/2'de "Faz N özeti". */
+  title: string;
+  /** Belgenin TAM metni (kısaltılmaz). */
+  text: string;
+  /** Revize görünümünü açan seçeneğin etiketi (sorunun seçeneklerinden biri, ör. "Revize"). */
+  revise_option: string;
+}
+
+/**
+ * Prompt 260: revize notu — `askq_answer` verisinin isteğe bağlı `revise_notes` listesinin öğesi; liste sıralıdır. Alıntısız
+ * genel fikirde `quote` yoktur. Orkestratör aynası: orchestrator/src/ipc.ts `ReviseNote`.
+ */
+export interface ReviseNote {
+  quote?: string;
+  note: string;
+}
+
 export interface AskqEvent {
   kind: "askq";
   data: {
@@ -419,6 +441,8 @@ export interface AskqEvent {
     multi_select?: boolean;
     /** v15.7 (2026-05-26): Faz 1/2 ana ajan önerisi (TR option label). UI highlight. */
     suggested_option?: string;
+    /** Prompt 260: onay sorusunun belgesi — varsa "Revize" hemen gönderilmez, kart revize görünümüne geçer. */
+    approval_document?: ApprovalDocument;
   };
 }
 
@@ -655,7 +679,8 @@ export type OrchestratorCommand =
   // intent button'ları yok artık.
   | {
       kind: "askq_answer";
-      data: { id: string; selected: string | string[] };
+      /** Prompt 260: `revise_notes` yalnız revize görünümünün "Gönder"iyle gelir (`selected` yine revize seçeneğidir). */
+      data: { id: string; selected: string | string[]; revise_notes?: ReviseNote[] };
     }
   | {
       kind: "save_api_keys";

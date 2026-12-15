@@ -201,6 +201,28 @@ export function emitTranslation(opts: {
 export type AskqOption = string | { label: string; value: string };
 
 /**
+ * Prompt 260: onay sorusunun (Onayla / Revize / İptal) belgesi — `askq` olayının isteğe bağlı `approval_document` alanı.
+ * Arayüz aynası: src/types/events.ts `ApprovalDocument` (alanlar birebir; eşleşme test/revise-notes.test.ts'te sabit).
+ */
+export interface ApprovalDocument {
+  /** Belgenin başlığı: Faz 3/4/7'de proje köküne göre dosya yolu, Faz 1/2'de "Faz N özeti". */
+  title: string;
+  /** Belgenin TAM metni: Faz 3/4/7'de diskteki dosyanın o anki içeriği, Faz 1/2'de soruda gösterilen özet. Kısaltılmaz. */
+  text: string;
+  /** Revize görünümünü açan seçeneğin etiketi (sorunun seçeneklerinden biri, ör. "Revize"). */
+  revise_option: string;
+}
+
+/**
+ * Prompt 260: revize notu — `askq_answer` verisinin isteğe bağlı `revise_notes` listesinin öğesi; liste sıralıdır. Alıntısız
+ * genel fikirde `quote` yoktur. Arayüz aynası: src/types/events.ts `ReviseNote`.
+ */
+export interface ReviseNote {
+  quote?: string;
+  note: string;
+}
+
+/**
  * v15.7 (2026-05-26): Aktif askq snapshot — composer'dan mesaj geldiğinde
  * orchestrator agent context'ine eklenir. Agent "bu mesaj askq cevabı mı,
  * yoksa genel mesaj mı" diye yorumlar. emitAskq'da set, askq cevap geldiğinde
@@ -437,6 +459,9 @@ export function emitAskq(opts: {
   suggested_option?: string;
   /** YZLLM 2026-07-10: KULLANICI-ONLY (forceUserPrompt) → composer metniyle cevaplanmaz (bkz. ActiveAskqSnapshot.protected). */
   protected?: boolean;
+  /** Prompt 260: onay sorusunun belgesi (arayüzün revize görünümü). Yalnız olayla gider; snapshot'a girmez (orkestratör
+   *  ajanının bağlamı belgenin tamamını taşımaz). */
+  approval_document?: ApprovalDocument;
 }): void {
   // v15.7 (2026-05-27): Stack push — eski snapshot KORUNUR.
   const snapshot: ActiveAskqSnapshot = {

@@ -22,6 +22,7 @@ import { isClaudeAvailable } from "../codegen/cli-backend.js";
 import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy, tierUltracodeForModel } from "../config.js";
 import { emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
 import { log } from "../logger.js";
+import { buildReviseMessage, type ApprovalDecision } from "../revise-notes.js";
 import { withReadOnlyProject } from "../tool-policy.js";
 import {
   ProductionSchemaBaseController,
@@ -196,7 +197,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
           log.warn(this.opts.tag, "preApprovalHook failed (non-blocking)", e);
         }
       }
-      let decision: "approve" | "revise" | "cancel";
+      let decision: ApprovalDecision;
       try {
         decision = await this.askApproval(pitch_en);
       } catch (err) {
@@ -218,9 +219,9 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
         };
       }
       if (decision === "cancel") return { kind: "cancelled" };
-      // revise
+      // revise — prompt 260 (D): kullanıcının revize notlarından kurulan ileti (sabit "revize istedi" cümlesi yerine).
       resume = true;
-      userMessage = "The user requested a revision. Write an updated {\"kind\":\"write\",...} block.";
+      userMessage = buildReviseMessage(decision.revise, "Then write the whole updated document as a new {\"kind\":\"write\",...} block.");
     }
 
     return { kind: "failed", reason: `${opts.tag}: MAX_TURNS (${MAX_TURNS}) aşıldı` };

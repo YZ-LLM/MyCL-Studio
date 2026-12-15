@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AskqCard, type AskqOption } from "./AskqCard";
+import type { ApprovalDocument, ReviseNote } from "../types/events";
 import { fmtTsParts } from "../utils/format";
 
 /**
@@ -230,6 +231,24 @@ export interface PendingAskq {
   multi_select?: boolean;
   /** v15.7 (2026-05-26): Ana ajan önerisi — AskqCard bu seçeneği vurgular. */
   suggested_option?: string;
+  /** Prompt 260: onay sorusunun belgesi — AskqCard revize görünümünde gösterir. */
+  approval_document?: ApprovalDocument;
+}
+
+/** Bekleyen sorunun kartı (prompt 260: onay belgesi karta, revize notları cevaba geçer). Kimlik başına yeni kart: bir sorunun
+ *  yarım revize taslağı sonraki soruya taşınmaz. */
+function PendingAskqCard({ askq, onAnswer }: { askq: PendingAskq; onAnswer: Props["onAskqAnswer"] }) {
+  return (
+    <AskqCard
+      question={askq.question}
+      options={askq.options}
+      allowOther={askq.allow_other}
+      multiSelect={askq.multi_select}
+      suggestedOption={askq.suggested_option}
+      approvalDocument={askq.approval_document}
+      onAnswer={(sel, notes) => onAnswer(askq.id, sel, notes)}
+    />
+  );
 }
 
 interface Props {
@@ -241,7 +260,7 @@ interface Props {
   /** Sidebar niyet seçili — composer placeholder'ı niyet açıklamasıyla değişir. */
   composerPlaceholder?: string;
   onSend: (text: string) => void;
-  onAskqAnswer: (id: string, selected: string | string[]) => void;
+  onAskqAnswer: (id: string, selected: string | string[], notes?: ReviseNote[]) => void;
   /** Cross-panel focus: tıklanan mesajın ts'i. null → highlight yok. Faz tıklamasında o fazın
    *  başlangıç ts'ine set edilir → ChatPanel o fazın ilk mesajına kayar. */
   selectedTs: number | null;
@@ -562,17 +581,7 @@ export function ChatPanel({
             );
           };
           if (!pendingAskq) return messages.map(renderMsg);
-          const card = (
-            <AskqCard
-              key="pending-askq"
-              question={pendingAskq.question}
-              options={pendingAskq.options}
-              allowOther={pendingAskq.allow_other}
-              multiSelect={pendingAskq.multi_select}
-              suggestedOption={pendingAskq.suggested_option}
-              onAnswer={(sel) => onAskqAnswer(pendingAskq.id, sel)}
-            />
-          );
+          const card = <PendingAskqCard key={`pending-askq-${pendingAskq.id}`} askq={pendingAskq} onAnswer={onAskqAnswer} />;
           // Askq kartını KRONOLOJİK konumda göster: sorulmasından SONRA composer'dan yazılan mesaj kartın
           // ALTINDA görünsün (YZLLM: "yazım yukarı geliyordu, aşağıya gelmeli"). Kart en altta sabit DEĞİL.
           const before = messages.filter((m) => m.ts <= pendingAskq.ts);

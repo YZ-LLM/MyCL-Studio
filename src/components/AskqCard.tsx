@@ -1,8 +1,14 @@
 // AskqCard — AskUserQuestion render kartı. Spec §4.2.
 // Multi-select varyant: multiSelect=true ise checkbox + "Seçilenleri uygula"
 // CTA. Default tek-seçim radio benzeri davranış değişmez.
+// Prompt 260: onay sorusu belge taşıyorsa (`approvalDocument`) "Revize" hemen gönderilmez; kart revize görünümüne geçer
+// (AskqReviseView): belgenin tamamı, birikerek eklenen alıntılar ve fikirler, tek "Gönder". Öteki seçenekler ve belge alanı
+// olmayan sorular bugünkü gibi tek tıkla gider.
 
 import { useState } from "react";
+import type { ApprovalDocument, ReviseNote } from "../types/events";
+import { AskqReviseView } from "./AskqReviseView";
+import { optionAction } from "./askqRevise";
 
 export type AskqOption = string | { label: string; value: string };
 
@@ -13,7 +19,10 @@ interface Props {
   multiSelect?: boolean;
   /** v15.7 (2026-05-26): Ana ajan önerisi — bu seçenek vurgulanır. */
   suggestedOption?: string;
-  onAnswer: (selected: string | string[]) => void;
+  /** Prompt 260: onay sorusunun belgesi; varsa revize seçeneği revize görünümünü açar. */
+  approvalDocument?: ApprovalDocument;
+  /** `notes` yalnız revize görünümünün "Gönder"iyle gelir (seçim yine revize seçeneğidir). */
+  onAnswer: (selected: string | string[], notes?: ReviseNote[]) => void;
 }
 
 function optLabel(o: AskqOption): string {
@@ -29,11 +38,13 @@ export function AskqCard({
   allowOther,
   multiSelect,
   suggestedOption,
+  approvalDocument,
   onAnswer,
 }: Props) {
   const [otherText, setOtherText] = useState("");
   const [otherMode, setOtherMode] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [reviseOpen, setReviseOpen] = useState(false);
 
   if (multiSelect) {
     const toggle = (value: string): void => {
@@ -88,6 +99,17 @@ export function AskqCard({
     );
   }
 
+  // Prompt 260: revize görünümü — "Gönder" notlarla TEK cevap yollar, "Vazgeç" hiçbir şey yollamadan seçeneklere döner.
+  if (reviseOpen && approvalDocument) {
+    return (
+      <AskqReviseView
+        doc={approvalDocument}
+        onSend={(notes) => onAnswer(approvalDocument.revise_option, notes)}
+        onCancel={() => setReviseOpen(false)}
+      />
+    );
+  }
+
   return (
     <div className="askq-card msg" data-testid="askq-card" role="group" aria-label="MyCL sorusu">
       <div className="askq-question" role="alert">{question}</div>
@@ -108,7 +130,8 @@ export function AskqCard({
               type="button"
               data-testid="askq-option"
               className={`askq-option${isSuggested ? " askq-option-suggested" : ""}`}
-              onClick={() => onAnswer(value)}
+              // Prompt 260: belge alanı olan soruda revize seçeneği cevap göndermez, revize görünümünü açar.
+              onClick={() => (optionAction(value, approvalDocument) === "open-revise" ? setReviseOpen(true) : onAnswer(value))}
             >
               {label}
             </button>

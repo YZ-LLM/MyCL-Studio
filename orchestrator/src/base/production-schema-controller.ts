@@ -9,16 +9,23 @@
 //     audit (phase-N-complete) yazar
 
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { appendAudit } from "../audit.js";
 import { runTurn, type ApiMessage, type ToolDef } from "../claude-api.js";
 import type { MyclConfig } from "../config.js";
 import { localizeOptionLabels, t } from "../i18n.js";
-import { emitAskq, emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
+import { emitAskq, emitChatMessage, emitClaudeStream, emitError, type ApprovalDocument } from "../ipc.js";
 import { autoAnswerPick, autoAnswerSuggested, type AutoAnswerCategory } from "../auto-answer.js";
 import { log } from "../logger.js";
+import {
+  ReviseRound,
+  buildReviseMessage,
+  collectReviseNotes,
+  makeApprovalDocument,
+  type ApprovalDecision,
+} from "../revise-notes.js";
 import { translate } from "../translator.js";
 import { runComprehensionGate } from "../spec-comprehension.js";
 import type { PhaseId, ProductionConfig, State } from "../types.js";
@@ -123,6 +130,8 @@ export abstract class ProductionSchemaSharedCore {
   protected lastArtifactHash: string | null = null;
   protected lastWriteInput: Record<string, unknown> | null = null;
   protected aborted = false;
+  /** Prompt 260 (F): revize turunun belge izi — revizeden sonra belge aynıysa onay sorusu sessizce gelmez. */
+  private readonly reviseRound = new ReviseRound();
 
   constructor(protected readonly opts: ProductionRunOpts) {}
 
@@ -152,7 +161,8 @@ export abstract class ProductionSchemaSharedCore {
   /** Tek askq emit + cevabı bekle (pendingResolver). allowOther=serbest metin ("okudum anladım"). */
   protected async askOnce(question_tr: string, options_tr: string[], allowOther: boolean): Promise<string> {
     // Oto-cevap (YZLLM 2026-06-15): açıksa askq'yi UI'a göstermeden ilk seçenekle yanıtla (CLI+SDK parite).
-    // askOnce YALNIZ runComprehensionGate'ten çağrılır (kavrama-ack "okudum anladım") → safe-flow (foreign'de de oto).
+    // askOnce runComprehensionGate'ten çağrılır (kavrama-ack "okudum anladım") → safe-flow (foreign'de de oto). Prompt 260:
+    // notsuz revizenin "Ne değişsin?" sorusu da buradan sorulur; seçeneği yoktur, oto-cevap seçecek bir şey bulamaz → kullanıcıya.
     const auto = autoAnswerPick(options_tr, undefined, "safe-flow", { isApproval: true });
     if (auto !== null) {
       emitChatMessage("system", `🤖 Otomatik cevap (otomatik onay/ilk seçenek): "${auto}"`);
@@ -171,8 +181,12 @@ export abstract class ProductionSchemaSharedCore {
     return sel;
   }
 
-  /** Approve/Revise/Cancel onay askq'sı (kavrama-kapısı + i18n + translate) — CLI+SDK birebir tek kaynak. */
-  protected async askApproval(pitch_en: string): Promise<"approve" | "revise" | "cancel"> {
+  /**
+   * Approve/Revise/Cancel onay askq'sı (kavrama-kapısı + i18n + translate) — CLI+SDK birebir tek kaynak. Prompt 260: soru
+   * belgenin diskteki tam metnini taşır; revizede kullanıcının notları döner (not yoksa "Ne değişsin?" sorulur); revizeden
+   * sonra belge bayt bayt aynıysa onay sorusundan önce görünür satır ve `revise-no-change` kaydı.
+   */
+  protected async askApproval(pitch_en: string): Promise<ApprovalDecision> {
     // #6 deliği (YZLLM): spec'i okumadan onay YOK. Paylaşılan kapı doğru cevap gelene dek döner (AC yoksa atlar).
     await runComprehensionGate(this.opts.config, this.opts.state.project_root, this.opts.phaseId, (q, o, a) =>
       this.askOnce(q, o, a),
@@ -183,6 +197,8 @@ export abstract class ProductionSchemaSharedCore {
     // Translate fail durumunda fallback YOK (YZLLM kuralı). Throw eder; run() catch'i "failed" outcome'a dönüştürür.
     const r = await translate(this.opts.config, pitch_en, "en-to-tr");
     const question_tr = r.text + t(`askq.approval_suffix.${suffixKey}`, "tr");
+    // Prompt 260 (F): revizeden sonra belge bayt bayt aynıysa (son yazımın sha'sı) onay sorusu sessizce gelmez.
+    await this.reviseRound.reportIfUnchanged(this.lastArtifactHash, this.opts.state.project_root, this.opts.phaseId);
 
     // Oto-cevap (YZLLM 2026-06-15): açıksa onayı UI'a göstermeden ilk seçenekle (Onayla) ver — CLI+SDK parite.
     // Kategori tek kaynakta (`approvalAnswerCategory`; prompt 193 onaydan önceki karar da oradan okur).
@@ -190,11 +206,13 @@ export abstract class ProductionSchemaSharedCore {
       isApproval: true,
     });
     let selected_tr: string;
+    let askqId: string | null = null;
     if (auto !== null) {
       emitChatMessage("system", `🤖 Otomatik cevap (otomatik onay): "${auto}"`);
       selected_tr = auto;
     } else {
-      const askqId = randomUUID();
+      const approval_document = await this.approvalDocument(options_en, options_tr);
+      askqId = randomUUID();
       this.currentAskqId = askqId;
       this.pendingAskq = { options_en, options_tr };
       emitAskq({
@@ -202,6 +220,7 @@ export abstract class ProductionSchemaSharedCore {
         question: question_tr,
         options: options_tr,
         allow_other: false,
+        approval_document,
       });
 
       selected_tr = await new Promise<string>((resolve, reject) => {
@@ -219,7 +238,17 @@ export abstract class ProductionSchemaSharedCore {
 
     if (/^approve$/i.test(selected_en.trim())) return "approve";
     if (/^cancel$/i.test(selected_en.trim())) return "cancel";
-    return "revise";
+    // Prompt 260 (D+E): revize notları — arayüz yolladıysa onlar, yoksa "Ne değişsin?" (askOnce: bu arka ucun tek soru yolu).
+    const notes = await collectReviseNotes(askqId, (q) => this.askOnce(q, [], true));
+    this.reviseRound.revised(this.lastArtifactHash);
+    return { revise: notes };
+  }
+
+  /** Prompt 260 (A): onay sorusunun belgesi — son yazılan dosyanın diskteki o anki TAM metni, çevrilmeden. Yazım yoksa yok. */
+  private async approvalDocument(options_en: string[], options_tr: string[]): Promise<ApprovalDocument | undefined> {
+    if (!this.lastArtifactPath) return undefined;
+    const text = await readFile(this.lastArtifactPath, "utf-8");
+    return makeApprovalDocument(relative(this.opts.state.project_root, this.lastArtifactPath), text, options_en, options_tr);
   }
 
   /** Render edilmiş artefaktı diske yaz: sha256 + audit + 📄 mesajı + son-yazım alanları (CLI+SDK tek kaynak). */
@@ -378,7 +407,7 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
               log.warn(opts.tag, "preApprovalHook failed (non-blocking)", e);
             }
           }
-          let result: "approve" | "revise" | "cancel";
+          let result: ApprovalDecision;
           try {
             result = await this.askApproval(pitch_en);
           } catch (err) {
@@ -411,10 +440,11 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
           if (result === "cancel") {
             return { kind: "cancelled" };
           }
+          // Prompt 260 (D): kullanıcının revize notlarından kurulan ileti (sabit "revize istedi" cümlesi yerine).
           toolResults.push({
             type: "tool_result",
             tool_use_id: tu.id,
-            content: `User asked to revise. Update via ${opts.production.write_tool_name}.`,
+            content: buildReviseMessage(result.revise, `Then call ${opts.production.write_tool_name} with the whole updated document.`),
           });
         } else {
           log.warn(opts.tag, "unknown tool", { name: tu.name });

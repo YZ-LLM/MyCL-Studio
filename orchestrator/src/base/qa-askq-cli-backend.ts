@@ -24,9 +24,18 @@ import { backendForRole, effortBaseForModel, isAutoMode, cliMissingRemedy, tierU
 import { appendHistory } from "../history-loader.js";
 import { recordClarify } from "../clarify-log.js";
 import { localizeOptionLabels, t } from "../i18n.js";
-import { emitAskq, emitChatMessage, emitClaudeStream, emitError } from "../ipc.js";
+import { emitAskq, emitChatMessage, emitClaudeStream, emitError, type ApprovalDocument } from "../ipc.js";
 import { log } from "../logger.js";
+import {
+  ReviseRound,
+  buildReviseMessage,
+  collectReviseNotes,
+  makeApprovalDocument,
+  summaryDocumentTitle,
+  type ApprovalDecision,
+} from "../revise-notes.js";
 import { translate } from "../translator.js";
+import { sha256 } from "./production-schema-controller.js";
 import {
   IMPACT_OPTION_TR_MAP,
   QaAskqBaseController,
@@ -141,7 +150,11 @@ export class CliQaAskqBackend implements QaAskqBackend {
   private pendingResolver: ((selected_tr: string) => void) | null = null;
   private pendingRejecter: ((reason: unknown) => void) | null = null;
   private currentAskqId: string | null = null;
+  /** Prompt 260: son açılan sorunun kimliği — onayın revize notları bu kimlikle alınır (`collectReviseNotes`). */
+  private lastAskqId: string | null = null;
   private aborted = false;
+  /** Prompt 260 (F): revize turunun belge izi — revizeden sonra özet aynıysa onay sorusu sessizce gelmez. */
+  private readonly reviseRound = new ReviseRound();
 
   constructor(private readonly opts: QaAskqRunOpts) {}
 
@@ -152,6 +165,7 @@ export class CliQaAskqBackend implements QaAskqBackend {
     }
     // YZLLM 2026-07-03: Faz 1/2 NETLEŞTİRME cevabını iterasyon-kapsamlı kalıcı kaydet (clarify-log) → yarım
     // iterasyon kapat-aç'ta resume aynı soruyu tekrar sormaz. Yalnız clarify (onay değil) + Faz 1/2. fail-soft.
+    // Prompt 260: onayın "Ne değişsin?" sorusu onayın parçasıdır (is_approval), netleştirme kaydına yazılmaz.
     if (!this.pendingAskq.is_approval && (this.opts.tag === "phase-1" || this.opts.tag === "phase-2")) {
       try {
         recordClarify(this.opts.state.project_root, {
@@ -404,7 +418,7 @@ export class CliQaAskqBackend implements QaAskqBackend {
       }
 
       if (block.kind === "approval") {
-        let decision: "approve" | "revise" | "cancel";
+        let decision: ApprovalDecision;
         try {
           decision = await this.askApproval(block, blockSynthesized);
         } catch (err) {
@@ -417,8 +431,9 @@ export class CliQaAskqBackend implements QaAskqBackend {
         if (decision === "cancel") {
           return { kind: "cancelled" };
         }
+        // Prompt 260 (D): kullanıcının revize notlarından kurulan ileti (sabit "revize istedi" cümlesi yerine).
         resume = true;
-        userMessage = "The user requested a revision. Write an updated {\"kind\":\"approval\",...} block (or {\"kind\":\"askq\"} if needed).";
+        userMessage = buildReviseMessage(decision.revise, "Then write an updated {\"kind\":\"approval\",...} block (or {\"kind\":\"askq\"} if you need to ask).");
         continue;
       }
 
@@ -467,11 +482,13 @@ export class CliQaAskqBackend implements QaAskqBackend {
   }
 
   /** Approval askq: summary TR + suffix, Approve/Revise/Cancel. forceUserPrompt: sentezlenmiş/düşük-güven onay →
-   *  oto-cevap baypas edilir, HER ZAMAN kullanıcıya sorulur (mahkeme Bulgu 1). */
+   *  oto-cevap baypas edilir, HER ZAMAN kullanıcıya sorulur (mahkeme Bulgu 1). Prompt 260: soru belgeyi (Faz 1/2'de soruda
+   *  gösterilen özet) taşır; revizede kullanıcının notları döner (not yoksa "Ne değişsin?"); revizeden sonra özet aynıysa
+   *  onay sorusundan önce görünür satır ve `revise-no-change` kaydı. */
   private async askApproval(
     block: Record<string, unknown>,
     forceUserPrompt = false,
-  ): Promise<"approve" | "revise" | "cancel"> {
+  ): Promise<ApprovalDecision> {
     const suffixKey = this.opts.askq.approval_suffix_key ?? "generic";
     const summaryField = this.opts.askq.approval_summary_field ?? "summary";
     const summary_en = String(block[summaryField] ?? block.summary ?? block.pitch ?? "");
@@ -479,16 +496,25 @@ export class CliQaAskqBackend implements QaAskqBackend {
     const options_tr = localizeOptionLabels(options_en, "tr");
     const r = await translate(this.opts.config, summary_en, "en-to-tr");
     const question_tr = `${r.text}${t(`askq.approval_suffix.${suffixKey}`, "tr")}`;
+    const document = makeApprovalDocument(summaryDocumentTitle(this.opts.tag), r.text, options_en, options_tr);
+    await this.reviseRound.reportIfUnchanged(sha256(r.text), this.opts.state.project_root, this.opts.state.current_phase);
 
-    const selected_tr = await this.emitAndAwait(question_tr, options_tr, options_en, false, null, forceUserPrompt);
+    const selected_tr = await this.emitAndAwait(question_tr, options_tr, options_en, false, null, forceUserPrompt, {
+      document,
+    });
     const trIdx = options_tr.indexOf(selected_tr);
     const selected_en = trIdx >= 0 ? options_en[trIdx] : selected_tr;
     if (/^approve$/i.test(selected_en.trim())) return "approve";
     if (/^cancel$/i.test(selected_en.trim())) return "cancel";
-    return "revise";
+    // Prompt 260 (D+E): revize notları — arayüz yolladıysa onlar, yoksa "Ne değişsin?" (emitAndAwait: bu arka ucun tek soru
+    // yolu; seçeneği yok, serbest metin, onayın parçası).
+    const notes = await collectReviseNotes(this.lastAskqId, (q) => this.emitAndAwait(q, [], [], true, null, false, {}));
+    this.reviseRound.revised(sha256(r.text));
+    return { revise: notes };
   }
 
-  /** Ortak askq emit + cevap bekleme (SDK base ile aynı tesisat). */
+  /** Ortak askq emit + cevap bekleme (SDK base ile aynı tesisat). Prompt 260: `approvalPart` onay sorusu ya da onayın
+   *  "Ne değişsin?" sorusu içindir — netleştirme kaydına yazılmaz; belge varsa soruyla gider (arayüzün revize görünümü). */
   private emitAndAwait(
     question_tr: string,
     options_tr: string[],
@@ -496,10 +522,12 @@ export class CliQaAskqBackend implements QaAskqBackend {
     allowOther: boolean,
     suggested_en: string | null,
     forceUserPrompt = false,
+    approvalPart?: { document?: ApprovalDocument },
   ): Promise<string> {
     const askqId = randomUUID();
     this.currentAskqId = askqId;
-    this.pendingAskq = { options_en, options_tr, is_approval: !allowOther, question_tr };
+    this.lastAskqId = askqId;
+    this.pendingAskq = { options_en, options_tr, is_approval: !allowOther || approvalPart !== undefined, question_tr };
     // Soruyu history'ye yaz (askq card zaten gösteriyor — live chat'e emit etme).
     appendHistory(this.opts.state.project_root, {
       ts: Date.now(),
@@ -546,6 +574,7 @@ export class CliQaAskqBackend implements QaAskqBackend {
       suggested_option: suggested_option_tr,
       // forceUserPrompt (düşük-güven/sentezlenmiş onay) → KULLANICI-ONLY: composer metniyle cevaplanmaz.
       protected: forceUserPrompt,
+      approval_document: approvalPart?.document,
     });
     return new Promise<string>((resolve, reject) => {
       this.pendingResolver = resolve;

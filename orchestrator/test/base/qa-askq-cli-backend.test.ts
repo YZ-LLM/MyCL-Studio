@@ -16,10 +16,22 @@ vi.mock("../../src/codegen/cli-backend.js", () => ({
 let lastAskqId: string | null = null;
 let lastAskqOpts: { options: string[]; allow_other: boolean } | null = null;
 let onAskqEmitted: (() => void) | null = null;
+// Prompt 260: sırayla açılan soruların kuyruğu (onay → "Ne değişsin?" → onay); yarışsız beklemek için.
+interface EmittedAskq {
+  id: string;
+  question: string;
+  options: string[];
+  allow_other: boolean;
+  approval_document?: { title: string; text: string; revise_option: string };
+}
+const emittedAskqs: EmittedAskq[] = [];
+let askqWaiter: (() => void) | null = null;
 vi.mock("../../src/ipc.js", () => ({
-  emitAskq: vi.fn((o: { id: string; options: string[]; allow_other: boolean }) => {
+  emitAskq: vi.fn((o: EmittedAskq) => {
     lastAskqId = o.id;
     lastAskqOpts = { options: o.options, allow_other: o.allow_other };
+    emittedAskqs.push(o);
+    askqWaiter?.();
     onAskqEmitted?.();
   }),
   emitChatMessage: vi.fn(),
@@ -44,6 +56,24 @@ import {
 } from "../../src/base/qa-askq-cli-backend.js";
 import { setAutoAnswerSuggested } from "../../src/auto-answer.js";
 import { QaAskqBaseController } from "../../src/base/qa-askq-controller.js";
+import { REVISE_QUESTION_TR, stashReviseNotes } from "../../src/revise-notes.js";
+
+/** Sıradaki açılan soruyu bekle (kuyruktan; soru cevaptan önce açılmış olsa da kaçmaz). */
+async function nextAskq(): Promise<EmittedAskq> {
+  while (emittedAskqs.length === 0) await new Promise<void>((r) => (askqWaiter = r));
+  askqWaiter = null;
+  return emittedAskqs.shift()!;
+}
+
+/** Sıradaki soruyu bekle ve cevapla; cevaplanan soruyu döndür. */
+async function answerNext(
+  backend: { submitAskqAnswer: (id: string, tr: string) => void },
+  answer: string,
+): Promise<EmittedAskq> {
+  const q = await nextAskq();
+  backend.submitAskqAnswer(q.id, answer);
+  return q;
+}
 
 function ok(text: string) {
   return { ok: true, text, toolUses: [], turns: 1 };
@@ -96,6 +126,8 @@ beforeEach(() => {
   lastAskqId = null;
   lastAskqOpts = null;
   onAskqEmitted = null;
+  emittedAskqs.length = 0;
+  askqWaiter = null;
   setAutoAnswerSuggested(false); // testler arası sızıntı olmasın
 });
 
@@ -136,17 +168,48 @@ describe("CliQaAskqBackend.run", () => {
     expect(((await p) as { kind: string }).kind).toBe("cancelled");
   });
 
-  it("approval → Revise → resume → approval → Approve → approved", async () => {
+  it("approval → Revise (notsuz) → 'Ne değişsin?' → not ajana aynen → approval → Approve → approved", async () => {
     sessionMock
       .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"v1"}`))
       .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"v2"}`));
     const backend = new CliQaAskqBackend(makeOpts());
     const p = backend.run();
-    await answerOnce(backend, "Revise");
-    await answerOnce(backend, "Approve");
+    const approval1 = await answerNext(backend, "Revise");
+    // A: Faz 1/2'de belge = soruda gösterilen özet.
+    expect(approval1.approval_document).toEqual({ title: "Faz 2 özeti", text: "v1", revise_option: "Revise" });
+    // E: not gelmedi → serbest metinli "Ne değişsin?" (seçeneksiz); boş cevap soruyu yineler.
+    const what1 = await answerNext(backend, "   ");
+    expect(what1.question).toBe(REVISE_QUESTION_TR);
+    expect(what1.options).toEqual([]);
+    expect(what1.allow_other).toBe(true);
+    const what2 = await answerNext(backend, "Kapsamı yalnız giriş sayfası yap");
+    expect(what2.question).toBe(REVISE_QUESTION_TR);
+    await answerNext(backend, "Approve");
     const out = (await p) as { kind: string; approvalInput: Record<string, unknown> };
     expect(out.kind).toBe("approved");
     expect(out.approvalInput).toEqual({ summary: "v2" });
+    // E sorusu ajan turu harcamadı: iki oturum turu.
+    expect(sessionMock).toHaveBeenCalledTimes(2);
+    const reviseMsg = String(sessionMock.mock.calls[1][0].userMessage);
+    expect(reviseMsg).toContain("Kapsamı yalnız giriş sayfası yap");
+    expect(reviseMsg).toContain("General note (no quote)");
+    expect(reviseMsg).not.toContain("The user requested a revision. Write an updated");
+  });
+
+  it("approval → Revise notlarla → soru sorulmadan notlar sırayla ajana", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"v1"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"v2"}`));
+    const backend = new CliQaAskqBackend(makeOpts());
+    const p = backend.run();
+    const approval1 = await nextAskq();
+    stashReviseNotes(approval1.id, [{ quote: "v1", note: "birinci" }, { note: "ikinci" }]);
+    backend.submitAskqAnswer(approval1.id, "Revise");
+    const next = await answerNext(backend, "Approve");
+    expect(next.question).not.toBe(REVISE_QUESTION_TR);
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+    const reviseMsg = String(sessionMock.mock.calls[1][0].userMessage);
+    expect(reviseMsg.indexOf("birinci")).toBeLessThan(reviseMsg.indexOf("ikinci"));
   });
 
   it("CLI turu ok:false → failed", async () => {

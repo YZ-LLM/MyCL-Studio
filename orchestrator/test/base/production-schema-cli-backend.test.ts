@@ -20,9 +20,21 @@ vi.mock("../../src/codegen/cli-backend.js", () => ({
 }));
 let lastAskqId: string | null = null;
 let onAskqEmitted: (() => void) | null = null;
+// Prompt 260: sırayla açılan soruların kuyruğu (onay → "Ne değişsin?" → onay); yarışsız beklemek için.
+interface EmittedAskq {
+  id: string;
+  question: string;
+  options: string[];
+  allow_other?: boolean;
+  approval_document?: { title: string; text: string; revise_option: string };
+}
+const emittedAskqs: EmittedAskq[] = [];
+let askqWaiter: (() => void) | null = null;
 vi.mock("../../src/ipc.js", () => ({
-  emitAskq: vi.fn((o: { id: string }) => {
+  emitAskq: vi.fn((o: EmittedAskq) => {
     lastAskqId = o.id;
+    emittedAskqs.push(o);
+    askqWaiter?.();
     onAskqEmitted?.();
   }),
   emitChatMessage: vi.fn(),
@@ -46,6 +58,26 @@ import {
   createProductionSchemaBackend,
 } from "../../src/base/production-schema-cli-backend.js";
 import { ProductionSchemaBaseController } from "../../src/base/production-schema-controller.js";
+import { REVISE_QUESTION_TR, REVISE_UNCHANGED_TR, stashReviseNotes } from "../../src/revise-notes.js";
+import { emitChatMessage } from "../../src/ipc.js";
+import { appendAudit } from "../../src/audit.js";
+
+/** Sıradaki açılan soruyu bekle (kuyruktan; soru cevaptan önce açılmış olsa da kaçmaz). */
+async function nextAskq(): Promise<EmittedAskq> {
+  while (emittedAskqs.length === 0) await new Promise<void>((r) => (askqWaiter = r));
+  askqWaiter = null;
+  return emittedAskqs.shift()!;
+}
+
+/** Sıradaki soruyu bekle ve cevapla; cevaplanan soruyu döndür. */
+async function answerNext(
+  backend: { submitAskqAnswer: (id: string, tr: string) => void },
+  answer: string,
+): Promise<EmittedAskq> {
+  const q = await nextAskq();
+  backend.submitAskqAnswer(q.id, answer);
+  return q;
+}
 
 function ok(text: string) {
   return { ok: true, text, toolUses: [], turns: 1 };
@@ -104,6 +136,8 @@ beforeEach(() => {
   claudeAvail = true;
   lastAskqId = null;
   onAskqEmitted = null;
+  emittedAskqs.length = 0;
+  askqWaiter = null;
 });
 
 describe("ProductionSchemaCliBackend.run", () => {
@@ -140,26 +174,75 @@ describe("ProductionSchemaCliBackend.run", () => {
     expect(out.kind).toBe("cancelled");
   });
 
-  it("Revise → yeni write → Approve → approved (güncel writeInput)", async () => {
+  it("Revise (notsuz) → 'Ne değişsin?' → not ajana aynen → yeni write → Approve → approved (güncel writeInput)", async () => {
     sessionMock
       .mockResolvedValueOnce(ok(`{"kind":"write","title":"v1","summary":"S"}`))
       .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p1"}`))
       .mockResolvedValueOnce(ok(`{"kind":"write","title":"v2","summary":"S2"}`))
       .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p2"}`));
     const backend = new ProductionSchemaCliBackend(await makeOpts());
-    // 1. approval'da Revise, 2. approval'da Approve
-    const emitted1 = new Promise<void>((r) => (onAskqEmitted = r));
+    // 1. approval'da Revise (not yok) → prompt 260 (E): serbest metinli "Ne değişsin?" → not → 2. approval'da Approve
     const p = backend.run();
-    await emitted1;
-    const id1 = lastAskqId!;
-    const emitted2 = new Promise<void>((r) => (onAskqEmitted = r));
-    backend.submitAskqAnswer(id1, "Revise");
-    await emitted2;
-    onAskqEmitted = null;
-    backend.submitAskqAnswer(lastAskqId!, "Approve");
+    const approval1 = await answerNext(backend, "Revise");
+    // A: onay sorusu diskteki belgenin tamamını taşır (başlık = proje köküne göre yol).
+    expect(approval1.approval_document?.title).toBe("brief.md");
+    expect(approval1.approval_document?.text).toContain('"title":"v1"');
+    expect(approval1.approval_document?.revise_option).toBe("Revise");
+    const what = await answerNext(backend, "Başlığı v2 yap, özet aynı kalsın");
+    expect(what.question).toBe(REVISE_QUESTION_TR);
+    expect(what.options).toEqual([]);
+    expect(what.allow_other).toBe(true);
+    expect(what.approval_document).toBeUndefined();
+    await answerNext(backend, "Approve");
     const out = (await p) as { kind: string; writeInput: Record<string, unknown> };
     expect(out.kind).toBe("approved");
     expect(out.writeInput).toEqual({ title: "v2", summary: "S2" });
+    // E sorusu ajan turu harcamadı: dört oturum turu (write, approval, write, approval).
+    expect(sessionMock).toHaveBeenCalledTimes(4);
+    const reviseMsg = String(sessionMock.mock.calls[2][0].userMessage);
+    expect(reviseMsg).toContain("Başlığı v2 yap, özet aynı kalsın");
+    expect(reviseMsg).toContain("Change ONLY");
+    expect(reviseMsg).not.toContain("The user requested a revision. Write an updated");
+  });
+
+  it("Revise notlarla gelirse 'Ne değişsin?' sorulmaz; alıntı ve fikir sırayla ajana gider", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"v1","summary":"S"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p1"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"v2","summary":"S2"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p2"}`));
+    const backend = new ProductionSchemaCliBackend(await makeOpts());
+    const p = backend.run();
+    const approval1 = await nextAskq();
+    // IPC kaydının yaptığı gibi: notlar sorunun kimliğiyle bırakılır, sonra "Revise" cevabı gelir.
+    stashReviseNotes(approval1.id, [{ quote: '"title":"v1"', note: "v2 olsun" }, { note: "genel: kısa tut" }]);
+    backend.submitAskqAnswer(approval1.id, "Revise");
+    const next = await answerNext(backend, "Approve");
+    expect(next.question).not.toBe(REVISE_QUESTION_TR); // sıradaki soru doğrudan 2. onay (E sorusu yok)
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+    const reviseMsg = String(sessionMock.mock.calls[2][0].userMessage);
+    expect(reviseMsg.indexOf("v2 olsun")).toBeLessThan(reviseMsg.indexOf("genel: kısa tut"));
+    expect(reviseMsg).toContain('"title":"v1"');
+  });
+
+  it("revizeden sonra belge bayt bayt aynıysa görünür satır ve revise-no-change kaydı (F)", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"v1","summary":"S"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p1"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"v1","summary":"S"}`)) // aynı belge
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"p2"}`));
+    const backend = new ProductionSchemaCliBackend(await makeOpts());
+    vi.mocked(emitChatMessage).mockClear();
+    vi.mocked(appendAudit).mockClear();
+    const p = backend.run();
+    await answerNext(backend, "Revise");
+    await answerNext(backend, "başlığı değiştir");
+    await answerNext(backend, "Approve");
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+    const lines = vi.mocked(emitChatMessage).mock.calls.map((c) => String(c[1]));
+    expect(lines.some((l) => l.includes(REVISE_UNCHANGED_TR))).toBe(true);
+    const events = vi.mocked(appendAudit).mock.calls.map((c) => (c[1] as { event: string }).event);
+    expect(events).toContain("revise-no-change");
   });
 
   it("eksik zorunlu alan → nudge (askq açılmaz), sonra tam write → approval", async () => {

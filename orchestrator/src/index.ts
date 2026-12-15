@@ -48,6 +48,7 @@ import {
   askConsentChoice,
 } from "./behavior-consent-gate.js";
 import { readBehaviorConsent } from "./behavior-consent.js";
+import { parseReviseNotes, stashReviseNotes } from "./revise-notes.js";
 import {
   runForeignWriteConsentGate,
   resolveForeignWriteConsent,
@@ -14997,11 +14998,14 @@ ipcRouter.register("run_dast", async () => {
 // v15.7 (2026-05-25): intent_direct IPC kaldırıldı — frontend sidebar
 // intent button'ları artık yok, bu handler dead code'tu.
 ipcRouter.register("askq_answer", async (data: unknown) => {
-  const d = data as { id?: string; selected?: unknown } | undefined;
+  const d = data as { id?: string; selected?: unknown; revise_notes?: unknown } | undefined;
   const raw = d?.selected;
   const selected: string | string[] = Array.isArray(raw)
     ? raw.map(String)
     : String(raw ?? "");
+  // Prompt 260: onay sorusunun revize notları sorunun kimliğiyle bırakılır; onay yeri kendi sorusunun kimliğiyle alır
+  // (revise-notes.ts). Not yoksa yuva boşalır ve "Revize" seçilmişse onay yeri "Ne değişsin?" diye sorar.
+  stashReviseNotes(String(d?.id ?? ""), parseReviseNotes(d?.revise_notes));
   await handleAskqAnswer(String(d?.id ?? ""), selected);
   // Yeniden-inceleme round-4 #2: bazı askq dalları (phase-scope "Vazgeç", hata
   // "İş listesine kaydet") parkı pipeline'ı İLERLETMEDEN çözer → advanceToNextPhase

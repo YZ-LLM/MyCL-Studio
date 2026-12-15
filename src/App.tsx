@@ -38,7 +38,7 @@ import type {
   ChatSummaryState,
   LogViewState,
 } from "./types/events";
-import type { HeatGuardStatus, Phase8WriterConfig } from "./types/events";
+import type { AskqEvent, HeatGuardStatus, Phase8WriterConfig, ReviseNote } from "./types/events";
 import { MAX_TASK_AUTO_RETRIES } from "./types/events";
 import { TaskQueuePanel } from "./components/TaskQueuePanel";
 import { TokenTimelinePanel } from "./components/TokenTimelinePanel";
@@ -308,6 +308,20 @@ const INITIAL_STATE: MainState = {
   logView: null,
 };
 
+/** askq olayından bekleyen soru kartının durumu (prompt 260: onay belgesi de karta geçer). */
+function pendingAskqFrom(d: AskqEvent["data"]): PendingAskq {
+  return {
+    id: d.id,
+    ts: Date.now(), // mesajlar da Date.now() → sonra yazılan mesaj kartın altında görünür
+    question: d.question,
+    options: d.options,
+    allow_other: d.allow_other,
+    multi_select: d.multi_select,
+    suggested_option: d.suggested_option,
+    approval_document: d.approval_document,
+  };
+}
+
 function reduce(state: MainState, ev: OrchestratorEvent): MainState {
   if (ev.kind === "chat_message") {
     const data = ev.data;
@@ -398,19 +412,7 @@ function reduce(state: MainState, ev: OrchestratorEvent): MainState {
     };
   }
   if (ev.kind === "askq") {
-    return {
-      ...state,
-      pendingAskq: {
-        id: ev.data.id,
-        ts: Date.now(), // mesajlar da Date.now() → sonra yazılan mesaj kartın altında görünür
-        question: ev.data.question,
-        options: ev.data.options,
-        allow_other: ev.data.allow_other,
-        multi_select: ev.data.multi_select,
-        suggested_option: ev.data.suggested_option,
-      },
-      phaseStatus: "waiting",
-    };
+    return { ...state, pendingAskq: pendingAskqFrom(ev.data), phaseStatus: "waiting" };
   }
   if (ev.kind === "iteration_intent") {
     // YZLLM 2026-06-12: NİYET kutusu = iterasyonun Faz 1 hedefi (sabit). null → heuristiğe düş.
@@ -1468,12 +1470,13 @@ function App() {
     sendUserMessage(item.text);
   };
 
-  const answerAskq = (id: string, selected: string | string[]) => {
+  // Prompt 260: `notes` revize görünümünün "Gönder"iyle gelir; tek cevapta `revise_notes` olarak gider.
+  const answerAskq = (id: string, selected: string | string[], notes?: ReviseNote[]) => {
     const display = Array.isArray(selected)
       ? selected.length === 0
         ? "Vazgeç"
         : `${selected.length} seçim`
-      : selected;
+      : notes ? `${selected} (${notes.length} not)` : selected;
     setMainState((s) => {
       const now = Date.now();
       const newMessages = [...s.messages];
@@ -1501,7 +1504,7 @@ function App() {
         messages: newMessages,
       };
     });
-    void orch.send({ kind: "askq_answer", data: { id, selected } });
+    void orch.send({ kind: "askq_answer", data: { id, selected, revise_notes: notes } });
   };
 
   // Composer her zaman açık (yalnız orch hazır değilse kapalı). Askq pending
