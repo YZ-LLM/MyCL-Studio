@@ -15,8 +15,10 @@ vi.mock("../src/errors-db.js", async (orig) => ({
   ...(await orig<typeof import("../src/errors-db.js")>()),
   insertErrors: vi.fn(async () => [1]),
 }));
-vi.mock("../src/translator.js", async (orig) => ({
-  ...(await orig<typeof import("../src/translator.js")>()),
+// `orig` deseni burada KULLANILMAZ: asıl translator.js → codegen/cli-backend → dev-server-launcher → runtime-error-watcher
+// → translator.js döngüsü, izleyiciyi sahte daha hazır değilken yükler ve izleyici asıl `translate`'i alır (CI'da 500 testi
+// çeviriyi 0 kez gördü; 409 testindeki "çeviri yok" boşa geçiyordu). Kaynakta translator.js'ten yalnız `translate` alınıyor.
+vi.mock("../src/translator.js", () => ({
   translate: vi.fn(async (_c: unknown, text: string) => ({ text: `TR: ${text}` })),
 }));
 vi.mock("../src/audit.js", async (orig) => ({
