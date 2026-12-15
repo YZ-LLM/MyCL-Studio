@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **Kullanıcının istekte açıkça yazdığı değer ve yasak şartnameye kadar aynen taşınır; şartnamede geçmeyen sayısal değer onay sorusunda görünür (prompt 268).**
+  - Neden (deneme 286): istek "Uygulama 3210 portunda çalışsın, 3001 kullanılmasın." dedi; değer Faz 1 özetinde düştü, şartname "the requested port" yazdı, arka uç yasaklanan 3001'e varsaydı ve hiçbir kapı yakalamadı.
+  - Önden çözüm: Faz 1, 2, 3 ve 4 şablonlarına aynı anlamda kural — istekteki her somut değer (sayı, kapı numarası, sınır, ad, sürüm, araç adı) ve her açık yasak aynen taşınır, genellemeyle değiştirilmez; Faz 4'te ölçülebilir kabul ölçütü ya da açık kısıt olarak.
+  - Güvenlik ağı: `phase-4.ts` SAF `missingRequestValues` (yalnız sayılar; ondalık ve binlik ayraç farkı eşleşir, daha uzun sayının parçası eşleşmez, satır başı madde numarası ve harfe bitişik sayı — şartnamenin AC kimlikleri — sayılmaz; inceleme bulgusu). Faz 4 var olan onay öncesi kancasında (`preApprovalHook`) hesaplar; var olan ortak onay çekirdeği (`askApproval`) satırı onay sorusunun başına koyar, otomatik onayda sohbete yazar; kayıt `spec-request-values-missing`. Engellemez. İstek metni Faz 2'nin kullandığı yoldan (`currentTaskIntentText`, yalnız bu isteğin kuyruk işi).
+  - Kural 15: yeni modül, kapı türü ya da model çağrısı yok; denetim var olan şartname onayı yoluna eklendi (`ProductionRunOpts.approvalNotice` isteğe bağlı, yalnız Faz 4 verir).
+  - Davranış regresyonu: istekte sayı yoksa, değerler şartnamede geçiyorsa ya da kuyruk işi bulunamazsa onay sorusu bugünkü gibi; Faz 3 ve Faz 7 onayları değişmedi.
+  - Testler: `spec-request-values.test.ts` (yeni), `spec-lens-deferral.test.ts` kablolama satırı güncellendi. Belge: `docs/fazlar.md` Faz 4 satırı. Fonksiyon boyu: `Phase4Controller.run` 220→219.
+
 - **Faz 8 düzeltme kipinin test temeli istek çapasından geçer: aynı istekte bozulan test "önceden kırık" sayılmaz (prompt 267).**
   - Neden (deneme 280): Faz 8 düzeltme kipi temeli düzeltmenin hemen öncesindeki koşudan alıyordu; aynı istekte bozulan iki test altı kez "no-regression (pre-existing 2 fail)" ile yeşil sayıldı, gerileme koruması onları sonra yakaladı.
   - Yazılan: `phase-8.ts` temel `withRequestAnchor` + `anchorFor` ile (gerileme korumasıyla aynı kural ve okuma yolu; `regression-guard.ts` `anchorFor` dışa aktarıldı, okuma hatası için isteğe bağlı bildirim). Temel satırı `fixBaselineLine`, düşüş satırı `fixRegressionLine` (bu istekte bozulanlar adlarıyla), çapa okunamazsa `ANCHOR_UNREADABLE_LINE`. "Geçiş başında kırık mıydı" soruları (önce kırmızı gözlemi, temelde kırık olup düzelen testler, kanıtla kapanış) `baselineRedSet` ile bütün kümeye bakar.

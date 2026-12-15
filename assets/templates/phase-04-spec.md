@@ -169,6 +169,10 @@ Before calling write_spec, confirm with evidence, not gut feel:
 
 - ONE write_spec call per turn (you may call request_spec_approval after).
 - AC must be **testable** — no vague "should work well".
+- Keep the user's literal values and prohibitions: every concrete value in the intent summary or the
+  brief (a number, a port, a limit, a name, a version, a tool name) and every explicit prohibition
+  ("do not use X") appears in the spec VERBATIM, as a measurable acceptance criterion or an explicit
+  constraint. Never replace one with a generalization such as "the requested port".
 - No AC may check MyCL's own records under `.mycl/` (decision notes in
   `.mycl/decisions/`, spec, brief, features, audit): no agent can write there and
   MyCL refreshes its decision notes itself at the end of the flow, so such an AC

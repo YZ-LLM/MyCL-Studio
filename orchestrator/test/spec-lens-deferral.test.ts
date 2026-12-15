@@ -475,7 +475,7 @@ describe("kablolama (kaynak metni)", () => {
   it("yalnız boru hattının Faz 4'ü ertelemeyi açar; tek faz koşusu açmaz", () => {
     expect(idx.split("deferLensOnAutoApproval()").length - 1).toBe(1);
     expect(idx).toContain(
-      "const p4 = new Phase4Controller({ state, config: cfg, spec }); p4.deferLensOnAutoApproval(); const r = await runController(p4, () => p4.run(), \"Spec yazılıyor\");",
+      "const p4 = new Phase4Controller({ state, config: cfg, spec, userRequestText: await currentTaskIntentText(state.project_root) }); p4.deferLensOnAutoApproval(); const r = await runController(p4, () => p4.run(), \"Spec yazılıyor\");",
     );
   });
 

@@ -177,6 +177,44 @@ export function startContractProblem(raw: unknown, need: StartContractNeed): str
   return null;
 }
 
+/** Harfe bitişik sayılar (şartnamenin `AC3` kimliği, `v2`) değer sayılmaz; yoksa AC numaraları eksik küçük sayıları gizler. */
+const NUMBER_TOKEN = /(?<![\p{L}\d])\d+(?:[.,]\d+)*/gu;
+
+/** Bir sayının karşılaştırma biçimleri: yazıldığı gibi, ayraçlar yer değiştirmiş (2,5 ↔ 2.5; 10.000 ↔ 10,000). */
+function numberForms(tok: string): string[] {
+  return [tok, tok.replace(/,/g, "."), tok.replace(/\./g, ",")];
+}
+
+/**
+ * SAF (prompt 268): metindeki sayısal değerler, ilk görülüş sırasıyla ve tekrarsız. Satır başındaki madde numarası ("1." ya da
+ * "2)") sayılmaz.
+ */
+export function requestNumbers(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(NUMBER_TOKEN)) {
+    const at = m.index ?? 0;
+    const before = text.slice(text.lastIndexOf("\n", at - 1) + 1, at);
+    if (before.trim() === "" && /^[.)]\s/.test(text.slice(at + m[0].length, at + m[0].length + 2))) continue;
+    if (!out.includes(m[0])) out.push(m[0]);
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 268, deneme 286): kullanıcının istek metnindeki sayısal değerlerden şartname metninde geçmeyenler. İstek "3210
+ * portunda çalışsın" dedi, şartname "the requested port" yazdı; değer hiçbir yerde yakalanmadan düştü. Yalnız sayılar (ad ve
+ * yasak için dil çözümlemesi yok); şartnamedeki daha uzun bir sayının parçası eşleşme sayılmaz (3210 ≠ 13210).
+ */
+export function missingRequestValues(requestText: string, specText: string): string[] {
+  const inSpec = new Set(requestNumbers(specText).flatMap(numberForms));
+  return requestNumbers(requestText).filter((n) => !numberForms(n).some((f) => inSpec.has(f)));
+}
+
+/** Prompt 268: şartname onay sorusunun başına konan satır; eksik yoksa null. */
+export function requestValuesNotice(missing: readonly string[]): string | null {
+  return missing.length === 0 ? null : `⚠️ İsteğinizdeki şu değer(ler) şartnamede yok: ${missing.join(", ")}`;
+}
+
 export function specToMarkdown(spec: SpecData): string {
   // Birim 3 (BDD-as-spec): given/when/then VARSA girintili alt-bullet olarak render edilir
   // (davranışı + assert edilecek "then"i görünür kılar). Alt-bullet'lar `**ACn**:` desenine
@@ -361,10 +399,15 @@ export class Phase4Controller {
   private readonly state: State;
   private readonly config: MyclConfig;
   private readonly spec: PhaseSpec;
+  /** Prompt 268: yinelemenin kullanıcı metni (kuyruk işi); yoksa istek değeri denetimi koşmaz. */
+  private readonly userRequestText: string | undefined;
+  /** Prompt 268: son taslakta şartnamede geçmeyen istek değerleri satırı (onay sorusunun başına); her taslakta yeniden hesaplanır. */
+  private valuesNotice: string | null = null;
   constructor(deps: PhaseDeps) {
     this.state = deps.state;
     this.config = deps.config;
     this.spec = deps.spec;
+    this.userRequestText = deps.userRequestText;
   }
 
   /**
@@ -377,6 +420,19 @@ export class Phase4Controller {
 
   submitAskqAnswer(askqId: string, selected_tr: string): void {
     this.base?.submitAskqAnswer(askqId, selected_tr);
+  }
+
+  /**
+   * Prompt 268: onaydan önce, isteğin sayısal değerlerinden şartnamede geçmeyenler. Varsa satır onay sorusunun başına konur
+   * (otomatik onayda sohbete düşer) ve kayda `spec-request-values-missing` yazılır. Engellemez: kullanıcı bilerek vazgeçmiş olabilir.
+   */
+  private async checkRequestValues(specInput: SpecData): Promise<void> {
+    const missing = this.userRequestText ? missingRequestValues(this.userRequestText, specToMarkdown(specInput)) : [];
+    this.valuesNotice = requestValuesNotice(missing);
+    if (missing.length === 0) return;
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(), phase: 4, event: "spec-request-values-missing", caller: "mycl-orchestrator", detail: missing.join(", "),
+    }).catch((e: unknown) => log.warn("phase-4", "istek değeri kaydı yazılamadı", e));
   }
 
   abort(): void {
@@ -482,16 +538,15 @@ export class Phase4Controller {
         }
         return specToMarkdown(input as unknown as SpecData);
       },
-      artifactAuditDetail: (input, hash) => {
-        const title = String((input as { title?: string }).title ?? "").slice(0, 80);
-        return `sha256=${hash} title="${title}"`;
-      },
+      artifactAuditDetail: (input, hash) => `sha256=${hash} title="${String((input as { title?: string }).title ?? "").slice(0, 80)}"`,
+      approvalNotice: () => this.valuesNotice,
       // v15.15: spec KOMİT olmadan (onay askq'sı çıkmadan) ÖNCE bağımsız kör-nokta merceği —
       // bu spec'i YAZMAYAN ayrı bir ajan paranteze alınan varsayım/eksik-AC/en-güçlü-itirazı yakalar;
       // bulgular GÖRÜNÜR (onay öncesi chat; prompt 193: onay otomatikse Faz 8 öncesi). Fail-safe: mercek hatası onayı bloklamaz.
       preApprovalHook: async (writeInput) => {
         // Prompt 193: yeni taslak öncekinin beklenmeyen merceğini düşürür (düzeltilen ya da iptal edilen spec'in sonucu yazılmaz).
         this.deferredLens = null;
+        await this.checkRequestValues(writeInput as unknown as SpecData);
         // #1 (varsayım görünürlüğü): yapay zekânın kullanıcı-demediği varsayımlarını onaydan ÖNCE görünür kıl.
         // Kapı DEĞİL (tek tek onaylatmaz; alan korunur) — kullanıcı yanlış görürse itiraz eder.
         const specInput = writeInput as unknown as SpecData;

@@ -111,6 +111,10 @@ chose Continue at step 8c (or COMPLIANCE was `covered` outright), call
   `dimensions`.
 - Preserve the user's literal choices in `enriched_summary`. If they picked
   "no auth, multi-user shared list", do not collapse to "single-user app".
+- Keep the user's literal values and prohibitions: every concrete value in the request or the input
+  summary (a number, a port, a limit, a name, a version, a tool name) and every explicit prohibition
+  ("do not use X") goes into `enriched_summary` VERBATIM. Never replace one with a generalization
+  such as "the requested port".
 - Do NOT call tools you don't recognize. Only `ask_clarifying`,
   `abandon_iteration`, and `complete_precision_audit`.
 - If the user abandons at step 8c, do NOT call `complete_precision_audit` —

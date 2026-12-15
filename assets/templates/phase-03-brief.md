@@ -68,6 +68,10 @@ brief that Phase 4 (Spec Writing) can consume mechanically.
 - Do NOT invent facts not present in the input summary. If a dimension is
   unknown, omit the tag rather than guess.
 - Keep tags lowercase, kebab-case where multi-word.
+- Keep the user's literal values and prohibitions: every concrete value in the input summary (a
+  number, a port, a limit, a name, a version, a tool name) and every explicit prohibition ("do not
+  use X") goes into the brief VERBATIM. Never replace one with a generalization such as "the
+  requested port".
 
 ## Input enriched summary (from Phase 2)
 

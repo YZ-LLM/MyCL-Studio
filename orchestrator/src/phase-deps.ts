@@ -29,6 +29,7 @@ export interface PhaseDeps {
    */
   isolatedIntent?: boolean;
   /**
+   * Prompt 268: Phase4Controller da okur (istekteki sayısal değerlerden şartnamede geçmeyenler onay sorusunda görünür).
    * Prompt 98: yinelemenin Faz 1 girdisi (kuyruk işinin `taskIntentText`'i — kullanıcının kendi metni). Yalnız
    * Phase2Controller okur: proje tipi sınıflandırıcısına özetin YANINDA verilir (istenen dil özette düşse bile kaynakta).
    * Yoksa (kuyruk işi bulunamadı) yalnız özet — bugünkü girdi.

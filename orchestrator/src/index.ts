@@ -10995,7 +10995,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       }
     }
     if (next === 4) {
-      const p4 = new Phase4Controller({ state, config: cfg, spec });
+      // Prompt 268: kullanıcının kendi metni (kuyruk işi) — şartnamede geçmeyen sayısal değerler onay sorusunda görünür.
+      const p4 = new Phase4Controller({ state, config: cfg, spec, userRequestText: await currentTaskIntentText(state.project_root) });
       p4.deferLensOnAutoApproval(); // prompt 193: onay otomatikse mercek beklenmez; sonucu Faz 8'den önce yazılır
       const r = await runController(p4, () => p4.run(), "Spec yazılıyor");
       log.info("orchestrator", "phase 4 end", { result: r });

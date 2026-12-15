@@ -69,6 +69,10 @@ INPUT to Phase 4 (spec writing). Quality matters:
 - **Preserve user's literal answers**. If they selected "shared todo list, no
   authentication, multiple users", do NOT collapse to "single-user app".
   Use the exact terms: "shared", "multi-user", "no auth", as the user picked.
+- **Keep the user's literal values and prohibitions**: every concrete value the user wrote in the
+  request (a number, a port, a limit, a name, a version, a tool name) and every explicit prohibition
+  ("do not use X") goes into the summary VERBATIM. Never replace one with a generalization such as
+  "the requested port".
 - **Include all critical facts gathered**: auth model, deployment target,
   persistence, scale, tech stack constraints — each as it was answered.
 - Avoid synonyms that change meaning ("personal use" ≠ "single user",

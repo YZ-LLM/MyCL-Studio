@@ -61,6 +61,11 @@ export interface ProductionRunOpts {
    * otomatikse kanca merceği başlatıp beklemeden döner (sonucu Faz 8'den önce yazılır); karar kancanın içindedir, iki arka uç aynı.
    */
   preApprovalHook?: (writeInput: Record<string, unknown>) => Promise<void>;
+  /**
+   * Prompt 268: onay sorusunun başına konacak satır (yoksa null). `preApprovalHook`'tan sonra okunur; otomatik onayda soru
+   * gösterilmediği için satır sohbete yazılır. Yalnız Faz 4 verir (istekteki değerlerden şartnamede geçmeyenler).
+   */
+  approvalNotice?: () => string | null;
 }
 
 export type ProductionOutcome =
@@ -196,7 +201,8 @@ export abstract class ProductionSchemaSharedCore {
     const options_tr = localizeOptionLabels(options_en, "tr");
     // Translate fail durumunda fallback YOK (YZLLM kuralı). Throw eder; run() catch'i "failed" outcome'a dönüştürür.
     const r = await translate(this.opts.config, pitch_en, "en-to-tr");
-    const question_tr = r.text + t(`askq.approval_suffix.${suffixKey}`, "tr");
+    const notice = this.opts.approvalNotice?.() ?? null;
+    const question_tr = (notice ? `${notice}\n\n` : "") + r.text + t(`askq.approval_suffix.${suffixKey}`, "tr");
     // Prompt 260 (F): revizeden sonra belge bayt bayt aynıysa (son yazımın sha'sı) onay sorusu sessizce gelmez.
     await this.reviseRound.reportIfUnchanged(this.lastArtifactHash, this.opts.state.project_root, this.opts.phaseId);
 
@@ -208,6 +214,7 @@ export abstract class ProductionSchemaSharedCore {
     let selected_tr: string;
     let askqId: string | null = null;
     if (auto !== null) {
+      if (notice) emitChatMessage("system", notice);
       emitChatMessage("system", `🤖 Otomatik cevap (otomatik onay): "${auto}"`);
       selected_tr = auto;
     } else {

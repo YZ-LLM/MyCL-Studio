@@ -53,7 +53,7 @@ const FROZEN = [
   [262, "orchestrator/src/error-analysis.ts", "analyzeAndAskError"],
   [242, "orchestrator/src/base/mechanical-runner.ts", "MechanicalRunnerBase.runMainScan"],
   [221, "orchestrator/src/verify-feature.ts", "verifyFeatureHandler"],
-  [220, "orchestrator/src/phase-4.ts", "Phase4Controller.run"],
+  [219, "orchestrator/src/phase-4.ts", "Phase4Controller.run"],
   [213, "orchestrator/src/cli-run.ts", "runClaudeCli"],
   [210, "orchestrator/src/codegen/cli-backend.ts", "CliCodegenBackend.run"],
   [202, "orchestrator/src/base/qa-askq-cli-backend.ts", "CliQaAskqBackend.run"],
