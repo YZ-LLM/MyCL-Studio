@@ -1,9 +1,10 @@
-// harness-verdict — headless e2e harness'in audit.log'dan ürettiği DÜRÜST hüküm (SAF).
+// harness-verdict — akış sonunda audit.log'dan üretilen DÜRÜST hüküm (SAF). Adı, prompt 264'te (2026-12-15) depodan
+// kaldırılan ekransız deneme betiğinden (harness.mjs) kalır; depoda hükmü artık yalnız uygulama çağırır.
 //
 // Kritik: mekanik gate'ler (Faz 10-17) SOFT — başarısız olsa bile orchestrator
 // `phase-N-complete` (detail:"soft_complete_after_fail") yazıp devam eder; üst bar
 // "TAMAMLANDI" der. Bu modül o gerçeği yüzeye çıkarır: gate patladıysa hüküm PASS değil
-// PARTIAL'dır. Saf → test edilebilir; harness.mjs bunu audit event'leriyle çağırır.
+// PARTIAL'dır. Saf → test edilebilir; akış sonu özeti ve prototip kaydı bunu audit event'leriyle çağırır.
 
 import type { AuditEvent } from "./types.js";
 import type { RealAppGateOutcome } from "./verify-feature.js";
@@ -497,7 +498,7 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
  * AYNI listeden beslenir (koşu 48'de aynı saniyede iz kaydı PASS, sohbet özeti KISMÎ dedi). Bu yinelemede
  * `realapp-verify-pass` varsa (temel senaryo gerçek uygulamada, gerçek arka uçla sınandı) boşluk yok. Yoksa: Faz 16'da
  * koşan tek test MyCL'in genel açılış testiyse ya da giriş bilgisi yer tutucuysa bugünkü iki uyarı. `phase16` verilmezse
- * boş liste — eski davranış (harness.mjs de artık `phase16` verir ve önce uygulamanın `pipeline_end` hükmünü kullanır).
+ * boş liste — eski davranış.
  */
 export function featureVerificationGaps(
   events: readonly AuditEvent[],

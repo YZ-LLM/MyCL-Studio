@@ -3,7 +3,7 @@
 //
 // Google'ın csp_evaluator paketi (CJS, orchestrator/node_modules) ile projenin
 // Content-Security-Policy politikasını değerlendirir — Chrome "CSP Evaluator"
-// extension'ının yaptığı analizin OTOMATİK/headless karşılığı. harness.mjs gibi
+// extension'ının yaptığı analizin OTOMATİK/headless karşılığı. Öteki .mjs denetim araçları gibi
 // orchestrator kökünde durur (tsc derlemez); phase-registry extra_scan'i MUTLAK
 // yolla `node <abs>/csp-check.mjs` çağırır (runner cwd=hedef-proje).
 //

@@ -1,9 +1,8 @@
 // Prompt 220 (deneme 228): kod yazan ajan dosyaları kabukla yazdı (heredoc, `sed -i`, betik; Bash 22, Write 0). MyCL'in yazma
 // kayıtları ajanın Write/Edit çağrılarından okunduğu için biten iş "hiçbir dosya değişmedi" sayılıp baştan koştu.
 // (C) kaynağında önlem: dosya yazan ajanların talimatında "proje dosyasını dosya araçlarıyla yaz" kuralı (tek kaynak).
-// (E) deneme aracının hükmü ürünle aynı pencereden: yalnız süren istek.
+// (E) bölümü (deneme betiği harness.mjs'in hükmü) prompt 264'te betikle birlikte silindi.
 
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/ipc.js", async (orig) => ({
@@ -15,9 +14,7 @@ import { FILE_TOOLS_RULE, mainAgentLanguageRule, OVER_ENGINEERING_CONTROL_RULE }
 import { createCodegenBackend } from "../src/codegen/backend.js";
 import { ADVERSARIAL_SYSTEM, adversarialSystemPrompt } from "../src/adversarial-test.js";
 import type { CodegenRunOpts } from "../src/base/codegen-controller.js";
-import { codeText, oneLine } from "./helpers/source-text.js";
-
-const src = (rel: string) => oneLine(codeText(readFileSync(new URL(rel, import.meta.url), "utf-8")));
+import { oneLine } from "./helpers/source-text.js";
 
 /** API kipinde (anahtar var, ana rol "api") fabrika SDK denetleyicisini kurar; birleşmiş sistem talimatı ondan okunur. */
 function systemPromptOf(tag: string, allowed?: string[], overEng = false): string {
@@ -89,21 +86,5 @@ describe("FILE_TOOLS_RULE — dosya yazan ajan proje dosyasını dosya araçlar�
     expect(ADVERSARIAL_SYSTEM).toContain(FILE_TOOLS_RULE);
     expect(adversarialSystemPrompt(true)).toContain(FILE_TOOLS_RULE);
     expect(adversarialSystemPrompt(false)).toBe(ADVERSARIAL_SYSTEM);
-  });
-});
-
-describe("harness.mjs — son hüküm yalnız süren istekten (E)", () => {
-  it("hüküm ve doğrulama boşlukları `eventsSince(…, iteration_started_at)` ile süzülmüş olaylardan; bütün kayıttan hesap kalmadı", () => {
-    const h = src("../harness.mjs");
-    expect(h).toContain('import { computeVerdict, eventsSince, featureVerificationGaps } from "./dist/harness-verdict.js";');
-    expect(h).toContain("iterationStartedAt = Number(st.iteration_started_at ?? 0) || 0;");
-    expect(h).toContain("const iterEvents = eventsSince(events, iterationStartedAt);");
-    expect(h).toContain(
-      "const local = computeVerdict(iterEvents, { verificationGaps: featureVerificationGaps(iterEvents, v16), projectType });",
-    );
-    expect(h).not.toContain("computeVerdict(events,");
-    expect(h).not.toContain("featureVerificationGaps(events,");
-    // başlangıç okunamazsa sessiz değil (kural 4)
-    expect(h).toContain("istek başlangıcı (iteration_started_at) yok — hüküm bütün kayıttan hesaplandı");
   });
 });

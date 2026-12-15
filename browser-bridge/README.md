@@ -38,7 +38,6 @@ Node orchestrator   (Tauri'dekiyle AYNI süreç, aynı sözleşme)
 npm run dev:browser     # köprü + vite (tarayıcı modu) → http://localhost:1420
 npm run e2e:smoke       # uçtan-uca duman testi (kendi yığınını kurar/yıkar)
 npm run e2e:tour        # geniş arayüz gezintisi: her panel açılıp kapanıyor mu (elle)
-npm run e2e:faz11       # Faz 11 stack bağımsız tabanı — GERÇEK faz koşturur (elle, LLM maliyeti var)
 npm run bridge          # yalnız köprü (:1799), ayrı vite ile kullanmak için
 ```
 
@@ -49,19 +48,7 @@ npm run bridge          # yalnız köprü (:1799), ayrı vite ile kullanmak içi
 ve yabancı proje analizini başlattığı için küçük bir LLM maliyeti olabilir. Gezinti her paneli
 açıp kapatır, dar pencereyi (1024x768, `tauri.conf.json` minimumu) ve erişilebilirliği ölçer.
 
-
-`e2e:faz11` bilerek bir faz çalıştırır: iki Python dosyasında birebir kopya bloğu olan geçici
-bir proje kurar, Faz 11'i UI'dan tetikler ve dilin kendi aracı (ts-prune) bu projeye
-uygulanamazken stack bağımsız tabanın gerçekten ölçtüğünü denetim kaydından doğrular. Proje
-açılışı yaşayan doküman üretimini de tetiklediği için küçük bir LLM maliyeti vardır → **CI'da
-koşmaz, elle koşulur**. Birim testleri çekirdeği kanıtlar; bu betik farklı bir şeyi kanıtlar:
-paketlenmiş yolun çözüldüğünü ve sonucun kullanıcıya göründüğünü.
-
-**Bu betik bugün çalışmıyor (prompt 256'dan beri).** Betik boş projede kenar çubuğundaki Faz 11'e
-çift tıklayıp "Faz 11 … çalıştırılsın mı" onay sorusunu bekler. Fazlar artık sırayla yürüdüğü için
-hiçbir fazı kapanmamış projede bu soru açılmaz: Faz 11 isteği saklanır ve akış Faz 1'den başlar.
-Betik onay sorusunu bulamayıp 60 saniye sonra düşer. Betik değiştirilmedi; akıbeti henüz karara
-bağlanmadı.
+Denemeler elle sürülür; MyCL'in sorularını betik cevaplamaz.
 
 Tarayıcıda proje açmak: `http://localhost:1420/?project=/mutlak/proje/yolu`
 (veya Splash'ta klasör yolunu gir). Native klasör seçici tarayıcıda gerçek yol

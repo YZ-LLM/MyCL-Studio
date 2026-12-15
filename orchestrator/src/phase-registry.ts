@@ -51,7 +51,7 @@ export function provisionPath(name: string): string {
 
 /**
  * Güvenlik-baseline gömülü araçları (örn. csp-check.mjs) orchestrator KÖKÜNDE
- * durur (harness.mjs gibi — .mjs, tsc derlemez). Mekanik runner extra_scan'i
+ * durur (.mjs, tsc derlemez). Mekanik runner extra_scan'i
  * HEDEF-PROJE cwd'sinde koşar → MUTLAK yol gerekir (aksi halde script bulunamaz).
  * __dirname = orchestrator/dist (runtime) veya orchestrator/src (vitest); ".." →
  * orchestrator kökü. Script csp_evaluator'ı orchestrator/node_modules'tan import eder.
