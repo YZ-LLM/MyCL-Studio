@@ -653,6 +653,8 @@ export interface State {
     done: boolean;
     cmd?: string;
     survivors?: Array<{ file: string; line: number; rule: string; before: string; after: string }>;
+    /** Prompt 266: bu istekte yakalandığı ölçülen bozukluklar; satırı (`before`) değişmediyse sonraki geçişte yeniden denenmez. */
+    caught?: Array<{ file: string; line: number; rule: string; before: string; after: string }>;
   };
   /**
    * Prompt 170: Faz 9 dağıtımının o anki kod geçişi için yoklama kipi (dağıtım koyar, geçiş bitince temizler). "final" →

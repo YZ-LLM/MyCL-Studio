@@ -131,6 +131,54 @@ export interface MutationProbeRun {
   untried: number;
   /** Prompt 261 C: taze adaylardan önce denenen, önceki geçişlerde kaçan bozukluk sayısı. */
   stored: number;
+  /** Prompt 266: bu istekte daha önce yakalandığı ölçülen ve satırı değişmediği için taze listeden çıkarılan aday sayısı. */
+  skippedCaught?: number;
+  /** Prompt 266: denenmemiş aday kalmadı → daha önce yakalananlar yeniden denendi (boş geçilmedi). */
+  recheckedCaught?: boolean;
+}
+
+/** SAF (prompt 266): yakalanan bozukluk aynı satır içeriğiyle mi (kimlik + satırın o andaki hâli `before`). */
+function caughtKey(m: { file: string } & LineMutation): string {
+  return `${mutationKey(m)}\u0000${m.before}`;
+}
+
+/**
+ * SAF (prompt 266, deneme 285): taze adaylardan, bu istekte daha önce "yakalandı" ölçülen ve satırı o ölçümden sonra değişmemiş
+ * (`before` aynı) olanları çıkar; `max` kadar al. Satır değiştiyse (ya da kaydı) bozukluk yeniden adaydır. Elenince denenmemiş
+ * aday kalmazsa eski adaylar aynen döner (`recheck: true`) — sınama boş geçmez.
+ */
+export function filterCaughtCandidates<T extends { file: string } & LineMutation>(
+  cands: ReadonlyArray<T>,
+  caught: ReadonlyArray<{ file: string } & LineMutation>,
+  max: number,
+): { cands: T[]; skipped: number; recheck: boolean } {
+  if (caught.length === 0 || cands.length === 0) return { cands: cands.slice(0, max), skipped: 0, recheck: false };
+  const done = new Set(caught.map(caughtKey));
+  const fresh = cands.filter((m) => !done.has(caughtKey(m)));
+  if (fresh.length === 0) return { cands: cands.slice(0, max), skipped: 0, recheck: true };
+  return { cands: fresh.slice(0, max), skipped: cands.length - fresh.length, recheck: false };
+}
+
+/**
+ * SAF (prompt 266): bu istekte yakalandığı ölçülen bozukluklar — önceki liste + bu geçişte yakalananlar; bu geçişte yeniden
+ * denenip artık yakalanmayan (kaçan ya da ölçülemeyen) çıkar.
+ */
+export function nextCaughtList(
+  prev: ReadonlyArray<{ file: string } & LineMutation>,
+  attempts: ReadonlyArray<MutationAttempt>,
+): Array<{ file: string } & LineMutation> {
+  const tried = new Set(attempts.map(caughtKey));
+  const kept = prev.filter((m) => !tried.has(caughtKey(m)));
+  const now = attempts.filter((a) => a.outcome === "caught");
+  const seen = new Set<string>();
+  const out: Array<{ file: string } & LineMutation> = [];
+  for (const m of [...kept, ...now]) {
+    const k = caughtKey(m);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ file: m.file, line: m.line, rule: m.rule, before: m.before, after: m.after });
+  }
+  return out;
 }
 
 /**
@@ -148,6 +196,8 @@ export async function probeTestValidity(opts: {
   runCmd: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
   max?: number;
   first?: ReadonlyArray<{ file: string } & LineMutation>;
+  /** Prompt 266: bu istekte daha önce yakalandığı ölçülenler — satırı değişmediyse taze adaylardan çıkar. */
+  caught?: ReadonlyArray<{ file: string } & LineMutation>;
   now?: () => number;
 }): Promise<MutationProbeRun> {
   const max = opts.max ?? 3;
@@ -165,15 +215,20 @@ export async function probeTestValidity(opts: {
     stored: pre.attempts.length,
     note,
   });
-  // Geçersiz (derleme hatası) ya da değişmiş aday çıkarsa sıradakine geçilebilsin diye fazladan aday seçilir.
-  const cands = (await ruleMutationCandidates(opts.projectRoot, opts.candidateFiles, opts.changedLines, max * 3)).filter(
+  // Geçersiz (derleme hatası) ya da değişmiş aday çıkarsa sıradakine geçilebilsin diye fazladan aday seçilir. Prompt 266: daha
+  // önce yakalananların yerine sıradakiler gelsin diye onların sayısı kadar daha istenir; elenme `filterCaughtCandidates`'ta.
+  const caught = opts.caught ?? [];
+  const all = (await ruleMutationCandidates(opts.projectRoot, opts.candidateFiles, opts.changedLines, max * 3 + caught.length)).filter(
     (m) => !seen.has(mutationKey(m)),
   );
+  const pick = filterCaughtCandidates(all, caught, max * 3);
+  const cands = pick.cands;
   if (cands.length > 0) {
+    const tag = (r: MutationProbeRun): MutationProbeRun => ({ ...r, skippedCaught: pick.skipped, recheckedCaught: pick.recheck });
     // Yavaş takımda bütün yoklama tek deneme: saklananlardan biri koştuysa taze adaylar denenmez, sayısı görünür kalır.
-    if (pre.slow) return merge("rules", { attempts: [], slow: true, untried: Math.min(cands.length, max) }, "kesin kurallar");
+    if (pre.slow) return tag(merge("rules", { attempts: [], slow: true, untried: Math.min(cands.length, max) }, "kesin kurallar"));
     const r = await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: cands, runCmd: opts.runCmd, now: opts.now, want: max });
-    return merge("rules", r, "kesin kurallar");
+    return tag(merge("rules", r, "kesin kurallar"));
   }
   if (pre.slow) return merge("none", { attempts: [], slow: true, untried: 0 }, "test takımı yavaş: yalnız saklanan kaçan denendi");
   // Yedek de bu işte değişen dosyalarla sınırlı (git farkı biliniyorsa; inceleme bulgusu).
@@ -588,7 +643,9 @@ export function summarizeMutationProbe(run: MutationProbeRun): {
     (other > 0 ? ` skipped=${other}` : "") +
     (run.slow ? " slow_suite=1try" : "") +
     (run.stored > 0 ? ` stored=${run.stored}` : "") +
-    (run.untried > 0 ? ` untried=${run.untried}` : "");
+    (run.untried > 0 ? ` untried=${run.untried}` : "") +
+    (run.skippedCaught ? ` skipped_caught=${run.skippedCaught}` : "") +
+    (run.recheckedCaught ? " rechecked_caught=1" : "");
   // Prompt 261: önceki geçişlerde kaçanlar da denendiyse kaynakta görünür (yalnız onlar denendiyse kaynak yalnız onlardır).
   const src = [
     run.source === "rules" ? "kesin kurallar" : run.source === "model" ? "model önerisi" : "",
@@ -601,6 +658,8 @@ export function summarizeMutationProbe(run: MutationProbeRun): {
     (survivedA.length > 0 ? `: ${survivedA.map((a) => `${a.file}:${a.line} (${RULE_TR[a.rule]})`).join(", ")}` : "") +
     (run.slow ? " · test takımı yavaş olduğu için tek deneme" : "") +
     (run.untried > 0 ? ` · süre sınırı yüzünden ${run.untried} aday denenmedi` : "") +
+    (run.skippedCaught ? ` · bu istekte daha önce yakalanan ${run.skippedCaught} bozukluk yeniden denenmedi (satırı değişmedi)` : "") +
+    (run.recheckedCaught ? " · denenmemiş aday kalmadı, daha önce yakalananlar yeniden denendi" : "") +
     ".";
   const counts = new Map<string, number>();
   for (const a of run.attempts) counts.set(a.outcome, (counts.get(a.outcome) ?? 0) + 1);

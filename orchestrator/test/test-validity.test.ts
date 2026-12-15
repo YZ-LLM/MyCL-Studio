@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   deterministicMutations,
+  filterCaughtCandidates,
   mutationKey,
+  nextCaughtList,
   parseMutation,
   parseStoredSurvivors,
   pickCandidate,
@@ -285,5 +287,95 @@ describe("prompt 261 C ve D: saklanan kaçanlar ve 'hepsini yakaladı' sözü", 
     expect(probe).toContain("emitChatMessage(\"system\", probeUnverifiedLine(rec.unmeasured, step.strengthen && rec.survived.length > 0));");
     // yeniden deneme bozukluğun kimliğiyle eşleşir
     expect(p8).toContain("const a = retry.attempts.find((x) => mutationKey(x) === mutationKey(m));");
+  });
+});
+
+// ───────── Prompt 266 (deneme 285): aynı istekte yakalanmış bozukluk yeniden denenmez ─────────
+describe("prompt 266: yakalanan ve satırı değişmeyen aday taze listeden çıkar", () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "mycl-p266-"));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("saf: yakalanan ve değişmeyen aday elenir, yerine sıradaki gelir; hedef sayı aynı", () => {
+    const cands = [mut("a.js", 1), mut("b.js", 2), mut("c.js", 3), mut("d.js", 4)];
+    const r = filterCaughtCandidates(cands, [mut("a.js", 1)], 3);
+    expect(r.cands.map((m) => m.file)).toEqual(["b.js", "c.js", "d.js"]);
+    expect(r.skipped).toBe(1);
+    expect(r.recheck).toBe(false);
+  });
+  it("saf: satır değiştiyse (before farklı) bozukluk yeniden adaydır", () => {
+    const old = { ...mut("a.js", 1), before: "  if (a === 0) {", after: "  if (a !== 1) {" };
+    const r = filterCaughtCandidates([mut("a.js", 1), mut("b.js", 2)], [old], 3);
+    expect(r.cands.map((m) => m.file)).toEqual(["a.js", "b.js"]);
+    expect(r.skipped).toBe(0);
+  });
+  it("saf: denenmemiş aday kalmadıysa eski adaylar aynen döner (boş geçmez), özet bunu söyler", () => {
+    const cands = [mut("a.js", 1), mut("b.js", 2)];
+    const r = filterCaughtCandidates(cands, cands, 3);
+    expect(r.cands).toEqual(cands);
+    expect(r.recheck).toBe(true);
+    const s = summarizeMutationProbe({ source: "rules", slow: false, note: "", attempts: [att(cands[0]!, "caught")], untried: 0, stored: 0, recheckedCaught: true });
+    expect(s.summaryDetail).toContain(" rechecked_caught=1");
+    expect(s.chatLine).toContain("denenmemiş aday kalmadı, daha önce yakalananlar yeniden denendi");
+  });
+  it("saf: önceki ölçüm yoksa liste aynen (ilk geçiş); özet satırı eski biçimde", () => {
+    const cands = [mut("a.js", 1), mut("b.js", 2)];
+    expect(filterCaughtCandidates(cands, [], 3)).toEqual({ cands, skipped: 0, recheck: false });
+    const s = summarizeMutationProbe({ source: "rules", slow: false, note: "", attempts: [att(cands[0]!, "caught")], untried: 0, stored: 0, skippedCaught: 0, recheckedCaught: false });
+    expect(s.summaryDetail).toBe("tried=1 caught=1 survived=0 source=rules");
+  });
+  it("saf: yakalananlar birikir; yeniden denenip kaçan listeden çıkar", () => {
+    const a = mut("a.js", 1);
+    const b = mut("b.js", 2);
+    const list = nextCaughtList([a], [att(b, "caught")]);
+    expect(list.map((m) => m.file)).toEqual(["a.js", "b.js"]);
+    expect(nextCaughtList(list, [att(a, "survived")]).map((m) => m.file)).toEqual(["b.js"]);
+    expect(nextCaughtList(list, [att(a, "changed")]).map((m) => m.file)).toEqual(["b.js"]);
+  });
+  it("yeni istekte bilgi sıfırlanır; sürdürmede (aynı istek) durum dosyasından korunur", () => {
+    const a = mut("a.js", 1);
+    const other = probeStrengthenFor({ iteration_started_at: 6, probe_strengthen: { ts: 5, pending: false, done: false, caught: [a] } });
+    expect(parseStoredSurvivors(other.caught)).toEqual([]);
+    const same = probeStrengthenFor({ iteration_started_at: 5, probe_strengthen: { ts: 5, pending: false, done: false, caught: [a] } });
+    expect(parseStoredSurvivors(same.caught)).toEqual([a]);
+  });
+  it("uçtan uca: ikinci geçişte yakalanan satırlar yerine denenmemiş satırlar denenir", async () => {
+    const lines = ["v0 = true", "v1 = true", "v2 = true", "v3 = true", "v4 = true", "v5 = true"];
+    await writeFile(join(root, "a.ts"), `${lines.join("\n")}\n`, "utf-8");
+    const opts = {
+      config: cfg,
+      projectRoot: root,
+      testCmd: "t",
+      candidateFiles: ["a.ts"],
+      changedLines: null,
+      runCmd: async () => ({ code: 1, stdout: "AssertionError", stderr: "" }),
+    };
+    const r1 = await probeTestValidity(opts);
+    expect(r1.attempts.map((x) => x.line)).toEqual([1, 2, 3]);
+    const caught = nextCaughtList([], r1.attempts);
+    const r2 = await probeTestValidity({ ...opts, caught });
+    expect(r2.attempts.map((x) => x.line)).toEqual([4, 5, 6]);
+    expect(r2.skippedCaught).toBe(3);
+    expect(summarizeMutationProbe(r2).chatLine).toContain("daha önce yakalanan 3 bozukluk yeniden denenmedi");
+    // üçüncü geçiş: hepsi yakalandı → eski adaylar yeniden denenir (boş geçmez)
+    const r3 = await probeTestValidity({ ...opts, caught: nextCaughtList(caught, r2.attempts) });
+    expect(r3.attempts.map((x) => x.line)).toEqual([1, 2, 3]);
+    expect(r3.recheckedCaught).toBe(true);
+    // satır değişti → yeniden aday
+    lines[0] = "v0 = false";
+    await writeFile(join(root, "a.ts"), `${lines.join("\n")}\n`, "utf-8");
+    const r4 = await probeTestValidity({ ...opts, caught: nextCaughtList(caught, r2.attempts) });
+    expect(r4.attempts[0]).toMatchObject({ line: 1, before: "v0 = false" });
+  });
+  it("Faz 8 kablolaması: önceki yakalananlar adaylara verilir, sonuç durum alanına yazılır", () => {
+    const p8 = readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8");
+    const probe = codeText(p8.slice(p8.indexOf("private async runMutationProbe("), p8.indexOf("private setProbeStrengthen(")));
+    expect(probe).toContain("const caughtBefore = parseStoredSurvivors(probeStrengthenFor(this.state).caught);");
+    expect(probe).toContain("caught: caughtBefore,");
+    expect(probe).toContain("this.keepCaught(nextCaughtList(caughtBefore, run.attempts));");
   });
 });

@@ -38,6 +38,7 @@ import {
   mutationAttemptDetail,
   mutationFixRequest,
   mutationKey,
+  nextCaughtList,
   parseStoredSurvivors,
   probeStrengthenVerdict,
   probeTestValidity,
@@ -4504,6 +4505,8 @@ export class Phase8Controller {
     // adaylardan ÖNCE denenir; ara geçişte olduğu gibi kalır.
     const stored = parseStoredSurvivors(probeStrengthenFor(this.state).survivors);
     const storedTried = step.strengthen || this.probeMode() === "final";
+    // Prompt 266 (deneme 285): bu istekte yakalandığı ölçülen ve satırı değişmeyen bozukluk yeniden denenmez (yeni istekte sıfır).
+    const caughtBefore = parseStoredSurvivors(probeStrengthenFor(this.state).caught);
     const run = await probeTestValidity({
       config: this.config,
       projectRoot: this.state.project_root,
@@ -4512,7 +4515,9 @@ export class Phase8Controller {
       changedLines,
       runCmd: (c) => this.runCmdResult(c),
       first: storedTried ? stored : [],
+      caught: caughtBefore,
     });
+    this.keepCaught(nextCaughtList(caughtBefore, run.attempts));
     for (const a of run.attempts) await this.recordProbeTrace("mutation-probe-attempt", mutationAttemptDetail(a));
     const sum = summarizeMutationProbe(run);
     const rec = reconcileStoredSurvivors({ attempts: run.attempts, stored, storedTried });
@@ -4604,6 +4609,13 @@ export class Phase8Controller {
     const now = parseStoredSurvivors(probeStrengthenFor(this.state).survivors);
     const same = now.length === list.length && now.every((m, i) => mutationKey(m) === mutationKey(list[i]!));
     if (!same) this.setProbeStrengthen({ survivors: uniqueMutations(list) });
+  }
+
+  /** Prompt 266: bu istekte yakalandığı ölçülen bozukluklar; yalnız değiştiyse yazılır. */
+  private keepCaught(list: ReadonlyArray<{ file: string } & LineMutation>): void {
+    const now = parseStoredSurvivors(probeStrengthenFor(this.state).caught);
+    const same = now.length === list.length && now.every((m, i) => mutationKey(m) === mutationKey(list[i]!) && m.before === list[i]!.before);
+    if (!same) this.setProbeStrengthen({ caught: [...list] });
   }
 
   /**

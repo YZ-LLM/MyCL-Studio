@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **Kod bozma sınaması aynı istekte yakalanmış bozukluğu yeniden denemez (prompt 266).**
+  - Neden (deneme 285): aday seçimi kesin sıralı olduğu için aynı isteğin her geçişinde aynı satırlar geliyordu; Faz 9 son geçişinde üç denemenin ikisi Faz 8'de zaten yakalanmış bozukluğa gitti, öteki satırlar hiç sınanmadı.
+  - Yazılan: `test-validity.ts` `filterCaughtCandidates` (yakalanan ve satırı değişmeyen aday elenir, yerine sıradaki gelir; aday kalmazsa eskiler aynen döner) ve `nextCaughtList` (yakalananlar birikir; yeniden denenip yakalanmayan çıkar); `probeTestValidity` `caught` alır, özet `skipped_caught` / `rechecked_caught` yazar ve sohbet satırı bunu söyler. `phase-8.ts` listeyi okur ve yazar; `types.ts` `probe_strengthen.caught`.
+  - Neden kayıttan değil durum alanından: `mutation-probe-attempt` ayrıntısı yalnız "dosya:satır kural sonuç" taşır, satırın içeriğini taşımaz; "satır değişmedi" kayıttan doğrulanamaz. Prompt 261'in `probe_strengthen` alanına eklendi.
+  - Kural 15: yeni dosya, modül ya da depo yok.
+  - Davranış regresyonu (kural 14): ilk geçiş, saklanan kaçanların önce denenmesi, yavaş takımda tek deneme, "hepsini yakaladı" koşulu ve model önerisi yedeği aynen. Yeni istekte liste sıfırlanır; sürdürülen koşuda durum dosyasından korunur.
+  - Testler: `test-validity.test.ts` (eleme, değişen satır, aday kalmayınca eskiler, birikme, yeni istekte sıfırlanma, uçtan uca üç geçiş, Faz 8 kablolaması). Belge: `docs/kapilar-ve-hukum.md`.
+
 - **Emin olmayan teşhis sorulur; Faz 11 ilk istekten koşar; yetki açığı ölçüt ve testle kapanır (prompt 265).**
   - Neden: Ümit'in onayı (2026-12-15), eleştiri taramasının üç açığı. (A) Otomatik onay açıkken Faz 0 ajanın "emin değilim" dediği çözümü sormadan uyguluyordu. (B) Faz 11 proje altı aylık olunca koşuyordu; ilk koşu temel kaydedip düşmediği için altı ayda biriken kopya kabul edilmiş taban oluyordu. (C) "Başkasının kaydına erişim" türü açığı yalnız Faz 9'daki model okuması arıyordu; çalışan kodda deneyen adım yoktu.
   - A: `phase-0.ts` `decideDebugFixApplication` güveni de alır. Güven "uncertain" ve kullanıcı bu çözümü kendisi seçmediyse sonuç "ask"; soru `protected` (otomatik onay cevaplamaz), ileti `UNCERTAIN_DIAGNOSIS_TR` ("Ajan bu teşhisten emin değil … sen seç"). Eski "Ajan emin değil — en güvenli doğru seçenek tercih edildi" satırı kalktı. Uygulama kapanıp açılınca soru yine korunur (`pending_diagnostic.user_only`). Hata çözümleme kartını otomatik cevap seçtiyse (`selected_by_mycl`) bu kullanıcının seçimi sayılmaz.
