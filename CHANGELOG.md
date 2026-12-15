@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **Faz 8 düzeltme kipinin test temeli istek çapasından geçer: aynı istekte bozulan test "önceden kırık" sayılmaz (prompt 267).**
+  - Neden (deneme 280): Faz 8 düzeltme kipi temeli düzeltmenin hemen öncesindeki koşudan alıyordu; aynı istekte bozulan iki test altı kez "no-regression (pre-existing 2 fail)" ile yeşil sayıldı, gerileme koruması onları sonra yakaladı.
+  - Yazılan: `phase-8.ts` temel `withRequestAnchor` + `anchorFor` ile (gerileme korumasıyla aynı kural ve okuma yolu; `regression-guard.ts` `anchorFor` dışa aktarıldı, okuma hatası için isteğe bağlı bildirim). Temel satırı `fixBaselineLine`, düşüş satırı `fixRegressionLine` (bu istekte bozulanlar adlarıyla), çapa okunamazsa `ANCHOR_UNREADABLE_LINE`. "Geçiş başında kırık mıydı" soruları (önce kırmızı gözlemi, temelde kırık olup düzelen testler, kanıtla kapanış) `baselineRedSet` ile bütün kümeye bakar.
+  - Aynı gerileme imzası (merdiveni kesen tekrar denetimi) bu istekte bozulan testleri saymaz: düzeltme geçişi tam onları onarmak için koşar, daha güçlü model denemeli (inceleme bulgusu).
+  - Kural 15: yeni düzenek yok; var olan çapa işlevi Faz 8'den de çağrılıyor.
+  - Davranış regresyonu (kural 14): istekten önce de kırık testler önceden var olan sayılır; temel yeşilse, çıktı ayrıştırılamazsa, ilk istekte (çapa yok) ve çapa okunamazsa davranış aynen; gerileme korumasının davranışı değişmedi (okuma işlevi aynı, bildirim parametresi isteğe bağlı).
+  - Testler: `phase-8-request-anchor.test.ts` (yeni). Belge: `docs/fazlar.md` Faz 9 satırı.
+
 - **Kod bozma sınaması aynı istekte yakalanmış bozukluğu yeniden denemez (prompt 266).**
   - Neden (deneme 285): aday seçimi kesin sıralı olduğu için aynı isteğin her geçişinde aynı satırlar geliyordu; Faz 9 son geçişinde üç denemenin ikisi Faz 8'de zaten yakalanmış bozukluğa gitti, öteki satırlar hiç sınanmadı.
   - Yazılan: `test-validity.ts` `filterCaughtCandidates` (yakalanan ve satırı değişmeyen aday elenir, yerine sıradaki gelir; aday kalmazsa eskiler aynen döner) ve `nextCaughtList` (yakalananlar birikir; yeniden denenip yakalanmayan çıkar); `probeTestValidity` `caught` alır, özet `skipped_caught` / `rechecked_caught` yazar ve sohbet satırı bunu söyler. `phase-8.ts` listeyi okur ve yazar; `types.ts` `probe_strengthen.caught`.

@@ -58,12 +58,16 @@ export function withRequestAnchor(base: RegressionBaseline, anchor: Set<string> 
   return { failures: new Set([...base.failures].filter((t) => anchor.has(t))), green: false, brokenInRequest: broken };
 }
 
-/** Çapayı denetim kaydından okur; okunamazsa null (temel bugünkü gibi, görünür log). */
-async function anchorFor(state: State, cmd: string): Promise<Set<string> | null> {
+/**
+ * Çapayı denetim kaydından okur; okunamazsa null (temel bugünkü gibi, görünür log). Prompt 267: Faz 8 düzeltme kipi de aynı yolu
+ * kullanır (kural tek kaynakta); `onUnreadable` verilirse okuma hatası çağırana da bildirilir (sohbet satırı için).
+ */
+export async function anchorFor(state: State, cmd: string, onUnreadable?: (error: string) => void): Promise<Set<string> | null> {
   try {
     return requestSuiteAnchor(await readAuditLog(state.project_root), state.iteration_started_at ?? 0, cmd);
   } catch (e) {
     log.warn("regression-guard", "istek çapası okunamadı — temel düzeltme öncesi koşuya göre", { error: String(e) });
+    onUnreadable?.(String(e));
     return null;
   }
 }

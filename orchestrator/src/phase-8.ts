@@ -91,6 +91,9 @@ import {
 } from "./code-map.js";
 import { decideRevertOrKeep } from "./revert-decision.js";
 import { parseFailures, computeRegression, baselineFromRun, regressionVerdict, testNamesLine, type RegressionBaseline } from "./regression-diff.js";
+// Prompt 267: istek çapası kuralı tek kaynakta (gerileme koruması). Döngüsel içe aktarma: iki modül de birbirinin işlevini yalnız
+// çağrı anında kullanır (modül yüklenirken değil).
+import { anchorFor, withRequestAnchor } from "./regression-guard.js";
 import {
   readBehaviorBaseline,
   verifyNoUnconsentedRegression,
@@ -860,6 +863,53 @@ export interface ReproFirstResult {
 
 /** "Önce kırmızı" kararını veren kanıt (prompt 60; iz satırı ve kapı iletisi). */
 export type ReproSource = "not-required" | "observed-red" | "baseline-fixed" | "none";
+
+/** Prompt 267: istek çapası okunamadı — temel bugünkü gibi düzeltme öncesi koşudan (görünür; sessiz düşüş yok). */
+export const ANCHOR_UNREADABLE_LINE =
+  "⚠️ Bu isteğin son kabul edilen test koşusu (çapa) okunamadı — test temeli düzeltme öncesi koşuya göre alındı; bu istekte daha önce bozulan test \"önceden kırık\" sayılabilir.";
+
+/**
+ * SAF (prompt 267): Faz 8 düzeltme kipinin temel satırı. Sayı çapadan sonraki "önceden kırık" sayısıdır; bu istekte daha önce
+ * bozulan test varsa sayısı ayrıca söylenir (gerileme korumasının satırıyla tutarlı).
+ */
+export function fixBaselineLine(base: RegressionBaseline): string {
+  if (base.green) return "📋 Test temeli YEŞİL — fix sonrası HERHANGİ bir kırmızı regresyon sayılır.";
+  const earlier = base.brokenInRequest?.length ?? 0;
+  return (
+    `📋 Test temeli: ${base.failures.size} test düzeltmeden ÖNCE de KIRIK (düzeltme dışı). Düzeltme sonrası yalnız YENİ kırılma gate'i düşürür.` +
+    (earlier > 0
+      ? ` ${earlier} kırık test bu istekte daha önce kırıldı (isteğin son kabul edilen test koşusunda geçiyordu) — önceden var olan sayılmadı; düzeltmeden sonra da kırıksa kapı düşer.`
+      : "")
+  );
+}
+
+/**
+ * SAF (prompt 267): Faz 8 düzeltme kapısının düşüş satırı. Bu istekte daha önce bozulan (çapada geçen, düzeltmeden önce de kırık)
+ * testler "önce geçen" denmeden ayrıca adlarıyla söylenir; kalan yeni kırılmalar bugünkü cümleyle. Çapa yoksa metin aynen.
+ */
+export function fixRegressionLine(regressed: readonly string[], preExistingCount: number, brokenInRequest: readonly string[]): string {
+  const names = (l: readonly string[]) => `${l.slice(0, 5).join(" | ").slice(0, 200)}${l.length > 5 ? ` (+${l.length - 5} daha)` : ""}`;
+  const earlier = regressed.filter((t) => brokenInRequest.includes(t));
+  const fresh = regressed.filter((t) => !brokenInRequest.includes(t));
+  const parts: string[] = [];
+  if (fresh.length > 0) parts.push(`🔴 Faz 8: fix REGRESYON yaptı — önce GEÇEN şu test(ler) şimdi DÜŞÜYOR: ${names(fresh)}.`);
+  if (earlier.length > 0) {
+    parts.push(
+      `🔴 Faz 8: bu istekte daha önce bozulan ${earlier.length} test düzeltmeden sonra da DÜŞÜYOR (isteğin son kabul edilen test ` +
+        `koşusunda geçiyordu; önceden var olan sayılmaz): ${names(earlier)}.`,
+    );
+  }
+  return `${parts.join(" ")} (Önceden var olan ${preExistingCount} fail ayrı — onlar düzeltme dışı.)`;
+}
+
+/**
+ * SAF (prompt 267): temelin geçiş başında kırık olan bütün testleri — çapalı küme ve bu istekte daha önce kırılanlar. "Bu geçişte
+ * önce kırmızı görüldü mü / temelde kırık olup yeşile döndü mü" soruları bu kümeye bakar (çapa yalnız "önceden var olan mı"
+ * sorusunu değiştirir).
+ */
+export function baselineRedSet(base: { failures: ReadonlySet<string>; brokenInRequest?: readonly string[] }): Set<string> {
+  return new Set([...base.failures, ...(base.brokenInRequest ?? [])]);
+}
 
 /**
  * SAF (2026-11-29, prompt 60): düzeltme sonrası MyCL'in kendi tam takım koşusunda yeşile dönen, temelde kırık testler.
@@ -2459,7 +2509,10 @@ export class Phase8Controller {
   // YZLLM 2026-06-12: regresyon baseline — fix ÖNCESİ tam-suite'in fail seti (+ yeşil miydi). Anchor fix SONRASI
   // yalnız YENİ düşen testte fail eder; önceden-kırık/alakasız fix'in suçu sayılmaz. null = baseline kurulamadı
   // (test komutu yok / runner ayrıştırılamadı) → anchor mutlak davranışa düşer (güvenli).
-  private baseline: { failures: Set<string>; green: boolean } | null = null;
+  // Prompt 267: temel istek çapasından geçer (`withRequestAnchor`): bu istekte daha önce kırılan testler `failures`'tan çıkar,
+  // `brokenInRequest`'te durur. Kapı ve uygulama düzeltmesi sonrası takım çapalı kümeye bakar; "geçiş başında kırık mıydı"
+  // sorusu (önce kırmızı kanıtı, kanıtla kapanış) `baselineRedBeforePass()` ile bütün kümeye.
+  private baseline: RegressionBaseline | null = null;
   // YZLLM 2026-06-12 (#2): bu denemenin regresyonu bir öncekiyle AYNI mı (model gücü çözmüyor) → gate'te
   // escalatable=false yapar (tırmanmayı keser). Anchor set eder, gate okur.
   private regressionRepeated = false;
@@ -3530,7 +3583,7 @@ export class Phase8Controller {
       onToolResult: this.cliMode
         ? (r) => {
             if (r.name !== "Bash") return;
-            const seen = observedTestRed(String(r.input.command ?? ""), r.text, this.baseline?.failures ?? new Set());
+            const seen = observedTestRed(String(r.input.command ?? ""), r.text, this.baselineRedBeforePass() ?? new Set());
             if (seen.red) this.testResultWrites.push(this.recordObservedRed(seen.detail));
           }
         : undefined,
@@ -3577,16 +3630,17 @@ export class Phase8Controller {
         if (!isMissingCommand(baseRes)) {
           // Kırmızı ama 0 fail ayrıştırıldı → parser bu runner'ı anlamadı → baseline GÜVENİLMEZ (mutlak'a düş).
           // Kural tek kaynakta (`baselineFromRun`; regresyon guard da kullanıyor — 2026-11-28).
-          const base = baselineFromRun(baseRes.code, `${baseRes.stdout}\n${baseRes.stderr}`);
+          // Prompt 267 (deneme 280): temel istek çapasından geçer — gerileme korumasıyla aynı kural ve okuma yolu (`anchorFor`,
+          // `withRequestAnchor`); bu istekte daha önce kırılan test "önceden var olan" sayılmaz.
+          const raw = baselineFromRun(baseRes.code, `${baseRes.stdout}\n${baseRes.stderr}`);
+          const base =
+            raw && !raw.green
+              ? withRequestAnchor(raw, await anchorFor(this.state, baseCmd, () => emitChatMessage("system", ANCHOR_UNREADABLE_LINE)))
+              : raw;
           if (base) {
             this.baseline = base;
             this.baselineCmd = baseCmd; // prompt 189 A2: kanıtla kapanış aynı komutun kümesiyle karşılaştırır
-            emitChatMessage(
-              "system",
-              base.green
-                ? "📋 Test temeli YEŞİL — fix sonrası HERHANGİ bir kırmızı regresyon sayılır."
-                : `📋 Test temeli: ${base.failures.size} test düzeltmeden ÖNCE de KIRIK (düzeltme dışı). Düzeltme sonrası yalnız YENİ kırılma gate'i düşürür.`,
-            );
+            emitChatMessage("system", fixBaselineLine(base));
           }
         }
       }
@@ -4380,17 +4434,16 @@ export class Phase8Controller {
             `(Önceden var olan kırıklar projenin ayrı sorunu; düzeltmenin suçu değil.)`;
         } else {
           detailTail = `REGRESYON: ${reg.regressed.slice(0, 5).join(" | ").slice(0, 200)}`;
-          verdictMsg =
-            `🔴 Faz 8: fix REGRESYON yaptı — önce GEÇEN şu test(ler) şimdi DÜŞÜYOR: ` +
-            `${reg.regressed.slice(0, 5).join(" | ").slice(0, 200)}` +
-            `${reg.regressed.length > 5 ? ` (+${reg.regressed.length - 5} daha)` : ""}. ` +
-            `(Önceden var olan ${reg.preExistingCount} fail ayrı — onlar düzeltme dışı.)`;
+          verdictMsg = fixRegressionLine(reg.regressed, reg.preExistingCount, this.baseline.brokenInRequest ?? []);
           // YZLLM 2026-06-12 (#2): AYNI regresyon imzası bir önceki denemede de olduysa → daha güçlü model
           // AYNI testleri kırıyor → model gücü sorunu DEĞİL → tırmanmayı KES (7-basamak Opus·xhigh'a kadar
           // boş yakma). İmza = sıralı regressed test id'leri; anahtar proje+iterasyon (iterasyonlar arası bayat eşleşme yok).
-          const sig = [...reg.regressed].sort().join("\n");
+          // Prompt 267: bu istekte daha önce bozulan testler imzaya girmez — düzeltme geçişi tam onları onarmak için koşar;
+          // aynı kalmaları "bu yaklaşım onları kırıyor" demek değildir, merdiven güçlü modele çıkabilmeli.
+          const earlier = this.baseline.brokenInRequest ?? [];
+          const sig = reg.regressed.filter((t) => !earlier.includes(t)).sort().join("\n");
           const key = `${this.state.project_root}::${this.state.iteration_count ?? 1}`;
-          if (_lastRegressionSig.get(key) === sig) {
+          if (sig !== "" && _lastRegressionSig.get(key) === sig) {
             this.regressionRepeated = true;
             verdictMsg +=
               ` ⛔ AYNI regresyon bir önceki denemede de oldu — daha güçlü model çözmüyor → merdiven tırmanmayı KESİYORUM. ` +
@@ -4414,7 +4467,7 @@ export class Phase8Controller {
     this.anchorEvidence = { cleanVsBaseline: pass, newRegressions: anchorNewRegressions };
     // Prompt 60: düzeltme kipinde temelde kırık olup bu koşuda artık kırık olmayan testler ("önce kırmızı" kanıtı adayı).
     this.baselineFixedTests = this.isFixMode
-      ? baselineFixedTests(this.baseline?.failures ?? null, res.code, `${res.stdout}\n${res.stderr}`)
+      ? baselineFixedTests(this.baselineRedBeforePass(), res.code, `${res.stdout}\n${res.stderr}`)
       : [];
     this.anchorCmd = cmd;
     await appendAudit(this.state.project_root, {
@@ -4611,6 +4664,11 @@ export class Phase8Controller {
     if (!same) this.setProbeStrengthen({ survivors: uniqueMutations(list) });
   }
 
+  /** Prompt 267: geçiş başında kırık olan bütün testler (çapadan çıkarılanlar dahil); temel yoksa null. */
+  private baselineRedBeforePass(): Set<string> | null {
+    return this.baseline ? baselineRedSet(this.baseline) : null;
+  }
+
   /** Prompt 266: bu istekte yakalandığı ölçülen bozukluklar; yalnız değiştiyse yazılır. */
   private keepCaught(list: ReadonlyArray<{ file: string } & LineMutation>): void {
     const now = parseStoredSurvivors(probeStrengthenFor(this.state).caught);
@@ -4631,7 +4689,7 @@ export class Phase8Controller {
     const present = new Set((c.red?.files ?? []).filter((f) => existsSync(join(root, f))));
     const d = evidenceClosureDecision({
       red: c.red,
-      baseline: this.baseline,
+      baseline: this.baseline ? { failures: this.baselineRedBeforePass() ?? new Set() } : null,
       baselineCmd: this.baselineCmd,
       earlierPassFixedCount: c.earlierPassFixedCount,
       present,
