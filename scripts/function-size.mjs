@@ -10,6 +10,11 @@
 // bulunan satır sayısı. Yalnız yorum ya da boşluk olan satır sayılmaz; çok satırlı metin sabitinin her satırı sayılır.
 // İç içe işlevin satırları dıştakine de sayılır. Tek muafiyet: test dosyasında doğrudan `describe` ya da `suite`
 // çağrısına verilen geri çağrı ölçülmez (`it`, `test` ve kanca geri çağrıları ölçülür).
+//
+// İkinci kural (Ümit, 2026-12-15, prompt 259): 80 kod satırını geçen fonksiyon kendi dosyasında durur. Birim, dosyanın
+// en üst düzeyindeki her deyimdir (fonksiyon, sınıf, değişken bildirimi, dışa aktarım ifadesi; sınıf tek birimdir).
+// İçinde (iç içe olanlar dahil) boyu 80'i geçen en az bir işlev bulunan birim büyüktür. Bir dosyada en çok BİR büyük birim
+// bulunur; aynı dosyadaki küçük yardımcılar serbesttir. Boy ve `describe` muafiyeti birinci kuralınkiyle aynıdır.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -18,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const LIMIT = 200;
+const BIG = 80;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
@@ -60,6 +66,27 @@ const FROZEN = [
   [213, "src/components/RightActionBar.tsx", "RightActionBar"],
   [246, "browser-bridge/server.mjs", "startBridge"],
   [215, "e2e/ui-tour.mjs", "main"],
+];
+
+// ── Dondurulmuş ikinci liste: birden çok büyük birim taşıyan dosyalar, bugünkü sayılarında ──
+// Kurallar birinci listeninkiyle aynı: listeye giriş eklenmez, tavan yükseltilmez; istisna yolu yok (bir birim gerçekten
+// taşınamıyorsa dur, danışmana bildir; karar Ümit'in). Sayı düşünce tavan aynı değişiklikte indirilir; 1'e ya da 0'a
+// inen giriş silinir. Dosya taşınır ya da adı değişirse yolu güncellenir; tavan yükselmez.
+// Her giriş: [tavan, dosya]; tavan o dosyadaki büyük birim sayısıdır. İlk tavanlar bu betiğin `d6fb676` ölçümüdür.
+const FROZEN_UNITS = [
+  [22, "orchestrator/src/index.ts"],
+  [4, "orchestrator/src/gate-autofix.ts"],
+  [3, "orchestrator/src/code-map.ts"],
+  [2, "orchestrator/osv-scan.mjs"],
+  [2, "orchestrator/src/error-analysis.ts"],
+  [2, "orchestrator/src/full-test.ts"],
+  [2, "orchestrator/src/harness-verdict.ts"],
+  [2, "orchestrator/src/orchestrator-agent/context-builder.ts"],
+  [2, "orchestrator/src/phase-3.ts"],
+  [2, "orchestrator/src/phase-8.ts"],
+  [2, "orchestrator/src/playwright-setup.ts"],
+  [2, "orchestrator/src/verify-feature.ts"],
+  [2, "src/App.tsx"],
 ];
 
 const FUNCTION_KINDS = new Set([
@@ -180,6 +207,22 @@ function functionName(node, sf) {
   return "<adsız>";
 }
 
+/** En üst düzey deyimin görünen adı (ikinci kuralın hata satırı için; eşleşme dosya yoluyla yapılır). */
+function unitLabel(stmt, sf) {
+  if (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) return stmt.name ? stmt.name.text : "default";
+  if (ts.isVariableStatement(stmt)) return stmt.declarationList.declarations.map((d) => propName(d.name, sf)).join(", ");
+  if (ts.isExportAssignment(stmt)) return "default";
+  return `${stmt.getText(sf).replace(/\s+/g, " ").slice(0, 40)}…`;
+}
+
+/** İşlevin içinde durduğu en üst düzey deyim: ikinci kuralın birimi. */
+function unitOf(node, sf, cache) {
+  let stmt = node;
+  while (stmt.parent && stmt.parent !== sf) stmt = stmt.parent;
+  if (!cache.has(stmt)) cache.set(stmt, { id: stmt.pos, line: lineOf(sf, stmt.getStart(sf)) + 1, label: unitLabel(stmt, sf) });
+  return cache.get(stmt);
+}
+
 /** Bir kaynağın gövdeli işlevlerini ölçer. Çözümlenemeyen kaynak hata fırlatır (sessiz geçme yok). */
 function measureSource(file, text) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
@@ -192,11 +235,13 @@ function measureSource(file, text) {
   const cum = tokenLineMarks(sf);
   const testFile = isTestFile(file);
   const out = [];
+  const units = new Map();
   const visit = (node) => {
     if (FUNCTION_KINDS.has(node.kind) && node.body && !(testFile && isSuiteCallback(node))) {
       const first = lineOf(sf, node.getStart(sf));
       const last = lineOf(sf, node.getEnd() - 1);
-      out.push({ file, name: functionName(node, sf), line: first + 1, size: cum[last + 1] - cum[first] });
+      const size = cum[last + 1] - cum[first];
+      out.push({ file, name: functionName(node, sf), line: first + 1, size, unit: unitOf(node, sf, units) });
     }
     ts.forEachChild(node, visit);
   };
@@ -232,6 +277,42 @@ function checkRules(functions, frozen) {
   return errors;
 }
 
+/** Dosya başına büyük birimler: içinde 80 kod satırını geçen en az bir işlev bulunan en üst düzey deyimler. */
+function bigUnitsByFile(functions) {
+  const byFile = new Map();
+  for (const fn of functions) {
+    if (fn.size <= BIG) continue;
+    if (!byFile.has(fn.file)) byFile.set(fn.file, new Map());
+    byFile.get(fn.file).set(fn.unit.id, fn.unit);
+  }
+  return new Map([...byFile].map(([file, units]) => [file, [...units.values()]]));
+}
+
+/** İkinci kural: bir dosyada en çok bir büyük birim; liste her zaman gerçeği söyler. Dönen her satır bir hatadır. */
+function checkUnitRules(functions, frozen) {
+  const errors = [];
+  const big = bigUnitsByFile(functions);
+  const names = (units) => units.map((u) => `${u.label} [satır ${u.line}]`).join(", ");
+  const listed = new Set();
+  for (const [, file] of frozen) {
+    if (listed.has(file)) errors.push(`${file} — listede iki kez var; birini sil`);
+    listed.add(file);
+  }
+  for (const [file, units] of big) {
+    if (units.length > 1 && !listed.has(file)) {
+      errors.push(`${file} — ${units.length} büyük birim (sınır 1); ${BIG} satırı geçen işlev taşıyan her birim kendi dosyasına: ${names(units)}`);
+    }
+  }
+  for (const [ceiling, file] of frozen) {
+    const units = big.get(file) ?? [];
+    const head = `${file} — ${units.length} büyük birim (tavan ${ceiling})`;
+    if (units.length <= 1) errors.push(`${head}; girişi sil`);
+    else if (units.length > ceiling) errors.push(`${head}; arttı, yeni büyük birimi kendi dosyasına taşı: ${names(units)}`);
+    else if (units.length < ceiling) errors.push(`${head}; tavanı ${units.length} değerine indir`);
+  }
+  return errors;
+}
+
 /** Örnek işlev: `codeLines` kod satırı (başlık + deyimler + kapanış); `extra` dolgu satırları deyimlerin arasına serpilir. */
 function sampleFunction(name, codeLines, extra = []) {
   const lines = [`function ${name}() {`];
@@ -243,14 +324,8 @@ function sampleFunction(name, codeLines, extra = []) {
   return lines.join("\n");
 }
 
-/** Kendi sınaması: asıl ölçümden önce, betiğin ürettiği örnek kaynakla. Tutmazsa hata fırlatır. */
-function selfTest() {
-  const fails = [];
-  let count = 0;
-  const check = (ok, what) => {
-    count++;
-    if (!ok) fails.push(what);
-  };
+/** Birinci kuralın kendi sınaması (200 kod satırı ve dondurulmuş işlev listesi). */
+function selfTestSize(check) {
   const one = (file, text) => measureSource(file, text);
   const sizeOf = (fns, name) => fns.find((f) => f.name === name)?.size;
 
@@ -281,7 +356,43 @@ function selfTest() {
   check(has("inen", "girişi sil"), "200'e inen liste girişi yakalanmadı");
   check(has("silinen", "yok"), "artık olmayan liste girişi yakalanmadı");
   check(errs.length === 4, `liste örneğinde beklenmeyen hata sayısı: ${errs.length}`);
+}
 
+/** İkinci kuralın kendi sınaması (80 satırı geçen işlev taşıyan birim kendi dosyasında; dondurulmuş dosya listesi). */
+function selfTestUnits(check) {
+  const one = (file, text) => measureSource(file, text);
+  const big = (name) => sampleFunction(name, BIG + 1);
+  const rules = (file, parts, frozen = []) => checkUnitRules(one(file, parts.join("\n")), frozen);
+
+  check(rules("src/sinir.ts", [sampleFunction("a", BIG), sampleFunction("b", BIG)]).length === 0, "80 kod satırlık işlev büyük sayıldı");
+  check(rules("src/iki.ts", [big("a"), big("b")]).length === 1, "iki büyük birimli dosya yakalanmadı");
+  check(rules("src/tek.ts", [big("a"), sampleFunction("y1", 5), "const y2 = () => 1;"]).length === 0,
+    "bir büyük birim ve küçük yardımcılar yakalandı");
+  const method = (name) => big(name).replace(/^function /, "  ");
+  check(rules("src/sinif.ts", [`class K {\n${method("m1")}\n${method("m2")}\n}`]).length === 0, "iki büyük yöntemli tek sınıf yakalandı");
+  const nested = `function dis() {\n${big("ic")}\n  return ic;\n}`;
+  check(rules("src/ic.ts", [nested]).length === 0, "iç içe büyük işlev dıştaki birimden ayrı sayıldı");
+
+  const counts = { "src/a.ts": 3, "src/b.ts": 2, "src/c.ts": 1, "src/d.ts": 2 };
+  const fns = Object.entries(counts).flatMap(([f, n]) => one(f, Array.from({ length: n }, (_, i) => big(`u${i}`)).join("\n")));
+  const errs = checkUnitRules(fns, [[2, "src/a.ts"], [3, "src/b.ts"], [2, "src/c.ts"], [2, "src/d.ts"]]);
+  const has = (file, word) => errs.some((e) => e.startsWith(`${file} — `) && e.includes(word));
+  check(has("src/a.ts", "arttı"), "tavanını aşan dosya girişi yakalanmadı");
+  check(has("src/b.ts", "tavanı 2 değerine indir"), "tavanının altına inen dosya girişi yakalanmadı");
+  check(has("src/c.ts", "girişi sil"), "1'e inen dosya girişi yakalanmadı");
+  check(errs.length === 3, `dosya listesi örneğinde beklenmeyen hata sayısı: ${errs.length}`);
+}
+
+/** Kendi sınaması: asıl ölçümden önce, betiğin ürettiği örnek kaynakla. Tutmazsa hata fırlatır. */
+function selfTest() {
+  const fails = [];
+  let count = 0;
+  const check = (ok, what) => {
+    count++;
+    if (!ok) fails.push(what);
+  };
+  selfTestSize(check);
+  selfTestUnits(check);
   if (fails.length) throw new Error(`kendi sınaması tutmadı: ${fails.join("; ")}`);
   return count;
 }
@@ -305,10 +416,15 @@ function main() {
       errors.push(`${file} — ${e.message}`);
     }
   }
-  errors.push(...checkRules(functions, FROZEN));
+  errors.push(...checkRules(functions, FROZEN), ...checkUnitRules(functions, FROZEN_UNITS));
   const excess = functions.reduce((s, f) => s + Math.max(0, f.size - LIMIT), 0);
+  const big = bigUnitsByFile(functions);
+  const multi = [...big.values()].filter((units) => units.length > 1);
   console.log(`Fonksiyon boyu: ${files.length} dosya, ${functions.length} işlev, ${FROZEN.length} liste girişi, `
-    + `toplam fazlalık ${excess} satır (sınır ${LIMIT} kod satırı; kendi sınaması ${selfCount} durum tuttu).`);
+    + `toplam fazlalık ${excess} satır (sınır ${LIMIT} kod satırı); ${BIG} satır kuralı: `
+    + `${functions.filter((f) => f.size > BIG).length} işlev ${BIG} satırı geçiyor (${big.size} dosyada), birden çok büyük birimli `
+    + `${multi.length} dosya, fazla birim ${multi.reduce((s, u) => s + u.length - 1, 0)}, ${FROZEN_UNITS.length} liste girişi `
+    + `(kendi sınaması ${selfCount} durum tuttu).`);
   if (errors.length === 0) {
     console.log("✓ temiz");
     return 0;

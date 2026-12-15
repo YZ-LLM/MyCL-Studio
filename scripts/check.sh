@@ -143,8 +143,14 @@ fi
 # 2026-12-15 (prompt 258, Ümit): MyCL'in kendi kaynağında yorum ve boş satırlar çıkınca hiçbir fonksiyon 200 kod satırını
 # geçemez. Bugün geçen 30 işlev betiğin içindeki listede bugünkü boyunda dondurulur; liste büyüyemez. Atlama dalı yok.
 # Yalnız MyCL'in kendi kodu ölçülür (prototypes/ hariç); hedef projelerin kapılarına bu sınır eklenmez.
-step "10/10 Fonksiyon boyu (en çok 200 kod satırı)"
-if node scripts/function-size.mjs; then ok "fonksiyon boyu sınırı tutuyor"; else bad "fonksiyon boyu sınırı aşıldı ya da dondurulmuş liste güncel değil (yukarıdaki ✗ satırları)"; fi
+# Prompt 259 (Ümit): 80 kod satırını geçen fonksiyon kendi dosyasında durur; bir dosyada en çok bir büyük birim.
+# Bugün birden çok büyük birim taşıyan 13 dosya betiğin içindeki ikinci listede dondurulur.
+step "10/10 Fonksiyon boyu (en çok 200 kod satırı; 80'i geçen fonksiyon kendi dosyasında)"
+if node scripts/function-size.mjs; then
+  ok "iki kural da tutuyor: 200 satır sınırı ve dosya başına tek büyük birim"
+else
+  bad "fonksiyon 200 kod satırını geçti, bir dosyaya ikinci büyük birim (80'i geçen fonksiyon) eklendi ya da dondurulmuş listelerden biri güncel değil (yukarıdaki ✗ satırları)"
+fi
 
 printf '\n'
 if [ "$fail" -eq 0 ] && [ "$skipped" -gt 0 ]; then

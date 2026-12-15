@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **80 kod satırını geçen fonksiyon kendi dosyasında durur: ölçüm betiğine ikinci kural; bugün uymayan 13 dosya dondurulur (prompt 259).**
+  - Neden: Ümit (2026-12-15) büyük fonksiyonların ayrı dosyaya alınmasını istedi ve sınırı kendisi seçti: "80 satır". Kapsam 258'deki gibi yalnız MyCL'in kendi kodu.
+  - Yazılan: `scripts/function-size.mjs` genişledi (yeni dosya yok). Birim, dosyanın en üst düzeyindeki her deyimdir; sınıf tek birimdir. İçinde boyu 80'i geçen en az bir işlev bulunan birim büyüktür. Bir dosyada en çok bir büyük birim bulunur. Bugün uymayan 13 dosya betiğin içindeki ikinci tabloda `[tavan, dosya]` olarak dondurulur; liste gerçekle uyuşmazsa (sayı artarsa, tavanın altına inerse, 1'e ya da 0'a inerse) adım düşer. Kendi sınamasına bu kuralın dokuz örneği eklendi (toplam 21 durum). `check.sh` 10. adımının etiketi ve hata iletisi iki kuralı da söyler.
+  - İlk ölçüm (`d6fb676`): 80 satırı geçen 144 işlev, 90 dosyada; birden çok büyük birimli 13 dosya, taşınması gereken 36 birim.
+  - Davranış regresyonu (kural 14): MyCL'in çalışma zamanı değişmedi (kaynak dosyasına dokunulmadı). 200 satır kuralı, listesi ve kendi sınaması değişmedi; `check.sh`'in öteki dokuz adımı aynı. Bilerek değişen: 10. adım bir dosyaya ikinci büyük birim eklenince de düşer.
+  - Kırılma riski: 80 satırı geçen yeni fonksiyon, içinde zaten büyük birim bulunan bir dosyaya yazılırsa CI düşer; bu bilerek böyle.
+  - Kural 15: yeni modül yok; prompt 258'in ölçüm betiği genişledi.
+
 - **Fonksiyon boyu kuralı: MyCL'in kendi kaynağında hiçbir fonksiyon 200 kod satırını geçemez; bugün geçen 30 işlev bugünkü boyunda dondurulur (prompt 258).**
   - Neden: Ümit (2026-12-15): "eskiden yazılanlar ve yeni yazılacaklar, yorum ve boş satırlar çıkınca max 200 satır olabilir." Kapsam yalnız MyCL'in kendi kodu; hedef projelere ve `prototypes/` altına uygulanmaz. Depoda fonksiyon boyu ölçen hiçbir şey yoktu.
   - Yazılan: `scripts/function-size.mjs` (yeni). Kökteki `typescript` paketiyle git'in izlediği `.ts .tsx .mts .cts .js .jsx .mjs .cjs` dosyalarını çözümler (`prototypes/` ve `.d.ts` hariç). Boy, işlevin ilk simgesinden son satırına kadar üzerinde simge bulunan satır sayısıdır; tek muafiyet test dosyasında `describe` ya da `suite` geri çağrısıdır. Bugün 200'ü geçen 30 işlev betiğin içindeki tabloda tavanla dondurulur; liste gerçekle uyuşmazsa adım düşer. Betik her koşuda önce kendi sınamasını yapar (12 durum); dosya yoksa ya da çözümlenemezse "temiz" demez. `scripts/check.sh` 10. adımı bunu koşar; öteki adımların yalnız etiketi 1/10 … 9/10 oldu.
