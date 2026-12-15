@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **Fonksiyon boyu kuralı: MyCL'in kendi kaynağında hiçbir fonksiyon 200 kod satırını geçemez; bugün geçen 30 işlev bugünkü boyunda dondurulur (prompt 258).**
+  - Neden: Ümit (2026-12-15): "eskiden yazılanlar ve yeni yazılacaklar, yorum ve boş satırlar çıkınca max 200 satır olabilir." Kapsam yalnız MyCL'in kendi kodu; hedef projelere ve `prototypes/` altına uygulanmaz. Depoda fonksiyon boyu ölçen hiçbir şey yoktu.
+  - Yazılan: `scripts/function-size.mjs` (yeni). Kökteki `typescript` paketiyle git'in izlediği `.ts .tsx .mts .cts .js .jsx .mjs .cjs` dosyalarını çözümler (`prototypes/` ve `.d.ts` hariç). Boy, işlevin ilk simgesinden son satırına kadar üzerinde simge bulunan satır sayısıdır; tek muafiyet test dosyasında `describe` ya da `suite` geri çağrısıdır. Bugün 200'ü geçen 30 işlev betiğin içindeki tabloda tavanla dondurulur; liste gerçekle uyuşmazsa adım düşer. Betik her koşuda önce kendi sınamasını yapar (12 durum); dosya yoksa ya da çözümlenemezse "temiz" demez. `scripts/check.sh` 10. adımı bunu koşar; öteki adımların yalnız etiketi 1/10 … 9/10 oldu.
+  - İlk ölçüm (`0ad9813`): 653 dosya, 14.666 işlev (describe geri çağrıları sayılmadan), 30 liste girişi, toplam 12.580 kod satırı, sınırın üstündeki fazlalık 6.580.
+  - Davranış regresyonu (kural 14): MyCL'in çalışma zamanındaki hiçbir davranış değişmedi (kaynak dosyasına dokunulmadı); `check.sh`'in dokuz adımının içeriği ve sonucu aynı. Bilerek değişen: `npm run check` ve CI on adım koşar; 200 kod satırını geçen yeni fonksiyon, büyüyen ya da listesi güncellenmemiş dondurulmuş fonksiyon denetimi düşürür.
+  - Testler: betiğin kendi sınaması (201 yakalanır, 200 yakalanmaz, yorum ve boşlukla 300 satıra uzatılmış 200 yakalanmaz, metin sabitinin her satırı sayılır, test dosyasında `describe` ölçülmez ama içindeki 201 satırlık `it` yakalanır, tavanını aşan, tavanının altına inen, 200'e inen ve artık olmayan liste girişleri ayrı ayrı yakalanır).
+  - Kırılma riski: dondurulmuş bir işlevi küçülten değişiklik tavanı aynı değişiklikte indirmezse CI düşer; bu bilerek böyle.
+  - Kural 15: denetimi Ümit bu konuşmada istedi. Yeni dosya hiçbir modülün yerine geçmiyor; var olan dokuz adımın hiçbiri fonksiyon boyu ölçmüyor. Yeni bağımlılık yok; MyCL'in çalışma zamanı değişmedi.
+
 - **Fazlar sırayla yürür: tek sıra kapısı; haftalık limit bekle ve devam yolunda (prompt 256, deneme 281).**
   - Neden: deneme 281'de Faz 2 "You've hit your weekly limit" ile düştü; metin limit sayılmadı. Hata çözümlemesinin seçtiği `backend-only` düzeltme göstergeyi 7'ye yazıp Faz 8'i başlattı (Faz 3–7 hiç koşmadı); Faz 8 "spec.md missing" ile üç kez düştü. Ümit: fazlar kod satırları gibi sırayla yürür.
   - Yazılan (yeni modül yok):

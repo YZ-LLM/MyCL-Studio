@@ -76,6 +76,7 @@ Her değişiklikten sonra çalıştırılacak tek komut `npm run check`'tir ([sc
 | 7 | Kodun kullandığı her dış aracı `setup.sh` kuruyor mu |
 | 8 | Her ölçüm boyutu ya tüm profillerde tanımlı ya da dilden bağımsız bir taramaya sahip mi |
 | 9 | İzlenen kaynak ve şablon dosyalarında (`orchestrator/src`, `orchestrator/*.mjs`, `orchestrator/test`, `assets/templates`) ham denetim karakteri (sekme, satır sonu ve satır başı dışında 0x00-0x1F) var mı; varsa dosya ve satırıyla düşer. Bilinçli kullanım kaçış dizisiyle yazılır (`"\0"`, `"\x1f"`) |
+| 10 | Fonksiyon boyu ([scripts/function-size.mjs](../scripts/function-size.mjs)): MyCL'in kendi kaynağında hiçbir fonksiyon 200 kod satırını geçemez. Git'in izlediği `.ts .tsx .mts .cts .js .jsx .mjs .cjs` dosyaları ölçülür; `prototypes/` altı ve `.d.ts` hariç. Hedef projelerin kapılarına bu sınır eklenmez. Boy, işlevin ilk simgesinden (JSDoc ve baştaki yorum hariç) son satırına kadar üzerinde en az bir simge bulunan satırların sayısıdır: yalnız yorum ya da boşluk olan satır sayılmaz, çok satırlı metin sabitinin her satırı sayılır, iç içe işlevin satırları dıştakine de sayılır. Tek muafiyet: test dosyasında doğrudan `describe` ya da `suite` çağrısına verilen geri çağrı ölçülmez (`it`, `test` ve kanca geri çağrıları ölçülür). Bugün sınırı geçen 30 işlev betiğin içindeki listede bugünkü boyunda dondurulur: listeye giriş eklenmez, tavan yükseltilmez; boy küçülünce tavan aynı değişiklikte indirilir, 200'e inen giriş silinir; taşınan ya da adı değişen işlevin yolu ve adı güncellenir. Liste gerçekle uyuşmazsa (tavanı aşan, tavanın altına inen, 200'e inen ya da artık olmayan giriş) adım düşer. Betik her koşuda önce kendi sınamasını yapar; ölçülecek dosya yoksa ya da bir dosya çözümlenemezse "temiz" demez. Rust kabuğu (`src-tauri/src`) bu adımla ölçülmez; betik bunu her koşuda yazar. |
 
 CI ([.github/workflows/check.yml](../.github/workflows/check.yml)) `main`'e her push'ta ve her pull request'te Ubuntu üzerinde `npm run check` çalıştırır; ayrıca macOS ve Ubuntu üzerinde Tauri kabuğunu `cargo check` ile derler.
 
@@ -99,5 +100,5 @@ assets/           stack profilleri, ajan istemleri, şablonlar, semgrep kurallar
 prototypes/       golden prototipler: yeni projeye kopyalanan başlangıç dosyaları
 browser-bridge/   arayüzü Tauri olmadan tarayıcıda çalıştıran köprü
 e2e/              tarayıcıda uçtan uca betikler
-scripts/          check.sh, deploy.sh, desktop-icon.sh
+scripts/          check.sh, function-size.mjs, deploy.sh, desktop-icon.sh
 ```
