@@ -1,5 +1,20 @@
 ## 2026-11-28
 
+- **Test geçerliliği yoklaması denemediği bozukluğu "yakalandı" saymaz (prompt 261).**
+  - Neden (deneme 284, `toplanti-odasi-284`): ana Faz 8 geçişinde `server/app.js:13` ve `server/db.js:45` kaçtı, güçlendirme Faz 9'a ertelendi. Son geçişte süre sınırı üçüncü adayı kesti (`tried=2`), `server/db.js:45` hiç denenmedi; yine de "güçlendirme turundan sonra testler bozulan davranışların hepsini yakaladı" yazıldı. İki kök: sabit 3 kat süre sınırı ikinci deneme biraz yavaşsa üçüncüyü kesiyordu ve kesilme hiçbir yere yazılmıyordu; ertelenen geçiş kaçanların kendisini saklamıyordu, son geçiş yalnız kendi denediklerine bakıyordu.
+  - Yazılan:
+    - `runLineMutations`: süre çarpanı `want + 2` (sabit 3 değil); hedefe varmadan kesilirse `untried` (denenmeyen aday sayısı, hedefe göre) döner; `timeLimit: false` seçeneği yalnız yavaş takım kuralını bırakır.
+    - `probeTestValidity`: `first` (saklanan kaçanlar) taze adaylardan önce, süre sınırı olmadan denenir; taze adaylardan aynısı çıkarılır; yavaş takımda taze adaylar denenmez. Sonuçta `untried` ve `stored`.
+    - Özet: `mutation-probe-summary` ayrıntısına `stored=K` ve `untried=N`; sohbet satırına "süre sınırı yüzünden N aday denenmedi".
+    - Durum: `probe_strengthen.survivors` (dosya, satır, kural, `before`, `after`); ertelenen geçişlerde birikir, tekrar saklanmaz, yeni istekte `ts` eşleşmesiyle sıfırlanır. Eski durum dosyası boş liste sayılır (`parseStoredSurvivors`).
+    - Saf karar yardımcıları `test-validity.ts` içinde: `reconcileStoredSurvivors` (güçlendirmeye girecekler, yeniden ölçülemeyenler, saklanacak liste), `probeStrengthenVerdict` ("hepsini yakaladı" denebilir mi, açık kalanlar), `unmeasuredLines`, `probeUnverifiedLine`, `mutationKey`, `uniqueMutations`.
+    - Faz 8 `runMutationProbe`: güçlendirmenin açıldığı ya da "final" geçişte saklananlar önce denenir; yeniden ölçülemeyen her biri `mutation-probe-stored-unmeasured` kaydı ve sohbette adıyla yazılır; "hepsini yakaladı" iletisi ve kaydı yalnız açık kalan yoksa; yoksa sayı ve kalanlar yazılır, `pending` açık kalır. Yeniden denemede eşleşme bozukluğun kimliğiyle (aynı satırda iki kural ayrılır).
+  - Kural 15: yeni modül yok, yeni kapı türü yok, yeni depo yok; var olan `probe_strengthen` durumu ve var olan yoklama kapısı sıkılaştırıldı.
+  - Davranış regresyonu (kural 14): hızlı takımda 3 aday yine 3 deneme; yavaş takımda yine tek deneme (kalanlar artık `untried` olarak görünür); geçersiz ve değişmiş aday yine sayılmaz; `mutation-probe-not-run` yolu aynı; model önerisi yolu (`want: 1`) aynı; erteleme kuralı (`probeStrengthenStep`) aynı; güçlendirme turunun takımı kırma ve üretim kodu reddi geri alması aynı; `tdd-tests-weak` uyarısı aynı, faz kilitlenmez. Saklanan kaçan yokken bütün iletiler ve kayıtlar bugünküyle aynı.
+  - Testler: `test-validity.test.ts` (eşit ve yüzde 50 yavaş denemeler, çok sayıda geçersiz aday, süre sınırı kapalı, yavaş takım, `untried` özet ve sohbet satırı, saklananların önce denenmesi, uzlaştırma, "changed" adıyla yazılır, karar, eski durum, Faz 8 kablolaması); `mutation-rules.test.ts` süre testi yeni kurala göre (eski 3 kat beklentisi bilerek değişti); `risk-fix-passes.test.ts` işaret kapanma satırı.
+  - Belgeler: `docs/kapilar-ve-hukum.md` test geçerliliği yoklaması bölümü. README bu ayrıntıyı anlatmıyor, değişmedi.
+  - Kırılma riski: son geçiş artık saklanan kaçanları da denediği için süre uzayabilir (sayıları küçük); satırı değişen saklanan kaçan "yeniden ölçülemedi" diye açık kalır ve `pending` kapanmaz.
+
 - **Onay sorusunda "Revize": belgenin tamamı görünür, kullanıcı yer yer alıntılayıp fikir yazar, hepsi tek cevapta gider (prompt 260).**
   - Neden: Ümit: "Revizeyi seçince şartnamenin tamamını göstersin. Sonra istediği yerleri alıntılayıp cevap yazabilir. Bir cevap yazdığı zaman hemen mycl çalışmaya başlamasın. … Hepsini birlikte gönderir mycl e." Bugüne kadar "Revize" tek tıkla gidiyordu ve ajana yalnız "kullanıcı revize istedi" yazılıyordu; kullanıcı neyin değişmesini istediğini söyleyemiyordu.
   - Yazılan:

@@ -173,7 +173,7 @@ describe("çalıştırma (geçici dizin, sahte test koşucusu)", () => {
     expect(seen[0]).toContain("on = false");
     expect(await readFile(join(root, "a.ts"), "utf-8")).toBe("export const on = true;\nexport const n = 1;\nexport const k = 2;\n");
   });
-  it("süre: ilk koşu 60 sn'den uzunsa tek deneme (slow); toplam ilk koşunun 3 katını aşmaz", async () => {
+  it("süre: ilk koşu 60 sn'den uzunsa tek deneme (slow); toplam ilk koşunun want + 2 katını aşmaz (prompt 261 A)", async () => {
     await write("a.ts", "a = true\nb = true\nc = true\n");
     const muts = deterministicMutations(["a = true", "b = true", "c = true"]).map((x) => ({ file: "a.ts", ...x }));
     let t = 0;
@@ -183,15 +183,18 @@ describe("çalıştırma (geçici dizin, sahte test koşucusu)", () => {
     });
     expect(slow.attempts.length).toBe(1);
     expect(slow.slow).toBe(true);
+    expect(slow.untried).toBe(2); // prompt 261 B: kalan iki aday görünür
+    // Prompt 261 A: eski sabit 3 katta 10 + 15 = 25 sn'den sonra üçüncü kesiliyordu (deneme 284); şimdi sınır 10 × 5 = 50 sn.
     let t2 = 0;
     const steps = [10_000, 15_000, 1_000];
     let k = 0;
-    const capped = await runLineMutations({
+    const all = await runLineMutations({
       projectRoot: root, testCmd: "t", mutations: muts, now: () => t2,
       runCmd: async () => { t2 += steps[k++]!; return { code: 1, stdout: "", stderr: "" }; },
     });
-    expect(capped.attempts.length).toBe(2); // 10 + 15 = 25 sn; üçüncü 25 + 10 > 30 → durur
-    expect(capped.slow).toBe(false);
+    expect(all.attempts.length).toBe(3);
+    expect(all.slow).toBe(false);
+    expect(all.untried).toBe(0);
   });
   it("kurallar aday ürettiyse model çağrılmaz; aday yoksa model önerisi yedek", async () => {
     const cfg = { selected_models: { model_tiers: {} } } as unknown as MyclConfig;
@@ -266,8 +269,10 @@ describe("özet, istek ve Faz 8 akışı", () => {
     expect(body.indexOf('await d.audit("tdd-green", `final suite (MyCL anchor) after ${t.auditName}: green`);')).toBeGreaterThan(body.indexOf("if (res.code !== 0) {"));
     const probe = p8.slice(p8.indexOf("private async runMutationProbe("), p8.indexOf("private async strengthenTestsForSurvivors("));
     // Prompt 170: güçlendirme yalnız `probeStrengthenStep` izin verince; ertelenen geçiş de kayıt ve uyarıyı yazar.
-    expect(probe).toContain("still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);");
-    expect(probe.indexOf('event: "tdd-tests-weak",')).toBeGreaterThan(probe.indexOf("still = await this.strengthenTestsForSurvivors("));
+    // Prompt 261 C: güçlendirmeye bu geçişin kaçanları ve yine kaçan saklananlar birlikte girer.
+    expect(probe).toContain("still = rec.survived.length > 0 ? await this.strengthenTestsForSurvivors(testCmd, rec.survived) : [];");
+    expect(probe.indexOf("await this.strengthenTestsForSurvivors(")).toBeGreaterThan(-1);
+    expect(probe.indexOf('event: "tdd-tests-weak",')).toBeGreaterThan(probe.indexOf("await this.strengthenTestsForSurvivors("));
     expect(probe).toContain('await this.recordProbeTrace("mutation-probe-summary", sum.summaryDetail);');
     // yoklamanın koştuğu geçişler değişmedi: yalnız gerçek yeşil takımda, ana ve düzeltme geçişinde
     expect(p8).toContain("if (res.code === 0) {\n      await this.runMutationProbe(cmd);");

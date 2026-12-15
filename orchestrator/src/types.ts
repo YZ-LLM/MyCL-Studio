@@ -644,8 +644,16 @@ export interface State {
    * Prompt 170: test güçlendirme bu istekte bir kez, kod kesinleşince (`ts` = bu isteğin `iteration_started_at`; başka isteğe
    * aitse yok sayılır). `pending`: ertelenen son yoklamada kaçan bozukluk vardı; `done`: Faz 9 dağıtımında güçlendirme turu
    * açıldı (sürdürmede ikinci kez açılmaz); `cmd`: ertelenen ölçümün test komutu (profilde komut yoksa sona eklenen geçiş kullanır).
+   * Prompt 261: `survivors`: bu istekte kaçan ve henüz yakalandığı ölçülmemiş bozukluklar (geçişler boyunca birikir; son geçişte
+   * taze adaylardan önce denenir). Yoksa boş liste sayılır (eski durum dosyası).
    */
-  probe_strengthen?: { ts: number; pending: boolean; done: boolean; cmd?: string };
+  probe_strengthen?: {
+    ts: number;
+    pending: boolean;
+    done: boolean;
+    cmd?: string;
+    survivors?: Array<{ file: string; line: number; rule: string; before: string; after: string }>;
+  };
   /**
    * Prompt 170: Faz 9 dağıtımının o anki kod geçişi için yoklama kipi (dağıtım koyar, geçiş bitince temizler). "final" →
    * güçlendirme açılabilir; "defer" → yalnız ölçülür. Yoksa: ana geçiş ölçer, Faz 9 dışındaki düzeltme geçişleri bugünkü gibi.

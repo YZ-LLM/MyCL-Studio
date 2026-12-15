@@ -37,9 +37,16 @@ import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./bas
 import {
   mutationAttemptDetail,
   mutationFixRequest,
+  mutationKey,
+  parseStoredSurvivors,
+  probeStrengthenVerdict,
   probeTestValidity,
+  probeUnverifiedLine,
+  reconcileStoredSurvivors,
   runLineMutations,
   summarizeMutationProbe,
+  uniqueMutations,
+  unmeasuredLines,
   type LineMutation,
 } from "./test-validity.js";
 import { adversarialTimingDetail, attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
@@ -710,7 +717,7 @@ export function probeStrengthenStep(p: {
 /** SAF (prompt 170): bu isteğin güçlendirme durumu (`ts` başka isteğe aitse boş başlar). */
 export function probeStrengthenFor(
   s: Pick<State, "probe_strengthen" | "iteration_started_at">,
-): { ts: number; pending: boolean; done: boolean; cmd?: string } {
+): NonNullable<State["probe_strengthen"]> {
   const ts = s.iteration_started_at ?? 0;
   return s.probe_strengthen && s.probe_strengthen.ts === ts ? { ...s.probe_strengthen } : { ts, pending: false, done: false };
 }
@@ -4486,6 +4493,17 @@ export class Phase8Controller {
             log.warn("phase-8", "değişen satırlar okunamadı — dosyaların bütün satırları aday", e);
             return null;
           });
+    // Prompt 170: güçlendirme kod kesinleşince bir kez (koşu 149-150: kod geçişlerinin her birinde tur açıldı, ara geçişler aynı
+    // satırları yeniden değiştirdi). Ertelenen geçiş yalnız ölçer: kayıt ve uyarı bugünkü gibi, kaçan var işareti durumda kalır.
+    const step = probeStrengthenStep({
+      isFixMode: this.isFixMode || this.probeStandalone,
+      mode: this.probeMode(),
+      doneThisRequest: probeStrengthenFor(this.state).done,
+    });
+    // Prompt 261 C: önceki geçişlerde kaçan (saklanan) bozukluklar son geçişte ya da güçlendirmenin açıldığı geçişte taze
+    // adaylardan ÖNCE denenir; ara geçişte olduğu gibi kalır.
+    const stored = parseStoredSurvivors(probeStrengthenFor(this.state).survivors);
+    const storedTried = step.strengthen || this.probeMode() === "final";
     const run = await probeTestValidity({
       config: this.config,
       projectRoot: this.state.project_root,
@@ -4493,9 +4511,17 @@ export class Phase8Controller {
       candidateFiles: changed,
       changedLines,
       runCmd: (c) => this.runCmdResult(c),
+      first: storedTried ? stored : [],
     });
     for (const a of run.attempts) await this.recordProbeTrace("mutation-probe-attempt", mutationAttemptDetail(a));
     const sum = summarizeMutationProbe(run);
+    const rec = reconcileStoredSurvivors({ attempts: run.attempts, stored, storedTried });
+    if (rec.unmeasured.length > 0) {
+      const u = unmeasuredLines(rec.unmeasured);
+      for (const d of u.details) await this.recordProbeTrace("mutation-probe-stored-unmeasured", d);
+      emitChatMessage("system", u.chatLine);
+    }
+    this.keepSurvivors(rec.keep);
     if (sum.meaningful === 0) {
       // Prob KOŞAMADI ya da hiçbir deneme sonuç vermedi (aday yok, öneri yok, derleme hatası, dosya değişti, koşu hatası).
       // "🧬 başlıyor" ilan edildi → GÖRÜNÜR (KATI#4). Tanı olayı `mutation-probe-not-run` (kapı son TEST SONUCUNA bakar).
@@ -4509,37 +4535,44 @@ export class Phase8Controller {
     }
     await this.recordProbeTrace("mutation-probe-summary", sum.summaryDetail);
     emitChatMessage("system", sum.chatLine);
-    if (sum.survived.length === 0) {
+    if (sum.survived.length === 0 && (rec.keep.length === 0 || !storedTried)) {
       // POZİTİF İZ (2026-09-10): "koştu ve temiz" ile "hiç koşmadı" ayırt edilsin (katman raporu).
       await this.recordProbeTrace("mutation-probe-caught", `${sum.caught} yakalandi (${run.source})`);
       // Yalnız bütün isteğe bakan ölçüm "kaçan yok" diyebilir; düzeltme geçişinin dar ölçümü ana geçişin kaçanlarını silmez.
-      if (!this.isFixMode || this.probeMode() === "final") this.setProbeStrengthen({ pending: false });
+      // Prompt 261 D: önceki geçişlerin saklanan kaçanları bu geçişte yakalandığı ölçülmediyse işaret kapanmaz.
+      if (rec.keep.length === 0 && (!this.isFixMode || this.probeMode() === "final")) this.setProbeStrengthen({ pending: false });
       return;
     }
-    // Prompt 170: güçlendirme kod kesinleşince bir kez (koşu 149-150: kod geçişlerinin her birinde tur açıldı, ara geçişler aynı
-    // satırları yeniden değiştirdi). Ertelenen geçiş yalnız ölçer: kayıt ve uyarı bugünkü gibi, kaçan var işareti durumda kalır.
-    const step = probeStrengthenStep({
-      isFixMode: this.isFixMode || this.probeStandalone,
-      mode: this.probeMode(),
-      doneThisRequest: probeStrengthenFor(this.state).done,
-    });
     let still: Array<{ file: string } & LineMutation>;
     if (!step.strengthen) {
-      await this.recordProbeTrace("mutation-probe-strengthen-deferred", `${sum.survived.length} kacan; ${step.reason}`);
+      if (rec.survived.length > 0) {
+        await this.recordProbeTrace("mutation-probe-strengthen-deferred", `${rec.survived.length} kacan; ${step.reason}`);
+      }
       // Komut da saklanır: sona eklenen geçiş profilde komut yoksa ajanın koştuğu komutu kullanır (ana geçişteki gibi).
       this.setProbeStrengthen({ pending: true, cmd: testCmd });
-      still = [...sum.survived];
+      still = [...rec.survived];
     } else {
       // Prompt 161: sonuç doğursun — yakalanmayan bozukluk için TEK test güçlendirme turu, sonra aynı bozukluklar yeniden.
-      still = await this.strengthenTestsForSurvivors(testCmd, sum.survived);
+      // Prompt 261 C: yeniden denemede yine kaçan saklananlar bu geçişin kaçanlarıyla birlikte girer.
+      still = rec.survived.length > 0 ? await this.strengthenTestsForSurvivors(testCmd, rec.survived) : [];
       // Faz 9 dağıtımının güçlendirmesi bu istekte bir kez (sürdürmede yeniden açılmasın); durdurulan tur işaretlenmez.
       // Dağıtım dışı geçişler (hata/kapı düzeltmesi, tek faz koşusu) işaretlemez — bugünkü gibi.
       if (this.probeMode() === "final" && !this.userAborted) this.setProbeStrengthen({ done: true });
-      this.setProbeStrengthen({ pending: still.length > 0 });
     }
-    if (step.strengthen && still.length === 0) {
+    // Prompt 261 D: "hepsini yakaladı" yalnız bu geçişin kaçanları VE saklananların hepsi yeniden denemede yakalandıysa; yeniden
+    // ölçülemeyen ya da hâlâ kaçan varsa işaret açık kalır ve liste saklanır.
+    const verdict = probeStrengthenVerdict({ strengthen: step.strengthen, still, unmeasured: rec.unmeasured });
+    if (step.strengthen) {
+      this.keepSurvivors(verdict.open);
+      this.setProbeStrengthen({ pending: verdict.open.length > 0 });
+    }
+    if (verdict.allCaught) {
       await this.recordProbeTrace("mutation-probe-caught", "guclendirme turundan sonra hepsi yakalandi");
       emitChatMessage("system", "✅ Test geçerliliği: güçlendirme turundan sonra testler bozulan davranışların hepsini yakaladı.");
+      return;
+    }
+    if (still.length === 0) {
+      emitChatMessage("system", probeUnverifiedLine(rec.unmeasured, step.strengthen && rec.survived.length > 0));
       return;
     }
     // Hâlâ kaçıyor: bugünkü gibi uyarı + kayıt; faz KİLİTLENMEZ (eşdeğer bozukluk yanlış alarmı olabilir; döngü yok).
@@ -4560,10 +4593,17 @@ export class Phase8Controller {
   }
 
   /** Prompt 170: bu isteğin güçlendirme durumu; paylaşılan durum nesnesine ve statePatch'e (orkestratör kaydeder). */
-  private setProbeStrengthen(change: { pending?: boolean; done?: boolean; cmd?: string }): void {
+  private setProbeStrengthen(change: Partial<Omit<NonNullable<State["probe_strengthen"]>, "ts">>): void {
     const next = { ...probeStrengthenFor(this.state), ...change };
     this.state.probe_strengthen = next;
     this.statePatch = { ...this.statePatch, probe_strengthen: next };
+  }
+
+  /** Prompt 261 C: saklanan kaçan listesi; yalnız değiştiyse yazılır (bugünkü yollarda gereksiz durum yazımı olmasın). */
+  private keepSurvivors(list: ReadonlyArray<{ file: string } & LineMutation>): void {
+    const now = parseStoredSurvivors(probeStrengthenFor(this.state).survivors);
+    const same = now.length === list.length && now.every((m, i) => mutationKey(m) === mutationKey(list[i]!));
+    if (!same) this.setProbeStrengthen({ survivors: uniqueMutations(list) });
   }
 
   /**
@@ -4691,8 +4731,9 @@ export class Phase8Controller {
     });
     for (const a of retry.attempts) await this.recordProbeTrace("mutation-probe-attempt", `retry ${mutationAttemptDetail(a)}`);
     // Yeniden denemede sonuç vermeyen (değişmiş/geçersiz/hata) bozukluk "yakalandı" sayılmaz → kaçan sayılır (güvenli taraf).
+    // Prompt 261: eşleşme bozukluğun kimliğiyle (aynı satırda iki ayrı kural olabilir: saklanan ve taze kaçan birlikte girer).
     return survived.filter((m) => {
-      const a = retry.attempts.find((x) => x.file === m.file && x.line === m.line);
+      const a = retry.attempts.find((x) => mutationKey(x) === mutationKey(m));
       return !a || a.outcome !== "caught";
     });
   }

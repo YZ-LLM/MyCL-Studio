@@ -281,7 +281,8 @@ describe("kablolama (prompt 170)", () => {
     const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
     expect(p8).toContain('return this.probeMode() === "final" ? { ...this.state, fix_checkpoint_ref: undefined } : this.state;');
     expect(p8).toContain('if (this.probeMode() === "final" && !this.userAborted) this.setProbeStrengthen({ done: true });');
-    expect(p8).toContain('if (!this.isFixMode || this.probeMode() === "final") this.setProbeStrengthen({ pending: false });');
+    // Prompt 261 D: saklanan kaçan yakalandığı ölçülmeden işaret kapanmaz.
+    expect(p8).toContain('if (rec.keep.length === 0 && (!this.isFixMode || this.probeMode() === "final")) this.setProbeStrengthen({ pending: false });');
     expect(p8).toContain("this.setProbeStrengthen({ pending: true, cmd: testCmd });");
     expect(p8).toContain('(await resolveMechanicalCmd({ type: "profile_key", key: "test" }, this.state)) ?? probeStrengthenFor(this.state).cmd ?? null;');
     expect(p8).toContain('return this.strengthenLeftUnverified ? "fail" : "complete";');

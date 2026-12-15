@@ -127,12 +127,17 @@ export interface MutationProbeRun {
   attempts: MutationAttempt[];
   slow: boolean;
   note: string;
+  /** Prompt 261 B: süre sınırı ya da yavaş takım yüzünden denenmeden kalan aday sayısı (hedefe ulaşmak için gerekenler). */
+  untried: number;
+  /** Prompt 261 C: taze adaylardan önce denenen, önceki geçişlerde kaçan bozukluk sayısı. */
+  stored: number;
 }
 
 /**
  * Test geçerliliği yoklaması: önce KESİN kurallar (bu işte değişen üretim satırlarından en çok 3 bozukluk, dosyalara yayılarak);
  * kurallar hiç aday üretmezse model önerisi (yedek, tek bozukluk); o da yoksa koşmadı (`source: "none"`, gerekçe `note`'ta).
- * Her deneme uygula → test → geri al.
+ * Her deneme uygula → test → geri al. Prompt 261 C: `first` (önceki geçişlerde kaçan, saklanan bozukluklar) taze adaylardan
+ * ÖNCE ve hedef sayı ile süre sınırına takılmadan denenir; yalnız yavaş takım kuralı geçerlidir (o zaman taze aday denenmez).
  */
 export async function probeTestValidity(opts: {
   config: MyclConfig;
@@ -142,20 +147,42 @@ export async function probeTestValidity(opts: {
   changedLines: ReadonlyMap<string, ReadonlySet<number>> | null;
   runCmd: (cmd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
   max?: number;
+  first?: ReadonlyArray<{ file: string } & LineMutation>;
+  now?: () => number;
 }): Promise<MutationProbeRun> {
   const max = opts.max ?? 3;
+  const first = opts.first ?? [];
+  const pre =
+    first.length > 0
+      ? await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: first, runCmd: opts.runCmd, now: opts.now, timeLimit: false })
+      : { attempts: [], slow: false, untried: 0 };
+  const seen = new Set(first.map(mutationKey));
+  const merge = (source: MutationProbeRun["source"], r: { attempts: MutationAttempt[]; slow: boolean; untried: number }, note: string): MutationProbeRun => ({
+    source,
+    attempts: [...pre.attempts, ...r.attempts],
+    slow: pre.slow || r.slow,
+    untried: pre.untried + r.untried,
+    stored: pre.attempts.length,
+    note,
+  });
   // Geçersiz (derleme hatası) ya da değişmiş aday çıkarsa sıradakine geçilebilsin diye fazladan aday seçilir.
-  const cands = await ruleMutationCandidates(opts.projectRoot, opts.candidateFiles, opts.changedLines, max * 3);
+  const cands = (await ruleMutationCandidates(opts.projectRoot, opts.candidateFiles, opts.changedLines, max * 3)).filter(
+    (m) => !seen.has(mutationKey(m)),
+  );
   if (cands.length > 0) {
-    const r = await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: cands, runCmd: opts.runCmd, want: max });
-    return { source: "rules", ...r, note: "kesin kurallar" };
+    // Yavaş takımda bütün yoklama tek deneme: saklananlardan biri koştuysa taze adaylar denenmez, sayısı görünür kalır.
+    if (pre.slow) return merge("rules", { attempts: [], slow: true, untried: Math.min(cands.length, max) }, "kesin kurallar");
+    const r = await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: cands, runCmd: opts.runCmd, now: opts.now, want: max });
+    return merge("rules", r, "kesin kurallar");
   }
+  if (pre.slow) return merge("none", { attempts: [], slow: true, untried: 0 }, "test takımı yavaş: yalnız saklanan kaçan denendi");
   // Yedek de bu işte değişen dosyalarla sınırlı (git farkı biliniyorsa; inceleme bulgusu).
   const modelFiles = opts.changedLines === null ? opts.candidateFiles : opts.candidateFiles.filter((f) => opts.changedLines!.has(f));
   const sug = await modelSuggestedMutation({ ...opts, candidateFiles: modelFiles });
-  if ("note" in sug) return { source: "none", attempts: [], slow: false, note: sug.note };
-  const r = await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: [sug], runCmd: opts.runCmd, want: 1 });
-  return { source: "model", ...r, note: "model önerisi (kesin kurallar aday üretmedi)" };
+  if ("note" in sug) return merge("none", { attempts: [], slow: false, untried: 0 }, sug.note);
+  if (seen.has(mutationKey(sug))) return merge("none", { attempts: [], slow: false, untried: 0 }, "model önerisi saklanan kaçanla aynı");
+  const r = await runLineMutations({ projectRoot: opts.projectRoot, testCmd: opts.testCmd, mutations: [sug], runCmd: opts.runCmd, now: opts.now, want: 1 });
+  return merge("model", r, "model önerisi (kesin kurallar aday üretmedi)");
 }
 
 // ───────── Prompt 161 (Ümit'in isteği): KESİN kurallarla bozukluk ─────────
@@ -420,7 +447,8 @@ export interface MutationAttempt extends LineMutation {
 /**
  * Bozuklukları sırayla uygula → test komutunu koş → GERİ AL (try/finally; geri alma düşerse görünür log). Derleme/sözdizimi
  * hatası "invalid"; satır artık `before` değilse "changed". Süre: ilk koşu 60 sn'den uzunsa tek denemede durur
- * (`slow`), toplam ilk koşunun 3 katını aşmaz.
+ * (`slow`); toplam, ilk koşunun `want + 2` katını aşmaz (prompt 261 A). Hedefe varmadan kesilirse denenmeyen aday sayısı
+ * `untried`'da döner (prompt 261 B).
  */
 export async function runLineMutations(opts: {
   projectRoot: string;
@@ -431,7 +459,9 @@ export async function runLineMutations(opts: {
   want?: number;
   now?: () => number;
   slowMs?: number;
-}): Promise<{ attempts: MutationAttempt[]; slow: boolean }> {
+  /** Prompt 261 C: `false` → toplam süre sınırı yok (saklanan kaçanlar); yavaş takım kuralı yine geçerli. */
+  timeLimit?: boolean;
+}): Promise<{ attempts: MutationAttempt[]; slow: boolean; untried: number }> {
   const now = opts.now ?? Date.now;
   const slowMs = opts.slowMs ?? 60_000;
   const attempts: MutationAttempt[] = [];
@@ -441,12 +471,20 @@ export async function runLineMutations(opts: {
   let baseFromMeaningful = false;
   let totalMs = 0;
   let slow = false;
+  let untried = 0;
   const want = opts.want ?? opts.mutations.length;
-  for (const m of opts.mutations) {
-    if (attempts.filter((a) => a.outcome === "caught" || a.outcome === "survived").length >= want) break;
-    // Toplam ≈ test komutu süresinin 3 katı; çok hızlı takımda milisaniye oynaması sınırı tetiklemesin diye taban 1 sn.
-    if (slow) break;
-    if (firstMs !== null && totalMs + firstMs > Math.max(firstMs, 1000) * 3) break;
+  // Prompt 261 A (deneme 284): çarpan hedefe bağlı. Sabit 3 katta iki denemeden sonra toplam ≈ 2 × taban kalıyordu; ikinci deneme
+  // biraz yavaşsa üçüncü kesiliyordu. `want + 2` katında hedef sayıda deneme, sonrakiler yüzde 50 yavaş olsa da sığar; geçersiz
+  // adaylar yine sınırsız büyütmez. Çok hızlı takımda milisaniye oynaması sınırı tetiklemesin diye taban 1 sn.
+  const budgetFactor = want + 2;
+  for (const [i, m] of opts.mutations.entries()) {
+    const meaningful = attempts.filter((a) => a.outcome === "caught" || a.outcome === "survived").length;
+    if (meaningful >= want) break;
+    const overBudget = opts.timeLimit !== false && firstMs !== null && totalMs + firstMs > Math.max(firstMs, 1000) * budgetFactor;
+    if (slow || overBudget) {
+      untried = Math.min(opts.mutations.length - i, want - meaningful);
+      break;
+    }
     const abs = join(opts.projectRoot, m.file);
     let orig: string;
     try {
@@ -484,7 +522,7 @@ export async function runLineMutations(opts: {
     totalMs += ms;
     attempts.push({ ...m, outcome, ms });
   }
-  return { attempts, slow };
+  return { attempts, slow, untried };
 }
 
 /**
@@ -548,17 +586,147 @@ export function summarizeMutationProbe(run: MutationProbeRun): {
   const summaryDetail =
     `tried=${meaningful} caught=${caught.length} survived=${survivedA.length} source=${run.source}` +
     (other > 0 ? ` skipped=${other}` : "") +
-    (run.slow ? " slow_suite=1try" : "");
-  const src = run.source === "rules" ? "kesin kurallar" : "model önerisi";
+    (run.slow ? " slow_suite=1try" : "") +
+    (run.stored > 0 ? ` stored=${run.stored}` : "") +
+    (run.untried > 0 ? ` untried=${run.untried}` : "");
+  // Prompt 261: önceki geçişlerde kaçanlar da denendiyse kaynakta görünür (yalnız onlar denendiyse kaynak yalnız onlardır).
+  const src = [
+    run.source === "rules" ? "kesin kurallar" : run.source === "model" ? "model önerisi" : "",
+    run.stored > 0 ? `önceki geçişte kaçan ${run.stored} bozukluk önce` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
   const chatLine =
-    `🧬 Test geçerliliği: ${meaningful} bozukluk denendi (${src}) — ${caught.length} yakalandı, ${survivedA.length} kaçtı` +
+    `🧬 Test geçerliliği: ${meaningful} bozukluk denendi (${src || "model önerisi"}) — ${caught.length} yakalandı, ${survivedA.length} kaçtı` +
     (survivedA.length > 0 ? `: ${survivedA.map((a) => `${a.file}:${a.line} (${RULE_TR[a.rule]})`).join(", ")}` : "") +
     (run.slow ? " · test takımı yavaş olduğu için tek deneme" : "") +
+    (run.untried > 0 ? ` · süre sınırı yüzünden ${run.untried} aday denenmedi` : "") +
     ".";
   const counts = new Map<string, number>();
   for (const a of run.attempts) counts.set(a.outcome, (counts.get(a.outcome) ?? 0) + 1);
   const outcomeText = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(", ");
   return { meaningful, caught: caught.length, survived, summaryDetail, chatLine, outcomeText };
+}
+
+// ───────── Prompt 261 C ve D: ertelenen kaçanlar saklanır, son geçişte önce onlar denenir ─────────
+// Deneme 284: ana geçişte kaçan `server/db.js:45` son geçişte hiç denenmedi; "hepsini yakaladı" yalnız o geçişin denemelerine
+// bakıyordu. Artık kaçanlar adlarıyla durumda birikir; yeniden ölçülemeyen ("changed", derleme ya da koşu hatası, kesilme)
+// "yakalandı" sayılmaz.
+
+type StoredMutation = { file: string } & LineMutation;
+
+/** SAF: bir bozukluğun kimliği (aynı bozukluk iki kez saklanmaz, iki kez denenmez). */
+export function mutationKey(m: StoredMutation): string {
+  return `${m.file}\u0000${m.line}\u0000${m.rule}\u0000${m.after}`;
+}
+
+/** SAF: kimliğe göre tekrarsız liste (ilk geçen kalır); yalnız bozukluk alanları taşınır. */
+export function uniqueMutations(list: ReadonlyArray<StoredMutation>): StoredMutation[] {
+  const seen = new Set<string>();
+  const out: StoredMutation[] = [];
+  for (const m of list) {
+    const k = mutationKey(m);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ file: m.file, line: m.line, rule: m.rule, before: m.before, after: m.after });
+  }
+  return out;
+}
+
+/** SAF: durum dosyasındaki saklanan kaçanlar; alan yoksa ya da biçimi bozuksa o giriş yok sayılır (eski durum → boş liste). */
+export function parseStoredSurvivors(raw: unknown): StoredMutation[] {
+  if (!Array.isArray(raw)) return [];
+  const ok = (x: unknown): x is StoredMutation => {
+    if (typeof x !== "object" || x === null) return false;
+    const o = x as Record<string, unknown>;
+    return (
+      typeof o.file === "string" &&
+      typeof o.line === "number" &&
+      Number.isInteger(o.line) &&
+      o.line > 0 &&
+      typeof o.rule === "string" &&
+      Object.hasOwn(RULE_TR, o.rule) &&
+      typeof o.before === "string" &&
+      typeof o.after === "string"
+    );
+  };
+  return uniqueMutations(raw.filter(ok));
+}
+
+export type UnmeasuredReason = "changed" | "invalid" | "error" | "untried";
+const UNMEASURED_TR: Record<UnmeasuredReason, string> = {
+  changed: "satır değişti",
+  invalid: "derleme hatası",
+  error: "koşu hatası",
+  untried: "süre sınırı yüzünden denenmedi",
+};
+const UNMEASURED_ASCII: Record<UnmeasuredReason, string> = {
+  changed: "satir degisti",
+  invalid: "derleme hatasi",
+  error: "kosu hatasi",
+  untried: "sure siniri",
+};
+
+/**
+ * SAF: bu geçişin denemeleri ile saklanan kaçanları birleştir. `survived`: güçlendirmeye girecekler (bu geçişin kaçanları ve
+ * yeniden denemede yine kaçan saklananlar); `unmeasured`: yeniden ölçülemeyen saklananlar ve nedeni; `keep`: saklanacak liste.
+ * Saklananlar bu geçişte denenmediyse (`storedTried: false`) olduğu gibi kalır ve bu geçişin kaçanları onlara eklenir.
+ */
+export function reconcileStoredSurvivors(p: {
+  attempts: ReadonlyArray<MutationAttempt>;
+  stored: ReadonlyArray<StoredMutation>;
+  storedTried: boolean;
+}): { survived: StoredMutation[]; unmeasured: Array<{ m: StoredMutation; reason: UnmeasuredReason }>; keep: StoredMutation[] } {
+  const survived = uniqueMutations(p.attempts.filter((a) => a.outcome === "survived"));
+  if (!p.storedTried) return { survived, unmeasured: [], keep: uniqueMutations([...p.stored, ...survived]) };
+  const unmeasured: Array<{ m: StoredMutation; reason: UnmeasuredReason }> = [];
+  for (const m of uniqueMutations(p.stored)) {
+    const a = p.attempts.find((x) => mutationKey(x) === mutationKey(m));
+    if (!a) unmeasured.push({ m, reason: "untried" });
+    else if (a.outcome !== "caught" && a.outcome !== "survived") unmeasured.push({ m, reason: a.outcome });
+  }
+  return { survived, unmeasured, keep: uniqueMutations([...survived, ...unmeasured.map((u) => u.m)]) };
+}
+
+/**
+ * SAF (prompt 261 D): geçişin sonu — açık kalanlar (hâlâ kaçan ve yeniden ölçülemeyen) ve "hepsini yakaladı" denebilir mi.
+ * Yalnız güçlendirme açılan geçişte ve hiçbir bozukluk açık kalmadıysa evet.
+ */
+export function probeStrengthenVerdict(p: {
+  strengthen: boolean;
+  still: ReadonlyArray<StoredMutation>;
+  unmeasured: ReadonlyArray<{ m: StoredMutation }>;
+}): { open: StoredMutation[]; allCaught: boolean } {
+  const open = uniqueMutations([...p.still, ...p.unmeasured.map((u) => u.m)]);
+  return { open, allCaught: p.strengthen && open.length === 0 };
+}
+
+/** SAF: yeniden ölçülemeyen saklanan kaçanların kayıt ayrıntısı ve sohbet satırı (adlarıyla). */
+export function unmeasuredLines(unmeasured: ReadonlyArray<{ m: StoredMutation; reason: UnmeasuredReason }>): {
+  details: string[];
+  chatLine: string;
+} {
+  return {
+    details: unmeasured.map((u) => `${u.m.file}:${u.m.line} ${u.m.rule} yeniden olculemedi (${UNMEASURED_ASCII[u.reason]})`),
+    chatLine:
+      "⚠️ Test geçerliliği: önceki geçişte kaçan " +
+      unmeasured.map((u) => `${u.m.file}:${u.m.line} yeniden ölçülemedi (${UNMEASURED_TR[u.reason]})`).join(", ") +
+      " — yakalandı sayılmadı.",
+  };
+}
+
+/**
+ * SAF (prompt 261 D): kaçan kalmadı ama saklananlardan biri yeniden ölçülemedi → "hepsini yakaladı" yerine sayı ve kalanlar.
+ * `turnRan`: bu geçişte güçlendirme turu açıldı ve denenenlerin hepsi yakalandı.
+ */
+export function probeUnverifiedLine(unmeasured: ReadonlyArray<{ m: StoredMutation }>, turnRan: boolean): string {
+  const where = unmeasured.map((u) => `${u.m.file}:${u.m.line}`).join(", ");
+  return (
+    `ℹ️ Test geçerliliği: ${unmeasured.length} bozukluk yeniden ölçülemedi (${where}) — testlerin bozulan davranışların hepsini ` +
+    "yakaladığı doğrulanmadı" +
+    (turnRan ? "; güçlendirme turundan sonra yeniden denenenlerin hepsi yakalandı" : "") +
+    "."
+  );
 }
 
 /** SAF (prompt 166): istek metnindeki satırı sınırla (kesildiyse "…"). */
