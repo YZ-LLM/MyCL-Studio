@@ -977,12 +977,12 @@ export async function independentRealAppRewrite(p: {
   const run = await runGeneratedTest(root, specRel);
   await audit(run.ok ? "pass" : "fail");
   if (run.ok) return { outcome: "pass", independentRewrite: true };
-  const ev = await writeRealAppFailEvidence({ projectRoot: root, requestTs: requestIdentityOf(p.state).ts, slug: `${p.slug}-independent`, runs: [{ label: "independent run", output: run.output }] });
+  const evidence = await writeRealAppFailEvidence({ projectRoot: root, requestTs: requestIdentityOf(p.state).ts, slug: `${p.slug}-independent`, runs: [{ label: "independent run", output: run.output }] });
   return {
     outcome: "fail",
     failSnippet: extractFailSnippet(run.output),
     waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
-    ...("path" in ev ? { evidencePath: ev.path } : { evidenceError: ev.error }),
+    ...("path" in evidence ? { evidencePath: evidence.path } : { evidenceError: evidence.error }),
   };
 }
 

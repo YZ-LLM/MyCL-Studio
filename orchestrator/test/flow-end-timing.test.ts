@@ -32,7 +32,7 @@ describe("akış sonu adımlarının süre satırı (prompt 249)", () => {
     expect(vf).toContain("return { result: core.result, statePatch: dev.statePatch, toolCounts };");
     const idx = src("index.ts");
     expect(idx).toContain("const verifyTiming = adversarialTimingDetail({ ms: nowTs - verifyWindowStart, toolCounts: verifyToolCounts ?? {} });");
-    expect(idx).toContain('event: "realapp-verify-pass", caller: "mycl-orchestrator", detail: `${marker.fix_label ?? marker.bug_intent_tr.slice(0, 80)}${verifyTiming}`,');
+    expect(idx).toContain('event: "realapp-verify-pass", caller: "mycl-orchestrator", detail: `${marker.fix_label ?? marker.bug_intent_tr.slice(0, 80)}${result.independentRewrite ? ` (${INDEPENDENT_REWRITE_MARK})` : ""}${verifyTiming}`,');
     expect(idx).toContain("` ||${verifyTiming}`,");
     const ld = src("living-docs.ts");
     expect(ld).toContain("toolCounts[tu.name] = (toolCounts[tu.name] ?? 0) + 1;");
