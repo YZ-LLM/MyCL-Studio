@@ -4,9 +4,9 @@
 
 # MyCL Studio
 
-MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. Today MyCL's interface and the language it uses with you are Turkish, so you write what you want in Turkish. MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
+MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. You describe what you want in your own words, in your own language. MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
 
-It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React interface ([src/](src/)) and a Node orchestrator that runs the phases ([orchestrator/](orchestrator/)). It reaches the models through a Claude Code subscription (the `claude` command) or through the Anthropic API. The detailed documents linked below are also in Turkish.
+It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React interface ([src/](src/)) and a Node orchestrator that runs the phases ([orchestrator/](orchestrator/)). It reaches the models through a Claude Code subscription (the `claude` command) or through the Anthropic API.
 
 ## Phases
 
@@ -63,7 +63,7 @@ Start the application:
 npm run tauri dev
 ```
 
-On first launch the "Ayarlar" (Settings) window opens and asks you to choose the main model on the "Modeller" (Models) tab. Entering an API key is optional; if you leave it empty, MyCL works with the subscription only. Then you pick a project folder and write what you want in the chat box. Building packages, the desktop shortcut and the other commands are in the [installation and development](docs/kurulum-ve-gelistirme.md) document.
+On first launch the "Ayarlar" (Settings) window opens and asks you to choose the main model on the "Modeller" (Models) tab. Entering an API key is optional; if you leave it empty, MyCL works with the subscription only. Then you pick a project folder and write what you want in the chat box. Today the interface text and MyCL's replies are in Turkish, and so are the detailed documents linked in this README. Building packages, the desktop shortcut and the other commands are in the [installation and development](docs/kurulum-ve-gelistirme.md) document.
 
 ## License and contributing
 

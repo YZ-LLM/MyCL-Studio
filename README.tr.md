@@ -4,7 +4,7 @@
 
 # MyCL Studio
 
-MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. MyCL'in arayüzü ve seninle konuştuğu dil bugün Türkçedir; bu yüzden ne istediğini Türkçe yazarsın. MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
+MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. Ne istediğini kendi dilinde, düz cümlelerle yazarsın. MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
 
 Üç parçadan oluşur: Tauri masaüstü kabuğu ([src-tauri/](src-tauri/)), React arayüzü ([src/](src/)) ve fazları yöneten Node orkestratörü ([orchestrator/](orchestrator/)). Modellere Claude Code aboneliğiyle (`claude` komutu) ya da Anthropic API ile ulaşır.
 
@@ -63,7 +63,7 @@ Uygulamayı başlat:
 npm run tauri dev
 ```
 
-İlk açılışta Ayarlar penceresi açılır ve "Modeller" sekmesinde ana modeli seçmeni ister. API anahtarı girmek isteğe bağlıdır; boş bırakırsan MyCL yalnız abonelikle çalışır. Sonra bir proje klasörü seçip sohbet kutusuna ne istediğini yazarsın. Paket üretme, masaüstü kısayolu ve öteki komutlar [kurulum ve geliştirme](docs/kurulum-ve-gelistirme.md) belgesindedir.
+İlk açılışta Ayarlar penceresi açılır ve "Modeller" sekmesinde ana modeli seçmeni ister. API anahtarı girmek isteğe bağlıdır; boş bırakırsan MyCL yalnız abonelikle çalışır. Sonra bir proje klasörü seçip sohbet kutusuna ne istediğini yazarsın. Arayüz metinleri ve MyCL'in yanıtları bugün Türkçedir. Paket üretme, masaüstü kısayolu ve öteki komutlar [kurulum ve geliştirme](docs/kurulum-ve-gelistirme.md) belgesindedir.
 
 ## Lisans ve katkı
 
