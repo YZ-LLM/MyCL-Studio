@@ -5,7 +5,7 @@
 // anlık görüntüsünden TEK bakışlık durum + kullanıcının yapması gereken eylem üretir. Eski LLM tabanlı
 // boot-narrator kuyrukta iş varken susuyordu → "her zaman" garantisi yoktu; bu onu değiştirir.
 
-/** Faz kısa TR adları (README tablosuyla birebir; spec bağımsız — özet için yeter). */
+/** Faz kısa TR adları (README.tr.md tablosuyla birebir; spec bağımsız — özet için yeter). */
 const PHASE_TR: Record<number, string> = {
   0: "Hata Ayıklama",
   1: "Niyet Toplama",
