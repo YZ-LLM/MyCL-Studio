@@ -24,6 +24,7 @@ import { readApprovedSpec } from "./phase-artifacts.js";
 import { detectStack } from "./intent-router/handlers/command.js";
 import { impactContextForAgent, workPacketForAgent } from "./phase-3.js";
 import { looksLikeTestFile, parseAcIds } from "./phase-8.js";
+import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
 import { ensureProjectRules, offerNewLibraries } from "./project-rules.js";
 import { defaultStackForLanguage, type RequestedLanguage, type StackId, type State } from "./types.js";
 
@@ -116,6 +117,23 @@ function actionErrors(
 }
 
 /**
+ * SAF (prompt 281, deneme 300): silinecek dosyayı içe aktaran her dosya planda olmalı (değişir ya da o da silinir). Plan
+ * `src/lib/help.js`i sildi ama onu içe aktaran eski test `src/lib/format.test.js` planda yoktu; Faz 5 ajanı onu plan dışında
+ * değiştirdi, eski test onayı hiç sorulmadı ve iş akış sonunda KISMİ bitti.
+ */
+export function deletedImporterErrors(files: readonly StructurePlanFile[], importersOf: (rel: string) => readonly string[]): string[] {
+  const inPlan = new Set(files.map((f) => f.path));
+  const errors: string[] = [];
+  for (const f of files) {
+    if (f.action !== "delete") continue;
+    for (const imp of importersOf(f.path))
+      if (!inPlan.has(imp))
+        errors.push(`${f.path} is deleted but ${imp} imports it — add ${imp} to the plan ("modify", or "delete" if it only serves the deleted file)`);
+  }
+  return errors;
+}
+
+/**
  * SAF: planın kesin kuralları. Hatalar İngilizce (onarım çağrısına aynen gider). `adds` ve `dependencies` verilmemişse boş
  * sayılır; verilmiş ama biçimi bozuksa hata.
  */
@@ -128,6 +146,8 @@ export function validateStructurePlan(
     job?: { diskText: (rel: string) => string | null };
     /** Prompt 239: bu yinelemenin kapılarının dondurduğu dosyalar (`file_immutable`); plan onları değiştiremez. */
     frozen?: ReadonlySet<string>;
+    /** Prompt 281: silinecek dosyayı doğrudan içe aktaran proje dosyaları (grafik kurulamadıysa boş: denetim koşmaz). */
+    importersOf?: (rel: string) => readonly string[];
   },
 ): StructurePlanValidation {
   const errors: string[] = [];
@@ -183,6 +203,7 @@ export function validateStructurePlan(
     });
   });
   if (ctx.job) errors.push(...usesErrors(files, ctx.job.diskText));
+  if (ctx.importersOf) errors.push(...deletedImporterErrors(files, ctx.importersOf));
   // (e) her ölçüt en az bir dosyada; (f) her ölçüt en az bir test dosyasında
   for (const id of ctx.acIds) {
     const items = files.filter((f) => f.acs.includes(id));
@@ -434,6 +455,14 @@ export function frozenFilesOfIteration(): Set<string> {
   return new Set((getActiveOverlay()?.selections ?? []).filter((x) => x.gate_id === "file_immutable").map((x) => x.params.path ?? ""));
 }
 
+/**
+ * Prompt 281 (deneme 300): Faz 5 ajanı planın sildiği modülü içe aktaran eski testi "düzeltti"; test değişikliği Faz 8'in işidir
+ * (eski test ölçüsü ve onay yolu orada). MyCL Faz 5 sonunda böyle bir değişikliği geri alır; bu satır önceden söyler.
+ */
+export const PHASE5_OLD_TEST_RULE =
+  "Test files that existed before this request belong to Phase 8 as well, listed or not: do not change them now, even when one " +
+  "imports a file MyCL deletes. MyCL puts back any change Phase 5 makes to them.\n";
+
 /** Prompt 279: Faz 5'in "Faz 8'e bırakılan" listesinde silinecek dosyanın etiketi. */
 export const DELETE_TAG = " (MyCL deletes this file before Phase 8 — remove its imports and uses in the files you modify)";
 
@@ -484,7 +513,8 @@ export function structurePlanForAgent(
     (share && share.later.length > 0
       ? "Planned for Phase 8 (tests and backend — do NOT write or change these files now):\n" +
         share.later.map((f) => `- ${f.path}${f.action === "delete" ? DELETE_TAG : ""} [${acs(f)}] — ${f.purpose}`).join("\n") +
-        "\n"
+        "\n" +
+        PHASE5_OLD_TEST_RULE
       : "") +
     impactLines +
     "Read the files to modify first. Open other project files only to understand what these files import. Follow the plan. " +
@@ -864,6 +894,9 @@ export async function runStructurePlanStep(
   // Prompt 239: bu yinelemenin kaplamasının dondurduğu dosyalar (etkin kaplama yoksa boş).
   const frozen = frozenFilesOfIteration();
   const usedText = new Map<string, string>();
+  // Prompt 281: silinecek dosyaları içe aktaranlar; grafik yalnız plan silme bildirirse ve bir kez kurulur.
+  const importers = new Map<string, string[]>();
+  let graph: Promise<DependencyGraph | null> | null = null;
   const started = Date.now();
   emitChatMessage("system", "🧱 Yapı planı çıkarılıyor (kod yazılmadan önce değişecek dosyalar)…");
   emitPhaseRunning("🧱 Yapı planı çıkarılıyor…");
@@ -885,6 +918,14 @@ export async function runStructurePlanStep(
             if (await fs.stat(join(root, p)).then(() => true, () => false)) onDisk.add(p);
           }),
         );
+        importers.clear();
+        const dels = Array.isArray(rawFiles)
+          ? (rawFiles as unknown[]).filter((f) => (f as { action?: unknown } | null)?.action === "delete").map((f) => (f as { path?: unknown }).path).filter(isStr)
+          : [];
+        const g = dels.length > 0 ? await (graph ??= buildReverseImportGraph(root).catch(() => null)) : null;
+        if (g?.available)
+          for (const d of dels.filter((x) => !planPathError(x)))
+            importers.set(d, getAffected(g, [join(root, d)], 1, root).map((a) => a.module.split("\\").join("/")).filter((m) => m !== d));
         // Prompt 233: iş tanımındaki kullanılan dosyaların içeriği (imza denetimi için; doğrulama saf kalsın diye önceden).
         usedText.clear();
         if (rules !== null && Array.isArray(rawFiles)) {
@@ -912,6 +953,7 @@ export async function runStructurePlanStep(
           onDisk: (p) => onDisk.has(p),
           ...(rules !== null ? { job: { diskText: (p: string) => usedText.get(p) ?? null } } : {}),
           frozen,
+          importersOf: (p) => importers.get(p) ?? [],
         }),
       aborted: deps.aborted,
     });

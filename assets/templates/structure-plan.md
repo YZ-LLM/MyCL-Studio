@@ -23,7 +23,9 @@ JSON block and MyCL validates and seals it. The code-writing agent then receives
    Check with your tools — do not guess. A file the spec makes useless (for example the component of a removed
    feature, left with no user) is `"action":"delete"`: it must exist now, its `adds` is empty, and MyCL deletes it
    with a backup before the code is written (code-writing agents can not delete files). Still list, as
-   `"modify"`, every file that imports or uses it. Do not mark a file `"delete"` only because it looks unused.
+   `"modify"`, every file that imports or uses it — test files included (an old test that imports it is in the plan too;
+   MyCL checks the import graph and rejects a plan that leaves one out). Do not mark a file `"delete"` only because it
+   looks unused.
 5. New files follow the project's existing folder layout and naming. Look at neighbouring files first.
 6. `adds` lists the NEW public names (functions, classes, components, routes, exported constants …) the file will
    gain. Use the exact identifiers that will appear in the code. Empty list when nothing new is exported.

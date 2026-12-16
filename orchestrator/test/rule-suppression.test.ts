@@ -357,7 +357,7 @@ describe("kablolama (prompt 175)", () => {
     expect(p8).toContain("const refusedSelf = !!fix.loosened?.length || !!fix.oldTestRefused?.length || !!fix.suppressionRefused?.length || !!fix.configRefused?.length;");
     expect(p8).toContain("in-phase fix refused: it added a rule-suppression marker");
     const p5 = src("phase-5.ts");
-    const s5 = p5.indexOf("let supp = await measureRequestIntegrity(this.state);");
+    const s5 = p5.indexOf("let supp = await this.restoreOldTestsTouchedHere().then(() => measureRequestIntegrity(this.state));"); // prompt 281
     expect(s5).toBeGreaterThan(p5.indexOf("let cspViolations = await scanCspViolations(this.state.project_root);"));
     expect(s5).toBeLessThan(p5.indexOf("const cspMeta = await ensureCspMeta(this.state.project_root);"));
     expect(p5).toContain('if (phase5GateStep(supp.status === "fail", "suppression", this.gateAutofixTried) === "fix-and-rerun") {');

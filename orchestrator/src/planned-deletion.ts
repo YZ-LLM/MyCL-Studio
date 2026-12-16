@@ -9,15 +9,15 @@
 // Şartlar (hepsi kesin): yol yapı planının yol kuralına uyar (proje kökü içinde, `.mycl/`, `.git/`, `devs/`, bağımlılık ve
 // derleme klasörleri dışında); Faz 8'in yazma sınırı o yola yazmaya izin verir (ajan talimat dosyaları ve fazın yasak yolları
 // silinemez: silme yazmanın izin verildiği yerde serbesttir, başka yerde değil); kapı dosyayı dondurmamıştır; dosya düzenli
-// dosyadır; dosya alınmış yedekte vardır (geri alınabilir). Silme denetim kaydına girer; yedeğe göre değişen dosya listesinde
+// dosyadır (ya da içinde dosya ve bağlantı olmayan klasör, prompt 281); dosya alınmış yedekte vardır (geri alınabilir). Silme denetim kaydına girer; yedeğe göre değişen dosya listesinde
 // (git farkı ya da kopya karşılaştırması) silinmiş görünür. Test dosyası da bu yoldan silinir ve var olan "silinmiş test"
 // korumalarına aynen tabidir (düzeltme kipinde bütünlük ölçüsü ve geri alma kararı, Faz 9).
 //
 // Kural 15: yeni bir kapı türü ya da ajan rolü değil; MyCL'de dosya silen başka modül yoktu (yazma araçları silemez, kabuk silmesi
 // kapalı). Bildirim var olan iki planın içindedir (yapı planı, onarım planı).
 
-import { lstat, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
+import { join, posix } from "node:path";
 import { appendAudit } from "./audit.js";
 import { describeSnapshot, readSnapshotFile, type FixSnapshot } from "./fix-snapshot.js";
 import { emitChatMessage } from "./ipc.js";
@@ -69,8 +69,70 @@ export function deletionRefusal(rel: string, check: DeletionCheck): string | nul
 
 export interface DeletionOutcome {
   deleted: string[];
+  /** Prompt 281: kaldırılan boş klasörler (planın bildirdiği boş klasör ya da silmelerle boşalan üst klasör). */
+  removedDirs: string[];
   absent: string[];
   refused: Array<{ path: string; reason: string }>;
+}
+
+/**
+ * I/O (prompt 281, deneme 300): klasör ağacında dosya ya da bağlantı yoksa (yalnız boş klasörler) en derinden başlayarak
+ * özyinelemesiz `rmdir` ile kaldırır ve null döner; varsa hiçbir şey kaldırmaz ve bulunan ilk girdinin yolunu döner. `rmdir` dolu
+ * klasörü kaldıramaz: arada bir dosya belirirse hata fırlar, veri silinmez.
+ */
+async function removeEmptyTree(abs: string): Promise<string | null> {
+  const dirs: string[] = [];
+  const walk = async (d: string): Promise<string | null> => {
+    dirs.push(d);
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      if (!e.isDirectory()) return join(d, e.name); // dosya ya da bağlantı (bağlantının girdisi klasör sayılmaz)
+      const hit = await walk(join(d, e.name));
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const hit = await walk(abs);
+  if (hit) return hit;
+  for (const d of dirs.reverse()) await rmdir(d);
+  return null;
+}
+
+/**
+ * I/O (prompt 281): silinen dosyaların boşalan üst klasörleri kaldırılır (git boş klasörü tutmaz; boş klasör bırakmak "silinmedi"
+ * sanılır ve sonraki adımı yanıltır). Özyinelemesiz `rmdir`: dolu klasörde durur. Kök düzeyindeki klasörler (`src/`, `public/`)
+ * ve silme denetiminden geçmeyen yollar kalır.
+ */
+async function pruneEmptiedParents(
+  root: string,
+  deleted: readonly string[],
+  check: DeletionCheck,
+  removed: string[],
+  note: (dir: string) => Promise<void>,
+): Promise<void> {
+  const parents = [...new Set(deleted.map((f) => posix.dirname(f)))].sort((a, b) => b.split("/").length - a.split("/").length);
+  for (const start of parents) {
+    for (let d = start; d.includes("/") && !removed.includes(d); d = posix.dirname(d)) {
+      if (deletionRefusal(d, check)) break;
+      if (!(await rmdir(join(root, d)).then(() => true, () => false))) break; // dolu (ENOTEMPTY) ya da yok → dur
+      removed.push(d);
+      await note(d);
+    }
+  }
+}
+
+/** I/O: silme sonucunun sohbet satırları (silinenler, kaldırılan boş klasörler, reddedilenler). */
+function reportDeletions(out: DeletionOutcome): void {
+  if (out.deleted.length > 0 || out.removedDirs.length > 0)
+    emitChatMessage(
+      "system",
+      `🗑️ Plandaki ${out.deleted.length} dosyayı MyCL sildi (yedekte duruyor): ${out.deleted.join(", ")}` +
+        (out.removedDirs.length > 0 ? `; boş kalan klasörler de kaldırıldı: ${out.removedDirs.join(", ")}` : ""),
+    );
+  if (out.refused.length > 0)
+    emitChatMessage(
+      "system",
+      `⛔ Plandaki silme yapılmadı: ${out.refused.map((r) => `${r.path} (${r.reason})`).join("; ")}`,
+    );
 }
 
 /**
@@ -85,7 +147,7 @@ export async function applyPlannedDeletions(p: {
   backup: FixSnapshot | null;
   phase: PhaseId;
 }): Promise<DeletionOutcome> {
-  const out: DeletionOutcome = { deleted: [], absent: [], refused: [] };
+  const out: DeletionOutcome = { deleted: [], removedDirs: [], absent: [], refused: [] };
   const audit = (event: string, detail: string) =>
     appendAudit(p.projectRoot, { ts: Date.now(), phase: p.phase, event, caller: "mycl-orchestrator", detail: detail.slice(0, 600) });
   for (const item of p.items) {
@@ -109,8 +171,19 @@ export async function applyPlannedDeletions(p: {
       await refuse(`dosya okunamadı (${String(st.message).slice(0, 120)})`);
       continue;
     }
+    if (st.isDirectory()) {
+      // Prompt 281: boş klasör kaldırılır (içinde veri yok, yedek gerekmez); içinde dosya ya da bağlantı varsa reddedilir.
+      const left = await removeEmptyTree(abs).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      if (left instanceof Error) await refuse(`klasör kaldırılamadı (${left.message.slice(0, 120)})`);
+      else if (left !== null) await refuse(`klasör boş değil (${posix.relative(p.projectRoot, left)}); dosyaları tek tek bildir`);
+      else {
+        out.removedDirs.push(item.path);
+        await audit(PLANNED_DELETE_EVENT, `${item.path}/ boş klasör kaldırıldı kaynak=${item.source}`);
+      }
+      continue;
+    }
     if (!st.isFile()) {
-      await refuse("düzenli dosya değil (klasör ya da bağlantı)");
+      await refuse("düzenli dosya ya da klasör değil (bağlantı)");
       continue;
     }
     if (!p.backup || p.backup.method === "none") {
@@ -131,13 +204,11 @@ export async function applyPlannedDeletions(p: {
     out.deleted.push(item.path);
     await audit(PLANNED_DELETE_EVENT, `${item.path} kaynak=${item.source} yedek=${describeSnapshot(p.backup)}`);
   }
-  if (out.deleted.length > 0)
-    emitChatMessage("system", `🗑️ Plandaki ${out.deleted.length} dosyayı MyCL sildi (yedekte duruyor): ${out.deleted.join(", ")}`);
-  if (out.refused.length > 0)
-    emitChatMessage(
-      "system",
-      `⛔ Plandaki silme yapılmadı: ${out.refused.map((r) => `${r.path} (${r.reason})`).join("; ")}`,
-    );
+  const source = p.items[0]?.source ?? "structure-plan";
+  await pruneEmptiedParents(p.projectRoot, out.deleted, p.check, out.removedDirs, (d) =>
+    audit(PLANNED_DELETE_EVENT, `${d}/ silmelerle boşaldı, kaldırıldı kaynak=${source}`),
+  );
+  reportDeletions(out);
   return out;
 }
 
@@ -172,4 +243,141 @@ export const RISK_DELETE_RULE =
 /** SAF (prompt 280): silme bildiren risk bulgusu Faz 8 düzeltme kipine gider (silmeyi yalnız orası yapar); öteki bulgular aynen. */
 export function fixPhaseForDeletion(fixPhase: string | undefined, detail: string | undefined): string | undefined {
   return parseDeleteMarkers(detail ?? "").length > 0 ? "code" : fixPhase;
+}
+
+// ───────── Plan silmesine bağlı eski test kaybı (prompt 281) ─────────
+// CANLI KANIT (deneme 300, otopark-289, "Kılavuz sayfasını kaldır"): yapı planı `src/lib/help.js`i sildi; o modülü içe aktaran eski
+// test `src/lib/format.test.js` yalnız o içe aktarmayı ve `sanitizeRoute` testlerini kaybetti (`formatFee`, `formatLogTime` aynen
+// kaldı). Bu kayıp isteğin kendisidir: silinen modülün testleri kalamaz. Soru sorulmaz, kayda "plan silmesiyle onaylı" yazılır.
+// Ölçü kesindir ve dardır: yalnız silinen modülden içe aktarılan adları anan test bloklarının satırları onaylanır; başka bir
+// beklenti değişirse soru yine çıkar.
+
+const MODULE_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
+
+/** SAF: içe aktarma belirtecinin proje köküne göre aday yolları (göreli JS/TS yolu ya da Python modülü). */
+function moduleCandidates(spec: string, fromRel: string, python: boolean): string[] {
+  const dir = posix.dirname(fromRel);
+  if (python) {
+    const lead = /^\.+/.exec(spec)?.[0].length ?? 0;
+    const rest = spec.slice(lead).replace(/\./g, "/");
+    let base = dir;
+    for (let k = 1; k < lead; k++) base = posix.dirname(base);
+    return (lead > 0 ? [base] : ["", "src"]).flatMap((r) => {
+      const p = posix.normalize(posix.join(r, rest));
+      return [`${p}.py`, `${p}/__init__.py`];
+    });
+  }
+  if (!spec.startsWith(".")) return [];
+  const p = posix.normalize(posix.join(dir, spec));
+  return [p, ...MODULE_EXTS.map((e) => p + e), ...MODULE_EXTS.map((e) => `${p}/index${e}`)];
+}
+
+/** SAF: içe aktarma deyiminin bağladığı adlar (`a`, `b as c` → c, `* as ns` → ns, `{ a: b }` → b, varsayılan ad). */
+function bindingNames(clause: string): string[] {
+  return clause
+    .replace(/[{}()]/g, ",")
+    .split(",")
+    .map((s) => s.trim().replace(/^type\s+/, ""))
+    .map((s) => /\bas\s+([\w$]+)$/.exec(s)?.[1] ?? (s.includes(":") ? s.split(":")[1]!.trim() : /^([\w$]+)/.exec(s)?.[1] ?? ""))
+    .filter((n) => n !== "" && n !== "*" && n !== "type");
+}
+
+/** SAF: tabandaki testin silinen modüllerden içe aktardığı adlar ve o modüller (`deleted` proje köküne göre yollar). */
+export function namesFromDeletedModules(base: string, rel: string, deleted: ReadonlySet<string>): { names: string[]; modules: string[] } {
+  const python = rel.endsWith(".py");
+  const names: string[] = [];
+  const modules: string[] = [];
+  const hit = (spec: string, bound: readonly string[]) => {
+    const m = moduleCandidates(spec, rel, python).find((c) => deleted.has(c));
+    if (!m) return;
+    if (!modules.includes(m)) modules.push(m);
+    for (const n of bound) if (!names.includes(n)) names.push(n);
+  };
+  const res = python
+    ? [
+        ...[...base.matchAll(/^[ \t]*from\s+([\w.]+)\s+import\s+\(?([\w\s,]+?)\)?[ \t]*$/gm)].map((m) => [m[1]!, bindingNames(m[2]!)] as const),
+        ...[...base.matchAll(/^[ \t]*import\s+([\w.]+)(?:\s+as\s+(\w+))?/gm)].map((m) => [m[1]!, [m[2] ?? m[1]!.split(".").pop()!]] as const),
+      ]
+    : [
+        ...[...base.matchAll(/\bimport\s+(?:type\s+)?([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]/g)].map((m) => [m[2]!, bindingNames(m[1]!)] as const),
+        ...[...base.matchAll(/\b(?:const|let|var)\s+([\w${}\s,:]+?)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map(
+          (m) => [m[2]!, bindingNames(m[1]!)] as const,
+        ),
+      ];
+  for (const [spec, bound] of res) hit(spec, bound);
+  return { names, modules };
+}
+
+/** SAF: test bloklarının satır aralıkları (JS/TS: `describe`/`it`/`test`… parantez dengesiyle; Python: `def test…`/`class Test…` girintiyle). */
+export function testBlocks(lines: readonly string[], python: boolean): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [];
+  const indent = (l: string) => /^[ \t]*/.exec(l)![0].length;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (python) {
+      if (!/^[ \t]*(?:async\s+)?def\s+test|^[ \t]*class\s+Test/.test(l)) continue;
+      let end = i;
+      for (let j = i + 1; j < lines.length && (lines[j]!.trim() === "" || indent(lines[j]!) > indent(l)); j++) if (lines[j]!.trim() !== "") end = j;
+      out.push({ start: i, end });
+      continue;
+    }
+    if (!/^\s*(?:describe|context|suite|it|test)(?:\.[\w$]+)*\s*\(/.test(l)) continue;
+    let depth = 0;
+    let opened = false;
+    let q: string | null = null;
+    let end = lines.length - 1;
+    scan: for (let j = i; j < lines.length; j++) {
+      const s = lines[j]!;
+      for (let k = 0; k < s.length; k++) {
+        const c = s[k]!;
+        if (q) {
+          if (c === "\\") k++;
+          else if (c === q) q = null;
+          continue;
+        }
+        if (c === "/" && s[k + 1] === "/") break;
+        if (c === '"' || c === "'" || c === "`") q = c;
+        else if (c === "(" || c === "{" || c === "[") (depth++, (opened = true));
+        else if (c === ")" || c === "}" || c === "]") depth--;
+        if (opened && depth === 0) {
+          end = j;
+          break scan;
+        }
+      }
+      if (q !== "`") q = null; // tek satırlık dize satır sonunda biter
+    }
+    out.push({ start: i, end });
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 281): taban metninde plan silmesine bağlı satırlar — en içteki test bloğu "silinen modüle bağlı" olan satırlar. Blok
+ * bağlıdır: metni silinen modülden içe aktarılan bir adı anar ve içindeki her test bloğu da bağlıdır (karışık `describe`'ın kendi
+ * satırları onaylanmaz). Ad yoksa ya da test bloğu bulunmazsa boş küme.
+ */
+export function planDeleteCoveredLines(base: string, rel: string, deleted: ReadonlySet<string>): { lines: Set<number>; modules: string[] } {
+  const { names, modules } = namesFromDeletedModules(base, rel, deleted);
+  const covered = new Set<number>();
+  if (names.length === 0) return { lines: covered, modules };
+  const lines = base.split("\n");
+  const blocks = testBlocks(lines, rel.endsWith(".py"));
+  const re = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[$]/g, "\\$")).join("|")})(?![\\w$])`);
+  const memo = new Map<number, boolean>();
+  const related = (k: number): boolean => {
+    if (memo.has(k)) return memo.get(k)!;
+    const b = blocks[k]!;
+    const kids = blocks.map((c, i) => [c, i] as const).filter(([c]) => c.start > b.start && c.end <= b.end).map(([, i]) => i);
+    const v = re.test(lines.slice(b.start, b.end + 1).join("\n")) && kids.every(related);
+    memo.set(k, v);
+    return v;
+  };
+  for (let l = 0; l < lines.length; l++) {
+    let inner = -1;
+    blocks.forEach((b, k) => {
+      if (b.start <= l && l <= b.end && (inner < 0 || b.start > blocks[inner]!.start)) inner = k;
+    });
+    if (inner >= 0 && related(inner)) covered.add(l);
+  }
+  return { lines: covered, modules };
 }

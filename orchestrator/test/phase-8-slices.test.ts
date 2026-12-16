@@ -386,11 +386,23 @@ describe("runSlices — eski test ölçüsü dilim sonunda (prompt 254)", () => 
     expect(await events(PHASE8_OLD_TEST_RETURN_EVENT)).toEqual([]);
   });
 
-  it("dilimden önce de var olan kayıp o dilime yüklenmez; taban yoksa ölçü koşmaz (bugünkü yol)", async () => {
+  it("prompt 281: dilimlerden önce (Faz 5) kalan kayıp ilk dilimin ölçüsüne girer; ajan geri getirince sürer, soru yok", async () => {
     const extra = await withBase();
-    await writeFile(join(dir, OLD), BROKEN); // dilimlerden önce (ör. Faz 5) değişmiş
+    await writeFile(join(dir, OLD), BROKEN); // dilimlerden önce (deneme 300: Faz 5) değişmiş
+    h.effects.push(async () => {}); // dilim 1 ilk oturum: dokunmaz
+    h.effects.push(async () => writeFile(join(dir, OLD), OLD_TEXT)); // geri dönüşte eski beklentiyi geri getirir
     runs = [green, green, green];
     expect(await controller(extra).runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
+    expect(h.messages).toHaveLength(3); // dilim 1: 1 + 1 geri dönüş; dilim 2: 1
+    expect(await events(PHASE8_OLD_TEST_RETURN_EVENT)).toHaveLength(1);
+    expect(h.oldAsk).not.toHaveBeenCalled();
+    expect(readFileSync(join(dir, OLD), "utf-8")).toBe(OLD_TEXT);
+  });
+
+  it("taban yoksa ölçü koşmaz (bugünkü yol); saf adım kararları", async () => {
+    await writeFile(join(dir, "old.test.js"), BROKEN);
+    runs = [green, green, green];
+    expect(await controller().runSlices({ plan: PLAN, slices: SLICES, done: new Set() }, {}, { first: "", every: "" })).toBe(true);
     expect(h.messages).toHaveLength(2);
     expect(h.oldAsk).not.toHaveBeenCalled();
     expect(oldTestLossKey({ file: "a", lost: ["x", "y"] })).not.toBe(oldTestLossKey({ file: "a", lost: ["x"] }));

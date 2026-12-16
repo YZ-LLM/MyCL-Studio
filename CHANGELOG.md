@@ -1,5 +1,27 @@
 ## 2026-11-28
 
+- **Planla silinen modülün eski testi soru ve "kısmî" son olmadan gider; Faz 5 eski teste dokunamaz; akış sonunda onaysız eski test geri yüklenir; kılavuz görüntüleri geri gelmez; boş klasör kalkar (prompt 281).**
+  - Canlı kanıt (deneme 300, otopark-289, "Kılavuz sayfasını kaldır"):
+    - Yapı planı `src/lib/help.js`i sildi. Onu içe aktaran eski test `src/lib/format.test.js` planda yoktu.
+    - Faz 5 ajanı o testten içe aktarmayı ve `sanitizeRoute` testlerini çıkardı. Faz 8 sormadı, çünkü kayıp dilimden önceydi.
+    - Faz 9 çürütücüsü HEAD'e baktı ve bulguyu attı. Akış sonunda `old-test-guard-fail` oldu, iş KISMÎ bitti.
+    - Aynı beklenti (`theme-removed.test.js`) iki kez soruldu.
+    - Kılavuz görüntüleri (6) ve `help-pages.json` yeniden üretildi. Boş klasör "düzenli dosya değil" diye silinemedi.
+  - Danışman kararı: dosya istekle ilgisiz değil, silinen modülün testidir. Bu yüzden Faz 17'de eski hâline döndürmek takımı kırar ve onarım modülü geri yaratırdı. Plan silmesine bağlı kayıp soru sorulmadan onaylanır; geri kalan değişiklik geri yüklenir.
+  - Yapı planı silinen dosyayı içe aktaran her dosyayı planda ister (`deletedImporterErrors`, var olan içe aktarma grafiği). Grafik kurulamazsa denetim koşmaz. Şablon da söyler.
+  - Eski test ölçüsü (`measureOldTestLosses`) plan silmesine bağlı satırları onaylar (`approvePlanDeletionLosses`, `planDeleteCoveredLines`). Bunlar silinen modülden içe aktarılan adları anan test bloklarının satırlarıdır. Ölçü JS/TS ve Python içindir; öteki dillerde soru yolu aynen sürer. Kayıt `plan-delete:<dosya>`, olay `old-test-plan-delete-approved`, sohbete bir satır.
+  - Faz 5 bu fazda değiştirdiği eski testi faz sonunda faz başı yedeğindeki hâline döndürür (`restoreOldTestLosses`, olay `old-test-restored`); ince ayar kipinde yedek alınmadığı için adım koşmaz. Faz 5 plan bölümü bunu önceden söyler (`PHASE5_OLD_TEST_RULE`).
+  - Faz 8 ilk dilimi boş kümeyle başlar, Faz 5'ten kalan kayıp dilim yolunun dönüşüne ve sorusuna girer. Aynı dosyanın aynı eski beklentisi bir istekte bir kez sorulur (`askOldTestChangeConsent` önceki kararı kullanır ve kayda yazar).
+  - Faz 9 gerileme girdisine istek tabanı (commit) yazılır (`oldTestsBaseRef`). Çürütücü HEAD'e değil ona bakar.
+  - Akış sonu: hükümden önce onaysız eski test geri yüklenir ve tam takım koşar (`restoreOldTestsAndRerun`, `runPostReviewCheck` başında).
+    - Yeşilse iş sürer (`old-test-restored … suite=green`).
+    - Kırmızıysa Faz 17 düşer ve var olan sıralı onarım yolu uygulamayı düzeltir.
+    - Takım koşamazsa test eski içeriğine döner ve emniyet bugünkü gibi karar verir. Koruma gevşemedi.
+  - Kılavuz görüntüleri ve uygulama içi kılavuz verisinin proje kopyası yalnız uygulama kaynağı onları hâlâ anıyorsa üretilir (`appSourceMentions`). Liste çıkarılamazsa eski davranış sürer.
+  - Denetimli silme boş klasörü kaldırır ve silmelerle boşalan üst klasörleri kaldırır. Kök düzeyi kalır; dolu klasör ve bağlantı reddedilir.
+  - Kural 15: yeni modül, kapı türü ya da ajan rolü yok. Var olan eski test ölçüsü, onay kaydı, silme yolu, plan doğrulaması, takım koşucusu ve hata analizi genişletildi.
+  - Testler: `old-test-plan-delete.test.ts` (yeni); `planned-deletion.test.ts`, `phase-8-slices.test.ts` ve `rule-suppression.test.ts` sabit satırları.
+
 - **Faz 9 risk düzeltmesi de dosya silebilir; "3/3 oldu, ne yapalım?" sorusu kalktı; süre tablosu bu koşuyu sayar (prompt 280).**
   - Canlı kanıt (deneme 299, otopark-289, 298'in devamı): Faz 9 öksüz `HelpButton.jsx`'i doğru buldu ama bulgu "sil" diye düzyazıyla yazıldı, `MYCL_DELETE` satırı yoktu. Risk düzeltmesi Faz 8 düzeltme kipinde koştu, silinecek bir şey bulunmadı; dört geçiş hiçbir dosyayı değiştirmeden aynı testte kaldı, dört kez geri alındı, sonra kullanıcıya çözümsüz "Faz 10'a geç / Akışı durdur" soruldu. Dosya ancak Faz 14 onarım planıyla silindi.
   - Bulgu yazarı (tartışmalı inceleme istemi ve `phase-09-risk.md`) silme düzeltmesinde ayrıntıyı `MYCL_DELETE: <yol>` satırlarıyla başlatır (`RISK_DELETE_RULE`). Silen bulgu alanı ne olursa olsun Faz 8'e yönlenir (`fixPhaseForDeletion`); Faz 8 düzeltme kipinin prompt 279 silme yolu siler. İkinci silme uygulaması yok.

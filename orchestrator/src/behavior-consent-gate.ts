@@ -138,12 +138,23 @@ export async function askOldTestChangeConsent(
   config: MyclConfig,
   q: { file: string; oldExpectation: string; newBehavior: string; approvedLoss: readonly string[] },
 ): Promise<ConsentDecision> {
-  const [oldTr, newTr] = await Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)]);
-  const question =
-    `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${q.file}\`):\n\n` +
-    `• Eski beklenti: ${oldTr}\n• Yeni davranış: ${newTr}\n\nVar olan davranış değişsin mi?`;
-  const decision: ConsentDecision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
   const taskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin sonraki denemesi bu kararı kullanır
+  // Prompt 281 (deneme 300): aynı dosyanın aynı eski beklentisi bu istekte zaten soruldu (başka bir dilim aynı davranışın başka
+  // satırını değiştirdi) → soru yinelenmez; önceki karar yeni kayıplar için de kayda yazılır ve görünür satır düşer.
+  const prior = (await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]))
+    .filter((r) => r.sig === `old-test:${q.file}` && r.priorStatement === q.oldExpectation.slice(0, 500) && sameRequestRecord(r, state.iteration_count ?? 1, taskId))
+    .pop();
+  let decision: ConsentDecision;
+  if (prior) {
+    decision = prior.decision;
+    emitChatMessage("system", `ℹ️ ${q.file}: aynı eski beklenti bu istekte zaten soruldu ("${prior.decision === "yes" ? OLD_TEST_YES : OLD_TEST_NO}"); karar yinelendi, yeniden sorulmadı.`);
+  } else {
+    const [oldTr, newTr] = await Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)]);
+    const question =
+      `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${q.file}\`):\n\n` +
+      `• Eski beklenti: ${oldTr}\n• Yeni davranış: ${newTr}\n\nVar olan davranış değişsin mi?`;
+    decision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
+  }
   await appendBehaviorConsent(state.project_root, {
     ts: Date.now(),
     iteration: state.iteration_count ?? 1,

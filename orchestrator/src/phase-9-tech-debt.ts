@@ -322,6 +322,11 @@ export interface RegressionInputs {
   /** null → hesaplanamadı (neden `oldTestsReason`). */
   oldTests: OldTestChange[] | null;
   oldTestsReason?: string;
+  /**
+   * Prompt 281 (deneme 300): eski testlerin karşılaştırıldığı istek tabanı (commit). Çürütücü `git diff HEAD` ile baktı, HEAD isteğin
+   * başı değildi, eski testin kaybını "yeni dosya" sanıp bulguyu attı. Bulucu ve çürütücü tabanı bu satırdan okur.
+   */
+  oldTestsBaseRef?: string;
 }
 
 /** SAF: üretim kaynağı mı (teknik borç taramasıyla aynı süzgeç: kaynak uzantısı, test değil). */
@@ -437,7 +442,16 @@ export async function collectRegressionInputs(
       dependentsReason = `bağımlılık grafiği kurulamadı: ${String(err).slice(0, 120)}`;
     }
   }
-  return { dependents, dependentsReason, dependentsTruncated, deletedProd, untracedSeeds, oldTests, oldTestsReason };
+  return {
+    dependents,
+    dependentsReason,
+    dependentsTruncated,
+    deletedProd,
+    untracedSeeds,
+    oldTests,
+    oldTestsReason,
+    ...(base.kind === "iteration" && !onlyFiles ? { oldTestsBaseRef: base.ref } : {}),
+  };
 }
 
 /** Bulucu bağlamındaki iki başlık (testler bu metni arar). */
@@ -478,7 +492,11 @@ export function renderRegressionInputs(r: RegressionInputs): string {
         : r.oldTests.map((t) => `- ${t.path} — ${lineCounts(t)}`).join("\n");
   return (
     `${DEPENDENTS_HEADING} (importers up to 2 levels; untouched code that may rely on what changed)\n---\n${dep}${untraced}${deleted}\n---\n\n` +
-    `${OLD_TESTS_HEADING} (they existed before this request)\n---\n${old}\n---\n\n`
+    `${OLD_TESTS_HEADING} (they existed before this request)\n---\n` +
+    (r.oldTestsBaseRef
+      ? `Request-start version of each: \`git show ${r.oldTestsBaseRef}:./<path>\` (compare with that, NOT HEAD — HEAD is not this request's start)\n`
+      : "") +
+    `${old}\n---\n\n`
   );
 }
 

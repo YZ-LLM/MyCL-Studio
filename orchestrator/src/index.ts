@@ -308,6 +308,7 @@ import {
   FIX_SUITE_MAX_RETURNS,
   gateFixRegressionReturns,
   recordFixSuiteOutcome,
+  restoreOldTestsAndRerun,
   runFixSuite,
   type FixSuiteBase,
 } from "./regression-guard.js";
@@ -10037,6 +10038,13 @@ async function skipPhase9ForTrial(state: State): Promise<void> {
  * durdurma yolu ("stopped"). Bu istekte risk incelemesi koşmadıysa hiçbir şey yapılmaz (bugünkü davranış).
  */
 async function runPostReviewCheck(stateIn: State, cfg: MyclConfig): Promise<"continue" | "fixed" | "stopped"> {
+  // Prompt 281 (deneme 300): hükümden önce onaysız değişmiş eski test geri yüklenir ve takım koşar; kırmızıysa bu gerçek bir
+  // gerilemedir: Faz 17 düşer, hata analizi var olan sıralı onarım yoluyla uygulamayı düzeltir (test geri yüklenmiş kalır).
+  const restored = await restoreOldTestsAndRerun(stateIn);
+  if (restored.kind === "red") {
+    await failPhase(17, { lastFailReason: restored.reason, lastFailEscalatable: false });
+    return "stopped";
+  }
   let state = stateIn;
   const base = state.risk_review_base;
   if (!base || base.ts !== (state.iteration_started_at ?? 0)) return "continue";

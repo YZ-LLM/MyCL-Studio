@@ -15,6 +15,7 @@ import { ADVERSARIAL_RED_TESTS_EVENT, adversarialRedTestsSince, parseAdversarial
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { REGRESSION_GUARD_GREEN_DETAIL } from "./harness-verdict.js";
+import { OLD_TEST_RESTORED_EVENT, putBackRestoredOldTests, restoreOldTestLosses } from "./gate-autofix.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
 import { baselineFromRun, regressionFailureText, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
@@ -520,4 +521,55 @@ export async function gateFixRegressionReturns(p: {
     if (!g.ran || g.pass !== false) return { kind: "resolved", returns };
     text = g.failureText ?? "";
   }
+}
+
+export type OldTestRestoreOutcome =
+  | { kind: "none" }
+  | { kind: "green"; files: string[] }
+  | { kind: "kept"; files: string[]; reason: string }
+  | { kind: "red"; files: string[]; reason: string };
+
+/**
+ * I/O (prompt 281, deneme 300): akış sonu hükmünden önce. Bu istekte onaysız değişmiş eski test (plan silmesine bağlı kayıplar önce
+ * onaylanır) istek tabanındaki hâline geri yüklenir ve tam takım koşar. Yeşil → iş sürer, kayıt "eski test geri yüklendi" (akış sonu
+ * emniyeti artık kayıp görmez). Kırmızı → gerçek gerileme: geri yüklenen test diskte kalır, çağıran fazı düşürür ve var olan sıralı
+ * onarım yolu uygulamayı düzeltir. Takım koşamazsa test eski içeriğine döner ve emniyet bugünkü gibi düşer (görünür satır).
+ */
+export async function restoreOldTestsAndRerun(state: State): Promise<OldTestRestoreOutcome> {
+  const root = state.project_root;
+  const r = await restoreOldTestLosses(state, null);
+  if (r.restored.length === 0) return { kind: "none" };
+  const files = r.restored.map((x) => x.file);
+  const note = (detail: string) =>
+    appendAudit(root, { ts: Date.now(), phase: 17, event: OLD_TEST_RESTORED_EVENT, caller: "mycl-orchestrator", detail: detail.slice(0, 400) }).catch((e) =>
+      log.warn("regression-guard", "eski test geri yükleme kaydı yazılamadı", e),
+    );
+  const run = await runFixSuite(state);
+  if ("unavailable" in run) {
+    await putBackRestoredOldTests(root, r.restored);
+    await note(`${files.join(", ")} suite=unavailable geri-alindi (${run.unavailable})`);
+    emitChatMessage(
+      "system",
+      `⚠️ Onaysız değişmiş eski test (${files.join(", ")}) geri yüklenip ölçülemedi: ${run.unavailable}. Değişiklik yerinde bırakıldı, eski test emniyeti hükmü verecek.`,
+    );
+    return { kind: "kept", files, reason: run.unavailable };
+  }
+  if (run.code === 0) {
+    await note(`${files.join(", ")} suite=green`);
+    emitChatMessage("system", `↩️ Eski test geri yüklendi: ${files.join(", ")} istekten önceki hâline döndü, test takımı yeşil (\`${run.cmd}\`).`);
+    return { kind: "green", files };
+  }
+  await note(`${files.join(", ")} suite=red`);
+  emitChatMessage(
+    "system",
+    `⛔ Eski test geri yüklendi (${files.join(", ")}) ve test takımı kırıldı — bu gerçek bir gerileme; MyCL hata analizine geçiyor, uygulama düzeltilecek.`,
+  );
+  return {
+    kind: "red",
+    files,
+    reason:
+      `Daha önce var olan test (${files.join(", ")}) bu istekte onaysız değişmişti; MyCL onu istekten önceki hâline geri yükledi ve ` +
+      `test takımı kırıldı (\`${run.cmd}\`). Bu gerçek bir gerileme: uygulamayı düzelt; testi değiştirme ya da silme.\n` +
+      run.out.slice(-1500),
+  };
 }

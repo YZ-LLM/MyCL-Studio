@@ -19,6 +19,8 @@ import { appendAudit } from "./audit.js";
 import { emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
 import { resolvePublicDir } from "./public-dir.js";
+import { hasSourceExt, isTestPath } from "./file-classify.js";
+import { listProjectFilesStrict } from "./prototype-cache.js";
 import type { State } from "./types.js";
 
 // YZLLM 2026-06-14: app-içi kılavuzun ekran görüntüleri — hedef-app'in public'ine yazılır, <img> ile gömülür.
@@ -95,6 +97,24 @@ async function detectLivePort(): Promise<number | null> {
 }
 
 /**
+ * I/O (prompt 281, deneme 300): uygulamanın kendi kaynağı (test dışı kaynak dosyası ya da HTML) `token`ı hâlâ anıyor mu. İstek
+ * kılavuz sayfasını ve görüntülerini kaldırdı, akış sonunda MyCL 6 görüntüyü yeniden üretti. Üretim "proje bunu kullanıyor mu"ya
+ * bağlanır: Faz 5 şablonu tüketicinin bu yolu düz yazmasını ister. Dosya listesi çıkarılamazsa true (eski davranış: üret).
+ */
+export async function appSourceMentions(root: string, token: string): Promise<boolean> {
+  const files = await listProjectFilesStrict(root);
+  if (files === null) return true;
+  for (const f of files) {
+    if (!(hasSourceExt(f) || /\.html?$/i.test(f)) || isTestPath(f)) continue;
+    if ((await fs.readFile(join(root, f), "utf-8").catch(() => "")).includes(token)) return true;
+  }
+  return false;
+}
+
+/** Kılavuz görüntülerinin uygulamadaki yolu (Faz 5 şablonu `/docs/guide-shots/<lang>/<route>.png` ister). */
+export const GUIDE_SHOTS_TOKEN = "guide-shots";
+
+/**
  * IMPURE: pipeline-end. .mycl/help-pages.json'daki HER route'un ekran görüntüsünü hedef-app'in
  * public/docs/guide-shots/<route>.png'sine yazar (app-içi kılavuz bunları <img> ile gömer). Dev server
  * kapalıysa GÖRÜNÜR skip (sahte-yeşil yok). BAYAT TEMİZLİĞİ: help-pages'ta artık olmayan eski .png'ler silinir.
@@ -123,6 +143,10 @@ export async function generateGuideShots(state: State): Promise<void> {
       return;
     }
     if (routes.length === 0) return;
+    if (!(await appSourceMentions(state.project_root, GUIDE_SHOTS_TOKEN))) {
+      emitChatMessage("system", "ℹ️ Kılavuz ekran görüntüleri çekilmedi — uygulama kaynağında görüntüleri kullanan dosya yok (kılavuz kaldırılmış).");
+      return;
+    }
     const port = await detectLivePort();
     if (!port) {
       emitChatMessage(

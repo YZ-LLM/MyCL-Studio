@@ -32,7 +32,9 @@ import type { MyclConfig } from "./config.js";
 import type { AuditEvent, PhaseId, State } from "./types.js";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { planDeleteCoveredLines } from "./planned-deletion.js";
+import { sealedStructurePlan } from "./structure-plan.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
@@ -2687,8 +2689,9 @@ const OLD_TEST_GUARD_PHASE = 17;
  * (hüküm PASS olamaz). Taban yoksa ya da fark okunamazsa "hesaplanamadı" görünür yazılır, düşüş üretilmez.
  */
 /**
- * Prompt 254: istek tabanına göre onaysız eski test beklenti kayıpları — akış sonu emniyetinin ölçüsü, yan etkisiz (kayıt ve
- * sohbet yazmaz). Faz 8 dilim sonu ve akış sonu emniyeti aynı ölçüyü kullanır. Taban yoksa ya da fark okunamazsa `ok: false`.
+ * Prompt 254: istek tabanına göre onaysız eski test beklenti kayıpları — akış sonu emniyetinin ölçüsü. Faz 8 dilim sonu ve akış
+ * sonu emniyeti aynı ölçüyü kullanır. Tek yan etkisi (prompt 281): plan silmesine bağlı kayıp bir kez onay kaydına ve sohbete
+ * yazılır (`approvePlanDeletionLosses`). Taban yoksa ya da fark okunamazsa `ok: false`.
  * `unknown`: istek tabanındaki hâli okunamayan dosyalar (ölçülemedi).
  */
 export async function measureOldTestLosses(
@@ -2724,7 +2727,83 @@ export async function measureOldTestLosses(
     changes.push({ rel: c.path, before, after });
   }
   const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
-  return { ok: true, violations, unknown };
+  return { ok: true, violations: await approvePlanDeletionLosses(state, violations, changes), unknown };
+}
+
+/** Prompt 281: eski testteki kayıp bu işin yapı planının sildiği modüle bağlı; soru sorulmadan onaylandı (`<dosya> units=N silinen=<modül>`). */
+export const OLD_TEST_PLAN_DELETE_APPROVED_EVENT = "old-test-plan-delete-approved";
+
+/**
+ * I/O (prompt 281, deneme 300): onaysız kayıplardan bu işin mühürlü yapı planının sildiği (ve diskte artık olmayan) bir modüle bağlı
+ * olanlar — o modülden içe aktarılan adları anan test bloklarının satırları; plan test dosyasının kendisini de sildiyse bütünü — onay
+ * kaydına yazılır (`behavior-consent.jsonl`, `old-test-change`; soru sorulmaz) ve görünür satır + kayıt düşer. Kalan kayıplar döner.
+ * Kayıt bir kez yazılır: sonraki ölçüm onu onaylı sayar. Plan yoksa, silme yapılmadıysa ya da bağ yoksa ihlaller aynen döner.
+ */
+async function approvePlanDeletionLosses(
+  state: State,
+  violations: IntegrityViolation[],
+  changes: ReadonlyArray<{ rel: string; before: string | null; after: string | null }>,
+): Promise<IntegrityViolation[]> {
+  if (violations.length === 0) return violations;
+  const root = state.project_root;
+  const planned = ((await sealedStructurePlan(state).catch(() => null))?.files ?? []).filter((f) => f.action === "delete").map((f) => f.path);
+  const deleted = new Set<string>();
+  for (const p of planned) if (await lstat(join(root, p)).then(() => false, () => true)) deleted.add(p);
+  if (deleted.size === 0) return violations;
+  const out: IntegrityViolation[] = [];
+  for (const v of violations) {
+    const c = changes.find((x) => x.rel === v.file);
+    const cov = c?.before ? planDeleteCoveredLines(c.before, v.file, deleted) : null;
+    if (!c?.before || !cov || cov.modules.length === 0) {
+      out.push(v);
+      continue;
+    }
+    const keys = testTokenLines(c.before, v.file);
+    const pool = c.after === null && deleted.has(v.file) ? [...(v.lost ?? [])] : [...cov.lines].map((i) => lostItem((keys[i] ?? []).join(" ")));
+    const take: string[] = [];
+    for (const u of v.lost ?? []) {
+      const k = pool.indexOf(u);
+      if (k < 0) continue;
+      take.push(u);
+      pool.splice(k, 1);
+    }
+    if (take.length === 0) {
+      out.push(v);
+      continue;
+    }
+    const taskId = requestIdentityOf(state).taskId;
+    await appendBehaviorConsent(root, {
+      ts: Date.now(),
+      iteration: state.iteration_count ?? 1,
+      sig: `plan-delete:${v.file}`,
+      decision: "yes",
+      scope: "old-test-change",
+      priorStatement: `structure plan deleted ${cov.modules.join(", ")}; the old test's checks of it go with it`,
+      featureFiles: [],
+      testFiles: [v.file],
+      approvedLoss: take,
+      ...(taskId ? { taskId } : {}),
+    }).catch((e) => log.warn("gate-autofix", "plan silmesi onayı yazılamadı", e));
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: state.current_phase,
+      event: OLD_TEST_PLAN_DELETE_APPROVED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `${v.file} units=${take.length} silinen=${cov.modules.join(",")}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "plan silmesi onay kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ ${v.file}: planın sildiği ${cov.modules.join(", ")} modülünün ${take.length} test satırı da gitti — plan silmesiyle onaylı, soru sorulmadı.`,
+    );
+    const rest = multisetMinus(v.lost ?? [], take);
+    if (rest.length === 0) continue;
+    out.push(
+      rest.includes(OLD_TEST_DELETED_MARK)
+        ? { ...v, lost: rest }
+        : { ...v, lost: rest, reason: `${v.file}: bu istekten önce var olan testin ${rest.length} yeri değişti ya da silindi (ilk: \`${rest[0]!.slice(0, 160)}\`)` },
+    );
+  }
+  return out;
 }
 
 export async function runOldTestGuard(
@@ -2770,6 +2849,51 @@ export async function runOldTestGuard(
       violations.map((v) => `• ${v.reason}`).join("\n"),
   );
   return { status: "fail", files };
+}
+
+/** Prompt 281: onaysız değişmiş eski test istek tabanındaki hâline geri yüklendi (`<dosyalar>[ suite=green|red]`). */
+export const OLD_TEST_RESTORED_EVENT = "old-test-restored";
+
+export interface RestoredOldTest {
+  file: string;
+  /** Geri yüklemeden önceki içerik (null: dosya silinmişti) — çağıran geri koymak isterse. */
+  previous: string | null;
+}
+
+/**
+ * I/O (prompt 281): onaysız eski test kayıpları olan dosyaları istek tabanındaki hâline geri yükler (akış sonu emniyetiyle aynı ölçü
+ * ve aynı taban; plan silmesine bağlı kayıplar önce onaylanır). `only` verilirse yalnız o dosyalar. Tabandaki hâli okunamayan dosya
+ * atlanır (emniyet onu yine yazar). `original` verilirse dosya o kaynaktaki hâline döner (Faz 5: faz başı yedeği, böylece ince
+ * ayar kipinde Faz 8'in onaylı değişiklikleri silinmez). Ölçülemezse `reason` dolu, hiçbir dosyaya dokunulmaz.
+ */
+export async function restoreOldTestLosses(
+  state: State,
+  only: ReadonlySet<string> | null,
+  original?: (file: string) => Promise<string | null | undefined>,
+): Promise<{ restored: RestoredOldTest[]; reason?: string }> {
+  const m = await measureOldTestLosses(state);
+  if (!m.ok) return { restored: [], reason: m.reason };
+  const baseRef = (await oldTestGuardContext(state)).baseRef;
+  const root = state.project_root;
+  const restored: RestoredOldTest[] = [];
+  for (const file of new Set(m.violations.map((v) => v.file))) {
+    if (only && !only.has(file)) continue;
+    const base = original ? await original(file) : baseRef !== null ? await readFileAtRef(root, baseRef, file) : undefined;
+    if (typeof base !== "string") continue;
+    const previous = await readFile(join(root, file), "utf-8").catch(() => null);
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), base, "utf-8");
+    restored.push({ file, previous });
+  }
+  return { restored };
+}
+
+/** I/O (prompt 281): geri yüklenen eski testleri önceki içeriklerine döndürür (silinmiş olan yeniden silinir). */
+export async function putBackRestoredOldTests(root: string, restored: readonly RestoredOldTest[]): Promise<void> {
+  for (const r of restored) {
+    if (r.previous === null) await unlink(join(root, r.file)).catch(() => {});
+    else await writeFile(join(root, r.file), r.previous, "utf-8");
+  }
 }
 
 // ───────── Kural susturma ve ölçü ayarı: istek boyunca ölçü ve akış sonu emniyeti (prompt 175, 176 B) ─────────

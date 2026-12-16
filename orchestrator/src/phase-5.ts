@@ -31,7 +31,7 @@ import { cspFixHints, scanCspViolations, ensureCspMeta } from "./csp-compliance.
 import { runVisualDesignAgent } from "./visual-design-agent.js";
 import { runDesignFanout, negotiateConflicts } from "./design-fanout.js";
 import { designPanelDecision, designSynthesizedInCurrentIteration } from "./design-panel-gate.js";
-import { changedFilesVsSnapshot, copySourceTree, snapshotAttemptStart, disarmRollback, type FixSnapshot } from "./fix-snapshot.js";
+import { changedFilesVsSnapshot, copySourceTree, readSnapshotFile, snapshotAttemptStart, disarmRollback, type FixSnapshot } from "./fix-snapshot.js";
 import { escalatedModelEffort } from "./escalation.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
@@ -69,7 +69,9 @@ import {
   integrityHeadline,
   integrityLines,
   measureRequestIntegrity,
+  OLD_TEST_RESTORED_EVENT,
   reportIntegrityMeasureGaps,
+  restoreOldTestLosses,
   runGateAutofix,
   SUPPRESSION_FIX_GUIDANCE,
 } from "./gate-autofix.js";
@@ -518,6 +520,32 @@ export class Phase5Controller {
       return null;
     }
     return phase5FileStateChanges(changed).filter((f) => existsSync(join(root, f)));
+  }
+
+  /**
+   * Prompt 281 (deneme 300): Faz 5 bu istekten önce var olan bir testin beklentisini değiştirdiyse (ajan planın sildiği modülü içe
+   * aktaran eski testi "düzeltti") dosya faz başı yedeğindeki hâline döner: test değişikliği Faz 8'in işidir ve orada eski test
+   * ölçüsünden ve onay yolundan geçer. Yalnız bu fazda değişen dosyalar; ölçülemezse görünür not (akış sonu emniyeti yine ölçer).
+   * İnce ayar kipinde faz başı yedeği tasarım gereği alınmaz: bu adım koşmaz, akış sonundaki geri yükleme ve emniyet ölçer.
+   */
+  private async restoreOldTestsTouchedHere(): Promise<void> {
+    const root = this.state.project_root;
+    const snap = this.phaseStartSnap;
+    if (snap === undefined) return;
+    const changed = await changedFilesSinceFixSnapshot(root, snap);
+    const r =
+      changed === null ? null : await restoreOldTestLosses(this.state, new Set(phase5FileStateChanges(changed)), (f) => readSnapshotFile(snap, root, f));
+    if (r === null || r.reason) {
+      emitChatMessage("system", `ℹ️ Faz 5: eski testlere dokunulup dokunulmadığı ölçülemedi (${r?.reason ?? "faz başı yedeği yok"}); akış sonu emniyeti ölçecek.`);
+      return;
+    }
+    if (r.restored.length === 0) return;
+    const files = r.restored.map((x) => x.file);
+    await appendAudit(root, { ts: Date.now(), phase: 5, event: OLD_TEST_RESTORED_EVENT, caller: "mycl-orchestrator", detail: files.join(", ").slice(0, 300) });
+    emitChatMessage(
+      "system",
+      `↩️ Faz 5 daha önce var olan testi değiştirmişti (${files.join(", ")}); test değişikliği Faz 8'in işi, dosya Faz 5 başındaki hâline döndü.`,
+    );
   }
 
   /**
@@ -1131,7 +1159,7 @@ export class Phase5Controller {
     // # noqa, nosemgrep …) ya da gevşetilen ölçü ayarı (dışlama, kural kapatma, eşik, kapı betiği …) Faz 5'i geçirmez. Ölçü bütün
     // istektir (istek tabanına göre net artış); CSP kapısıyla aynı yol: fazın içinde TEK düzeltme (işareti ya da gevşetmeyi kaldır,
     // nedeni düzelt), sonra yeniden ölçüm; geçmezse listeyle düşüş. Normal ve rötuş kipi.
-    let supp = await measureRequestIntegrity(this.state);
+    let supp = await this.restoreOldTestsTouchedHere().then(() => measureRequestIntegrity(this.state)); // prompt 281: önce Faz 5 eski test geri alımı
     const iterKey = this.state.iteration_started_at ?? "";
     await reportIntegrityMeasureGaps(this.state.project_root, 5, supp, "phase-5-suppression-unverified", iterKey);
     if (phase5GateStep(supp.status === "fail", "suppression", this.gateAutofixTried) === "fix-and-rerun") {

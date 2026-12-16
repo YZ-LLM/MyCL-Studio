@@ -24,6 +24,7 @@ import { emitChatMessage, emitClaudeStream, emitTechDoc, emitPhaseRunning, emitP
 import { log } from "./logger.js";
 import { templatePath } from "./phase-registry.js";
 import { resolvePublicDir } from "./public-dir.js";
+import { appSourceMentions } from "./guide-shots.js";
 import {
   DOCS_SCHEMA_VERSION,
   decideDocsStale,
@@ -374,6 +375,16 @@ export function isNoAccessDoc(parsed: { features_md?: string; tech_doc_md?: stri
  * opts.attempts → LLM geçersiz blok döndürürse tekrar dene (aralıklı; onboarding 3×). opts.onboarding →
  * entegrasyon bağlamı: fail mesajı "ana akış etkilenmez" DEMEZ (YZLLM: "entegrasyon sırasında her şey önemli").
  */
+/**
+ * Prompt 281 (deneme 300): uygulama içi kılavuz verisinin proje kopyası yalnız uygulama kaynağı onu hâlâ okuyorsa yazılır. İstek
+ * kılavuzu kaldırınca (plan `public/docs/help-pages.json`i sildi) MyCL dosyayı yeniden yazıyordu. Yazılmazsa görünür not.
+ */
+async function writeProjectHelpPages(state: State, publicRel: string, helpJson: string): Promise<void> {
+  if (await appSourceMentions(state.project_root, "help-pages.json"))
+    await writeProjectDoc(state, join(publicRel, PROJECT_HELP_PAGES_SUBPATH), helpJson);
+  else emitChatMessage("system", "ℹ️ Uygulama içi kılavuz verisi projeye yazılmadı — uygulama kaynağında onu okuyan dosya yok.");
+}
+
 /**
  * Kılavuz dosyasını hedef projenin İÇİNE yaz (depoyla gitsin). Görünür fail-soft: yazılamazsa uyarı
  * (kılavuzun `.mycl` kopyası zaten yazıldığı için akış durmaz, ama sessiz kalmaz).
@@ -945,7 +956,9 @@ export async function updateLivingDocs(
       // sunucu tarafı dosya okuma yok, yayına alınca da çalışır (eskiden `.mycl` gitmezse kırılıyordu).
       try {
         const pub = await resolvePublicDir(state);
-        await writeProjectDoc(state, join(pub.rel, PROJECT_HELP_PAGES_SUBPATH), helpJson);
+        // Prompt 281 (deneme 300): istek kılavuzu kaldırdıysa (uygulama kaynağı bu dosyayı artık okumuyor) proje kopyası yeniden
+        // yazılmaz — planın sildiği dosya geri gelmesin. MyCL'in kendi kopyası (`.mycl/help-pages.json`) yukarıda yine yazılır.
+        await writeProjectHelpPages(state, pub.rel, helpJson);
       } catch (e) {
         log.warn("living-docs", "uygulama içi kılavuz verisi projeye yazılamadı", { error: String(e) });
       }

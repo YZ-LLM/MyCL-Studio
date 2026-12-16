@@ -2682,7 +2682,10 @@ export class Phase8Controller {
       const t0 = Date.now();
       const before = await snapshotWorkTree(root);
       const label = `Dilim ${slice.index}/${total} (${slice.acs.join(", ")})`;
-      const oldBefore = await this.oldTestLossKeys();
+      // Prompt 281 (deneme 300): ilk dilim boş kümeyle başlar — Faz 5'ten kalan eski test kaybı da bu yolun ölçüsüne ve sorusuna girer
+      // (eskiden "dilimden önce de vardı" diye atlanıyor, yalnız akış sonu emniyeti görüyordu). Ölçülemezse null (bugünkü gibi).
+      const firstPending = slice.index === s.slices.find((x) => !s.done.has(x.index))?.index;
+      const oldBefore = await this.oldTestLossKeys().then((k) => (firstPending && k ? new Set<string>() : k));
       let failure: { cmd: string; output: string; returnNo: number; oldTests?: readonly string[] } | undefined;
       let tries = 0;
       let status = "green" as "green" | "red-continued" | "red-stopped" | "unverified";

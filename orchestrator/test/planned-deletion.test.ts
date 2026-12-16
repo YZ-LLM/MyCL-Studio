@@ -113,7 +113,7 @@ describe("silme (disk, yedek, kayıt)", () => {
       backup: snap(),
       phase: 8,
     });
-    expect(r).toEqual({ deleted: ["src/a.jsx"], absent: ["src/gone.jsx"], refused: [] });
+    expect(r).toEqual({ deleted: ["src/a.jsx"], removedDirs: [], absent: ["src/gone.jsx"], refused: [] });
     expect(existsSync(join(root, "src", "a.jsx"))).toBe(false);
     const ev = (await readAuditLog(root)).filter((e) => e.event === PLANNED_DELETE_EVENT).map((e) => e.detail);
     expect(ev[0]).toContain("src/a.jsx kaynak=fix-plan yedek=");
@@ -124,8 +124,9 @@ describe("silme (disk, yedek, kayıt)", () => {
     expect(r1.refused[0]!.reason).toContain("yedek alınamadı");
     const r2 = await applyPlannedDeletions({ projectRoot: root, items: [{ path: "src/new.js", source: "structure-plan" }], check: open, backup: snap(), phase: 8 });
     expect(r2.refused[0]!.reason).toContain("yedekte yok");
+    writeFileSync(join(root, "src", "dir", "keep.js"), "x\n"); // prompt 281: boş klasör kaldırılır, dolu klasör reddedilir
     const r3 = await applyPlannedDeletions({ projectRoot: root, items: [{ path: "src/dir", source: "structure-plan" }], check: open, backup: snap(), phase: 8 });
-    expect(r3.refused[0]!.reason).toContain("düzenli dosya değil");
+    expect(r3.refused[0]!.reason).toContain("klasör boş değil");
     const r4 = await applyPlannedDeletions({ projectRoot: root, items: [{ path: "../x", source: "fix-plan" }], check: open, backup: snap(), phase: 8 });
     expect(r4.refused[0]!.reason).toContain("yol kuralı");
     expect(existsSync(join(root, "src", "a.jsx"))).toBe(true);
