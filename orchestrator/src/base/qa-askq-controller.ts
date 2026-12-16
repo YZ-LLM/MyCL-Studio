@@ -51,7 +51,11 @@ export interface QaAskqRunOpts {
 }
 
 export type QaAskqOutcome =
-  | { kind: "approved"; approvalInput: Record<string, unknown> }
+  /**
+   * Prompt 270: `autoConcluded` — onay sorulmadan geçildi (`auto_conclude`); karar MyCL'indir. Faz denetim kaydı bunu
+   * `caller` alanına yazar (kullanıcı gerçekten onayladıysa alan yoktur).
+   */
+  | { kind: "approved"; approvalInput: Record<string, unknown>; autoConcluded?: true }
   /**
    * Claude `askq.abandon_tool_name` adlı tool'u çağırınca (Faz 2 compliance
    * check sonrası kullanıcı "Vazgeç" dediğinde) bu outcome döner. Caller
@@ -442,7 +446,7 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
           this.pendingAskq = null;
           this.currentAskqId = null;
           emitChatMessage("system", autoConcludeLine(tag, question_tr, approvalDoc?.text));
-          return { kind: "approved", approvalInput: input };
+          return { kind: "approved", approvalInput: input, autoConcluded: true };
         }
         // v15.13 (saha 3/5): Oto-cevap ON → kullanıcıya sormadan yanıtla.
         // YZLLM 2026-06-13: öneri YOKSA bile ASKIDA KALMA — ilk seçeneği (prompt'ta conservative/

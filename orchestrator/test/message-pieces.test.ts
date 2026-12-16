@@ -14,7 +14,7 @@ const { runCliMock } = vi.hoisted(() => ({ runCliMock: vi.fn() }));
 vi.mock("../src/cli-run.js", () => ({ runClaudeCli: runCliMock }));
 
 import { decideIterationStart } from "../src/resume-decision.js";
-import { intakeTasks, messagePieces } from "../src/task-queue/intake.js";
+import { intakeTasks, messagePieces, splitPieceIntent } from "../src/task-queue/intake.js";
 import { appendTask, hasRunnablePiece, nextPendingTask, readTasks } from "../src/task-queue/store.js";
 import type { TaskQueueItem } from "../src/task-queue/types.js";
 import { splitEligibility } from "../src/task-queue/work-pieces.js";
@@ -80,7 +80,8 @@ describe("intakeTasks — paralel çalışma ayarı", () => {
     expect(pieces.map((t) => t.text)).toEqual(TWO.map((t) => t.text));
     for (const p of pieces) {
       expect(p.piece_count).toBe(2);
-      expect(p.source_text).toBeUndefined(); // çok işli ileti: Faz 1 parçanın kendi metnini görür (prompt 97'nin kuralı)
+      // Prompt 270: çok işli ileti — Faz 1 parçanın kendi metnini ve kısıtları için iletinin tamamını görür.
+      expect(p.source_text).toBe(splitPieceIntent(p.text, MESSAGE));
     }
     const raw = (await readFile(join(root, ".mycl", "task-queue.jsonl"), "utf-8")).trim().split("\n");
     expect(raw).toHaveLength(3);

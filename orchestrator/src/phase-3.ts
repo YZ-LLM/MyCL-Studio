@@ -23,6 +23,7 @@ import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
 import { emitError, emitChatMessage } from "./ipc.js";
 import { log } from "./logger.js";
+import { approvalCaller } from "./revise-notes.js";
 import { substitute } from "./template-engine.js";
 import {
   buildConversationContext,
@@ -983,7 +984,7 @@ export class Phase3Controller {
         ts: Date.now(),
         phase: 3,
         event: "phase-3-brief-approve",
-        caller: "user",
+        caller: approvalCaller(outcome), // prompt 270: onay sorulmadıysa karar MyCL'in
         detail: `sha256=${outcome.artifact_hash} scope=${proposed.join(",")}`,
       });
       await appendAudit(this.state.project_root, {

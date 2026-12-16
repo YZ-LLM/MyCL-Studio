@@ -75,6 +75,8 @@ export type ProductionOutcome =
       artifact_path: string;
       artifact_hash: string;
       writeInput: Record<string, unknown>;
+      /** Prompt 270: onay sorulmadan geçildi (`auto_conclude`); karar MyCL'indir (faz denetim kaydının `caller` alanı). */
+      autoConcluded?: true;
     }
   | { kind: "cancelled" }
   | { kind: "aborted" }
@@ -136,6 +138,8 @@ export abstract class ProductionSchemaSharedCore {
   protected lastArtifactHash: string | null = null;
   protected lastWriteInput: Record<string, unknown> | null = null;
   protected aborted = false;
+  /** Prompt 270: son "approve" kararı soru sorulmadan mı verildi (`auto_conclude`) — onay sonucu bunu taşır. */
+  protected approvedWithoutAsking = false;
   /** Prompt 260 (F): revize turunun belge izi — revizeden sonra belge aynıysa onay sorusu sessizce gelmez. */
   private readonly reviseRound = new ReviseRound();
 
@@ -194,9 +198,11 @@ export abstract class ProductionSchemaSharedCore {
    */
   protected async askApproval(pitch_en: string): Promise<ApprovalDecision> {
     // Prompt 269: `auto_conclude` (Faz 3 brifi) qa-askq'daki bayrakla aynı anlam — onay sorulmaz, özet sohbete düşer.
+    this.approvedWithoutAsking = false;
     if (this.opts.production.auto_conclude) {
       const summary_tr = (await translate(this.opts.config, pitch_en, "en-to-tr")).text;
       emitChatMessage("system", autoConcludeLine(this.opts.tag, summary_tr, summary_tr));
+      this.approvedWithoutAsking = true;
       return "approve";
     }
     // #6 deliği (YZLLM): spec'i okumadan onay YOK. Paylaşılan kapı doğru cevap gelene dek döner (AC yoksa atlar).
@@ -449,6 +455,7 @@ export class ProductionSchemaBaseController extends ProductionSchemaSharedCore i
               artifact_path: this.lastArtifactPath,
               artifact_hash: this.lastArtifactHash,
               writeInput: this.lastWriteInput,
+              ...(this.approvedWithoutAsking ? { autoConcluded: true as const } : {}),
             };
           }
           if (result === "cancel") {

@@ -216,6 +216,7 @@ export class ProductionSchemaCliBackend extends ProductionSchemaSharedCore imple
           artifact_path: this.lastArtifactPath,
           artifact_hash: this.lastArtifactHash,
           writeInput: this.lastWriteInput,
+          ...(this.approvedWithoutAsking ? { autoConcluded: true as const } : {}),
         };
       }
       if (decision === "cancel") return { kind: "cancelled" };

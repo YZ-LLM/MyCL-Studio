@@ -13,6 +13,7 @@ import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
 import { emitChatMessage, emitError } from "./ipc.js";
 import { log } from "./logger.js";
+import { approvalCaller } from "./revise-notes.js";
 import {
   classifyProjectType,
   mergeProjectFacts,
@@ -290,7 +291,7 @@ export class Phase2Controller {
       ts: Date.now(),
       phase: 2,
       event: "phase-2-precision-complete",
-      caller: "user",
+      caller: approvalCaller(outcome), // prompt 270: onay sorulmadıysa karar MyCL'in
       detail: enriched.slice(0, 200),
     }).catch(() => {});
     await appendAudit(this.state.project_root, {

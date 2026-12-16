@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { getSpec } from "../src/phase-registry.js";
-import { autoConcludeLine } from "../src/revise-notes.js";
+import { approvalCaller, autoConcludeLine } from "../src/revise-notes.js";
 import { codeText, oneLine } from "./helpers/source-text.js";
 
 const src = (f: string) => readFileSync(new URL(f, import.meta.url), "utf-8");
@@ -42,7 +42,7 @@ describe("kablolama (kaynak metni)", () => {
     expect(sdk).toContain('if (isApproval && askq.auto_conclude) { this.pendingAskq = null; this.currentAskqId = null; emitChatMessage("system", autoConcludeLine(tag, question_tr, approvalDoc?.text));');
     const cliRaw = src("../src/base/qa-askq-cli-backend.ts");
     const cli = oneLine(codeText(cliRaw.slice(cliRaw.indexOf("private async askApproval("), cliRaw.indexOf("private emitAndAwait("))));
-    expect(cli).toContain('if (this.opts.askq.auto_conclude && !forceUserPrompt) { emitChatMessage("system", autoConcludeLine(this.opts.tag, question_tr, r.text)); return "approve"; }');
+    expect(cli).toContain('if (this.opts.askq.auto_conclude && !forceUserPrompt) { emitChatMessage("system", autoConcludeLine(this.opts.tag, question_tr, r.text)); this.approvedWithoutAsking = true; return "approve"; }');
   });
   it("şema üretimi çekirdeği: bayrak varsa soru (ve kavrama kapısı) açılmadan onay", () => {
     const raw = src("../src/base/production-schema-controller.ts");
@@ -75,5 +75,41 @@ describe("şablonlar: istenmeyen ne sorulur ne eklenir", () => {
     const t = tmpl("phase-01-intent.md");
     expect(t).toContain("This is NOT a list of questions to ask.");
     expect(t).toContain("no sign-in mentioned → build without sign-in, do not ask");
+  });
+});
+
+// Prompt 270: onay sorulmadan geçilen Faz 1, 2, 3'ün kaydı olmayan bir kullanıcı onayını göstermesin (proje kuralı 3 ve 4).
+describe("prompt 270: onay kaydını kim verdi", () => {
+  it("approvalCaller: soru sorulmadıysa MyCL, sorulup onaylandıysa kullanıcı", () => {
+    expect(approvalCaller({ autoConcluded: true })).toBe("mycl-orchestrator");
+    expect(approvalCaller({})).toBe("user");
+  });
+  it("SDK qa-askq: auto_conclude dalı sonucu işaretler; sorulan onay işaretsiz", () => {
+    const sdk = oneLine(codeText(src("../src/base/qa-askq-controller.ts")));
+    expect(sdk).toContain("return { kind: \"approved\", approvalInput: input, autoConcluded: true };");
+    expect(sdk).toContain('if (/^approve$/i.test(selected_en.trim())) { return { kind: "approved", approvalInput: input }; }');
+  });
+  it("Faz 1, 2, 3 kayıtları caller'ı sonuçtan alır (olay adları aynı)", () => {
+    for (const [f, ev] of [
+      ["../src/phase-1.ts", "phase-1-intent-approve"],
+      ["../src/phase-2.ts", "phase-2-precision-complete"],
+      ["../src/phase-3.ts", "phase-3-brief-approve"],
+    ] as const) {
+      const code = oneLine(codeText(src(f)));
+      expect(code).toContain(`event: "${ev}", caller: approvalCaller(outcome),`);
+      expect(code).not.toContain(`event: "${ev}", caller: "user"`);
+    }
+  });
+  it("ayar kapalıyken çok iş çıkınca sohbet satırı işlerin adlarını öncelik sırasıyla yazar", () => {
+    const idx = oneLine(codeText(src("../src/index.ts")));
+    expect(idx).toContain(
+      "her biri Faz 1'den işlenecek:\\n` + [...enqueued] .sort((a, b) => (a.priority ?? Number.POSITIVE_INFINITY) - (b.priority ?? Number.POSITIVE_INFINITY) || a.ts - b.ts) .map((t, i) => `${i + 1}. ${t.text.slice(0, 120)}`) .join(\"\\n\"),",
+    );
+  });
+  it("paralel küme: birleşik niyet, kapı kısıtları ve çalışma ağacı brifi üyenin kendi metnini kullanır", () => {
+    const idx = oneLine(codeText(src("../src/index.ts")));
+    expect(idx).toContain('compileIterationOverlay(candidates.map((c) => taskOwnIntentText(c.task)), "parallel-batch")');
+    expect(idx).toContain("intent_summary: members.map((t, i) => `${i + 1}. ${taskOwnIntentText(t)}`).join(\"\\n\"),");
+    expect(oneLine(codeText(src("../src/task-batch.ts")))).toContain("brief: taskOwnIntentText(c.task),");
   });
 });

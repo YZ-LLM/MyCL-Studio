@@ -1,5 +1,13 @@
 ## 2026-11-28
 
+- **Tek istek, kısıt cümlesi yüzünden iki işe bölünmez; onaysız geçen Faz 1, 2, 3 kaydı "kullanıcı onayladı" demez (prompt 270).**
+  - Kanıt (deneme 286 ve 287): ileti girişi "Tarayıcıdan kullanılan arayüz olsun, sunucuda SQLite kullanılsın. Uygulama 3210 portunda çalışsın, 3001 kullanılmasın." cümlesini ayrı iş yaptı; ilk iş bu kısıtları görmeden Faz 1–17'yi PASS bitirdi.
+  - Önden: `SPLIT_PROMPT` artık "KISIT İŞ DEĞİLDİR" kuralını deneme 286'nın gerçek iletisiyle söylüyor.
+  - Kesin ağ: bölünen iletide her iş var olan `source_text` alanında kendi metnini ve iletinin tamamını taşır (`splitPieceIntent`, `intake.ts`). Faz 1 (`taskIntentText`) ve prompt 268'in şartname değer denetimi (Faz 4 `userRequestText`) kısıt öteki parçada olsa da görür. Yeni kuyruk alanı yok; tek işlik ileti ve Faz 6 bileşik iletisi (prompt 97) aynen. Paralel kümede üyelerin metni birleşir (birleşik niyet, kapı kısıtları, çalışma ağacı brifi); orada `taskOwnIntentText` eki atar, ileti her üyede yinelenmez ve "öteki işler bu işte yapılmaz" cümlesi birleşik işle çelişmez. Bilinen yan etki: bağımsız iki işe bölünen iletide öteki işin sayısı bu işin şartname onayında "değer şartnamede yok" uyarısı verebilir (engellemez).
+  - Ayar kapalıyken çok iş çıkınca "📥 N ayrı iş…" satırı işlerin adlarını öncelik sırasıyla yazar (ayar açıkken parça adları zaten yazılıyordu).
+  - Kayıt: `phase-1-intent-approve`, `phase-2-precision-complete`, `phase-3-brief-approve` onay sorulmadan geçildiyse `caller: mycl-orchestrator`, kullanıcı gerçekten onayladıysa `user` (`approvalCaller`, `revise-notes.ts`). Onay sonucu `autoConcluded` işaretini taşır (qa-askq SDK ve CLI, şema üretimi çekirdeği). Olay adları aynı.
+  - Kural 15: yeni modül ya da mekanizma yok; var olan alan (`source_text`) ve onay sonucu genişletildi.
+
 - **MyCL az sorar: Faz 1, 2 ve 3 onayı ile "Faz kapsamı nasıl olsun?" sorusu kalktı; istekte geçmeyen özellik ne sorulur ne eklenir (prompt 269).**
   - Sahibin kararı (Ümit, 2026-12-16): "tamam kaldır. … sen ona elma yap diyosun. ağaç yapıyım mı diyor mesela." Deneme 284–287: her yeni projede 7–10 soru; aynı isteğin özetine dört onay, ayrıca kapsam sorusu; istekte olmayan düzenleme, silme ve giriş soruldu.
   - Onaylar: var olan `auto_conclude` yolu (Faz 9'da vardı) Faz 1 ve Faz 2'ye açıldı. CLI qa-askq arka ucu bayrağı artık tanıyor (SDK ile aynı); şema üretimi çekirdeği (`askApproval`) aynı bayrağı `ProductionConfig.auto_conclude` ile okuyor (Faz 3). Özet sohbete `📋 Faz N özeti: …` satırıyla düşer (`autoConcludeLine`, `revise-notes.ts`); Faz 9 satırı aynen. Eksik alanı doldurulmuş (düşük güven) CLI bloğunda korunan onay yine sorulur.

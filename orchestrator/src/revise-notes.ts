@@ -16,7 +16,7 @@
 import { appendAudit } from "./audit.js";
 import { emitChatMessage, type ApprovalDocument, type ReviseNote } from "./ipc.js";
 import { log } from "./logger.js";
-import type { PhaseId } from "./types.js";
+import type { AuditCaller, PhaseId } from "./types.js";
 
 /** E: notsuz revizede sorulan serbest metinli soru. */
 export const REVISE_QUESTION_TR = "Ne değişsin?";
@@ -46,6 +46,14 @@ export function makeApprovalDocument(
 export function summaryDocumentTitle(tag: string): string {
   const m = /^phase-(\d+)$/.exec(tag);
   return `${m ? `Faz ${m[1]}` : tag} özeti`;
+}
+
+/**
+ * SAF (prompt 270): faz onay kaydını (`phase-1-intent-approve`, `phase-2-precision-complete`, `phase-3-brief-approve`) kimin
+ * verdiği. Onay sorulmadan geçildiyse (`auto_conclude`) karar MyCL'indir; soru sorulup kullanıcı onayladıysa `user`.
+ */
+export function approvalCaller(outcome: { autoConcluded?: true }): AuditCaller {
+  return outcome.autoConcluded ? "mycl-orchestrator" : "user";
 }
 
 /**

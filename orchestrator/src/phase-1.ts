@@ -12,6 +12,7 @@ import { createQaAskqBackend } from "./base/qa-askq-cli-backend.js";
 import type { ToolDef } from "./claude-api.js";
 import type { MyclConfig } from "./config.js";
 import { log } from "./logger.js";
+import { approvalCaller } from "./revise-notes.js";
 import { buildCodebaseSnapshot } from "./phase-1-codebase-probe.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { buildRelevantProjectContext } from "./relevance/injectors.js";
@@ -202,7 +203,7 @@ export class Phase1Controller {
         ts: Date.now(),
         phase: 1,
         event: "phase-1-intent-approve",
-        caller: "user",
+        caller: approvalCaller(outcome), // prompt 270: onay sorulmadıysa karar MyCL'in
         detail: summary.slice(0, 200),
       });
       await appendAudit(this.state.project_root, {

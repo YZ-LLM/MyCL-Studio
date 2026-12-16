@@ -154,6 +154,8 @@ export class CliQaAskqBackend implements QaAskqBackend {
   /** Prompt 260: son açılan sorunun kimliği — onayın revize notları bu kimlikle alınır (`collectReviseNotes`). */
   private lastAskqId: string | null = null;
   private aborted = false;
+  /** Prompt 270: son "approve" kararı soru sorulmadan mı verildi (`auto_conclude`) — onay sonucu bunu taşır. */
+  private approvedWithoutAsking = false;
   /** Prompt 260 (F): revize turunun belge izi — revizeden sonra özet aynıysa onay sorusu sessizce gelmez. */
   private readonly reviseRound = new ReviseRound();
 
@@ -427,7 +429,7 @@ export class CliQaAskqBackend implements QaAskqBackend {
           return { kind: "failed", reason: `approval flow failed: ${String(err)}` };
         }
         if (decision === "approve") {
-          return { kind: "approved", approvalInput: dropKind(block) };
+          return { kind: "approved", approvalInput: dropKind(block), ...(this.approvedWithoutAsking ? { autoConcluded: true as const } : {}) };
         }
         if (decision === "cancel") {
           return { kind: "cancelled" };
@@ -501,8 +503,10 @@ export class CliQaAskqBackend implements QaAskqBackend {
     await this.reviseRound.reportIfUnchanged(sha256(r.text), this.opts.state.project_root, this.opts.state.current_phase);
     // Prompt 269: `auto_conclude` (Faz 1, 2, 9) SDK ile aynı — onay sorulmaz, özet sohbete düşer. Eksik alanı doldurulmuş
     // (düşük güven) blokta korunan soru aynen sorulur (mahkeme Bulgu 1).
+    this.approvedWithoutAsking = false;
     if (this.opts.askq.auto_conclude && !forceUserPrompt) {
       emitChatMessage("system", autoConcludeLine(this.opts.tag, question_tr, r.text));
+      this.approvedWithoutAsking = true;
       return "approve";
     }
 

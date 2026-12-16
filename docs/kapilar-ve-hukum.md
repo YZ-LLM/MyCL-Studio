@@ -188,7 +188,7 @@ Dışlama değeri kaynak olmayan bir yolsa serbesttir: bağımlılık ve derleme
 
 ## Hüküm ve denetim kaydı
 
-MyCL her olayı `.mycl/audit.log` dosyasına satır başına bir JSON olarak ekler ([audit.ts](../orchestrator/src/audit.ts)). Olay adları yalnız yazdırılabilir ASCII karakterlerden oluşabilir; Türkçe karakter içeren bir olay adı yazılmaz, hata verir. Her satır yazıldıktan sonra diske zorla aktarılır (`fsync`). Akış sonundaki hüküm bu kayıttan, yalnız bu iterasyonun olaylarıyla hesaplanır ([harness-verdict.ts](../orchestrator/src/harness-verdict.ts)). Kurallara yukarıdan aşağı bakılır; ilk uyan kural hükmü belirler:
+MyCL her olayı `.mycl/audit.log` dosyasına satır başına bir JSON olarak ekler ([audit.ts](../orchestrator/src/audit.ts)). Olay adları yalnız yazdırılabilir ASCII karakterlerden oluşabilir; Türkçe karakter içeren bir olay adı yazılmaz, hata verir. Her satırın `caller` alanı kararı kimin verdiğini söyler: onay sorusu sorulmadan geçilen Faz 1, 2 ve 3 kayıtları (`phase-1-intent-approve`, `phase-2-precision-complete`, `phase-3-brief-approve`) `mycl-orchestrator` yazar; soru sorulup kullanıcı onayladıysa `user`. Her satır yazıldıktan sonra diske zorla aktarılır (`fsync`). Akış sonundaki hüküm bu kayıttan, yalnız bu iterasyonun olaylarıyla hesaplanır ([harness-verdict.ts](../orchestrator/src/harness-verdict.ts)). Kurallara yukarıdan aşağı bakılır; ilk uyan kural hükmü belirler:
 
 | Koşul | Hüküm |
 |---|---|

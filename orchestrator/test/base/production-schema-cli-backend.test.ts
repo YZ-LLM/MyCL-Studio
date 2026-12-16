@@ -58,7 +58,7 @@ import {
   createProductionSchemaBackend,
 } from "../../src/base/production-schema-cli-backend.js";
 import { ProductionSchemaBaseController } from "../../src/base/production-schema-controller.js";
-import { REVISE_QUESTION_TR, REVISE_UNCHANGED_TR, stashReviseNotes } from "../../src/revise-notes.js";
+import { approvalCaller, REVISE_QUESTION_TR, REVISE_UNCHANGED_TR, stashReviseNotes } from "../../src/revise-notes.js";
 import { emitChatMessage } from "../../src/ipc.js";
 import { appendAudit } from "../../src/audit.js";
 
@@ -298,10 +298,17 @@ describe("auto_conclude (prompt 269)", () => {
       .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"brief ready"}`));
     const opts = await makeOpts();
     opts.production = { ...opts.production, auto_conclude: true };
-    const out = (await new ProductionSchemaCliBackend(opts).run()) as { kind: string; writeInput: Record<string, unknown> };
+    const out = (await new ProductionSchemaCliBackend(opts).run()) as {
+      kind: string;
+      writeInput: Record<string, unknown>;
+      autoConcluded?: true;
+    };
     expect(out.kind).toBe("approved");
     expect(out.writeInput).toEqual({ title: "T", summary: "S" });
     expect(emittedAskqs).toHaveLength(0);
+    // Prompt 270: onay sorulmadı → `phase-3-brief-approve` kaydı kararı MyCL'e yazar.
+    expect(out.autoConcluded).toBe(true);
+    expect(approvalCaller(out)).toBe("mycl-orchestrator");
     expect(vi.mocked(emitChatMessage).mock.calls.some(([, text]) => String(text).startsWith("📋 Faz 3 özeti: brief ready"))).toBe(true);
   });
   it("bayrak yoksa (Faz 4 şartnamesi gibi) onay sorusu bugünkü gibi açılır", async () => {
@@ -312,6 +319,10 @@ describe("auto_conclude (prompt 269)", () => {
     const p = backend.run();
     const q = await answerNext(backend, "Approve");
     expect(q.options).toEqual(["Approve", "Revise", "Cancel"]);
-    expect(((await p) as { kind: string }).kind).toBe("approved");
+    const out = (await p) as { kind: string; autoConcluded?: true };
+    expect(out.kind).toBe("approved");
+    // Prompt 270: kullanıcı gerçekten onayladı → kayıt `user` kalır.
+    expect(out.autoConcluded).toBeUndefined();
+    expect(approvalCaller(out)).toBe("user");
   });
 });

@@ -360,3 +360,27 @@ export function hasRunnablePiece(items: TaskQueueItem[]): boolean {
 export function taskIntentText(task: Pick<TaskQueueItem, "text" | "source_text">): string {
   return task.source_text?.trim() ? task.source_text : task.text;
 }
+
+const SPLIT_CONTEXT_HEAD =
+  "Kullanıcının iletisinin tamamı aşağıda. Bu iş yalnız yukarıdaki cümledir; iletideki öteki işler ayrı işlerdir, bu işte " +
+  "yapılmaz. İletideki kısıtlar (teknoloji, veritabanı, kapı numarası, yasak, platform, biçim) bu işe de uygulanır:\n";
+
+/**
+ * SAF (prompt 270): bölünen iletide bir işin Faz 1 girdisi (`source_text` → `taskIntentText`). İşin kendi metni başta; ardından
+ * kullanıcının iletisinin TAMAMI, yalnız kısıtları için: bölücü bir kısıt cümlesini ayrı iş sanıp öteki parçaya koysa da (deneme
+ * 286) bu iş o kısıtı görür. İletideki öteki işler bu işte yapılmaz. Bağlam satırında rakam yok (prompt 268'in değer denetimi
+ * yalnız kullanıcının yazdığı değerleri saysın).
+ */
+export function splitPieceIntent(pieceText: string, message: string): string {
+  return `${pieceText}\n\n${SPLIT_CONTEXT_HEAD}"""\n${message}\n"""`;
+}
+
+/**
+ * SAF (prompt 270): işin YALNIZ kendi metni. Paralel kümede üyelerin metinleri birleşir (birleşik niyet, kapı kısıtları, çalışma
+ * ağacı ajanının brifi); orada bölünen iletinin tamamı her üyede yinelenmesin ve "öteki işler bu işte yapılmaz" cümlesi birleşik
+ * işle çelişmesin diye `splitPieceIntent` eki atılır. Öteki işlerde `taskIntentText` ile aynı.
+ */
+export function taskOwnIntentText(task: Pick<TaskQueueItem, "text" | "source_text">): string {
+  const src = task.source_text;
+  return src !== undefined && src.startsWith(`${task.text}\n\n${SPLIT_CONTEXT_HEAD}`) ? task.text : taskIntentText(task);
+}

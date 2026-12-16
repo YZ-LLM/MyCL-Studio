@@ -18,7 +18,7 @@ import { shouldParallelize } from "./module-parallel/independence.js";
 import type { ModuleWork } from "./module-parallel/dispatch.js";
 import type { MyclConfig } from "./config.js";
 import type { TaskQueueItem } from "./task-queue/types.js";
-import { taskIntentText } from "./task-queue/store.js";
+import { taskOwnIntentText } from "./task-queue/store.js";
 
 /** Bir kümedeki iş adayı: kuyruk işi + LLM'in öngördüğü ayrık yazma kapsamı. */
 export interface BatchCandidate {
@@ -137,6 +137,7 @@ export function candidatesToModules(candidates: readonly BatchCandidate[]): Modu
   return candidates.map((c) => ({
     id: c.task.id,
     scope_paths: c.scope_paths,
-    brief: taskIntentText(c.task), // prompt 97: tek işlik mesajda kullanıcının kendi metni (açık kısıtlar)
+    // prompt 97: tek işlik mesajda kullanıcının kendi metni (açık kısıtlar); prompt 270: bölünen iletinin eki brife girmez.
+    brief: taskOwnIntentText(c.task),
   }));
 }

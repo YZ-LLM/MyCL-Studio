@@ -122,6 +122,7 @@ import {
   patchTask,
   nextPendingTask,
   taskIntentText,
+  taskOwnIntentText,
   taskStatus,
 } from "./task-queue/store.js";
 import {
@@ -7346,7 +7347,12 @@ async function driveWorkQueue(rawText: string): Promise<void> {
   if (enqueued.length > 1 && enqueued.some((t) => t.parent_id === undefined)) {
     emitChatMessage(
       "system",
-      `📥 ${enqueued.length} ayrı iş tespit edildi + öneme göre sıralandı — en yüksek öncelikten başlayıp sırayla, her biri Faz 1'den işlenecek.`,
+      // Prompt 270: hangi işlerin çıktığı baştan görünsün (ayar açıkken parçaların adlarını ileti girişi zaten yazar).
+      `📥 ${enqueued.length} ayrı iş tespit edildi + öneme göre sıralandı — en yüksek öncelikten başlayıp sırayla, her biri Faz 1'den işlenecek:\n` +
+        [...enqueued]
+          .sort((a, b) => (a.priority ?? Number.POSITIVE_INFINITY) - (b.priority ?? Number.POSITIVE_INFINITY) || a.ts - b.ts)
+          .map((t, i) => `${i + 1}. ${t.text.slice(0, 120)}`)
+          .join("\n"),
     );
   }
   // İlk işi ŞİMDİ başlat (handleUserMessage kilidi altında → seri). Kalan zincir
@@ -7438,7 +7444,8 @@ async function tryStartTaskBatch(): Promise<boolean> {
   // birleşir: birleştirilmiş sonuç tek bir kalite akışından (Faz 9-17) geçtiği için kısıt da tektir.
   // Derlenemezse hiçbir işe dokunulmamış olur; compileIterationOverlay drain'i kapattığı için
   // çağıran sıralı yola da düşmez (aynı hata iki kez anlatılmaz).
-  if (!(await compileIterationOverlay(candidates.map((c) => taskIntentText(c.task)), "parallel-batch"))) {
+  // Prompt 270: bölünen iletinin eki (iletinin tamamı) her üyede yinelenmesin — üyenin kendi metni.
+  if (!(await compileIterationOverlay(candidates.map((c) => taskOwnIntentText(c.task)), "parallel-batch"))) {
     return false;
   }
   const now = Date.now();
@@ -7870,7 +7877,7 @@ async function runPieceBatchCode(
   const next: State = {
     ...state,
     spec_hash: specHash,
-    intent_summary: members.map((t, i) => `${i + 1}. ${taskIntentText(t)}`).join("\n"),
+    intent_summary: members.map((t, i) => `${i + 1}. ${taskOwnIntentText(t)}`).join("\n"), // prompt 270: üyenin kendi metni
     // "Bu istekte değişenler" kümenin ilk üyesinin tabanından: önceki üyelerin arayüz dosyaları da kalite fazlarının kapsamına
     // girer. İlk üyenin tabanı yoksa taban silinir → kapsam HEAD'e göre (daha geniş, güvenli taraf).
     iteration_base_ref: firstBase,

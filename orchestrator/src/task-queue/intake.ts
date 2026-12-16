@@ -19,7 +19,7 @@ import { emitChatMessage, emitClaudeStream, withClaudeStreamBanner } from "../ip
 import { log } from "../logger.js";
 import { selectEffortForTask, selectModelForTask } from "../model-catalog.js";
 import { READ_ONLY_DISALLOWED_TOOLS } from "../tool-policy.js";
-import { appendMessagePieces, appendTask, patchTask, readTasks, taskStatus } from "./store.js";
+import { appendMessagePieces, appendTask, patchTask, readTasks, splitPieceIntent, taskStatus } from "./store.js";
 import { MAX_TASK_AUTO_RETRIES, type TaskQueueItem } from "./types.js";
 
 export interface SplitTask {
@@ -37,6 +37,7 @@ export interface SplitTask {
 export const SPLIT_PROMPT = `Sen MyCL'in iş-ayrıştırma yardımcısısın. Kullanıcı tek mesajda BİR ya da BİRDEN FAZLA sorun/talep yazmış olabilir. Görevin:
 
 1. Mesajı AYRI AYRI ele alınabilecek, BAĞIMSIZ işlere böl. İki şey ancak gerçekten bağımsız ele alınabiliyorsa ayrı iştir; aynı sorunun parçaları (örn. "kayıt olunca hem e-posta gitmiyor hem de yönlendirme yanlış" gibi tek kök-nedene bağlı olabilenler) TEK iştir. TEK bir şey İNŞA ETME talebi de TEK iştir — bir uygulamanın/projenin MODÜLLERİ, KATMANLARI, SAYFALARI ayrı iş DEĞİL: "admin panel: yönetici girişi (auth) + ürün CRUD" → TEK iş; "login + dashboard + ayarlar" → TEK iş; "frontend + backend" → TEK iş (birlikte tek ürün; biri diğerini kapsar/korur). Bölme YALNIZCA gerçekten ayrı, bağımsız talepler için (örn. "şu bug'ı düzelt VE ayrıca yeni bir X özelliği ekle"). CANLI BUG 2026-06-17: "auth + ürün CRUD tek MVP" 2 işe bölündü → ürün modülü düştü, sadece auth kaldı.
+   KISIT İŞ DEĞİLDİR: yalnız kısıt, koşul ya da tercih bildiren cümle (teknoloji, çerçeve, veritabanı, kapı/port numarası, yasak, platform, biçim, dil) tek başına iş OLAMAZ; uygulandığı işin metnine eklenir. GERÇEK HATA (deneme 286): "Küçük bir ekip görev takip uygulaması yap: kullanıcı e-posta ve parola ile kayıt olup giriş yapar. Her kullanıcı yalnız kendi görevlerini ekler, düzenler ve tamamlandı işaretler; başkasının görevini göremez, değiştiremez. "yönetici" rolündeki kullanıcı tüm görevleri listeleyebilir ama düzenleyemez. Tarayıcıdan kullanılan arayüz ve sunucuda SQLite olsun. Uygulama 3210 portunda çalışsın, 3001 kullanılmasın." iki işe bölündü; ikinci "iş" yalnız "Tarayıcıdan kullanılan arayüz olsun, sunucuda SQLite kullanılsın. Uygulama 3210 portunda çalışsın, 3001 kullanılmasın." idi → ilk iş bu kısıtları görmeden bitti. DOĞRUSU: TEK iş, kısıtlar onun metninde ("…; tarayıcı arayüzü, sunucuda SQLite; uygulama 3210 portunda, 3001 kullanılmaz").
 2. Her işe ÖNEM sırasına göre öncelik ata: 1 = en yüksek (bloklayıcı/kritik/veri-kaybı), sonra 2, 3, … Eşit önemde olanları mesajdaki sıraya göre numaralandır.
 3. Her işi KISA ve ÖZ yaz — YZLLM kuralı: EN FAZLA 2 KISA cümle. Uzun paragraf, gereksiz tekrar, "beklenen vs gözlenen" açıklaması YASAK. Yalnız hangi iş + nerede; tek başına anlaşılır olsun yeter. Kullanıcının açıkça belirttiği kısıtları AYNEN koru: programlama dili, çerçeve, veritabanı, platform ve 'arayüz yok', 'giriş yok' gibi sınırlar; kısaltma bunları düşürmesin.
 4. Tek bir iş varsa TEK elemanlı dizi döndür (bölme uğruna bölme yok).
@@ -58,6 +59,9 @@ const SPLIT_USER = (rawText: string, pendingTexts: string[]): string => {
       : `(Kuyrukta bekleyen iş yok.)`;
   return `Kullanıcı mesajı:\n"""\n${rawText}\n"""\n\n${pendingBlock}\n\nİşleri ayrıştırıp task_split JSON bloğunu şimdi üret.`;
 };
+
+/** Prompt 270: bölünen iletide işin Faz 1 girdisi; tanım `store.ts`'te (`taskOwnIntentText` aynı eki tanır). */
+export { splitPieceIntent };
 
 /** {kind:task_split} bloğunu parse + doğrula. Geçersiz/boşsa null (fail-soft caller). */
 export function parseSplitBlock(raw: string): SplitTask[] | null {
@@ -287,7 +291,8 @@ export async function intakeTasks(
       priority: t.priority,
       status: "pending",
       source: "auto",
-      ...(singleTaskMessage ? { source_text: clean } : {}),
+      // Prompt 270: bölünen iletide her iş iletinin tam metnini de taşır (kısıt öteki parçaya düşse de Faz 1 ve 268 denetimi görür).
+      ...(singleTaskMessage ? { source_text: clean } : keepSourceText ? { source_text: splitPieceIntent(t.text, clean) } : {}),
     };
     if (!asPieces) await appendTask(projectRoot, item);
     items.push(item);
