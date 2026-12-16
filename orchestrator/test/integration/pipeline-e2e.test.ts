@@ -335,6 +335,11 @@ describe("pipeline e2e (Faz 2→17, mock LLM + oto-askq)", () => {
         const cur = await loadOrInit(projectRoot);
         if (cur.pending_ui_review) {
           faz6Driven = true;
+          // Prompt 269 (CI kökü): park işareti diske akış dönmeden birkaç ms önce yazılır (işaret kaydedilir, sonra akış
+          // "bekliyor" der ve döner). O aralıkta gelen onay tek akış kuralına takılıp reddediliyordu ("Faz 6 zaten
+          // sürüyor") ve sürücü yeniden denemediği için senaryo süre sınırına kadar bekliyordu. Kullanıcının onayı
+          // gibi: akış gerçekten durduktan sonra ver.
+          await __settleBackgroundForTest();
           await appendAudit(projectRoot, {
             ts: Date.now(),
             phase: 6,
