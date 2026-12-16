@@ -280,6 +280,8 @@ import {
   renderEstimateMessage,
   type PhaseEstimate,
   sharedRecordsForRun,
+  realAppVerifyRow,
+  recordRealAppVerifyDuration,
 } from "./cost-forecast.js";
 import {
   AC_EVIDENCE_UNMEASURED_EVENT,
@@ -553,6 +555,7 @@ import {
   runRealAppBugGate,
   verifyIntentAgainstApp,
   WAITING_STEP_UNKNOWN,
+  INDEPENDENT_REWRITE_MARK,
   type RealAppGateOutcome,
 } from "./verify-feature.js";
 import {
@@ -2243,7 +2246,7 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
     const est = currentPhaseEstimate(state);
     if (est) {
       const audit = eventsSince(await readAuditLog(state.project_root), state.iteration_started_at ?? 0);
-      emitChatMessage("system", renderComparisonTable(comparePhaseDurations(est.items, actual, audit)));
+      emitChatMessage("system", renderComparisonTable([...comparePhaseDurations(est.items, actual, audit), ...[realAppVerifyRow(audit)].filter((r) => r !== null)]));
     }
     const records = sharedRecordsForRun({
       verdict,
@@ -8942,7 +8945,7 @@ async function runRealAppGateAtPipelineEnd(
     await saveState(state);
   }
 
-  const nowTs = Date.now();
+  const nowTs = await recordRealAppVerifyDuration(state.project_root, verifyWindowStart); // prompt 278: süre tablosunda ayrı satır
   // Prompt 249: doğrulama adımının süresi ve ajanın araç çağrısı sayıları (geçti ve düştü satırının sonunda).
   const verifyTiming = adversarialTimingDetail({ ms: nowTs - verifyWindowStart, toolCounts: verifyToolCounts ?? {} });
   if (result.outcome === "pass") {
@@ -8951,7 +8954,7 @@ async function runRealAppGateAtPipelineEnd(
       phase: 16 as PhaseId,
       event: "realapp-verify-pass",
       caller: "mycl-orchestrator",
-      detail: `${marker.fix_label ?? marker.bug_intent_tr.slice(0, 80)}${verifyTiming}`,
+      detail: `${marker.fix_label ?? marker.bug_intent_tr.slice(0, 80)}${result.independentRewrite ? ` (${INDEPENDENT_REWRITE_MARK})` : ""}${verifyTiming}`,
     });
     emitChatMessage(
       "system",

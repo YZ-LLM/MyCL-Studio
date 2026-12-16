@@ -153,7 +153,7 @@ describe("tur notu, olay ve kablolama", () => {
 describe("onarım beklentiyi değiştirdi: ayrı neden (prompt 186)", () => {
   it("zayıflatılmış onarım yolu yeni nedeni ve kaybı döndürür; olay ve tur sonucu aynen", () => {
     expect(vf).toContain(
-      'detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300), }); await rounds("weakened"); return { result: { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };',
+      'detail: `${specRel}: ${lost.join(", ")}`.slice(0, 300), }); await rounds("weakened"); const independent = aborted() ? null : await independentRealAppRewrite({', ); expect(vf).toContain('return { result: independent ?? { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };',
     );
     expect(vf).toContain('reason: "repair_changed_expectation"; repairLoss: string[];');
   });

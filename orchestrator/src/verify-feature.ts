@@ -55,6 +55,8 @@ import type { State } from "./types.js";
 import { requestIdentityOf } from "./resume-decision.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { testTokenLines } from "./gate-autofix.js";
+import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
+import { readApprovedSpec } from "./phase-artifacts.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -855,7 +857,7 @@ export interface RealAppVerifyMarker {
 }
 
 export type RealAppGateOutcome =
-  | { outcome: "pass" }
+  | { outcome: "pass"; /** Prompt 278: geçen test onarımdan sonra bağımsız yeniden yazılan testtir. */ independentRewrite?: true }
   | {
       outcome: "fail";
       failSnippet: string;
@@ -889,6 +891,101 @@ export type RealAppGateOutcome =
       repairLoss: string[];
     };
 
+// ───────── Prompt 278: doğrulama testinin kapsamı onaylı ölçütlerdir ─────────
+// CANLI KANIT (deneme 297, "Temayı değiştir düğmesini kaldır"): ilk doğrulama testi isteğin dışında bir şeyi iddia etti (masaüstü
+// görünümde CSS ile gizlenen "Menü" düğmesinin görünür olması; iz kaydı, doğrulama çağrısı 49), onarım görüntü boyutunu değiştirip
+// bir `toBeVisible` iddiasını eksiltti, koruma (doğru olarak) bunu kanıt saymadı ve iş KISMÎ kaldı. Kök: ajan yalnız niyet
+// cümlesini görüyordu; neyi iddia edeceğinin sınırı yoktu. Onaylı ölçütler ve "yalnız onları iddia et" kuralı girdiye eklenir.
+
+export interface VerifyContext {
+  rootCause?: string;
+  fixLabel?: string;
+  /** Prompt 278: bu isteğin onaylı kabul ölçütleri; verilirse testin iddia kapsamıdır. */
+  acceptanceCriteria?: readonly AcRecord[];
+}
+
+/** SAF: doğrulama istemindeki ölçüt bölümü (İngilizce); ölçüt yoksa boş. */
+export function acceptanceCriteriaSection(acs: readonly AcRecord[]): string {
+  if (acs.length === 0) return "";
+  return (
+    `Approved acceptance criteria of this request (the ONLY behavior your assertions may claim):\n` +
+    acs.map((a) => `- ${a.id}: ${a.statement}`).join("\n") +
+    "\nAssert what these criteria state, and name each test after the criteria it covers (e.g. `test('AC2 …')`). Do NOT add " +
+    "assertions about elements or layout the criteria do not mention (navigation controls, menus, other pages); if you must " +
+    "click such an element to reach the scenario, read its CSS and responsive rules first (an element hidden at the default " +
+    "1280x720 viewport is not clickable there). A removal criterion is proven by the removed element being absent."
+  );
+}
+
+/** İmpure: onaylı şartnamenin ölçütleri (şartname onaylı değilse ya da okunamazsa boş). */
+export async function approvedAcceptanceCriteria(state: State): Promise<AcRecord[]> {
+  const spec = await readApprovedSpec(state).catch(() => null);
+  return spec ? parseAcRecords(spec) : [];
+}
+
+/** Olay adı (prompt 278): onarım beklentiyi değiştirdi → bağımsız yeniden yazılan testin tek koşusu (`pass|fail|<neden> spec=…`). */
+export const VERIFY_INDEPENDENT_EVENT = "verify-independent-rewrite";
+/** `realapp-verify-pass` ayrıntısında bağımsız yeniden yazımı ayırt eden ek. */
+export const INDEPENDENT_REWRITE_MARK = "bağımsız yeniden yazım";
+
+/** SAF: bağımsız yazarın ek kuralı (İngilizce). Onarılmış test ve onarım konuşması bu ajana VERİLMEZ. */
+export function independentRewriteNote(specRel: string): string {
+  return (
+    `\n\nINDEPENDENT REWRITE: an earlier verification test for this request is deliberately NOT shown to you. Write a NEW test ` +
+    `at ${specRel} from the approved acceptance criteria above and the running app's code only. It runs ONCE exactly as you ` +
+    "write it and is never repaired, so ground every selector in code you read. If the app does not satisfy a criterion, the " +
+    "test must fail: do not soften it."
+  );
+}
+
+/**
+ * İmpure (prompt 278): onarım doğrulama testinin beklentisini değiştirdiyse (koruma bunu kanıt saymaz) onarımı YAPMAYAN ayrı bir
+ * ajan çağrısı (geçmiş temizlenir) yalnız onaylı ölçütlerden ve uygulamanın kodundan YENİ bir test yazar; test değiştirilmeden bir
+ * kez koşar. Geçerse `pass`, düşerse `fail` (uygulama ile ölçüt uyuşmuyor: çağıran uygulamayı düzelten bugünkü yola gider). Ölçüt
+ * yoksa, test yazılamadıysa ya da mock ya da boş iddiaysa null (çağıran "kanıt sayılmadı" sonucunu korur).
+ */
+export async function independentRealAppRewrite(p: {
+  state: State;
+  intentEn: string;
+  slug: string;
+  layout: E2eLayout;
+  snapshot: string;
+  authConfigured: boolean;
+  codegen: (system: string, user: string) => Promise<CodegenOutcome>;
+}): Promise<RealAppGateOutcome | null> {
+  const root = p.state.project_root;
+  const acs = await approvedAcceptanceCriteria(p.state);
+  const specRel = e2eSpecPath(p.layout, `${p.slug}-independent`);
+  const specAbs = join(root, specRel);
+  const audit = (result: string) =>
+    appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_INDEPENDENT_EVENT, caller: "mycl-orchestrator", detail: `${result} spec=${specRel}` });
+  if (acs.length === 0) {
+    await audit("no_acceptance_criteria");
+    return null;
+  }
+  await rm(specAbs, { force: true });
+  await clearHistory(root, VERIFY_PHASE_ID);
+  const sys =
+    buildBugGateSystemPrompt(p.intentEn, `${p.slug}-independent`, p.snapshot, p.authConfigured, { acceptanceCriteria: acs }, p.layout) +
+    independentRewriteNote(specRel);
+  const out = await p.codegen(sys, `Write a new Playwright E2E test at ${specRel} that proves the approved acceptance criteria for: ${p.intentEn}.`);
+  const content = out.kind === "done" && (await fileExists(specAbs)) ? await safeRead(specAbs) : null;
+  if (content === null || containsMocking(content) || !hasSubstantiveTest(content)) {
+    await audit(content === null ? "not_written" : "guard_tripped");
+    return null;
+  }
+  const run = await runGeneratedTest(root, specRel);
+  await audit(run.ok ? "pass" : "fail");
+  if (run.ok) return { outcome: "pass", independentRewrite: true };
+  const ev = await writeRealAppFailEvidence({ projectRoot: root, requestTs: requestIdentityOf(p.state).ts, slug: `${p.slug}-independent`, runs: [{ label: "independent run", output: run.output }] });
+  return {
+    outcome: "fail",
+    failSnippet: extractFailSnippet(run.output),
+    waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
+    ...("path" in ev ? { evidencePath: ev.path } : { evidenceError: ev.error }),
+  };
+}
+
 /** SAF: bug-repro doğrulama sistem prompt'u — buildSystemPrompt'un MOCK-YASAK + kalıcı-durum ilkelerini
  *  korur ama "özellik yarat" yerine "bildirilen bug çözüldü mü" hedefler. Test edilebilir (string). */
 export function buildBugGateSystemPrompt(
@@ -896,7 +993,7 @@ export function buildBugGateSystemPrompt(
   slug: string,
   snapshot: string,
   authConfigured: boolean,
-  context: { rootCause?: string; fixLabel?: string },
+  context: VerifyContext,
   layout: E2eLayout = MYCL_E2E_LAYOUT,
 ): string {
   const specRel = e2eSpecPath(layout, slug);
@@ -904,6 +1001,7 @@ export function buildBugGateSystemPrompt(
   const ctx = [
     context.rootCause ? `Diagnosed root cause: ${context.rootCause}` : "",
     context.fixLabel ? `Applied fix: ${context.fixLabel}` : "",
+    acceptanceCriteriaSection(context.acceptanceCriteria ?? []),
   ]
     .filter(Boolean)
     .join("\n");
@@ -1018,7 +1116,7 @@ export async function runRealAppBugGate(
     state,
     config,
     authConfigured,
-    context: { rootCause: marker.root_cause_tr, fixLabel: marker.fix_label },
+    context: { rootCause: marker.root_cause_tr, fixLabel: marker.fix_label, acceptanceCriteria: await approvedAcceptanceCriteria(state) },
     slugPrefix: "bug",
     // Prompt 230: test adı istek başına benzersiz. Prompt 232: kuyruğa dönüp yeniden başlayan işte ilk denemenin damgası (aynı
     // işin denemeleri aynı dosyaya yazar).
@@ -1043,7 +1141,7 @@ export async function verifyIntentAgainstApp(
     config: MyclConfig;
     snapshot?: string;
     authConfigured?: boolean;
-    context?: { rootCause?: string; fixLabel?: string };
+    context?: VerifyContext;
     slugPrefix?: string;
     /** Prompt 230: istek damgası; verilirse test adına girer (`verifySpecSlug`), verilmezse ad bugünkü gibi. */
     requestTs?: number;
@@ -1182,7 +1280,9 @@ export async function verifyIntentAgainstApp(
       });
       await rounds("weakened");
       // Prompt 186: neden ayrı (hile koruması değil) — kullanıcıya "test koştu, geçti ama onarım beklentiyi değiştirdi" yazılır.
-      return { result: { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
+      // Prompt 278: "kanıt sayılmadı" son durum değil — onarımı yapmayan ayrı bir ajan çağrısı ölçütlerden yeni test yazar, bir kez koşar.
+      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts }) });
+      return { result: independent ?? { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
     }
     await rounds("pass");
     return { result: { outcome: "pass" } };

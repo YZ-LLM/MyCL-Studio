@@ -13,6 +13,8 @@ import { promises as fsp } from "node:fs";
 import { join as pathJoin } from "node:path";
 import { globalConfigDir } from "./paths.js";
 import { fmtMin, PHASE_BUDGET_MIN } from "./phase-budget.js";
+import { appendAudit } from "./audit.js";
+import { log } from "./logger.js";
 
 export interface PipelinePrediction {
   /** Öngörülen toplam token (giriş+çıkış). */
@@ -226,8 +228,42 @@ export function renderEstimateMessage(estimates: readonly PhaseEstimate[], opts?
   );
 }
 
+// ───────── Prompt 278: gerçek uygulama doğrulamasının süresi ─────────
+// Deneme 297: doğrulama ve onarım turları ~3,7 dk sürdü ama tabloda yoktu — maliyet kaydı Faz 17'de biter, doğrulama Faz 17
+// kapandıktan sonra koşar ve hiçbir faza yazılmaz. Süre denetim kaydına ayrı olay olarak yazılır (maliyet kaydının öteki
+// okuyucuları etkilenmez), tabloda ayrı satır olur ve toplama girer.
+
+/** Olay adı: gerçek uygulama doğrulamasının süresi (`ms=<n>`; onarım turları ve bağımsız yeniden yazım dahil). */
+export const REALAPP_VERIFY_TIMING_EVENT = "realapp-verify-timing";
+/** Tablodaki satır adı. */
+export const REALAPP_VERIFY_ROW = "Gerçek uygulama doğrulaması";
+
+/** İmpure: doğrulama penceresinin süresini denetim kaydına yazar (yazılamazsa uyarı; akış sürer); şimdiki zamanı döner. */
+export async function recordRealAppVerifyDuration(projectRoot: string, windowStart: number): Promise<number> {
+  const now = Date.now();
+  await appendAudit(projectRoot, {
+    ts: now,
+    phase: 16,
+    event: REALAPP_VERIFY_TIMING_EVENT,
+    caller: "mycl-orchestrator",
+    detail: `ms=${Math.max(0, now - windowStart)}`,
+  }).catch((e: unknown) => log.warn("cost-forecast", "doğrulama süresi denetim kaydına yazılamadı", e));
+  return now;
+}
+
+/** SAF: bu yinelemenin olaylarından doğrulama satırı (olay yoksa null; aynı yinelemede birden çok koşu toplanır). */
+export function realAppVerifyRow(audit: readonly { event: string; detail?: string }[]): PhaseComparisonRow | null {
+  const ms = audit
+    .filter((a) => a.event === REALAPP_VERIFY_TIMING_EVENT)
+    .map((a) => Number(/ms=(\d+)/.exec(a.detail ?? "")?.[1] ?? 0))
+    .reduce((x, y) => x + y, 0);
+  if (!audit.some((a) => a.event === REALAPP_VERIFY_TIMING_EVENT)) return null;
+  return { phase: REALAPP_VERIFY_ROW, estimate_ms: 0, actual_ms: ms, diff_ms: ms };
+}
+
 export interface PhaseComparisonRow {
-  phase: number;
+  /** Faz numarası; prompt 278: fazı olmayan adımda satır adı. */
+  phase: number | string;
   estimate_ms: number;
   actual_ms: number;
   diff_ms: number;
