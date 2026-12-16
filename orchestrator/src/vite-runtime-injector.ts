@@ -135,7 +135,9 @@ export async function ensureViteRuntimeInjection(
     return { injected: false, configPath };
   }
 
-  if (configContent.includes(MARKER_BEGIN)) {
+  // Prompt 279 (deneme 298): eklenti işaretsiz de eklenmiş olabilir (bir onarım ajanı elle ekledi); yeniden eklemek ikinci `import`
+  // satırı (ES modülünde sözdizimi hatası) demektir ve Vite açılmaz → eklentiye başvuru varsa da enjekte sayılır.
+  if (configContent.includes(MARKER_BEGIN) || configContent.includes(".mycl/runtime-error-plugin.cjs")) {
     // Zaten enjekte edilmiş — no-op
     return { injected: true, configPath };
   }

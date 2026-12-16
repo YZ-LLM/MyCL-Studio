@@ -39,7 +39,8 @@ const DETAIL_MAX = 2000;
 
 export interface StructurePlanFile {
   path: string;
-  action: "modify" | "create";
+  /** Prompt 279: "delete" = MyCL dosyayı Faz 8 yazımından önce denetimli silme yolundan siler (`planned-deletion.ts`). */
+  action: "modify" | "create" | "delete";
   acs: string[];
   purpose: string;
   adds: string[];
@@ -79,7 +80,7 @@ export type StructurePlanValidation = { ok: true; plan: StructurePlan } | { ok: 
 const FORBIDDEN_ROOTS = new Set([".mycl", "devs", ".git"]);
 
 /** SAF: yol kuralı ihlali (İngilizce) ya da null. */
-function pathError(p: string): string | null {
+export function planPathError(p: string): string | null {
   if (p.trim() !== p || p === "") return "path must be a non-empty string without surrounding spaces";
   if (p.includes("\\")) return "path must use '/' as separator";
   if (p.startsWith("/") || /^[A-Za-z]:/.test(p)) return "path must be relative to the project root";
@@ -92,6 +93,27 @@ function pathError(p: string): string | null {
 
 const isStr = (x: unknown): x is string => typeof x === "string";
 const nonEmptyStr = (x: unknown): x is string => isStr(x) && x.trim() !== "";
+
+/** SAF: dosyanın eylemi ile diskteki durumunun çelişkileri (İngilizce; geçerli yolda çağrılır). */
+function actionErrors(
+  action: StructurePlanFile["action"],
+  path: string,
+  adds: unknown,
+  at: string,
+  ctx: { onDisk: (rel: string) => boolean; frozen?: ReadonlySet<string> },
+): string[] {
+  const errors: string[] = [];
+  const exists = ctx.onDisk(path);
+  // Prompt 279: silinecek dosya diskte olmalı; ad eklemez (MyCL siler, ajan silemez).
+  if (action === "delete" && !exists) errors.push(`${at}: action is "delete" but the file does not exist — leave it out of the plan`);
+  if (action === "delete" && Array.isArray(adds) && adds.length > 0) errors.push(`${at}: a file with action "delete" can not add names — adds must be empty`);
+  if (action === "modify" && !exists) errors.push(`${at}: action is "modify" but the file does not exist — use "create"`);
+  if (action === "create" && exists) errors.push(`${at}: action is "create" but the file already exists — use "modify"`);
+  // Prompt 239: kaplamanın dondurduğu dosyayı plan değiştiremez (ajanın düzenlemesi reddedilir); çelişki onarım çağrısına gider.
+  if (ctx.frozen?.has(path))
+    errors.push(`${at}: this file is frozen for this iteration (gate file_immutable) and can not be changed — leave it out of the plan and do the work without changing it`);
+  return errors;
+}
 
 /**
  * SAF: planın kesin kuralları. Hatalar İngilizce (onarım çağrısına aynen gider). `adds` ve `dependencies` verilmemişse boş
@@ -133,22 +155,15 @@ export function validateStructurePlan(
     }
     const at = `${where} (${path})`;
     // (b) yol kuralları
-    const pe = pathError(path);
+    const pe = planPathError(path);
     if (pe) errors.push(`${at}: ${pe}`);
     // (c) yineleme
     if (seen.has(path)) errors.push(`${at}: duplicate path`);
     seen.add(path);
     // (d) eylem ve disk
     const action = f.action;
-    if (action !== "modify" && action !== "create") errors.push(`${at}: action must be "modify" or "create"`);
-    else if (!pe) {
-      const exists = ctx.onDisk(path);
-      if (action === "modify" && !exists) errors.push(`${at}: action is "modify" but the file does not exist — use "create"`);
-      if (action === "create" && exists) errors.push(`${at}: action is "create" but the file already exists — use "modify"`);
-      // Prompt 239: kaplamanın dondurduğu dosyayı plan değiştiremez (ajanın düzenlemesi reddedilir); çelişki onarım çağrısına gider.
-      if (ctx.frozen?.has(path))
-        errors.push(`${at}: this file is frozen for this iteration (gate file_immutable) and can not be changed — leave it out of the plan and do the work without changing it`);
-    }
+    if (action !== "modify" && action !== "create" && action !== "delete") errors.push(`${at}: action must be "modify", "create" or "delete"`);
+    else if (!pe) errors.push(...actionErrors(action, path, f.adds, at, ctx));
     // (e) ölçüt adları
     const acs = f.acs;
     if (!Array.isArray(acs) || acs.length === 0 || !acs.every(isStr)) errors.push(`${at}: acs must be a non-empty array of acceptance criterion ids`);
@@ -160,11 +175,11 @@ export function validateStructurePlan(
     if (!Array.isArray(adds) || !adds.every(nonEmptyStr)) errors.push(`${at}: adds must be an array of non-empty names`);
     files.push({
       path,
-      action: action === "create" ? "create" : "modify",
+      action: action === "create" || action === "delete" ? action : "modify",
       acs: Array.isArray(acs) ? acs.filter(isStr) : [],
       purpose: isStr(purpose) ? purpose.trim() : "",
       adds: Array.isArray(adds) ? adds.filter(nonEmptyStr).map((s) => s.trim()) : [],
-      ...(ctx.job && needsJobFields(path) ? jobFields(f, at, errors) : {}),
+      ...(ctx.job && action !== "delete" && needsJobFields(path) ? jobFields(f, at, errors) : {}),
     });
   });
   if (ctx.job) errors.push(...usesErrors(files, ctx.job.diskText));
@@ -172,7 +187,7 @@ export function validateStructurePlan(
   for (const id of ctx.acIds) {
     const items = files.filter((f) => f.acs.includes(id));
     if (items.length === 0) errors.push(`acceptance criterion ${id} is not tied to any file`);
-    else if (!items.some((f) => looksLikeTestFile(f.path))) errors.push(`acceptance criterion ${id} is not tied to any test file`);
+    else if (!items.some((f) => looksLikeTestFile(f.path) && f.action !== "delete")) errors.push(`acceptance criterion ${id} is not tied to any test file that stays in the project`);
   }
   // (g) bağımlılıklar
   const rawDeps = obj.dependencies === undefined ? [] : obj.dependencies;
@@ -236,7 +251,7 @@ function usesErrors(files: readonly StructurePlanFile[], diskText: (rel: string)
         errors.push(`${at}: uses must list other files, not the file itself`);
         continue;
       }
-      const pe = pathError(u.path);
+      const pe = planPathError(u.path);
       if (pe) {
         errors.push(`${at}: ${pe}`);
         continue;
@@ -409,8 +424,32 @@ export interface Phase5Share {
 export function phase5Share(plan: StructurePlan, writable: (rel: string) => boolean): Phase5Share {
   const own: StructurePlanFile[] = [];
   const later: StructurePlanFile[] = [];
-  for (const f of plan.files) (!looksLikeTestFile(f.path) && writable(f.path) ? own : later).push(f);
+  // Prompt 279: silinecek dosya Faz 5'in payı değildir (MyCL onu Faz 8 yazımından önce siler).
+  for (const f of plan.files) (f.action !== "delete" && !looksLikeTestFile(f.path) && writable(f.path) ? own : later).push(f);
   return { own, later };
+}
+
+/** Prompt 239: bu yinelemenin kapılarının dondurduğu dosyalar (`file_immutable`); prompt 279: silme yolu da aynı kümeyi okur. */
+export function frozenFilesOfIteration(): Set<string> {
+  return new Set((getActiveOverlay()?.selections ?? []).filter((x) => x.gate_id === "file_immutable").map((x) => x.params.path ?? ""));
+}
+
+/** Prompt 279: Faz 5'in "Faz 8'e bırakılan" listesinde silinecek dosyanın etiketi. */
+export const DELETE_TAG = " (MyCL deletes this file before Phase 8 — remove its imports and uses in the files you modify)";
+
+/**
+ * SAF (prompt 279): Faz 8 ilk iletisinde silinecek dosyalar bölümü; silme yoksa boş (metin bugünkü hâliyle bayt bayt aynı).
+ * Ajan dosya silemez (kabukta `rm` kapalı); MyCL bu dosyaları ajan başlamadan önce yedekli siler.
+ */
+export function plannedDeletionLines(files: readonly StructurePlanFile[]): string {
+  const del = files.filter((f) => f.action === "delete");
+  if (del.length === 0) return "";
+  return (
+    "Files MyCL deletes before you start (they are already gone when you begin; you can not delete files yourself — remove " +
+    "every import and use of them):\n" +
+    del.map((f) => `- ${f.path} [${f.acs.join(", ")}] — ${f.purpose}`).join("\n") +
+    "\n"
+  );
 }
 
 /**
@@ -441,9 +480,10 @@ export function structurePlanForAgent(
     "\nNew dependencies: " +
     (plan.dependencies.map((d) => `${d.name} (${d.purpose})`).join(", ") || "none") +
     "\n" +
+    plannedDeletionLines(share ? [] : files) +
     (share && share.later.length > 0
       ? "Planned for Phase 8 (tests and backend — do NOT write or change these files now):\n" +
-        share.later.map((f) => `- ${f.path} [${acs(f)}] — ${f.purpose}`).join("\n") +
+        share.later.map((f) => `- ${f.path}${f.action === "delete" ? DELETE_TAG : ""} [${acs(f)}] — ${f.purpose}`).join("\n") +
         "\n"
       : "") +
     impactLines +
@@ -522,7 +562,7 @@ export const JOB_DEFINITION_HEADINGS = [
  * en az bir ölçüte bağlı olduğundan (kural e) geçerli planda liste hiç boş kalmaz.
  */
 export function testsForFile(plan: StructurePlan, file: StructurePlanFile): StructurePlanFile[] {
-  return plan.files.filter((t) => t.path !== file.path && looksLikeTestFile(t.path) && t.acs.some((a) => file.acs.includes(a)));
+  return plan.files.filter((t) => t.action !== "delete" && t.path !== file.path && looksLikeTestFile(t.path) && t.acs.some((a) => file.acs.includes(a)));
 }
 
 /** SAF: içeriği kapatan çit (içerikteki en uzun ters tırnak dizisinden uzun). */
@@ -557,7 +597,7 @@ export function jobDefinitionText(plan: StructurePlan, file: StructurePlanFile, 
 
 /** SAF: planın yerel yazarın yazacağı her dosyası iş tanımı alanlarını taşıyor mu (yerel yazar seçiliyken mühürlenmiş plan). */
 export function planHasJobFields(plan: StructurePlan): boolean {
-  return plan.files.every((f) => !needsJobFields(f.path) || (Array.isArray(f.signatures) && Array.isArray(f.uses) && Array.isArray(f.rules)));
+  return plan.files.every((f) => f.action === "delete" || !needsJobFields(f.path) || (Array.isArray(f.signatures) && Array.isArray(f.uses) && Array.isArray(f.rules)));
 }
 
 /** SAF (prompt 236): bağımlılık bildirim dosyası mı (var olan liste `DEPENDENCY_MANIFEST_FILES`; iskele, uzak ajan yazar). */
@@ -584,7 +624,7 @@ export function structurePlanEventDetail(plan: StructurePlan, repairs: number, m
   const tests = plan.files.filter((f) => looksLikeTestFile(f.path)).length;
   const acs = new Set(plan.files.flatMap((f) => f.acs)).size;
   return (
-    `modify=${n("modify")} create=${n("create")} tests=${tests} deps=${plan.dependencies.length} acs=${acs} repairs=${repairs} ms=${ms} | ` +
+    `modify=${n("modify")} create=${n("create")} ${n("delete") > 0 ? `delete=${n("delete")} ` : ""}tests=${tests} deps=${plan.dependencies.length} acs=${acs} repairs=${repairs} ms=${ms} | ` +
     plan.files.map((f) => f.path).join(", ")
   ).slice(0, DETAIL_MAX);
 }
@@ -592,9 +632,10 @@ export function structurePlanEventDetail(plan: StructurePlan, repairs: number, m
 /** SAF: plan bitince sohbete giden tek ileti. */
 export function structurePlanChatLine(plan: StructurePlan): string {
   const modify = plan.files.filter((f) => f.action === "modify").length;
-  const create = plan.files.length - modify;
+  const create = plan.files.filter((f) => f.action === "create").length;
+  const del = plan.files.length - modify - create;
   return (
-    `🧱 Yapı planı: ${modify} dosya değişecek, ${create} yeni dosya, ${plan.dependencies.length} yeni paket.` +
+    `🧱 Yapı planı: ${modify} dosya değişecek, ${create} yeni dosya${del > 0 ? `, ${del} dosya silinecek` : ""}, ${plan.dependencies.length} yeni paket.` +
     `\n${pathsWithMore(plan.files.map((f) => f.path), SHOWN_PATHS_MAX)}`
   );
 }
@@ -606,6 +647,9 @@ export interface StructurePlanCoverage {
   modify_planned: number;
   create_created: number;
   create_planned: number;
+  /** Prompt 279: silinmiş (`D`) planlı silme sayısı ve planlı silme sayısı. */
+  delete_done: number;
+  delete_planned: number;
   outside: string[];
   unplanned: string[];
   untouched: string[];
@@ -627,7 +671,10 @@ export function structurePlanCoverage(
   const byPath = new Map(changes.map((c) => [c.path, c.status] as const));
   const modify = plan.files.filter((f) => f.action === "modify");
   const create = plan.files.filter((f) => f.action === "create");
-  const plannedModify = new Set(modify.map((f) => f.path));
+  const del = plan.files.filter((f) => f.action === "delete");
+  const deleteDone = (f: StructurePlanFile) => byPath.get(f.path) === "D";
+  // Planlı silme "plan dışı var olan dosya değişikliği" sayılmaz.
+  const plannedModify = new Set([...modify, ...del].map((f) => f.path));
   const planned = new Set(plan.files.map((f) => f.path));
   const counted = changes.filter((c) => !isExcludedScopePath(c.path));
   const modifyDone = (f: StructurePlanFile) => byPath.has(f.path);
@@ -643,9 +690,13 @@ export function structurePlanCoverage(
     modify_planned: modify.length,
     create_created: create.filter(createDone).length,
     create_planned: create.length,
+    delete_done: del.filter(deleteDone).length,
+    delete_planned: del.length,
     outside: counted.filter((c) => c.status !== "A" && !plannedModify.has(c.path)).map((c) => c.path).sort(),
     unplanned: counted.filter((c) => c.status === "A" && !planned.has(c.path)).map((c) => c.path).sort(),
-    untouched: [...modify.filter((f) => !modifyDone(f)), ...create.filter((f) => !createDone(f))].map((f) => f.path).sort(),
+    untouched: [...modify.filter((f) => !modifyDone(f)), ...create.filter((f) => !createDone(f)), ...del.filter((f) => !deleteDone(f))]
+      .map((f) => f.path)
+      .sort(),
     missing,
     deps_planned: plan.dependencies.length,
     manifest_changed: counted.some((c) => DEPENDENCY_MANIFEST_FILES.includes(basename(c.path))),
@@ -655,7 +706,9 @@ export function structurePlanCoverage(
 /** SAF: `structure-plan-coverage` olayının ayrıntısı. */
 export function structurePlanCoverageDetail(c: StructurePlanCoverage): string {
   return (
-    `modify=${c.modify_changed}/${c.modify_planned} create=${c.create_created}/${c.create_planned} outside_existing=${c.outside.length} ` +
+    `modify=${c.modify_changed}/${c.modify_planned} create=${c.create_created}/${c.create_planned} ` +
+    (c.delete_planned > 0 ? `delete=${c.delete_done}/${c.delete_planned} ` : "") +
+    `outside_existing=${c.outside.length} ` +
     `unplanned_new=${c.unplanned.length} untouched=${c.untouched.length} missing_names=${c.missing.length} deps_planned=${c.deps_planned} ` +
     `manifest_changed=${c.manifest_changed ? "evet" : "hayır"} | outside: ${c.outside.join(", ")} | unplanned: ${c.unplanned.join(", ")} | ` +
     `untouched: ${c.untouched.join(", ")} | missing: ${c.missing.join(" ")}`
@@ -809,7 +862,7 @@ export async function runStructurePlanStep(
     });
   const onDisk = new Set<string>();
   // Prompt 239: bu yinelemenin kaplamasının dondurduğu dosyalar (etkin kaplama yoksa boş).
-  const frozen = new Set((getActiveOverlay()?.selections ?? []).filter((x) => x.gate_id === "file_immutable").map((x) => x.params.path ?? ""));
+  const frozen = frozenFilesOfIteration();
   const usedText = new Map<string, string>();
   const started = Date.now();
   emitChatMessage("system", "🧱 Yapı planı çıkarılıyor (kod yazılmadan önce değişecek dosyalar)…");
@@ -828,7 +881,7 @@ export async function runStructurePlanStep(
           : [];
         await Promise.all(
           paths.map(async (p) => {
-            if (pathError(p)) return;
+            if (planPathError(p)) return;
             if (await fs.stat(join(root, p)).then(() => true, () => false)) onDisk.add(p);
           }),
         );
@@ -841,7 +894,7 @@ export async function runStructurePlanStep(
             if (!Array.isArray(uses)) continue;
             for (const u of uses) {
               const up = u && typeof u === "object" ? (u as { path?: unknown }).path : undefined;
-              if (isStr(up) && !pathError(up)) used.add(up);
+              if (isStr(up) && !planPathError(up)) used.add(up);
             }
           }
           await Promise.all(

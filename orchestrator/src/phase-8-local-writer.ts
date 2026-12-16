@@ -40,7 +40,7 @@ export const LOCAL_WRITER_SYSTEM =
  * bildirim dosyaları (`DEPENDENCY_MANIFEST_FILES`) iskeledir, testlerle birlikte uzak ajan yazar.
  */
 export function productionFiles(plan: StructurePlan): StructurePlanFile[] {
-  return plan.files.filter((f) => needsJobFields(f.path));
+  return plan.files.filter((f) => f.action !== "delete" && needsJobFields(f.path)); // prompt 279: silinecek dosya yazılmaz
 }
 
 /** SAF: metni çevreleyecek, içinde geçmeyen uzunlukta çit. */
@@ -290,7 +290,7 @@ export async function runLocalWriter(d: LocalWriterDeps): Promise<LocalWriterRes
 
   // 1) Her üretim dosyası bir kez (iş tanımına planın test dosyalarının uzak ajanın yazdığı metni girer).
   const testTextCache = new Map<string, string>();
-  for (const t of d.plan.files.filter((x) => looksLikeTestFile(x.path))) {
+  for (const t of d.plan.files.filter((x) => x.action !== "delete" && looksLikeTestFile(x.path))) {
     const body = await readText(t.path);
     if (body !== null) testTextCache.set(t.path, body);
   }
@@ -346,7 +346,7 @@ export async function runLocalWriter(d: LocalWriterDeps): Promise<LocalWriterRes
 /** SAF: uzak ajanın yalnız testleri yazdığı geçişte ilk iletiye eklenen bölüm (yerel yazarın yazacağı dosyalar). */
 export function localWriterAgentSection(plan: StructurePlan): string {
   const prod = productionFiles(plan);
-  const tests = plan.files.filter((f) => looksLikeTestFile(f.path));
+  const tests = plan.files.filter((f) => f.action !== "delete" && looksLikeTestFile(f.path));
   const scaffold = plan.files.filter((f) => isDependencyManifest(f.path));
   return (
     "\n\n## Local writer (this request)\n" +

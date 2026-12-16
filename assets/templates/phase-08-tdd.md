@@ -634,6 +634,11 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
   that writes to `.mycl/` or `audit.log`. MyCL records your edits automatically by
   observing your tool calls — that is MyCL's own infrastructure, NEVER project code.
 - Do NOT modify `node_modules/`, `dist/`, `build/` directories.
+- **You can not delete files** (shell deletion is closed; do not try `rm`, `git rm`, `unlink`, `mv` or any
+  other way). MyCL deletes files itself, with a backup, BEFORE you start: the structure plan's files to delete
+  and the fix plan's `MYCL_DELETE: <path>` lines are already gone when you begin. Remove every import and use
+  of them. If the work needs another file deleted, say so in your final report with its path and why; the
+  repair plan deletes it with a `MYCL_DELETE: <path>` line.
 - One file per Write call. Use Edit for incremental changes.
 - Bash commands must be idempotent or have clear effects. Avoid long-running
   servers (no `npm start` / `node server.js`); use tests as the verification

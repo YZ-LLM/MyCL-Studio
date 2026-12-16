@@ -189,6 +189,11 @@ Eski regex classifier KALDIRILDI. Plan'ı yazan agent (sen) plan_kind'ı belirle
 - **`plan_kind: "full-stack"`** — UI + Backend birlikte (NADİR — genelde yeni iterasyon daha doğru). develop_new_or_iter ile Phase 1'den başlar.
 - **`plan_kind: "new-iteration"`** — eksik feature; bug değil yeni geliştirme. develop_new_or_iter ile Phase 1.
 
+**Dosya silme (prompt 279)**: Kod yazan ajanlar dosya SİLEMEZ (kabukta `rm` kapalı). Planın bir dosyayı silmesi gerekiyorsa
+`plan_summary_en` içine her dosya için ayrı bir satır yaz: `MYCL_DELETE: <proje köküne göre yol>`. MyCL o dosyayı Faz 8 düzeltme
+kipinde, ajan başlamadan önce yedekli siler. Silme içeren plan `plan_kind: "backend-only"` olur (uzantısı `.jsx`/`.css` olsa
+bile): Faz 5 ince ayarı dosya silemez. Satırı olmayan "dosyayı sil" planı uygulanamaz.
+
 **Karar kuralı**: `plan_summary_en` içindeki dosya yollarına bak. **`ui-only` SADECE gerçek GÖRSEL UI dosyaları (tsx/jsx/vue/svelte/css component/page) değişiyorsa.** Config/build/gate/dependency dosyaları (`.ts-prunerc`, `*.config.*`, `package.json`, `tsconfig`, lockfile, eslint, playwright config…) `.ts` uzantılı olsa BİLE UI DEĞİLDİR → **`backend-only`** (YZLLM 2026-06-19 KÖK FIX: config-fix `ui-only` sanılıp Faz 5 UI-tweak'e gidiyordu → gereksiz UI üretimi; "UI değişmiyorsa Faz 5 atlanmalı"). Sadece backend/config → backend-only. UI + backend ikisi de → full-stack / new-iteration. Tek field — net karar.
 
 **PLAIN-LANGUAGE RULE (user-facing fields):** `root_cause_en`, `label_en`, and

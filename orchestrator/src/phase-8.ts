@@ -10,7 +10,8 @@
 // Phase8Controller → Phase 8 = TDD.
 
 import { RULE_SUPPRESSION_BAN } from "./agent-language.js";
-import { agentFileListSection, phase8Slices, planHasJobFields, sealedStructurePlan, type Phase8Slice, type SealedStructurePlan } from "./structure-plan.js";
+import { agentFileListSection, frozenFilesOfIteration, phase8Slices, planHasJobFields, sealedStructurePlan, type Phase8Slice, type SealedStructurePlan } from "./structure-plan.js";
+import { applyPlannedDeletions, fixDeleteNote, parseDeleteMarkers, type PlannedDeletion } from "./planned-deletion.js";
 import { PROJECT_RULES_REL, readProjectRules } from "./project-rules.js";
 import { localModelUnavailableReason } from "./ollama.js";
 import {
@@ -112,7 +113,7 @@ import {
   type GateDebtFinding,
   type GateTechDebtScan,
 } from "./phase-9-tech-debt.js";
-import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
+import { isWriteAllowedRel, TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { computeChangedScope, requestChangedFiles, resolveWorkBase, workChangedFiles } from "./fix/scope.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import { defaultStackForLanguage, type PhaseSpec, type RequestedLanguage, type StackId, type State } from "./types.js";
@@ -2504,6 +2505,10 @@ export class Phase8Controller {
   // YZLLM 2026-06-12 ("kullanıcı hiç bir şeyi elle yapmayacak"): rollback artık git-only DEĞİL. FixSnapshot
   // git temizse checkpoint, git yoksa ~/.mycl/backups kaynak-kopyası kullanır → her durumda OTOMATİK geri alma.
   private fixSnapshot: FixSnapshot | null = null;
+  /** Prompt 279: ana geçişin faz başı yedeği (planlı silmenin geri alma kaynağı; geri alma noktası kurmaz). */
+  private phaseStartSnap: FixSnapshot | null = null;
+  /** Prompt 279: onarım planının `MYCL_DELETE` bildirimleri (düzeltme kipinde ajandan önce silinir). */
+  private fixDeletePaths: string[] = [];
   /** Prompt 174 B: geri alma kararına giden eski test ihlalleri (bir kez tüketilir). */
   private oldTestViolationsForRevert: string[] = [];
   // YZLLM 2026-06-12: regresyon baseline — fix ÖNCESİ tam-suite'in fail seti (+ yeşil miydi). Anchor fix SONRASI
@@ -3290,6 +3295,9 @@ export class Phase8Controller {
         ...this.statePatch,
         pending_backend_fix: undefined, // tek seferlik tüketim
       };
+      // Prompt 279: onarım planının silme bildirimleri — MyCL ajandan önce siler; ajana silmenin yapılmış olacağı söylenir.
+      this.fixDeletePaths = parseDeleteMarkers(this.state.pending_backend_fix ?? "");
+      if (this.fixDeletePaths.length > 0) fixModeNote += `\n${fixDeleteNote(this.fixDeletePaths)}`;
       log.info("phase-8", "backend fix mode active (repro-first + checkpoint)");
     } else if (isUiFix) {
       this.isFixMode = true;
@@ -3534,7 +3542,7 @@ export class Phase8Controller {
     // zaten debug-fix yolunda snapshot'landı; normal TDD'de burada snapshot al → silinen geri alınabilir.
     // 2026-11-27 (koşu 22): bu faz başı yedeği geri alma NOKTASI KURMAZ (snapshotAttemptStart) — kodsuz anın yedeği
     // sonraki bir düzeltmenin geri alma hedefi/karşılaştırma tabanı olup bütün kaynağı silmiyordu. Yalnız elle dönüş için.
-    if (!this.isFixMode) await snapshotAttemptStart(this.state.project_root, Date.now());
+    if (!this.isFixMode) this.phaseStartSnap = await snapshotAttemptStart(this.state.project_root, Date.now());
     // Escalation (YZLLM 2026-06-11): model+efor PER-DOMAIN merdivenden — bu domain'in (tdd-codegen) öğrenilmiş
     // basamağından başlar, sorun çıktıkça failPhase tırmandırır (monotonik). Config kral: tier→model config'ten.
     // Prompt 211: kodu yazan ve düzelten iş (düzeltme kipi dahil) dengeli sınıfla koşar; efor Ayarlar'dan.
@@ -3651,7 +3659,7 @@ export class Phase8Controller {
     if (this.isFixMode && this.evidenceClosure && !this.userAborted && (await this.closeByEvidenceIfProven())) return "complete";
     // Prompt 56: düzeltme kipinde "önce kırmızı" kanıtı yalnız BU geçişten (ana Faz 8 geçişinin olağan TDD kırmızıları
     // aynı yinelemedeki her düzeltmeyi kendiliğinden geçirmesin). Temel ve yedek alındıktan sonra, ajan başlamadan önce.
-    this.fixPassStartTs = Date.now();
+    this.fixPassStartTs = Date.now(); if (!(await this.runPlannedDeletions(toolCtx))) return "fail"; // prompt 279: yedekten ve temelden sonra, ajandan önce
     if (slicing) {
       // Prompt 246: dilim döngüsü (model ve efor aynı ayardan; bekleyen göçler ve proje bölümü ilk dilime, davranış onayı ve dil
       // şartı her dilime). Bittiğinde akış aşağıda bugünkü gibi sürer: kapılar dilimlerin toplam sonucunu ölçer.
@@ -4199,6 +4207,30 @@ export class Phase8Controller {
       finalSuiteFailures: this.anchorFailedTests, // prompt 231
     });
     return { suiteExecutionFailed: false, gate, greens, reds, minGreens, techDebtCount, finalSuiteRun, repro, acCov, acIds, acSource, acSearched };
+  }
+
+  /**
+   * Prompt 279: planın bildirdiği silmeler (ana geçişte yapı planının `delete` dosyaları, düzeltme kipinde onarım planının
+   * `MYCL_DELETE` satırları) — yedekten ve düzeltme temelinden SONRA, ajandan ÖNCE (silmenin kırdığı test gerilemedir, temelde
+   * "önceden kırık" sayılmaz). Silme fazın yazma sınırı ve kapının dondurduğu dosyalarla denetlenir; reddedilen silme fazı düşürür.
+   */
+  private async runPlannedDeletions(toolCtx: ToolContext): Promise<boolean> {
+    const items: PlannedDeletion[] = this.isFixMode
+      ? this.fixDeletePaths.map((path) => ({ path, source: "fix-plan" as const }))
+      : ((await sealedStructurePlan(this.state).catch(() => null))?.files ?? [])
+          .filter((f) => f.action === "delete")
+          .map((f) => ({ path: f.path, source: "structure-plan" as const }));
+    if (items.length === 0) return true;
+    const r = await applyPlannedDeletions({
+      projectRoot: this.state.project_root,
+      items,
+      check: { writable: (rel) => isWriteAllowedRel(rel, toolCtx), frozen: frozenFilesOfIteration() },
+      backup: this.isFixMode ? this.fixSnapshot : this.phaseStartSnap,
+      phase: 8,
+    });
+    if (r.refused.length === 0) return true;
+    this.lastFailReason = `planned file deletion refused: ${r.refused.map((x) => `${x.path} (${x.reason})`).join("; ")}`.slice(0, 600);
+    return false;
   }
 
   /**

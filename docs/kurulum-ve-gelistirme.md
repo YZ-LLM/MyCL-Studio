@@ -88,6 +88,8 @@ Testler `orchestrator/` altındaki `*.test.ts` dosyalarıdır, çoğu [orchestra
 
 **Denemeler elle sürülür; MyCL'in sorularını betik cevaplamaz.**
 
+**Arayüzsüz "Tekrar Dene".** Kuyruktaki işin "Tekrar Dene" düğmesi ayrı bir komut değildir: arayüz işin metnini aynen yeni kullanıcı iletisi olarak gönderir. Arayüzsüz koşuda (orkestratörün standart girdisine satır satır JSON) aynı girdi tek satırdır: `{"kind":"user_message","data":{"text":"<işin kuyruktaki metni, aynen>"}}`. Metin deneme hakkı dolmuş bekleyen bir işe yeterince benziyorsa o iş yeni iş açılmadan canlanır (deneme sayısı sıfırlanır, sohbete not düşer; [task-queue/intake.ts](../orchestrator/src/task-queue/intake.ts)); benzemiyorsa ileti yeni istek gibi ele alınır.
+
 Bu depoda çalışan yapay zeka ajanlarının uyduğu kurallar [CLAUDE.md](../CLAUDE.md) dosyasındadır.
 
 ## Proje düzeni

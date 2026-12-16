@@ -994,7 +994,7 @@ export class Phase5Controller {
           return "no_change";
         }
         if (!fixNoEditVerify) emitError("Faz 5 rötuş: değişiklik uygulanmadı — Claude yazmadı", null);
-        if (!fixNoEditVerify) this.lastFailReason = "tweak mode: no ui-tweak-applied events";
+        if (!fixNoEditVerify) this.lastFailReason = `tweak mode: the agent changed no file with Edit/Write (no ui-tweak-applied events); refused tool calls: ${this.tweakWriteErrors + countDeniedToolCalls(audit, runStartedAt)} (agents can not delete files — a deletion fix belongs in a MYCL_DELETE plan line, Phase 8)`;
         // YZLLM 2026-06-13 (trace kökü): "hiç event yok" = ya tweak ZATEN uygulanmış (no-op) ya da
         // ajan yazamadı. İKİSİNDE de model-gücü çözmez — daha güçlü model de aynı dosyaları okuyup
         // "yapacak şey yok" der (trace: haiku→opus-max 11 rung, her biri 30-130dk, HEPSİ aynı sonuç).

@@ -20,7 +20,10 @@ JSON block and MyCL validates and seals it. The code-writing agent then receives
 3. Every acceptance criterion id appears in at least one TEST file of the plan (a file the project's own test
    conventions treat as a test).
 4. A file that exists in the project now is `"action":"modify"`; a file that does not exist yet is `"action":"create"`.
-   Check with your tools — do not guess.
+   Check with your tools — do not guess. A file the spec makes useless (for example the component of a removed
+   feature, left with no user) is `"action":"delete"`: it must exist now, its `adds` is empty, and MyCL deletes it
+   with a backup before the code is written (code-writing agents can not delete files). Still list, as
+   `"modify"`, every file that imports or uses it. Do not mark a file `"delete"` only because it looks unused.
 5. New files follow the project's existing folder layout and naming. Look at neighbouring files first.
 6. `adds` lists the NEW public names (functions, classes, components, routes, exported constants …) the file will
    gain. Use the exact identifiers that will appear in the code. Empty list when nothing new is exported.

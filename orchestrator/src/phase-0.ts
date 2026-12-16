@@ -50,6 +50,7 @@ import { log } from "./logger.js";
 import { buildRelevantProjectContext } from "./relevance/injectors.js";
 import { substitute } from "./template-engine.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
+import { kindForPlanWithDeletion } from "./planned-deletion.js";
 import { translate } from "./translator.js";
 import type { PhaseDeps } from "./phase-deps.js";
 import type { PhaseSpec, State } from "./types.js";
@@ -128,7 +129,11 @@ export const TOOL_REPORT_ROOT_CAUSE: ToolDef = {
           properties: {
             label_en: { type: "string", maxLength: 60 },
             description_en: { type: "string", maxLength: 300 },
-            plan_summary_en: { type: "string", maxLength: 800 },
+            plan_summary_en: {
+              type: "string",
+              maxLength: 800,
+              description: "The fix plan. To delete a file add one line per file: `MYCL_DELETE: <path relative to the project root>` (agents can not delete files; MyCL deletes it with a backup before the Phase 8 fix agent starts). A plan with such a line is backend-only.",
+            },
             plan_kind: {
               type: "string",
               enum: ["ui-only", "backend-only", "full-stack", "new-iteration"],
@@ -717,7 +722,7 @@ export class Phase0Controller {
         label: labelTR,
         description: descTR,
         planSummary,
-        planKind,
+        planKind: kindForPlanWithDeletion(planKind, planSummary), // prompt 279: silen plan Faz 8 düzeltme kipine
       });
     }
 

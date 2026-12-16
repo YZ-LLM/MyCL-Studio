@@ -29,7 +29,7 @@ Yapay zekâ modelleri kod yazabiliyor ama adım atlıyor, unutuyor, sınamadan "
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
 | 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |
 | 7 | Veritabanı Tasarımı | Veritabanı şemasını tasarlar. |
-| 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar; yapı planı varsa kabul ölçütü başına ayrı oturumlarda, her dilimin testini ve eski testlerin korunduğunu MyCL ölçer. |
+| 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar; yapı planı varsa kabul ölçütü başına ayrı oturumlarda, her dilimin testini ve eski testlerin korunduğunu MyCL ölçer. Planın silinecek dediği dosyaları kod yazılmadan önce MyCL kendisi yedekli siler (ajanlar dosya silemez). |
 | 9 | Risk İncelemesi | Riskleri inceler, düzeltilmesi gerekenleri hemen düzeltir. |
 | 10 | Lint | Projenin lint aracını ve MyCL'in kod kalitesi denetimlerini koşturur. |
 | 11 | Sadeleştirme | Ürün kodundaki kopyayı ölçer. |

@@ -173,7 +173,7 @@ describe("kablolama: kanıtla kapanış (prompt 189 A2)", () => {
     expect(p8).toContain("this.baseline = base; this.baselineCmd = baseCmd;");
     expect(p8).toContain(
       'if (this.isFixMode && this.evidenceClosure && !this.userAborted && (await this.closeByEvidenceIfProven())) return "complete"; ' +
-        "this.fixPassStartTs = Date.now(); if (slicing) {",
+        "this.fixPassStartTs = Date.now(); if (!(await this.runPlannedDeletions(toolCtx))) return \"fail\"; if (slicing) {",
     );
     // Prompt 246: düzeltme kipinde dilim yolu yok (`slicing` null) → bugünkü tek oturum dalı.
     expect(p8).toContain("const slicing = this.isFixMode ? null : await this.sliceDecision(local !== null);");

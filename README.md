@@ -29,7 +29,7 @@ It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React in
 | 5 | UI Build | Writes the interface, starts the application and opens it in the browser. |
 | 6 | UI Review | Presents the interface for your review and waits for your decision; if the interface changes after approval, the review is requested once more. |
 | 7 | Database Design | Designs the database schema. |
-| 8 | BDD + TDD Implementation | Writes the tests first, then the code; when there is a structure plan, it works in a separate session per acceptance criterion, and MyCL itself checks each slice's tests and that the old tests are preserved. |
+| 8 | BDD + TDD Implementation | Writes the tests first, then the code; when there is a structure plan, it works in a separate session per acceptance criterion, and MyCL itself checks each slice's tests and that the old tests are preserved. Files the plan says to delete are deleted by MyCL itself, with a backup, before the code is written (agents can not delete files). |
 | 9 | Risk Review | Reviews the risks and immediately fixes what needs to be fixed. |
 | 10 | Lint | Runs the project's lint tool and MyCL's code quality checks. |
 | 11 | Simplification | Measures duplication in the product code. |
