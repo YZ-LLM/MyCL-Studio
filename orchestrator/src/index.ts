@@ -609,17 +609,6 @@ interface OrchestratorRuntime {
     user_text: string;
     decision_action: string;
   } | null;
-  // v15.6 (2026-05-24): Faz 3 sonrası iterasyon scope onayı bekleniyor.
-  // LLM brief.md'de needed_optional_phases önerdi → kullanıcıya "Önerilen seti
-  // onayla / Tüm fazları çalıştır / Vazgeç" askq emit edildi. Cevap geldiğinde
-  // state.needed_phases set + autoAdvanceFrom(3) çağrılır.
-  pendingPhaseScope: {
-    askqId: string;
-    proposed: number[];
-    // YZLLM 2026-07-03 (cevap-hatırlama): true → kayıtlı kapsam cevabının YENİDEN uygulanması (Kademe 2/3);
-    // cevap dalı bunu answer-memory'ye TEKRAR kaydetmez (reuseApproved'ı sıfırlamasın).
-    fromRecall?: boolean;
-  } | null;
   // F1 (2026-06-04): Faz-fail sonrası LLM hata analizi askq'ı bekleniyor.
   // failPhase → analyzeAndAskError askq emit etti; cevap geldiğinde
   // handleAskqAnswer bu kaydı id ile eşleyip "Çöz" / "İş listesine kaydet" /
@@ -688,7 +677,6 @@ const runtime: OrchestratorRuntime = {
   pendingPhaseRun: null,
   pendingAgentDecision: null,
   pendingMemoryProposal: null,
-  pendingPhaseScope: null,
   pendingErrorAnalysis: null,
   findingQueue: null,
   pendingDast: null,
@@ -765,7 +753,6 @@ export function __initRuntimeForTest(state: State, config: MyclConfig): void {
   runtime.state = state;
   runtime.config = config;
   runtime.controller = null;
-  runtime.pendingPhaseScope = null;
   runtime.pendingErrorAnalysis = null;
   runtime.findingQueue = null;
   runtime.pendingDast = null;
@@ -1746,42 +1733,6 @@ async function applyRecalledErrorAnswer(
     fromRecall: true,
   };
   await answerAskqAutomatically(pid, rec.answer);
-}
-
-// ── CEVAP-HATIRLAMA — Faz 3 KAPSAM ailesi (YZLLM 2026-07-03) ─────────────────────────────────────────
-// Kararlı anahtar: önerilen-faz-seti (sıralı). Sabit-etiket cevaplar ("onayla"/"tüm fazlar") ama recall'da
-// güncel `proposed` ile pending YENİDEN kurulur → gate-error'daki bağlam-kaybı sorunu YOK (mahkeme dersi).
-
-/** Faz 3 kapsam sorusu kararlı anahtarı — aynı önerilen-faz-seti → aynı soru. */
-function phaseScopeKey(proposed: number[]): string {
-  return `phase-scope:${[...proposed].sort((a, b) => a - b).join(",")}`;
-}
-
-/** Kademe 1 / "Hayır" (fresh): normal faz-kapsam askq'sını emit et (pending kur + soru). */
-function emitPhaseScopeAskq(proposed: number[]): void {
-  const phaseList = proposed.map((p) => `Faz ${p}`).join(", ");
-  const askqId = `phase_scope_${randomUUID()}`;
-  runtime.pendingPhaseScope = { askqId, proposed };
-  emitChatMessage(
-    "assistant",
-    `Bu iterasyon için önerilen fazlar: **${phaseList}**.\n\n` +
-      `Brief'te gerekçesi yazılı. Onaylar mısın?`,
-  );
-  emitAskq({
-    id: askqId,
-    question: "Faz kapsamı nasıl olsun?",
-    options: ["✅ Önerilen seti onayla", "⚙️ Tüm fazları çalıştır", "Vazgeç"],
-    multi_select: false,
-    allow_other: false,
-  });
-}
-
-/** Kademe 2/3: kayıtlı kapsam cevabını YENİDEN uygula. Güncel `proposed` ile sentetik pending → kanonik dispatch
- *  (handleAskqAnswer). fromRecall=true → cevap dalı answer-memory'ye TEKRAR kaydetmez. */
-async function applyRecalledPhaseScope(proposed: number[], rec: AnswerMemoryRecord): Promise<void> {
-  const askqId = `phase_scope_${randomUUID()}`;
-  runtime.pendingPhaseScope = { askqId, proposed, fromRecall: true };
-  await answerAskqAutomatically(askqId, rec.answer);
 }
 
 /**
@@ -4111,7 +4062,7 @@ async function restartPhase1WithIntent(intentText: string): Promise<void> {
   const result = await runController(p1, () => p1.run(intentText), "Niyet toplanıyor");
   if (result === "complete") {
     await recordRungOutcome(1, true);
-    emitChatMessage("system", "Faz 1 tamamlandı — niyet onaylandı.");
+    emitChatMessage("system", "Faz 1 tamamlandı — niyet özeti çıkarıldı.");
     const summary = p1.approvedSummary ?? runtime.state.intent_summary;
     runtime.state = {
       ...runtime.state,
@@ -5017,7 +4968,6 @@ async function projectHasNoWorkStarted(state: State): Promise<boolean> {
     runtime.pendingPhaseRun !== null ||
     runtime.pendingAgentDecision !== null ||
     runtime.pendingMemoryProposal !== null ||
-    runtime.pendingPhaseScope !== null ||
     runtime.pendingErrorAnalysis !== null ||
     runtime.findingQueue !== null ||
     runtime.pendingDast !== null ||
@@ -7062,7 +7012,7 @@ async function runDevelopIteration(
   log.info("orchestrator", "phase 1 end", { result });
   if (result === "complete") {
     await recordRungOutcome(1, true);
-    emitChatMessage("system", "Faz 1 tamamlandı — niyet onaylandı.");
+    emitChatMessage("system", "Faz 1 tamamlandı — niyet özeti çıkarıldı.");
     // Intent summary'yi state'e kaydet — Phase 4 input olarak okuyacak.
     // _raw alanı Phase 1 ham özetini saklar; Faz 2 enriched üretip
     // intent_summary'ı overwrite etse bile raw değişmez (recovery için).
@@ -7134,7 +7084,6 @@ function isPipelineParked(): boolean {
     openWorkAskqPresent() ||
     runtime.pendingErrorAnalysis !== null ||
     runtime.findingQueue !== null || // teker-teker bulgu kuyruğu aktif (fix-march ortası) → orphan-drop yok
-    runtime.pendingPhaseScope !== null ||
     runtime.pendingMemoryProposal !== null ||
     runtime.pendingDast !== null ||
     runtime.pendingFullTest !== null ||
@@ -10908,83 +10857,21 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         state = { ...state, ...p3.statePatch };
         runtime.state = state;
         await saveState(state);
-        emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi onaylandı.");
+        emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi yazıldı.");
         state = await emitPhaseEstimateAfterBrief(state); // prompt 149: faz başına süre tahmini (kayıtlardan)
         runtime.state = state;
-        // v15.6: LLM önerisi kullanıcıya doğrulatılır. needed_phases_proposed
-        // brief.md'de zaten gösterildi (LLM pitch'inde de bahsedildi). Burada
-        // explicit scope askq emit et — kullanıcı override edebilir veya
-        // tüm fazları çalıştırabilir. Loop'tan çık; askq cevabı geldiğinde
-        // handleAskqAnswer pendingPhaseScope branch'ı advanceToNextPhase(3)
-        // tekrar çağırır.
+        // Prompt 269 (Ümit, 2026-12-16: "tamam kaldır"): "Faz kapsamı nasıl olsun?" sorusu kalktı. Bugün otomatik cevabın
+        // seçtiği yol (önerilen set; eski "✅ Önerilen seti onayla" ile birebir: needed_phases=proposed) soru sormadan uygulanır
+        // ve koşacak fazlar bir satırla söylenir; kapsam değiştiyse süre tahmini yenilenir (eski kapsam cevabı dalı gibi).
         const proposed = state.needed_phases_proposed;
         if (proposed && proposed.length > 0) {
-          const phaseList = proposed
-            .map((p) => `Faz ${p}`)
-            .join(", ");
-          if (autoAnswerSuggested("safe-flow", { isApproval: true })) {
-            // Oto-cevap (YZLLM 2026-06-15): faz-kapsam askq'si qa-askq dışı DOĞRUDAN emit →
-            // autoAnswer'ı kaçırıyordu (47 dk takılma sebeplerinden biri). Açıksa "Önerilen
-            // seti onayla"yı otomatik seç; askq'yi UI'a göstermeden fall-through ile devam et.
-            // Kategori (YZLLM 2026-07-08): faz-kapsam = plan seçimi (kod yazmaz) → safe-flow (foreign'de de oto).
-            // (manuel "Önerilen seti onayla" handler'ıyla birebir: needed_phases=proposed).
-            emitChatMessage(
-              "system",
-              `🤖 Oto-cevap (otomatik onay): "✅ Önerilen seti onayla" — ${phaseList}`,
-            );
-            state = {
-              ...state,
-              needed_phases: proposed,
-              needed_phases_proposed: undefined,
-              updated_at: Date.now(),
-            };
-            runtime.state = state;
-            await saveState(state);
-            syncNeededPhases(); // kapsam onaylandı (oto-cevap) → kapsam-dışı opsiyoneller soluk
-            // fall-through → recordPhaseComplete(3) + cur=3 + continue
-          } else {
-            // ── CEVAP-HATIRLAMA MERDİVENİ (Faz 3 kapsam, YZLLM 2026-07-03): aynı önerilen-faz-seti tekrar
-            // gelirse önceki kararı hatırla → Kademe 3 (onaylı) oto-uygula, yoksa Kademe 2 "aynısını kullanayım
-            // mı?" onayı, kayıt yoksa Kademe 1 normal soru. (Oto-cevap dalı yukarıda ayrı ele alındı.)
-            const key = phaseScopeKey(proposed);
-            const recalled = await recallAnswer(state.project_root, key).catch(() => null);
-            if (recalled) {
-              const apply = () => applyRecalledPhaseScope(proposed, recalled);
-              const fresh = async () => emitPhaseScopeAskq(proposed);
-              if (recalled.reuseApproved && !recalled.sensitive) {
-                emitChatMessage(
-                  "system",
-                  `♻️ Faz 3 kapsam sorusu yine geldi — önceki kararını uyguluyorum: **${recalled.answer}**`,
-                );
-                await appendAuditModule(state.project_root, {
-                  ts: Date.now(),
-                  phase: 3,
-                  event: "answer-recall-auto",
-                  caller: "mycl-orchestrator",
-                  detail: recalled.answer.slice(0, 160),
-                }).catch(() => {});
-                await apply();
-                return;
-              }
-              await appendAuditModule(state.project_root, {
-                ts: Date.now(),
-                phase: 3,
-                event: "answer-recall-offer",
-                caller: "mycl-orchestrator",
-                detail: recalled.answer.slice(0, 160),
-              }).catch(() => {});
-              await emitReuseConfirmAskq({
-                key,
-                rec: recalled,
-                intro: "Faz 3 kapsam sorusu yine geldi.",
-                apply,
-                fresh,
-              });
-              return;
-            }
-            emitPhaseScopeAskq(proposed);
-            return;
-          }
+          emitChatMessage("system", `🗺️ Bu istekte koşacak fazlar: ${proposed.map((p) => `Faz ${p}`).join(", ")}.`);
+          state = { ...state, needed_phases: proposed, needed_phases_proposed: undefined, updated_at: Date.now() };
+          runtime.state = state;
+          await saveState(state);
+          syncNeededPhases(); // kapsam belli → kapsam dışı opsiyoneller soluk
+          state = await refreshPhaseEstimateForScope(state); // prompt 149: kapsam değiştiyse tahmin güncellenir
+          runtime.state = state;
         }
         await recordPhaseComplete(3);
         cur = 3;
@@ -13052,63 +12939,6 @@ export async function handleAskqAnswer(
       kind: "chat_message",
       data: { role: "user", text: selectedText },
     }).catch((err) => log.warn("orchestrator", "askq ans history fail", err));
-  }
-
-  // v15.6 (2026-05-24): Faz 3 sonrası iterasyon scope onayı.
-  // pendingPhaseScope set ise üç seçenek:
-  //  - "✅ Önerilen seti onayla" → state.needed_phases = proposed, devam
-  //  - "⚙️ Tüm fazları çalıştır" → state.needed_phases = undefined (skip yok)
-  //  - "Vazgeç" → scope set EDİLMEZ, pipeline durur (kullanıcı reset edebilir)
-  if (
-    runtime.pendingPhaseScope &&
-    runtime.pendingPhaseScope.askqId === id &&
-    runtime.state
-  ) {
-    const sel = (Array.isArray(selected) ? selected[0] : selected) ?? "";
-    const cached = runtime.pendingPhaseScope;
-    runtime.pendingPhaseScope = null;
-    if (sel === "Vazgeç") {
-      emitChatMessage(
-        "system",
-        "🛑 Faz kapsamı reddedildi — akış duruyor. Özeti değiştirmek için yeni mesaj yaz.",
-      );
-      return;
-    }
-    // ── CEVAP-HATIRLAMA (Faz 3 kapsam kaydı, YZLLM 2026-07-03): onay/tüm-fazlar kararını önerilen-faz-seti
-    // anahtarına KALICI yaz → aynı set tekrar gelince "aynı cevabı kullanayım mı?" merdiveni. Vazgeç yukarıda
-    // return etti (kaydedilmez). fromRecall (yeniden-uygulama) reuseApproved'ı sıfırlamasın diye KAYDETMEZ.
-    if (!cached.fromRecall) {
-      await recordAnswer(runtime.state.project_root, {
-        key: phaseScopeKey(cached.proposed),
-        phase: 3,
-        answer: sel,
-        answerKind: "fixed",
-        scope: "phase-scope",
-        sensitive: false,
-      }).catch((e) => log.warn("orchestrator", "answer-memory (phase-scope) record fail (non-fatal)", e));
-    }
-    let newNeededPhases: number[] | undefined;
-    let label: string;
-    if (sel === "⚙️ Tüm fazları çalıştır") {
-      newNeededPhases = undefined;
-      label = "tüm fazlar";
-    } else {
-      // Default: "✅ Önerilen seti onayla" + her şey diğer
-      newNeededPhases = cached.proposed;
-      label = cached.proposed.map((p) => `Faz ${p}`).join(", ");
-    }
-    runtime.state = {
-      ...runtime.state,
-      needed_phases: newNeededPhases,
-      needed_phases_proposed: undefined,
-      updated_at: Date.now(),
-    };
-    await saveState(runtime.state);
-    syncNeededPhases(); // kapsam onaylandı → PhaseSidebar çalışacak fazları belirgin, diğerlerini soluk gösterir
-    emitChatMessage("system", `Kapsam onaylandı: ${label}. Akış devam ediyor.`);
-    runtime.state = await refreshPhaseEstimateForScope(runtime.state); // prompt 149: kapsam değiştiyse tahmin güncellenir
-    await advanceToNextPhase(3);
-    return;
   }
 
   // WP4 DAST (2026-06-04): aktif güvenlik-tarama onay cevabı. GÜVENLİK-KRİTİK —

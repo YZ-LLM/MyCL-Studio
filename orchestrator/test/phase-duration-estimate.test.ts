@@ -148,7 +148,7 @@ describe("davranış regresyonu ve kablolama", () => {
   });
   it("Faz 3 sonrası tahmin, Faz 4'te Faz 8 güncellemesi, akış sonunda karşılaştırma + kayıt", () => {
     const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
-    const f3 = src.indexOf('emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi onaylandı.");');
+    const f3 = src.indexOf('emitChatMessage("system", "Faz 3 tamamlandı — mühendislik brifi yazıldı.");');
     expect(src.indexOf("state = await emitPhaseEstimateAfterBrief(state);", f3)).toBeGreaterThan(f3);
     const f4 = src.indexOf('emitChatMessage("system", "Faz 4 tamamlandı — spec onaylandı.");');
     expect(src.indexOf("state = await adjustPhase8EstimateAfterSpec(state);", f4)).toBeGreaterThan(f4);
@@ -156,12 +156,14 @@ describe("davranış regresyonu ve kablolama", () => {
     expect(src.indexOf("await reportPhaseEstimateAtPipelineEnd(state, endVerdict?.verdict);", end)).toBeGreaterThan(end);
     expect(src).toContain("tahmin için yeterli kayıt yok");
   });
-  it("kapsam cevabında tahmin yenilenir (zorunlu Faz 7 dahil akışın kapsam kararıyla); kayıt yineleme başına bir kez", () => {
+  it("kapsam uygulanınca tahmin yenilenir (zorunlu Faz 7 dahil akışın kapsam kararıyla); kayıt yineleme başına bir kez", () => {
     const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
-    const scope = src.indexOf("emitChatMessage(\"system\", `Kapsam onaylandı: ${label}. Akış devam ediyor.`);");
-    const refresh = src.indexOf("runtime.state = await refreshPhaseEstimateForScope(runtime.state);", scope);
+    // Prompt 269: kapsam sorusu kalktı; önerilen set sormadan uygulanır, tahmin aynı yerde yenilenir, sonra Faz 3 kapanır.
+    const scope = src.indexOf("emitChatMessage(\"system\", `🗺️ Bu istekte koşacak fazlar: ${proposed.map((p) => `Faz ${p}`).join(\", \")}.`);");
+    expect(scope).toBeGreaterThan(0);
+    const refresh = src.indexOf("state = await refreshPhaseEstimateForScope(state);", scope);
     expect(refresh).toBeGreaterThan(scope);
-    expect(src.indexOf("await advanceToNextPhase(3);", scope)).toBeGreaterThan(refresh);
+    expect(src.indexOf("await recordPhaseComplete(3);", scope)).toBeGreaterThan(refresh);
     const skipFn = src.slice(src.indexOf("async function estimateSkipSet("), src.indexOf("async function refreshPhaseEstimateForScope("));
     expect(skipFn).toContain("phaseScopeDecision(");
     expect(skipFn).toContain("collectSchemaFiles(");

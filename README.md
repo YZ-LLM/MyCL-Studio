@@ -11,7 +11,7 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 | # | Faz | Ne yapar |
 |---|---|---|
 | 0 | Hata Ayıklama | Bildirdiğin hatanın kök nedenini bulur ve çözüm önerir. |
-| 1 | Niyet Toplama | Ne istediğini netleştirir. |
+| 1 | Niyet Toplama | Ne istediğini netleştirir; yalnız istediğin şeyi yapmak için gereken belirsizliği sorar, istemediğin özelliği sormaz ve eklemez. |
 | 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. Sonuçta birden çok ayrı iş varsa, paralel çalışma ayarı açıkken onları iş parçalarına böler. |
 | 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları ve süre tahminini önerir. İsteğin var olan neleri bozacağını önceden gösterir; bozulacak bir şey varsa kod yazılmadan sana sorar. |
 | 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. |
@@ -32,6 +32,8 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; istek saklanır ve faz sırası gelince koşar. Kapanmış bir faza geri dönmek serbesttir. Faz 1 her zaman tek yoldan başlar; akış sonu (hüküm, özet) yalnız Faz 17 kapanınca koşar ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
 
 Onay sorusunda "Revize" seçilince belgenin tamamı açılır: istediğin yerleri alıntılayıp altına fikrini yazarsın, alıntılar birikir ve "Gönder" hepsini tek seferde MyCL'e yollar. Revizeden sonra belge hiç değişmediyse bu sohbete yazılır ([ayrıntı](docs/arayuz.md)).
+
+İlk onay sorusu Faz 4 şartnamesidir: Faz 1, 2 ve 3 sonunda onay sorulmaz, üretilen özetler sohbete bilgi olarak yazılır ve akış sürer; koşacak fazlar da sorulmadan bir satırla söylenir. Düzeltmek istediğin bir şey varsa Faz 4 onayında "Revize" ile söylersin.
 
 ## Kurulum ve ilk çalıştırma
 

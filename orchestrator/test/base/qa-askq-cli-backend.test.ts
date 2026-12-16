@@ -368,3 +368,46 @@ describe("CliQaAskqBackend zorunlu-alan nudge", () => {
     expect(Array.isArray(out.approvalInput.dimensions)).toBe(true); // coerce → []
   });
 });
+
+// Prompt 269 (Ümit, 2026-12-16: "tamam kaldır"): Faz 1 ve Faz 2 özetleri onaya sunulmaz (`auto_conclude`, SDK ile aynı bayrak).
+describe("CliQaAskqBackend auto_conclude (prompt 269)", () => {
+  const concluding = (tag: string): QaAskqRunOpts => {
+    const o = makeOpts(tag);
+    o.askq = { ...o.askq, auto_conclude: true };
+    return o;
+  };
+  it("Faz 1: onay sorusu açılmaz, özet sohbete düşer, akış approved ile sürer", async () => {
+    sessionMock.mockResolvedValueOnce(ok(`{"kind":"approval","summary":"Build a notes app"}`));
+    const out = (await new CliQaAskqBackend(concluding("phase-1")).run()) as { kind: string; approvalInput: Record<string, unknown> };
+    expect(out.kind).toBe("approved");
+    expect(out.approvalInput).toEqual({ summary: "Build a notes app" });
+    expect(emittedAskqs).toHaveLength(0);
+    const { emitChatMessage } = await import("../../src/ipc.js");
+    expect(vi.mocked(emitChatMessage).mock.calls.some(([, text]) => String(text).startsWith("📋 Faz 1 özeti: Build a notes app"))).toBe(true);
+  });
+  it("Faz 2: netleştirme sorusu yine sorulur, yalnız sonuç onayı kalkar", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"askq","question":"hangi db?","options":["Postgres","MySQL"]}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"enriched"}`));
+    const backend = new CliQaAskqBackend(concluding("phase-2"));
+    const p = backend.run();
+    const q = await answerNext(backend, "Postgres");
+    expect(q.allow_other).toBe(true);
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+    expect(emittedAskqs).toHaveLength(0);
+  });
+  it("eksik alanı doldurulmuş (düşük güven) blokta korunan onay yine sorulur", async () => {
+    const o = makeOptsRequired();
+    o.tag = "phase-2";
+    o.askq = { ...o.askq, auto_conclude: true };
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"audit x"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"audit x"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","summary":"audit x"}`));
+    const backend = createQaAskqBackend(o) as CliQaAskqBackend;
+    const p = backend.run();
+    const q = await answerNext(backend, "Approve");
+    expect(q.options).toEqual(["Approve", "Revise", "Cancel"]);
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+  });
+});

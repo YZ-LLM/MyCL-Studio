@@ -21,6 +21,7 @@ import { autoAnswerPick, autoAnswerSuggested, type AutoAnswerCategory } from "..
 import { log } from "../logger.js";
 import {
   ReviseRound,
+  autoConcludeLine,
   buildReviseMessage,
   collectReviseNotes,
   makeApprovalDocument,
@@ -192,6 +193,12 @@ export abstract class ProductionSchemaSharedCore {
    * sonra belge bayt bayt aynıysa onay sorusundan önce görünür satır ve `revise-no-change` kaydı.
    */
   protected async askApproval(pitch_en: string): Promise<ApprovalDecision> {
+    // Prompt 269: `auto_conclude` (Faz 3 brifi) qa-askq'daki bayrakla aynı anlam — onay sorulmaz, özet sohbete düşer.
+    if (this.opts.production.auto_conclude) {
+      const summary_tr = (await translate(this.opts.config, pitch_en, "en-to-tr")).text;
+      emitChatMessage("system", autoConcludeLine(this.opts.tag, summary_tr, summary_tr));
+      return "approve";
+    }
     // #6 deliği (YZLLM): spec'i okumadan onay YOK. Paylaşılan kapı doğru cevap gelene dek döner (AC yoksa atlar).
     await runComprehensionGate(this.opts.config, this.opts.state.project_root, this.opts.phaseId, (q, o, a) =>
       this.askOnce(q, o, a),

@@ -101,6 +101,8 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
       approval_summary_field: "summary",
       approval_suffix_key: "intent",
       max_questions: 6, // üst sınır; talimat ≤3-4 hedefler (round-trip azalt, kalite=varsayım-göster)
+      // Prompt 269 (Ümit, 2026-12-16): niyet özeti onaya sunulmaz, sohbete bilgi satırı olarak düşer; düzeltme yeri Faz 4.
+      auto_conclude: true,
     },
   },
   2: {
@@ -125,6 +127,8 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
       // Üst sınır (talimat asıl belirleyici — çoğu boyut varsayımla geçilir, sadece
       // gerçek belirsizlik sorulur). 22 → 14: COMPLIANCE buffer korunur, round-trip kesilir.
       max_questions: 14,
+      // Prompt 269 (Ümit, 2026-12-16): zenginleştirilmiş özet onaya sunulmaz, sohbete bilgi satırı olarak düşer; düzeltme yeri Faz 4.
+      auto_conclude: true,
       dimensions: [
         "SCOPE",
         "USERS",
@@ -149,6 +153,8 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
       approval_tool_name: "request_brief_approval",
       approval_suffix_key: "generic",
       output_artifact_path: ".mycl/brief.md",
+      // Prompt 269 (Ümit, 2026-12-16): brif onaya sunulmaz, sohbete bilgi satırı olarak düşer; düzeltme yeri Faz 4.
+      auto_conclude: true,
     },
   },
   4: {

@@ -891,7 +891,7 @@ export class Phase3Controller {
         `\n• Dolaylı etkilenen birimler: ${list(imp.indirect_units, "yok")}` +
         `\n• İlgili eski testler: ${list(imp.old_tests, "yok")}` +
         (imp.map_note ? `\n• Not: ${imp.map_note}` : "") +
-        (imp.escalate ? "\n\n⚠️ Bozulacak ya da istemeden değişecek davranış var: brifi onaylarsan Faz 4'e geçmeden ne yapacağımı soracağım." : ""),
+        (imp.escalate ? "\n\n⚠️ Bozulacak ya da istemeden değişecek davranış var: Faz 4'e geçmeden ne yapacağımı soracağım." : ""),
     );
   }
 

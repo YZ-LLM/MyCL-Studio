@@ -289,3 +289,29 @@ describe("createProductionSchemaBackend (factory)", () => {
     expect(b).toBeInstanceOf(ProductionSchemaBaseController);
   });
 });
+
+// Prompt 269 (Ümit, 2026-12-16: "tamam kaldır"): Faz 3 brifi onaya sunulmaz (`auto_conclude`); Faz 4 ve Faz 7 onayı aynen kalır.
+describe("auto_conclude (prompt 269)", () => {
+  it("Faz 3: write → approval → soru açılmadan approved; brif özeti sohbete düşer", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"T","summary":"S"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"brief ready"}`));
+    const opts = await makeOpts();
+    opts.production = { ...opts.production, auto_conclude: true };
+    const out = (await new ProductionSchemaCliBackend(opts).run()) as { kind: string; writeInput: Record<string, unknown> };
+    expect(out.kind).toBe("approved");
+    expect(out.writeInput).toEqual({ title: "T", summary: "S" });
+    expect(emittedAskqs).toHaveLength(0);
+    expect(vi.mocked(emitChatMessage).mock.calls.some(([, text]) => String(text).startsWith("📋 Faz 3 özeti: brief ready"))).toBe(true);
+  });
+  it("bayrak yoksa (Faz 4 şartnamesi gibi) onay sorusu bugünkü gibi açılır", async () => {
+    sessionMock
+      .mockResolvedValueOnce(ok(`{"kind":"write","title":"T","summary":"S"}`))
+      .mockResolvedValueOnce(ok(`{"kind":"approval","pitch_en":"spec ready"}`));
+    const backend = new ProductionSchemaCliBackend(await makeOpts());
+    const p = backend.run();
+    const q = await answerNext(backend, "Approve");
+    expect(q.options).toEqual(["Approve", "Revise", "Cancel"]);
+    expect(((await p) as { kind: string }).kind).toBe("approved");
+  });
+});

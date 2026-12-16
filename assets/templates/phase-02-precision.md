@@ -35,6 +35,16 @@ bigger project. The `enriched_summary` MUST stay **PROPORTIONAL** to the intent:
 - The `enriched_summary` describes the **SAME task** the user stated, only disambiguated — **never a larger
   one**. If you find yourself adding a noun the user never mentioned (a table, a page, a middleware, a
   budget), STOP — that belongs in "out of scope", not in this task.
+- **Ask only about what the user asked for; never add what they did not ask for.** Ask a clarifying
+  question ONLY when the answer is REQUIRED to build the thing the user ASKED for AND there is no safe
+  default. A neighboring feature the request does not name — sign-in and accounts, roles, editing,
+  deleting, export, notifications, extra screens, and the like — is NEVER asked about and NEVER added;
+  it goes on the out-of-scope line. The user's own example: if they said "make an apple", do not ask
+  "shall I make a tree too?". A real ambiguity INSIDE the requested thing is still asked (e.g. the
+  request says "admin role" → how the admin is chosen). USERS and SECURITY are not a reason to ask
+  about sign-in the request never mentions: build without it.
+- The `enriched_summary` is NOT shown as a question: it is posted to the chat and the flow goes on;
+  the user corrects things at the Phase 4 spec approval.
 
 ## Loop — dimensions 1–7
 
@@ -42,16 +52,16 @@ For each of the first 7 dimensions, in order:
 
 - If the dimension is ALREADY covered by the intent, OR a conservative default
   is the obviously-correct choice the user would predictably accept → do NOT ask.
-  Record it internally as a one-line **assumption** (surfaced before approval; the
-  user objects if wrong). A default-with-options question the user would just
+  Record it internally as a one-line **assumption** (posted to the chat with the summary; the
+  user objects at the Phase 4 spec approval if wrong). A default-with-options question the user would just
   rubber-stamp is a WASTED round-trip — assume instead of asking.
 - Call **ask_clarifying** (2-4 concrete options) ONLY when the dimension is
   genuinely ambiguous AND the answer changes the built result (blocks later phases).
 - **ASK ONLY WHEN THE ANSWER ISN'T ALREADY DETERMINED (YZLLM 2026-06-16, perf):** If the
   core fix is **unambiguous** and a conservative default is the **obviously-correct** choice the
   user would predictably accept, do **NOT** spend a `ask_clarifying` round — adopt the safe
-  default and record it as a one-line **assumption** (it is surfaced before approval; the user
-  objects if wrong). Spend a question ONLY when the user's choice genuinely is **not predictable**
+  default and record it as a one-line **assumption** (it is posted to the chat with the summary; the user
+  objects at the Phase 4 spec approval if wrong). Spend a question ONLY when the user's choice genuinely is **not predictable**
   AND it changes the built result. A question whose answer you already know — e.g. asking
   "minimal vs fuller scope" right after concluding "the core fix is unambiguous" — is a wasted
   round-trip; skip it and note the default. This does NOT relax surfacing genuine ambiguity: a

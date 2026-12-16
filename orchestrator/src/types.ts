@@ -253,8 +253,9 @@ export interface AskqConfig {
    * YZLLM 2026-06-13: approval tool çağrılınca AYRI onay askq'ı AÇMA — otomatik onayla
    * (toggle'dan bağımsız). Faz 9 risk-review için: her risk-kararı (ask_risk_decision) zaten
    * yanıtlandı → sonuç-onayı ("Onaylıyor musunuz?") REDUNDANT. "Cevap zaten verilmiş, arkasından
-   * gereksiz onay isteme." Yalnız sonuç-onayı bir-sonraki-adım-özeti olan fazlarda set edilir
-   * (spec/intent onayı gibi GERÇEK incelemelerde KAPALI kalır).
+   * gereksiz onay isteme." Yalnız sonuç-onayı bir-sonraki-adım-özeti olan fazlarda set edilir.
+   * Prompt 269 (Ümit, 2026-12-16): Faz 1 niyet ve Faz 2 kesinleştirme özetleri de böyle geçer (CLI ve SDK); kullanıcının
+   * düzeltme yeri Faz 4 spec onayıdır, o KAPALI kalır. Eksik alanı doldurulmuş (düşük güven) blokta onay yine sorulur.
    */
   auto_conclude?: boolean;
 }
@@ -271,6 +272,8 @@ export interface ProductionConfig {
   output_artifact_path: string;
   /** spec.md gibi Markdown çıktı için audit event adı (örn. "spec-block"). */
   artifact_audit_event?: string;
+  /** Prompt 269: `AskqConfig.auto_conclude` ile aynı anlam — onay sorusu açılmaz, özet sohbete düşer (Faz 3 brifi). */
+  auto_conclude?: boolean;
 }
 
 /**

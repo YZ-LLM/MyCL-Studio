@@ -49,6 +49,16 @@ export function summaryDocumentTitle(tag: string): string {
 }
 
 /**
+ * SAF (prompt 269): `auto_conclude` onayında sohbete düşen satır — qa-askq (CLI, SDK) ve şema üretimi çekirdeği aynı metni yazar.
+ * Faz 9: bugünkü cümle (kararlar zaten verildi). Faz 1, 2 ve 3: üretilen özet kullanıcının dilinde bilgi satırı; soru sorulmaz,
+ * düzeltme yeri Faz 4 spec onayıdır.
+ */
+export function autoConcludeLine(tag: string, question_tr: string, summary_tr: string | undefined): string {
+  if (tag === "phase-9") return `✅ ${question_tr} → kararlar zaten verildi, otomatik sonuçlandırdım (ayrı onay gerekmiyor).`;
+  return `📋 ${summaryDocumentTitle(tag)}: ${summary_tr ?? question_tr}\n\nOnay sorulmadan devam ediliyor; düzeltmek istediğin bir şey olursa Faz 4'teki spec onayında söyleyebilirsin.`;
+}
+
+/**
  * D: revize notlarından ajana giden ileti. SAF. Her alıntı ve fikir kullanıcının sırasıyla, kelimesi kelimesine girer:
  * kısaltma, çeviri ve yorum yok. Ajana yalnız bu yerleri değiştirmesi, geri kalanı aynen koruması ve belgenin tamamını yeniden
  * yazması söylenir. `deliver` belgenin nasıl geri verileceğini söyleyen arka uca özgü cümledir (araç adı ya da JSON bloğu).

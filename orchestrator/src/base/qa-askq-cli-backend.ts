@@ -28,6 +28,7 @@ import { emitAskq, emitChatMessage, emitClaudeStream, emitError, type ApprovalDo
 import { log } from "../logger.js";
 import {
   ReviseRound,
+  autoConcludeLine,
   buildReviseMessage,
   collectReviseNotes,
   makeApprovalDocument,
@@ -498,6 +499,12 @@ export class CliQaAskqBackend implements QaAskqBackend {
     const question_tr = `${r.text}${t(`askq.approval_suffix.${suffixKey}`, "tr")}`;
     const document = makeApprovalDocument(summaryDocumentTitle(this.opts.tag), r.text, options_en, options_tr);
     await this.reviseRound.reportIfUnchanged(sha256(r.text), this.opts.state.project_root, this.opts.state.current_phase);
+    // Prompt 269: `auto_conclude` (Faz 1, 2, 9) SDK ile aynı — onay sorulmaz, özet sohbete düşer. Eksik alanı doldurulmuş
+    // (düşük güven) blokta korunan soru aynen sorulur (mahkeme Bulgu 1).
+    if (this.opts.askq.auto_conclude && !forceUserPrompt) {
+      emitChatMessage("system", autoConcludeLine(this.opts.tag, question_tr, r.text));
+      return "approve";
+    }
 
     const selected_tr = await this.emitAndAwait(question_tr, options_tr, options_en, false, null, forceUserPrompt, {
       document,

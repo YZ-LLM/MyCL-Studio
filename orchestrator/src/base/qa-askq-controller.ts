@@ -24,6 +24,7 @@ import {
   ReviseRound,
   buildReviseMessage,
   collectReviseNotes,
+  autoConcludeLine,
   makeApprovalDocument,
   summaryDocumentTitle,
 } from "../revise-notes.js";
@@ -436,13 +437,11 @@ If the user's answer is a delegation or non-answer ("sen tespit et", "sen karar 
         // YZLLM 2026-06-13: auto_conclude (Faz 9) → sonuç-onayını AÇMA, otomatik onayla.
         // Risk-kararları zaten yanıtlandı (clarifying askq'lar) → ayrı "Onaylıyor musunuz?"
         // REDUNDANT. Toggle'dan BAĞIMSIZ ("oto-cevap açık olsa da olmasa da"). Yalnız approval'da.
+        // Prompt 269: Faz 1 ve Faz 2 de bu yoldan onay sormadan geçer (özet sohbete bilgi satırı olarak düşer).
         if (isApproval && askq.auto_conclude) {
           this.pendingAskq = null;
           this.currentAskqId = null;
-          emitChatMessage(
-            "system",
-            `✅ ${question_tr} → kararlar zaten verildi, otomatik sonuçlandırdım (ayrı onay gerekmiyor).`,
-          );
+          emitChatMessage("system", autoConcludeLine(tag, question_tr, approvalDoc?.text));
           return { kind: "approved", approvalInput: input };
         }
         // v15.13 (saha 3/5): Oto-cevap ON → kullanıcıya sormadan yanıtla.

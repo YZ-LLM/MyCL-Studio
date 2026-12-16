@@ -1,5 +1,15 @@
 ## 2026-11-28
 
+- **MyCL az sorar: Faz 1, 2 ve 3 onayı ile "Faz kapsamı nasıl olsun?" sorusu kalktı; istekte geçmeyen özellik ne sorulur ne eklenir (prompt 269).**
+  - Sahibin kararı (Ümit, 2026-12-16): "tamam kaldır. … sen ona elma yap diyosun. ağaç yapıyım mı diyor mesela." Deneme 284–287: her yeni projede 7–10 soru; aynı isteğin özetine dört onay, ayrıca kapsam sorusu; istekte olmayan düzenleme, silme ve giriş soruldu.
+  - Onaylar: var olan `auto_conclude` yolu (Faz 9'da vardı) Faz 1 ve Faz 2'ye açıldı. CLI qa-askq arka ucu bayrağı artık tanıyor (SDK ile aynı); şema üretimi çekirdeği (`askApproval`) aynı bayrağı `ProductionConfig.auto_conclude` ile okuyor (Faz 3). Özet sohbete `📋 Faz N özeti: …` satırıyla düşer (`autoConcludeLine`, `revise-notes.ts`); Faz 9 satırı aynen. Eksik alanı doldurulmuş (düşük güven) CLI bloğunda korunan onay yine sorulur.
+  - Kapsam: soru kalktı; bugün otomatik cevabın seçtiği yol (önerilen set) sormadan uygulanır, "🗺️ Bu istekte koşacak fazlar: …" satırı yazılır, süre tahmini eski kapsam cevabı dalındaki gibi yenilenir. Ölü kalan kod silindi: `emitPhaseScopeAskq`, `applyRecalledPhaseScope`, `phaseScopeKey`, `runtime.pendingPhaseScope` ve cevap dalı.
+  - Şablonlar: Faz 1 ve 2'ye tek kural (yalnız istenen şeyi yapmak için cevabı şart olan ve güvenli varsayımı olmayan belirsizlik sorulur; istekte adı geçmeyen komşu özellik sorulmaz, eklenmez, kapsam dışına yazılır); Faz 1 "Critical ambiguities" listesi soru listesi değil, yalnız istekte geçen konunun sırası.
+  - Kural 15: yeni mekanizma, ayar ya da mod yok; var olan `auto_conclude` bayrağı genişletildi.
+  - Bilinçli yan etki: CLI kipinde Faz 9 risk incelemesinin sonuç onayı da artık sorulmaz (bayrak Faz 9'da zaten açıktı, yalnız SDK tanıyordu).
+  - Değişmeyen: Faz 4 şartname onayı (Revize dahil), Faz 6 incelemesi, Faz 7 şema onayı, Faz 3 sonrası etki sorusu, Faz 1 ve 2 netleştirme soruları, Faz 2 COMPLIANCE sorusu, korunan sorular, otomatik cevap davranışı.
+  - Testler: `fewer-questions.test.ts` (yeni); `qa-askq-cli-backend.test.ts` ve `production-schema-cli-backend.test.ts` yeni bölümler; `phase-duration-estimate.test.ts` kapsam satırına göre güncellendi. Belge: README, `docs/fazlar.md`, `docs/hafiza-ve-dosyalar.md`, `docs/kapilar-ve-hukum.md`, `docs/modeller-ve-sure.md`. Fonksiyon boyu: `advanceToNextPhaseInner` 1436→1386, `handleAskqAnswer` 1048→1001, `QaAskqBaseController.run` 282→279.
+
 - **Kullanıcının istekte açıkça yazdığı değer ve yasak şartnameye kadar aynen taşınır; şartnamede geçmeyen sayısal değer onay sorusunda görünür (prompt 268).**
   - Neden (deneme 286): istek "Uygulama 3210 portunda çalışsın, 3001 kullanılmasın." dedi; değer Faz 1 özetinde düştü, şartname "the requested port" yazdı, arka uç yasaklanan 3001'e varsaydı ve hiçbir kapı yakalamadı.
   - Önden çözüm: Faz 1, 2, 3 ve 4 şablonlarına aynı anlamda kural — istekteki her somut değer (sayı, kapı numarası, sınır, ad, sürüm, araç adı) ve her açık yasak aynen taşınır, genellemeyle değiştirilmez; Faz 4'te ölçülebilir kabul ölçütü ya da açık kısıt olarak.
