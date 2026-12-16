@@ -952,8 +952,8 @@ export async function runStructurePlanStep(
           acIds,
           onDisk: (p) => onDisk.has(p),
           ...(rules !== null ? { job: { diskText: (p: string) => usedText.get(p) ?? null } } : {}),
-          frozen,
           importersOf: (p) => importers.get(p) ?? [],
+          frozen,
         }),
       aborted: deps.aborted,
     });

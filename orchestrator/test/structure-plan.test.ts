@@ -58,6 +58,7 @@ import {
   jobDefinitionText,
   planHasJobFields,
   testsForFile,
+  PHASE5_OLD_TEST_RULE,
   type StructurePlan,
 } from "../src/structure-plan.js";
 
@@ -278,7 +279,7 @@ describe("mühür, ajan bölümü, ölçüm", () => {
     expect(t).toContain("Files to modify:\n- src/app.js [AC1] — wire\nFiles to create:\n- src/feature.js [AC1, AC2] — feature (adds: makeFeature, FEATURE_KEY)\n");
     expect(t).not.toContain("Files to create:\n- src/feature.js [AC1, AC2] — feature (adds: makeFeature, FEATURE_KEY)\n- test/feature.test.js");
     expect(t).toContain(
-      "New dependencies: left-pad (padding)\nPlanned for Phase 8 (tests and backend — do NOT write or change these files now):\n- test/feature.test.js [AC1, AC2] — tests\nRead the files to modify first.",
+      "New dependencies: left-pad (padding)\nPlanned for Phase 8 (tests and backend — do NOT write or change these files now):\n- test/feature.test.js [AC1, AC2] — tests\n" + PHASE5_OLD_TEST_RULE + "Read the files to modify first.",
     );
     expect(t).toContain("`STRUCTURE DEVIATION: <path> — <why>`");
     const noTests: StructurePlan = { files: PLAN.files.slice(0, 2), dependencies: PLAN.dependencies };
