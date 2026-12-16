@@ -221,16 +221,12 @@ export function buildPipelineEndLines(input: PipelineEndInput): string[] {
   }
 
   // DÜŞTÜ, DÜZELTİLDİ (2026-11-28, prompt 28): bir kez düşüp sonra temiz geçen fazlar "geçemedi" DEĞİL —
-  // uyarı listesine girmez (sonucu düşürmez), ayrı ve doğru adla anılır. Yalnız çözülmemiş fazlar yukarıda.
+  // uyarı listesine girmez. Prompt 271: MyCL kendi onarımını sohbete yazmaz — düşüp düzelen fazlar denetim kaydındadır
+  // (`error-analysis` tuttu ve tutmadı satırları), bitiş özetinde ayrı satır olmaz.
   // Bağımsız düşman testinin bulgusu (`adversarial-test-fail`) aynı Faz 8 geçişinde yeşil tamamlanmayla kapanır: kod
   // DÜZELTİLMEDİ, bulgu Faz 9 risk incelemesine devredildi → "düzeltildi" denmez, doğru adıyla ayrı yazılır.
   const cozulen = verdict?.resolvedFailures ?? [];
   const devredilen = cozulen.filter((g) => g.event === "adversarial-test-fail");
-  const duzelen = cozulen.filter((g) => g.event !== "adversarial-test-fail");
-  if (duzelen.length > 0) {
-    const fazlar = duzelen.map((g) => `Faz ${g.phase}`).join(", ");
-    lines.push(`• ℹ️ Düştü, düzeltildi: ${fazlar} — bu fazlar bir kez düştü, sonra kapıdan temiz geçti.`);
-  }
   // Prompt 68: MyCL'in gözlemi (ajan "ihlal yok" dedi, takım kırmızıydı) ayrı anlatılır — ajan ihlal bildirmedi.
   const gozlenen = devredilen.filter((g) => String(g.detail ?? "").includes("agent claimed broke=false"));
   if (gozlenen.length > 0) {

@@ -41,17 +41,11 @@ export interface ErrorContext {
   /** Opsiyonel ham hata detayı (stderr/exception) — prompt'a beslenir. */
   detail?: string;
   /**
-   * Güvenlik-baseline Unit 2: BLOCKING gate (örn. Faz 13 güvenlik). true ise askq
-   * "Kabul et, devam et" (OPT_ACCEPT_CONTINUE) seçeneği EKLER + blocking'e zorlar —
-   * "TAMAMLANDI deme" (soft→blocking) ama "takılma yok" (kullanıcı override edebilir).
+   * Güvenlik kapısı (Faz 13, Faz 17, düz yazılmış parola bulgusu). true ise blocking'e zorlanır ve bulguyu çözmeden geçiren
+   * seçenek SUNULMAZ (prompt 271 eki: kabul et, kalıcı kabul, iş listesine kaydedip devam yok); analiz bulguyu gideren
+   * bütün meşru yaklaşımları tutma olasılığına göre sıralar (MyCL sırayla dener).
    */
-  allowAcceptContinue?: boolean;
-  /**
-   * "Kabul et, devam et" seçilirse hangi fazın `phase-N-complete`
-   * (detail:"security_accepted_by_user"; MyCL otomatik seçtiyse "security_accepted_auto") yazılıp advanceToNextPhase(N) çağrılacağı.
-   * allowAcceptContinue=true iken set edilmeli (yoksa accept-continue dalı no-op).
-   */
-  acceptContinuePhase?: number;
+  securityGate?: boolean;
   /**
    * YZLLM 2026-07-01 (FIX B): AYNI hata daha önce denendiyse, kullanıcının/otonun seçtiği önceki çözümler.
    * Prompt'a "bunlar uygulandı ama gate HÂLÂ fail — TEKRARLAMA, daha derin kök / farklı yaklaşım / kasıtlı mı?"
@@ -135,12 +129,6 @@ export interface PendingErrorAnalysis {
   /** solutions_tr ile indeks hizalı EN orijinaller — main'e (Faz 0/8) giden metin BUNLARDIR (ANA KURAL). */
   solutions_en?: string[];
   /**
-   * Güvenlik-baseline Unit 2: "Kabul et, devam et" seçilirse phase-N-complete
-   * (detail:"security_accepted_by_user"; MyCL otomatik seçtiyse "security_accepted_auto") yazılıp advanceToNextPhase(N) çağrılacak faz.
-   * undefined → accept-continue seçeneği sunulmadı (normal hata akışı).
-   */
-  acceptContinuePhase?: number;
-  /**
    * 2026-06-10 (YZLLM: "hata çözümünü sorma, kendisi çözsün"): set ise askq AÇILMAMIŞTIR;
    * failPhase bu çözümü handleAskqAnswer ile otomatik route eder (aynı yol, soru yok).
    */
@@ -204,13 +192,13 @@ export function buildErrorAnalysisAskq(
   solutions_tr: string[],
   blocking: boolean,
   opts?: {
-    allowAcceptContinue?: boolean;
+    securityGate?: boolean;
     permanentNoProvider?: boolean;
     loopExhausted?: boolean;
     allowPermanentAccept?: boolean;
   },
 ): { options: AskqOption[] } {
-  const allowAcceptContinue = opts?.allowAcceptContinue === true;
+  const securityGate = opts?.securityGate === true;
   const permanentNoProvider = opts?.permanentNoProvider === true;
   const loopExhausted = opts?.loopExhausted === true;
   const allowPermanentAccept = opts?.allowPermanentAccept === true;
@@ -227,16 +215,17 @@ export function buildErrorAnalysisAskq(
   // KALICI sağlayıcı-yok (kredi/yetki bitti): "Çöz", çözüm-uygula ve "Tekrar analiz" HEPSİ bir sağlayıcı
   // (CLI/API) ister → hep aynı hatayı verir → sonsuz döngü (canlı bug). Yalnız "kaydet + devam"
   // (+ blocking gate'te kabul) sun; sağlayıcı dönünce iş listesinden tekrar denenir.
+  // Prompt 271 eki (Ümit: "kullanıcı güvenlik bulgusunu kabul et geç diyemez. adı üstünde güvenlik"): güvenlik kapısında
+  // bulguyu çözmeden geçiren HİÇBİR seçenek yok — "Kabul et, devam et", kalıcı kabul ve "İş listesine kaydet, çözmeden devam
+  // et" sunulmaz. Kalanlar yalnız çözmeyi sürdüren ya da işi durduran seçeneklerdir.
   if (permanentNoProvider) {
-    options.push(OPT_QUEUE);
-    if (allowAcceptContinue) options.push(OPT_ACCEPT_CONTINUE);
+    options.push(securityGate ? OPT_STOP_MANUAL : OPT_QUEUE);
     return { options };
   }
   // FIX A/D (YZLLM 2026-07-01): aynı gate döngüsü tükendi (MANUAL_LOOP_MAX/AUTO_SOLVE_MAX) → AYNI çözümleri
-  // körü körüne TEKRAR sunma. Kalıcı-kabul (bulgu kasıtlıysa) + memory-aware analizin FARKLI önerileri + park.
+  // körü körüne TEKRAR sunma. Kalıcı-kabul (bulgu kasıtlıysa; güvenlikte yok) + memory-aware analizin FARKLI önerileri + park.
   if (loopExhausted) {
-    if (allowPermanentAccept) options.push(OPT_ACCEPT_PERMANENT);
-    if (allowAcceptContinue) options.push(OPT_ACCEPT_CONTINUE);
+    if (allowPermanentAccept && !securityGate) options.push(OPT_ACCEPT_PERMANENT);
     options.push(...solutions); // buildErrorAnalysisPrompt priorAttempts enjeksiyonu → bunlar öncekilerden farklı
     options.push(OPT_STOP_MANUAL);
     options.push(OPT_REANALYZE);
@@ -248,16 +237,13 @@ export function buildErrorAnalysisAskq(
   }
   if (solutions.length > 0) {
     options.push(...solutions);
-  } else if (!blocking || allowAcceptContinue) {
+  } else if (!blocking || securityGate) {
     // Çözüm üretilemedi → jenerik "Çöz" (debug akışı tetiklensin). Non-blocking'de
-    // ya da blocking-ama-accept-continue (güvenlik gate) durumunda bir solve yolu şart.
+    // ya da güvenlik kapısında bir çözme yolu şart.
     options.push(OPT_SOLVE);
   }
-  if (allowAcceptContinue) {
-    // Güvenlik-baseline Unit 2: blocking gate'te kullanıcı bulguyu kabul edip
-    // devam edebilir (override). "İş listesine kaydet" değil — bu blocking, kabul+devam.
-    options.push(OPT_ACCEPT_CONTINUE);
-  }
+  // Prompt 271 eki: güvenlik kapısında kabul yerine işi durdurma seçeneği (bulgu çözülmeden geçilmez).
+  if (securityGate) options.push(OPT_STOP_MANUAL);
   // Her şekilde en sonda yeniden analiz.
   options.push(OPT_REANALYZE);
 
@@ -453,21 +439,15 @@ async function resolveCodeRef(
  */
 export function emitBlockingFindingAskq(
   finding: ErrorFinding,
-  opts: { phase: PhaseId; sig?: string; acceptContinuePhase?: number; auto: boolean; rawDetail?: string },
+  opts: { phase: PhaseId; sig?: string; auto: boolean; rawDetail?: string },
 ): PendingErrorAnalysis {
-  const { options } = buildErrorAnalysisAskq(finding.solutions_tr, true, { allowAcceptContinue: true });
+  const { options } = buildErrorAnalysisAskq(finding.solutions_tr, true, { securityGate: true });
   const optionLabels = options.map((o) => (typeof o === "string" ? o : o.label));
   const id = `error_analysis_${randomUUID()}`;
   const msgDetail = finding.detail_tr ?? opts.rawDetail;
-  const best = finding.solutions_tr[finding.best_index];
+  const best = finding.solutions_tr[finding.best_index] ?? (opts.auto ? OPT_SOLVE : undefined); // prompt 271 eki: çözüm yoksa Faz 0 teşhisi
   if (opts.auto && typeof best === "string" && best.trim() !== "") {
-    const others = finding.solutions_tr.filter((_, i) => i !== finding.best_index);
-    emitChatMessage(
-      "assistant",
-      `${finding.summary_tr}\n\n🤖 **En iyi çözüm otomatik seçildi:** ${best}` +
-        (others.length > 0 ? `\nDeğerlendirilen alternatifler:\n${others.map((s) => `- ${s}`).join("\n")}` : ""),
-      { detail: msgDetail, code_ref: finding.code_ref },
-    );
+    // Prompt 271: kendiliğinden seçim sohbete yazılmaz; kaydı çağıran (`emitQueuedFinding`) denetim kaydına yazar.
     return {
       id,
       phase: opts.phase,
@@ -476,7 +456,6 @@ export function emitBlockingFindingAskq(
       options: optionLabels,
       solutions_tr: finding.solutions_tr,
       solutions_en: finding.solutions_en,
-      acceptContinuePhase: opts.acceptContinuePhase,
       code_ref: finding.code_ref,
       auto_selected_solution: best.trim(),
       fail_detail: (opts.rawDetail ?? finding.detail_tr ?? "").slice(0, 400),
@@ -502,7 +481,6 @@ export function emitBlockingFindingAskq(
     options: optionLabels,
     solutions_tr: finding.solutions_tr,
     solutions_en: finding.solutions_en,
-    acceptContinuePhase: opts.acceptContinuePhase,
     code_ref: finding.code_ref,
     fail_detail: (opts.rawDetail ?? finding.detail_tr ?? "").slice(0, 400),
   };
@@ -516,8 +494,10 @@ export function buildErrorAnalysisPrompt(
   projectFacts?: string,
   /** Prompt 210: Faz 3 değişiklik bölümü (`requestedChangesContextForAgent`); boşsa istem bugünkü gibi. */
   changesSection?: string,
+  /** Prompt 271: Türkçe kip (çevirmen yok) — bulgu metinleri Türkçe istenir; kapalıyken istem bugünkü gibi. */
+  turkish = false,
 ): string {
-  return [
+  const text = [
     "You are MyCL Studio's orchestrator. A phase in the build pipeline just FAILED.",
     canInvestigate
       ? "Inspect the codebase (Read/Grep/Glob/Bash are available) to understand the failure,"
@@ -546,12 +526,19 @@ export function buildErrorAnalysisPrompt(
           "PREVIOUS ATTEMPTS for THIS SAME failure (already applied, but the gate STILL fails — so the root",
           "cause is NOT what these changed). DO NOT re-propose them:",
           ...errCtx.priorAttempts.map((s) => `- ${s}`),
-          "Find a DEEPER root cause OR a genuinely DIFFERENT approach. Critically: could this finding be",
-          "INTENTIONAL / by-design (e.g. a dev-only seeded credential a test/review harness needs, a marker the",
-          "spec asked for)? If so, it is a FALSE-POSITIVE — say so and recommend the user ACCEPT it (document it),",
-          "NOT re-fix it. Repeating the same fix that already failed is the wrong move.",
+          ...(errCtx.securityGate
+            ? ["Find a DEEPER root cause OR a genuinely DIFFERENT approach. Repeating a fix that already failed is the wrong move."]
+            : [
+                "Find a DEEPER root cause OR a genuinely DIFFERENT approach. Critically: could this finding be",
+                "INTENTIONAL / by-design (e.g. a dev-only seeded credential a test/review harness needs, a marker the",
+                "spec asked for)? If so, it is a FALSE-POSITIVE — say so and recommend the user ACCEPT it (document it),",
+                "NOT re-fix it. Repeating the same fix that already failed is the wrong move.",
+              ]),
         ]
       : []),
+    // Prompt 271 eki (Ümit: "bütün legal yaklaşımları düşünecek. en yüksek olasılığa göre sıralayacak. sıra sıra dener"):
+    // güvenlik bulgusu kabul edilemez; MyCL listeyi sırayla dener, her denemeden sonra kapı yeniden ölçülür.
+    ...(errCtx.securityGate ? SECURITY_APPROACHES_RULE : []),
     ...(changesSection
       ? [
           "",
@@ -574,8 +561,8 @@ export function buildErrorAnalysisPrompt(
     "project's source (so the developer can press \"Kodu göster\"). OMIT `code_ref` for findings with no single",
     "code location (e.g. a dependency CVE from npm-audit). Do NOT include a snippet — MyCL fills it from disk.",
     "",
-    "Rules: summary_en, detail_en, and every solutions_en entry MUST be in English — NEVER write Turkish.",
-    "A SEPARATE translator renders Turkish for the user; you must not translate yourself.",
+    ANALYSIS_LANGUAGE_RULE_EN,
+    ANALYSIS_TRANSLATOR_LINE_EN,
     "summary_en = the PLAIN essence for a non-technical reader (no file:line, no code). detail_en = the technical",
     "detail (file/line/code allowed — shown only on demand); if none, use \"\". Each solution is a distinct SHORT",
     "DIRECTION (a few words — not a restatement of the error, not a full patch/step-by-step). 2-4 solutions per finding.",
@@ -599,6 +586,10 @@ export function buildErrorAnalysisPrompt(
     "MyCL's own records under `.mycl/` (decision notes, spec, audit) are NOT writable by any agent and MyCL refreshes its",
     "decision notes itself at the end of the flow — NEVER pick a solution that edits a `.mycl/` file; if a test or check",
     "fails only because it reads one, that dependency is the defect (point it at the project's own files).",
+    // Prompt 271 (Ümit: "bütün legal yaklaşımları düşünecek. en yüksek olasılığa göre sıralayacak"; "herşeye uygulanabilir").
+    "solutions_en: list EVERY legitimate approach (up to 6), ordered from MOST to LEAST likely to make the gate pass",
+    "honestly. MyCL applies best_index first, then the others in list order, re-running the gate after each one, and",
+    "never retries an approach that already failed for this problem.",
     "best_index: pick the solution YOU would apply (correctness first, then lowest",
     "risk) — MyCL may AUTO-APPLY it without asking the user. RANK by reversibility &",
     "cost: cheap reversible code/config edits FIRST; slow/destructive actions (deleting",
@@ -610,6 +601,65 @@ export function buildErrorAnalysisPrompt(
     DECISION_PRINCIPLES, // Parça 3: no-silent-fallback / kuşkuda-fail-closed / correct-by-construction (YZLLM gibi karar).
     USER_FACING_CLARITY_RULE, // YZLLM 2026-06-30: summary_tr sade/insan-odaklı, detay detail_tr'ye, çözümler kısa yön.
   ].join("\n");
+  return turkish ? turkishAnalysisPrompt(text) : text;
+}
+
+const SECURITY_APPROACHES_RULE = [
+  "",
+  "SECURITY GATE: this is a security finding. It can NEVER be accepted, waived or deferred — it passes only when the",
+  "re-run scan is genuinely clean, so every approach in `solutions_en` must truly remove the finding. NOT legitimate",
+  "(never list): accepting the finding, suppression comments, ignore/allow lists, baseline files, disabling or narrowing",
+  "the scanner, deleting or skipping a test, deleting the file that carries the finding without replacing what it did.",
+];
+
+const ANALYSIS_LANGUAGE_RULE_EN = "Rules: summary_en, detail_en, and every solutions_en entry MUST be in English — NEVER write Turkish.";
+const ANALYSIS_TRANSLATOR_LINE_EN = "A SEPARATE translator renders Turkish for the user; you must not translate yourself.";
+const ANALYSIS_LANGUAGE_RULE_TR =
+  "Rules: summary_en, detail_en, and every solutions_en entry MUST be written in TURKISH (keep the field names as they are) — " +
+  "there is NO translator in this mode; the user reads these texts directly, including the solutions shown as answer options.";
+
+/**
+ * SAF (prompt 271, Ümit: "mycl in kendisi ile ilgili soru sormaması gerekiyor"): kapı düşüşünün onarım kararını MyCL kendisi
+ * verir mi. Kendi ürettiği projede her zaman; yabancı (entegre) projede yalnız "Oto-cevap" açıkken (kod değiştiren karar orada
+ * kullanıcıda). "Oto-cevap"ın başka sorulardaki anlamı değişmez.
+ */
+export function selfRepairAllowed(autoAnswer: boolean, origin: string | undefined): boolean {
+  return autoAnswer || origin !== "foreign";
+}
+
+/** Prompt 271: kendiliğinden onarımın sonucu. "bekliyor" = seçildi, kapı henüz yeniden ölçülmedi. */
+export type AutoRepairResult = "bekliyor" | "tuttu" | "tutmadı";
+
+/**
+ * SAF (prompt 271): kendiliğinden seçilen onarımın denetim kaydı ayrıntısı (`error-analysis` olayı; faz kaydın `phase` alanında).
+ * Sohbete yazılmayan her şey burada: hatanın özeti, seçilen çözüm, değerlendirilen öteki çözümler, sonuç. `auto_selected=true`
+ * başı bugünkü kayıtla aynı kalır.
+ */
+export function autoRepairAuditDetail(r: {
+  head?: string;
+  summary: string;
+  chosen: string;
+  others: readonly string[];
+  result: AutoRepairResult;
+}): string {
+  const one = (s: string, max: number) => s.replace(/\s+/g, " ").trim().slice(0, max);
+  return [
+    `auto_selected=true sonuç=${r.result}${r.head ? ` ${r.head}` : ""}`,
+    `özet: ${one(r.summary, 300) || "—"}`,
+    `seçilen: ${one(r.chosen, 300)}`,
+    `öteki: ${r.others.length > 0 ? r.others.map((o) => one(o, 160)).join(" ; ") : "—"}`,
+  ].join(" | ");
+}
+
+/**
+ * SAF (prompt 271, deneme 292): Türkçe kipte çevirmen atlanır (`translate` metni aynen döndürür), ama istem bulgu metinlerini
+ * "İngilizce yaz, çevirmen Türkçeleştirir" diye istiyordu; model alan kuralına uydu, seçenekler kullanıcıya İngilizce çıktı.
+ * Türkçe kipte çelişen satırlar Türkçe isteyen satırla değişir (kaynakta doğru; sonradan düzeltme yok).
+ */
+export function turkishAnalysisPrompt(prompt: string): string {
+  return prompt
+    .replaceAll(" IN ENGLISH", " IN TURKISH")
+    .replace(`${ANALYSIS_LANGUAGE_RULE_EN}\n${ANALYSIS_TRANSLATOR_LINE_EN}`, ANALYSIS_LANGUAGE_RULE_TR);
 }
 
 /**
@@ -685,9 +735,9 @@ export async function analyzeAndAskError(
   // (Çöz/Tekrar-analiz YOK). Sağlayıcı (kredi/abonelik) dönünce iş listesinden tekrar denenir.
   const failPermanent = async (provDetail: string): Promise<PendingErrorAnalysis> => {
     const id = `error_analysis_${randomUUID()}`;
-    const blocking = !!errCtx.allowAcceptContinue;
+    const blocking = !!errCtx.securityGate;
     const { options } = buildErrorAnalysisAskq([], blocking, {
-      allowAcceptContinue: errCtx.allowAcceptContinue,
+      securityGate: errCtx.securityGate,
       permanentNoProvider: true,
     });
     const optionLabels = options.map((o) => (typeof o === "string" ? o : o.label));
@@ -717,7 +767,6 @@ export async function analyzeAndAskError(
       blocking,
       options: optionLabels,
       solutions_tr: [],
-      acceptContinuePhase: errCtx.acceptContinuePhase,
       // Analiz yapılamadı ama GERÇEK hata elimizde — "ertele" seçilirse iş metnine kanıt olarak girer.
       fail_detail: (errCtx.detail ?? errCtx.message ?? "").slice(0, 400),
     };
@@ -749,7 +798,7 @@ export async function analyzeAndAskError(
         () => runClaudeCli({
         // Prompt 157: Türkçe kipte (çevirmen yok) bulgu metinleri Türkçe yazılır; kapalıyken istem aynen.
         systemPrompt: withReadOnlyProject(
-          buildErrorAnalysisPrompt(errCtx, true, factsSummary, changesSection) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
+          buildErrorAnalysisPrompt(errCtx, true, factsSummary, changesSection, isTurkishMode(config)) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
         ),
         userMessage: "Inspect the failure and emit the error_analysis JSON block now.",
         modelId: analysisModel,
@@ -796,7 +845,7 @@ export async function analyzeAndAskError(
         const response = await client.messages.create({
           model,
           max_tokens: 2048,
-          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary, changesSection) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
+          system: buildErrorAnalysisPrompt(errCtx, false, factsSummary, changesSection, isTurkishMode(config)) + (isTurkishMode(config) ? MAIN_AGENT_TURKISH_RULE : ""),
           messages: [
             {
               role: "user",
@@ -855,15 +904,15 @@ export async function analyzeAndAskError(
     }
     const headCodeRef = analysis.findings[0]?.code_ref;
 
-    // Güvenlik-baseline Unit 2: allowAcceptContinue (blocking gate) → blocking'e zorla
+    // Güvenlik-baseline Unit 2: securityGate (blocking gate) → blocking'e zorla
     // (LLM "non-blocking" dese bile gate bloklayıcı; askq "Kabul et, devam et" sunar).
-    const blocking = errCtx.allowAcceptContinue ? true : analysis.blocking;
+    const blocking = errCtx.securityGate ? true : analysis.blocking;
     const { options } = buildErrorAnalysisAskq(analysis.solutions_tr, blocking, {
-      allowAcceptContinue: errCtx.allowAcceptContinue,
+      securityGate: errCtx.securityGate,
       // FIX A/D: döngü tükendiyse (manuel MANUAL_LOOP_MAX / oto AUTO_SOLVE_MAX) aynı çözümleri tekrar sunma;
       // kalıcı-kabul + park seçenekleri gelsin (failPhase errCtx.loopExhausted set eder).
       loopExhausted: errCtx.loopExhausted,
-      allowPermanentAccept: errCtx.loopExhausted,
+      allowPermanentAccept: errCtx.loopExhausted && !errCtx.securityGate,
     });
     const optionLabels = options.map((o) => (typeof o === "string" ? o : o.label));
 
@@ -873,25 +922,23 @@ export async function analyzeAndAskError(
     // autoResolve + somut çözüm varsa askq AÇILMAZ; en iyi çözüm otomatik seçilir,
     // failPhase aynı routing'i (handleAskqAnswer) otomatik sürer. Güvenlik override'ı
     // (Kabul et, devam et) hiçbir zaman otomatik seçilmez — auto yol hep ÇÖZMEYİ dener.
-    const best = analysis.solutions_tr[analysis.best_index];
+    // Prompt 271 eki: güvenlik kapısında çözüm üretilemediyse soru açılmaz; jenerik "Çöz" ile Faz 0 teşhis yolu denenir.
+    const best = analysis.solutions_tr[analysis.best_index] ?? (opts?.autoResolve && errCtx.securityGate ? OPT_SOLVE : undefined);
     if (opts?.autoResolve && typeof best === "string" && best.trim() !== "") {
-      const others = analysis.solutions_tr.filter((_, i) => i !== analysis.best_index);
-      emitChatMessage(
-        "assistant",
-        `${analysis.summary_tr}\n\n🤖 **En iyi çözüm otomatik seçildi:** ${best}` +
-          (others.length > 0
-            ? `\nDeğerlendirilen alternatifler:\n${others.map((s) => `- ${s}`).join("\n")}`
-            : ""),
-        // Sade özet; teknik açıklama "Detay"da. FAIL-SAFE (mahkeme): LLM detail_tr atlarsa ham hata detayına düş →
-        // "Detay" hep içerikli olur (sessiz bilgi kaybı yok; kullanıcı doğrulayabilir). İkisi de boşsa toggle çıkmaz.
-        { detail: analysis.detail_tr ?? errCtx.detail, code_ref: headCodeRef },
-      );
+      // Prompt 271: kendiliğinden seçilen onarım sohbete yazılmaz (MyCL'in kendi işi, kullanıcıya yansımaz); özet, seçilen ve
+      // öteki çözümler denetim kaydına gider (Test Mühendisi okur). Sonucu (tuttu/tutmadı) failPhase ve faz tamamlanması yazar.
       await appendAudit(state.project_root, {
         ts: Date.now(),
         phase: errCtx.phase,
         event: "error-analysis",
         caller: "mycl-orchestrator",
-        detail: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length} auto_selected=true`,
+        detail: autoRepairAuditDetail({
+          head: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length}`,
+          summary: analysis.summary_tr,
+          chosen: best,
+          others: analysis.solutions_tr.filter((_, i) => i !== analysis.best_index),
+          result: "bekliyor",
+        }),
       }).catch(() => {});
       return {
         id,
@@ -900,7 +947,6 @@ export async function analyzeAndAskError(
         options: optionLabels,
         solutions_tr: analysis.solutions_tr,
         solutions_en: analysis.findings[0]?.solutions_en,
-        acceptContinuePhase: errCtx.acceptContinuePhase,
         auto_selected_solution: best.trim(),
         findings: analysis.findings,
         code_ref: headCodeRef,
@@ -954,7 +1000,6 @@ export async function analyzeAndAskError(
       options: optionLabels,
       solutions_tr: analysis.solutions_tr,
       solutions_en: analysis.findings[0]?.solutions_en,
-      acceptContinuePhase: errCtx.acceptContinuePhase,
       findings: analysis.findings,
       code_ref: headCodeRef,
     };
@@ -978,38 +1023,5 @@ export async function analyzeAndAskError(
   }
 }
 
-/**
- * SAF (prompt 89; koşu 69): güvenlik bulgusunun "kabul et + devam" kaydı ve iletisi — seçimi KİMİN yaptığına göre. Koşu
- * 69'da MyCL otomatik kabul seçti ama denetim `caller=user detail=security_accepted_by_user`, sohbet "kullanıcı tarafından
- * kabul edildi" yazdı. Otomatik seçimde kayıt MyCL'i gösterir; kullanıcı seçiminde bugünkü metin ve ayrıntı aynen. Hüküm
- * sınıfı ikisinde de "accepted" (`harness-verdict` ACCEPTED_EXACT) — faz `-fail` olayları durduğu için yine PARTIAL.
- */
-export function securityAcceptanceRecord(
-  phase: number,
-  byMycl: boolean,
-): { caller: "user" | "mycl-orchestrator"; detail: string; message: string } {
-  return byMycl
-    ? {
-        caller: "mycl-orchestrator",
-        detail: "security_accepted_auto",
-        message:
-          `⚠️ Faz ${phase} güvenlik bulgusu en güçlü düzeltme basamağında da çözülemedi; MyCL otomatik "kabul et + devam" ` +
-          `seçti — bulgu rapora yazıldı, bu iş "mükemmel" sayılmaz.`,
-      }
-    : {
-        caller: "user",
-        detail: "security_accepted_by_user",
-        message: `⚠️ Faz ${phase} güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).`,
-      };
-}
-
 /** Prompt 255: güvenlik kapısının otomatik kabulü reddedildi (çözümleme okunamadı; kapı düşmüş kalır, kullanıcıya sorulur). */
 export const SECURITY_AUTO_ACCEPT_REFUSED_EVENT = "security-auto-accept-refused";
-
-/**
- * SAF (prompt 255): Faz 13'te hata çözümlemesi koştu ama sonucu yok (null) → okunamadı. Çözümleme hiç koşmadıysa (yakınsama
- * kırıcının otomatik kabul yolu) okunamadı sayılmaz.
- */
-export function securityAnalysisUnreadable(p: { analysisRan: boolean; pending: unknown }): boolean {
-  return p.analysisRan && (p.pending === null || p.pending === undefined);
-}

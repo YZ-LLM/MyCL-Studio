@@ -2,7 +2,18 @@
 // perFindingSig tekilliği, advanceDecision geçişleri. Yan etki yok (answer-memory.test deseni).
 
 import { describe, expect, it } from "vitest";
-import { findingKey, perFindingSig, advanceDecision, findingQueueAutoApply, type FindingQueue } from "./finding-queue.js";
+import {
+  findingKey,
+  perFindingSig,
+  advanceDecision,
+  findingQueueAutoApply,
+  startRepair,
+  nextRepair,
+  closeRepair,
+  triedRepairs,
+  type FindingQueue,
+  type RepairApproaches,
+} from "./finding-queue.js";
 import type { ErrorFinding } from "./error-analysis.js";
 
 function finding(over: Partial<ErrorFinding> = {}): ErrorFinding {
@@ -84,5 +95,77 @@ describe("advanceDecision", () => {
 
   it("tek finding → 'exhausted' (kuyruk zaten kurulmaz ama savunmacı)", () => {
     expect(advanceDecision(queue([finding()], 0))).toBe("exhausted");
+  });
+});
+
+// Prompt 271 eki (Ümit: "bütün legal yaklaşımları düşünecek. en yüksek olasılığa göre sıralayacak. sıra sıra dener"; "o sorun
+// için evet"): üç yaklaşım; ilk ikisi tutmaz, üçüncüsü tutar → üç sıralı deneme, soru yok, tutmayan bir daha denenmez.
+describe("sıralı onarım denemesi (prompt 271)", () => {
+  type P = { id: string; sig?: string; auto_selected_solution?: string; solutions_tr: string[]; findings?: unknown[] };
+  const analysis: P = { id: "a1", sig: "phase-13:x", auto_selected_solution: "A", solutions_tr: ["A", "B", "C"] };
+
+  it("üç yaklaşım: A ve B tutmaz, C tutar → sırayla A, B, C; tutmayanlar tekrar denenmez, gerekçeleri kalır", () => {
+    const applied: string[] = [];
+    const s1 = startRepair<P>(undefined, analysis, "parola koda düz yazılmış")!;
+    let ra: RepairApproaches<P> | null = s1.ra;
+    applied.push(s1.rec.chosen);
+    expect(s1.rec).toEqual({ summary: "parola koda düz yazılmış", chosen: "A", others: ["B", "C"], attempt: 1 });
+
+    // Kapı yeniden ölçüldü: A tutmadı.
+    let c = closeRepair(ra, false, "tarama yine buldu: A");
+    ra = c.ra;
+    expect(c.done.map((r) => r.chosen)).toEqual(["A"]);
+    const n2 = nextRepair(ra!, "phase-13:x")!;
+    applied.push(n2.rec.chosen);
+    expect(n2.rec.attempt).toBe(2);
+    expect(n2.base).toBe(analysis); // yeniden analiz yok — aynı analizin sıradaki yaklaşımı
+
+    // B tutmadı.
+    c = closeRepair(ra!, false, "tarama yine buldu: B");
+    ra = c.ra;
+    const n3 = nextRepair(ra!, "phase-13:x")!;
+    applied.push(n3.rec.chosen);
+    expect(n3.rec.attempt).toBe(3);
+
+    // C tuttu: kapı temiz → sıra biter.
+    c = closeRepair(ra!, true, undefined);
+    expect(c.ra).toBeNull();
+    expect(c.done.map((r) => r.chosen)).toEqual(["C"]);
+    expect(applied).toEqual(["A", "B", "C"]);
+    expect(new Set(applied).size).toBe(applied.length); // hiçbiri iki kez denenmedi
+  });
+
+  it("liste bitince sıradaki yok; tutmayanlar gerekçeleriyle yeniden analize gider", () => {
+    const s = startRepair<P>(undefined, { ...analysis, solutions_tr: ["A", "B"] }, "özet")!;
+    let ra = closeRepair(s.ra, false, "A sonrası yine düştü").ra!;
+    nextRepair(ra, "phase-13:x");
+    ra = closeRepair(ra, false, "B sonrası yine düştü").ra!;
+    expect(nextRepair(ra, "phase-13:x")).toBeNull();
+    expect(triedRepairs(ra, "phase-13:x")).toEqual(["A — did not hold: A sonrası yine düştü", "B — did not hold: B sonrası yine düştü"]);
+    // Yeniden analiz yeni sıra kurar; tutmayanların kaydı aynı sorun için korunur.
+    const again = startRepair<P>(ra, { id: "a2", sig: "phase-13:x", auto_selected_solution: "D", solutions_tr: ["D", "E"] }, "özet")!;
+    expect(again.rec.attempt).toBe(3);
+    expect(again.ra.queue).toEqual(["E"]);
+    expect(again.ra.tried).toHaveLength(2);
+  });
+
+  it("kayıt o sorun içindir: başka imza → sıra ve tutmayanlar taşınmaz", () => {
+    const s = startRepair<P>(undefined, analysis, "özet")!;
+    const ra = closeRepair(s.ra, false, "yine düştü").ra!;
+    expect(nextRepair(ra, "phase-10:baska")).toBeNull();
+    expect(triedRepairs(ra, "phase-10:baska")).toEqual([]);
+    const other = startRepair<P>(ra, { id: "b1", sig: "phase-10:baska", auto_selected_solution: "X", solutions_tr: ["X"] }, "başka")!;
+    expect(other.ra.tried).toEqual([]);
+    expect(other.rec.attempt).toBe(1);
+  });
+
+  it("çok bulgulu analizde yaklaşım sırası kurulmaz (her bulgu kendi en iyisiyle ilerler)", () => {
+    const s = startRepair<P>(undefined, { ...analysis, findings: [{}, {}] }, "özet")!;
+    expect(s.ra.queue).toEqual([]);
+    expect(s.ra.base).toBeUndefined();
+  });
+
+  it("otomatik seçim yoksa deneme açılmaz", () => {
+    expect(startRepair<P>(undefined, { ...analysis, auto_selected_solution: undefined }, "özet")).toBeNull();
   });
 });

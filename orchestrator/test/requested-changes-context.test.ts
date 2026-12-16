@@ -148,7 +148,7 @@ describe("hata analizi (prompt 210)", () => {
   it("iki çağrı da bölümü verir", () => {
     const ea = oneLine(codeText(readFileSync(new URL("../src/error-analysis.ts", import.meta.url), "utf-8")));
     expect(ea).toContain("const changesSection = requestedChangesContextForAgent(state);");
-    expect(ea.split("buildErrorAnalysisPrompt(errCtx, true, factsSummary, changesSection)").length - 1).toBe(1);
-    expect(ea.split("buildErrorAnalysisPrompt(errCtx, false, factsSummary, changesSection)").length - 1).toBe(1);
+    expect(ea.split("buildErrorAnalysisPrompt(errCtx, true, factsSummary, changesSection, isTurkishMode(config))").length - 1).toBe(1);
+    expect(ea.split("buildErrorAnalysisPrompt(errCtx, false, factsSummary, changesSection, isTurkishMode(config))").length - 1).toBe(1);
   });
 });

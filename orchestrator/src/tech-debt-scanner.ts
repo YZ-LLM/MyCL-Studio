@@ -113,6 +113,14 @@ const SKIPPED_TEST_PATTERNS: { re: RegExp; reason: string }[] = [
 ];
 
 /**
+ * Prompt 271 eki (Ümit: "kullanıcı güvenlik bulgusunu kabul et geç diyemez. adı üstünde güvenlik"): güvenlik niteliğindeki teknik
+ * borç kategorileri. Taramanın kategorilerinden yalnız `hardcoded_credential` (koda düz yazılmış parola ya da anahtar) güvenliktir;
+ * `todo_comment`, `mock_in_prod`, `empty_catch`, `skipped_test` kalite bulgusudur. `security`: Faz 13 bulgu kuyruğunun eski kalıcı
+ * kabullerinin kategorisi. Bu kategorilerde kabul anahtarı yok sayılır, yeni kabul yazılmaz.
+ */
+export const SECURITY_TECH_DEBT_CATEGORIES: ReadonlySet<string> = new Set(["hardcoded_credential", "security"]);
+
+/**
  * FIX D (YZLLM 2026-07-01): kabul-anahtarı — (dosya + kategori + normalize snippet). Kullanıcı bir bulguyu
  * KALICI kabul edince bu anahtar `.mycl/accepted-findings.jsonl`'e yazılır; scanTechDebt eşleşen anahtarı ATLAR.
  * NORMALİZASYON: path ayraçları `/`, snippet lower-case + boşluk sadeleştirme → ufak biçim farkları eşleşmeyi

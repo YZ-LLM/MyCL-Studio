@@ -721,7 +721,9 @@ export class Phase0Controller {
       });
     }
 
-    emitChatMessage("system", `🔍 **Tespit**\n\n${rootCauseTR}`);
+    // Prompt 271: onarımı MyCL kendi seçtiyse (kapı düşüşü, kendi işi) teşhis sohbete yazılmaz; kullanıcıya soru giderse orada gösterilir.
+    const myclRepair = this.priorAnalysis?.selected_by_mycl === true;
+    if (!myclRepair) emitChatMessage("system", `🔍 **Tespit**\n\n${rootCauseTR}`);
 
     // D2 BLAST-RADIUS (YZLLM: "kök nedene dokunulursa başka nereler etkilenir").
     // DETERMİNİSTİK bağımlılık grafiğinden — model üretmez. Seed: kök neden +
@@ -790,7 +792,8 @@ export class Phase0Controller {
     //  - Oto-cevap kapalı (YZLLM: "oto-cevap işaretliyse yapar onları") → kullanıcıya sor.
     //  - GUARDRAIL 1: full-stack/new-iteration (tüm pipeline'ı yeniden başlatan) ASLA otomatik değil — büyük karar.
     const restartsPipeline = chosen.planKind === "full-stack" || chosen.planKind === "new-iteration";
-    const otoCevap = autoAnswerSuggested();
+    // Prompt 271: kendi projesinde MyCL'in seçtiği onarım "Oto-cevap" kapalıyken de sorulmadan uygulanır (yabancı projede bugünkü gibi).
+    const otoCevap = autoAnswerSuggested() || (myclRepair && this.state.origin !== "foreign");
     // Çift-soru fix: karar SAF helper'da (test edilebilir). appliedPriorSelection yalnız mesaj-ayrımı için.
     const appliedPriorSelection = userChoiceHonored && !restartsPipeline;
     const debugDecision = decideDebugFixApplication({
@@ -803,7 +806,8 @@ export class Phase0Controller {
     const uncertainAsk = confidence === "uncertain" && !appliedPriorSelection;
     if (debugDecision === "ask") {
       const reasonMsg = debugAskReasonMessage(chosen, { restartsPipeline, userDirectionRejected, uncertainAsk });
-      emitChatMessage("system", reasonMsg + (alternatives ? `\n\nDiğer seçenekler:\n${alternatives}` : ""));
+      // Prompt 271: MyCL'in kendi onarımında teşhis yukarıda yazılmadı; soru gidiyorsa bağlam görünsün diye soruyla birlikte yazılır.
+      emitChatMessage("system", (myclRepair ? `🔍 **Tespit**\n\n${rootCauseTR}\n\n` : "") + reasonMsg + (alternatives ? `\n\nDiğer seçenekler:\n${alternatives}` : ""));
       const askqId = randomUUID();
       emitAskq({
         id: askqId,
@@ -831,13 +835,13 @@ export class Phase0Controller {
       this.lastOutcome = { kind: "d1_root_cause", rootCauseTR, options: optionsTR };
       return "complete";
     }
-    emitChatMessage(
-      "system",
+    const autoChoiceText =
       (appliedPriorSelection
         ? `🤖 **Seçtiğin çözüm uygulanıyor:** ${chosen.label}\n${chosen.description}`
         : `🤖 **En iyi çözüm otomatik seçildi:** ${chosen.label}\n${chosen.description}`) +
-        (alternatives ? `\n\nDeğerlendirilen alternatifler:\n${alternatives}` : ""),
-    );
+      (alternatives ? `\n\nDeğerlendirilen alternatifler:\n${alternatives}` : "");
+    // Prompt 271: MyCL'in kendi onarımında teşhis ve seçim sohbete değil denetim kaydına gider (Test Mühendisi okur).
+    await this.reportAutoChoice(myclRepair, autoChoiceText, `kök neden: ${rootCauseTR.slice(0, 300)} | seçilen: ${chosen.label} | öteki: ${optionsTR.filter((_, i) => i !== recIdx).map((o) => o.label).join(" ; ") || "—"}`);
     const askqId = randomUUID();
     this.statePatch = {
       pending_diagnostic: {
@@ -859,6 +863,21 @@ export class Phase0Controller {
       options: optionsTR,
     };
     return "complete";
+  }
+
+  /**
+   * Prompt 271: otomatik seçilen düzeltmenin bildirimi. Seçimi MyCL kendi onarımı için yaptıysa sohbete yazılmaz, denetim kaydına
+   * (`debug-d2-auto-selected`: kök neden, seçilen, öteki) gider; öteki durumda bugünkü sohbet metni aynen.
+   */
+  private async reportAutoChoice(myclRepair: boolean, chatText: string, auditDetail: string): Promise<void> {
+    if (!myclRepair) return void emitChatMessage("system", chatText);
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 0,
+      event: "debug-d2-auto-selected",
+      caller: "mycl-orchestrator",
+      detail: auditDetail,
+    }).catch(() => {});
   }
 
   /**

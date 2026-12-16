@@ -11,6 +11,9 @@ vi.mock("../src/translator.js", () => ({
 
 import {
   buildErrorAnalysisPrompt,
+  turkishAnalysisPrompt,
+  selfRepairAllowed,
+  autoRepairAuditDetail,
   localizeFinding,
   parseErrorAnalysisBlock,
 } from "../src/error-analysis.js";
@@ -21,7 +24,7 @@ const CFG = {} as MyclConfig;
 
 describe("buildErrorAnalysisPrompt — çıktı İngilizce istenir", () => {
   const prompt = buildErrorAnalysisPrompt(
-    { phase: 8, message: "gate failed", detail: "stderr...", allowAcceptContinue: false } as never,
+    { phase: 8, message: "gate failed", detail: "stderr...", securityGate: false } as never,
     true,
   );
   it("şema alanları _en; Türkçe çıktı talimatı YOK", () => {
@@ -29,6 +32,61 @@ describe("buildErrorAnalysisPrompt — çıktı İngilizce istenir", () => {
     expect(prompt).toContain("solutions_en");
     expect(prompt).not.toContain("MUST be in Turkish");
     expect(prompt).toContain("MUST be in English");
+  });
+});
+
+// Prompt 271 (kök neden): Türkçe kipte çevirmen hiç çağrılmaz (prompt 157), ama çözümleme istemi "İngilizce yaz, ayrı çevirmen
+// Türkçeleştirecek" diyordu → seçenekler kullanıcıya İngilizce gidiyordu. Türkçe kipte istem çıktıyı doğrudan Türkçe ister.
+describe("buildErrorAnalysisPrompt — Türkçe kipte çıktı Türkçe istenir (prompt 271)", () => {
+  const ctx = { phase: 8, message: "gate failed", detail: "stderr..." } as never;
+  const en = buildErrorAnalysisPrompt(ctx, true);
+  const tr = buildErrorAnalysisPrompt(ctx, true, undefined, undefined, true);
+  it("Türkçe kip: İngilizce zorunluluğu ve çevirmen satırı YOK, Türkçe kuralı VAR", () => {
+    expect(tr).not.toContain("MUST be in English");
+    expect(tr).not.toContain("A SEPARATE translator renders Turkish");
+    expect(tr).not.toContain(" IN ENGLISH");
+    expect(tr).toContain("MUST be written in TURKISH");
+    expect(tr).toContain(" IN TURKISH");
+  });
+  it("İngilizce kip değişmez; Türkçe kip yalnız dil satırlarını değiştirir", () => {
+    expect(en).toContain("MUST be in English");
+    expect(en).toContain("A SEPARATE translator renders Turkish");
+    expect(turkishAnalysisPrompt(en)).toBe(tr);
+    expect(tr.length).toBeLessThan(en.length + 200);
+  });
+});
+
+describe("selfRepairAllowed — kendi projesinde onarımı MyCL seçer (prompt 271)", () => {
+  it("Oto-cevap kapalı + kendi projesi → MyCL kendisi çözer", () => {
+    expect(selfRepairAllowed(false, "greenfield")).toBe(true);
+    expect(selfRepairAllowed(false, undefined)).toBe(true);
+  });
+  it("Oto-cevap kapalı + yabancı proje → bugünkü gibi kullanıcıya sorulur", () => {
+    expect(selfRepairAllowed(false, "foreign")).toBe(false);
+  });
+  it("Oto-cevap açık → her projede MyCL çözer (eski davranış)", () => {
+    expect(selfRepairAllowed(true, "foreign")).toBe(true);
+    expect(selfRepairAllowed(true, "greenfield")).toBe(true);
+  });
+});
+
+describe("autoRepairAuditDetail — kendiliğinden onarımın denetim satırı (prompt 271)", () => {
+  it("sonuç, deneme, özet, seçilen ve öteki tek satırda", () => {
+    const d = autoRepairAuditDetail({
+      head: "deneme=2 neden: tarama yine buldu",
+      summary: "Parola koda\n düz yazılmış",
+      chosen: "Ortam değişkenine taşı",
+      others: ["Gizli kasa kullan", "Yapılandırma dosyasına taşı"],
+      result: "tutmadı",
+    });
+    expect(d).toBe(
+      "auto_selected=true sonuç=tutmadı deneme=2 neden: tarama yine buldu | özet: Parola koda düz yazılmış | seçilen: Ortam değişkenine taşı | öteki: Gizli kasa kullan ; Yapılandırma dosyasına taşı",
+    );
+  });
+  it("öteki yoksa tire yazılır", () => {
+    expect(autoRepairAuditDetail({ summary: "", chosen: "X", others: [], result: "bekliyor" })).toBe(
+      "auto_selected=true sonuç=bekliyor | özet: — | seçilen: X | öteki: —",
+    );
   });
 });
 

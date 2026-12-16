@@ -39,7 +39,7 @@ describe("kanıt taşıyan fazlar — sözleşme", () => {
     for (const id of [10, 11, 12]) expect(PROOF_BEARING).not.toContain(id);
   });
 
-  it("Faz 13 (güvenlik) kümede değil — kendi kullanıcı-onaylı kabul yolu var (security_accepted_by_user)", () => {
+  it("Faz 13 (güvenlik) kümede değil — kendi yolu var: bulgu kabul edilmez, çözülerek geçilir (prompt 271)", () => {
     expect(PROOF_BEARING).not.toContain(13);
   });
 });

@@ -20,7 +20,6 @@ import {
   GATE_FIX_REGRESSION_STOP_EVENT,
   gateFixRegressionReturns,
 } from "../src/regression-guard.js";
-import { securityAnalysisUnreadable } from "../src/error-analysis.js";
 import { codeText } from "./helpers/source-text.js";
 
 type Guard = { ran: boolean; pass?: boolean; failureText?: string };
@@ -100,21 +99,28 @@ describe("gerileme yaratan kapı onarımı geri alınır, aynı onarıma dönül
   });
 });
 
-describe("okunamayan güvenlik çözümlemesi kapıyı kabul ettirmez (prompt 255)", () => {
-  it("çözümleme koştu, sonuç yok → okunamadı; koşmadıysa (yakınsama kırıcı) ya da sonuç varsa değil", () => {
-    expect(securityAnalysisUnreadable({ analysisRan: true, pending: null })).toBe(true);
-    expect(securityAnalysisUnreadable({ analysisRan: false, pending: null })).toBe(false);
-    expect(securityAnalysisUnreadable({ analysisRan: true, pending: { id: "x" } })).toBe(false);
-  });
+describe("güvenlik kapısı kabul edilerek geçilmez (prompt 255, prompt 271)", () => {
   const src = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
-  it("Faz 13: okunamayınca görünür hata + kayıt; otomatik kabul dalına girilmez, kullanıcı sorusu açılır", () => {
-    const i = src.indexOf("const analysisUnreadable = securityAnalysisUnreadable({");
-    const autoBranch = src.indexOf("if (auto && !analysisUnreadable && !sec13RegressionStopped) {", i);
-    expect(i).toBeGreaterThan(0);
-    expect(src.indexOf("event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT,", i)).toBeGreaterThan(i);
-    expect(autoBranch).toBeGreaterThan(i);
-    // Otomatik kabul yalnız bu dalın içinde; dalın dışı bugünkü kullanıcı sorusu.
-    expect(src.indexOf("answerAskqAutomatically(", autoBranch)).toBeGreaterThan(autoBranch);
+  const body = src.slice(src.indexOf("async function handleSecurityGateFail("), src.indexOf("function triedRepairApproaches("));
+  it("okunamayan çözümleme kayda yazılır; kendi projesinde soru yerine yeniden tarama, yabancıda yalnız çözen ya da durduran seçenek", () => {
+    expect(body.length).toBeGreaterThan(100);
+    expect(body).toContain("event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT");
+    expect(body).toContain('if (autoApply) return void (await startPhase(13 as PhaseId, "security-reanalyze"));');
+    expect(body).toContain("const fbOptions = [OPT_REANALYZE, OPT_STOP_MANUAL];");
+  });
+  it("Faz 13 düşüşünde kabul, kalıcı kabul ve erteleme seçeneği yok", () => {
+    expect(body).not.toContain("OPT_ACCEPT_CONTINUE");
+    expect(body).not.toContain("OPT_ACCEPT_PERMANENT");
+    expect(body).not.toContain("OPT_QUEUE");
+    expect(src).not.toContain("OPT_ACCEPT_CONTINUE");
+    expect(src).not.toContain("securityAcceptanceRecord");
+  });
+  it("kendi projesinde sıradaki yaklaşım soru sormadan denenir; liste bitince tutmayanlar yeniden analize verilir", () => {
+    expect(body).toContain("const autoApply = selfRepairAllowed(autoAnswerSuggested(), state.origin) || (isAutoAnswerEnabled() && secStep.converging);");
+    expect(body).toContain("if (autoApply && (await tryNextRepairApproach(13, undefined))) return;");
+    expect(body).toContain("const tried = triedRepairApproaches(13, undefined);");
+    expect(body).toContain("if (tried.length > 0) errCtx.priorAttempts = tried;");
+    expect(body).toContain("securityGate: true");
   });
   it("Faz 13 ve genel kapılar: gerileme koruması kırmızıysa geri alıp dönüş yardımcısı çağrılır", () => {
     expect(src).toContain("const ret13 = rg13.ran && rg13.pass === false ? await gateFixRegressionReturns({");

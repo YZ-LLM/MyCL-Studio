@@ -25,9 +25,10 @@ import {
   isTestPath,
   scanTechDebt,
   acceptedFindingKey,
+  SECURITY_TECH_DEBT_CATEGORIES,
   type TechDebtFinding,
 } from "./tech-debt-scanner.js";
-import { readAcceptedFindings } from "./audit.js";
+import { appendAudit, readAcceptedFindings } from "./audit.js";
 import type { State } from "./types.js";
 
 export interface FileTechDebt {
@@ -86,9 +87,21 @@ export async function readAcceptedTechDebtKeys(root: string, scope: string): Pro
     log.warn(scope, "accepted-findings okunamadı (normal taramaya devam)", String(e));
     return [];
   });
+  const techDebt = accepted.filter((a) => a.scope === "tech-debt");
+  // Prompt 271 eki (Ümit: "kullanıcı güvenlik bulgusunu kabul et geç diyemez"; Danışman kararı a): güvenlik kategorisindeki eski
+  // kabuller yok sayılır — bulgu yeniden çıkar ve çözülerek geçilir. Dosyaya dokunulmaz; yok sayılan her kabul denetim kaydına yazılır.
+  for (const a of techDebt.filter((x) => SECURITY_TECH_DEBT_CATEGORIES.has(x.category))) {
+    await appendAudit(root, {
+      ts: Date.now(),
+      phase: scope === "phase-8" ? 8 : 9,
+      event: "accepted-finding-ignored-security",
+      caller: "mycl-orchestrator",
+      detail: `${scope} kategori=${a.category} anahtar=${acceptedFindingKey(a.file, a.category, a.snippet).slice(0, 300)}`,
+    }).catch(() => {});
+  }
   return new Set(
-    accepted
-      .filter((a) => a.scope === "tech-debt")
+    techDebt
+      .filter((a) => !SECURITY_TECH_DEBT_CATEGORIES.has(a.category))
       .map((a) => acceptedFindingKey(a.file, a.category, a.snippet)),
   );
 }

@@ -23,13 +23,15 @@ MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var
 | 10 | Lint | Projenin lint aracını ve MyCL'in kod kalitesi denetimlerini koşturur. |
 | 11 | Sadeleştirme | Ürün kodundaki kopyayı ölçer. |
 | 12 | Performans | Projeyi derler, performansı ölçer. |
-| 13 | Güvenlik | Güvenlik taramalarını koşturur. |
+| 13 | Güvenlik | Güvenlik taramalarını koşturur; güvenlik bulgusu kabul edilerek geçilmez, çözülür. |
 | 14 | Birim Testler | Birim testlerini koşturur. |
 | 15 | Entegrasyon Testleri | Entegrasyon testlerini koşturur. |
 | 16 | E2E Testler | Tarayıcıda uçtan uca testleri koşturur. |
 | 17 | Sızma Testi | Çalışan uygulamada hızlı sızma taraması yapar (proje 6 aylık olunca devreye girer). |
 
 Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; istek saklanır ve faz sırası gelince koşar. Kapanmış bir faza geri dönmek serbesttir. Faz 1 her zaman tek yoldan başlar; akış sonu (hüküm, özet) yalnız Faz 17 kapanınca koşar ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
+
+Bir kapı düşerse MyCL kendi projesindeki onarımı sana sormadan seçer (Oto-cevap kapalı olsa da): bütün meşru yaklaşımları olasılık sırasıyla dener, her denemeden sonra kapıyı yeniden ölçer, tutmayanı o sorun için bir daha denemez. Seçim ve sonucu sohbete değil denetim kaydına yazılır. Ayrıntı: [Kapılar ve hüküm](docs/kapilar-ve-hukum.md).
 
 Onay sorusunda "Revize" seçilince belgenin tamamı açılır: istediğin yerleri alıntılayıp altına fikrini yazarsın, alıntılar birikir ve "Gönder" hepsini tek seferde MyCL'e yollar. Revizeden sonra belge hiç değişmediyse bu sohbete yazılır ([ayrıntı](docs/arayuz.md)).
 

@@ -224,17 +224,15 @@ import {
   analyzeAndAskError,
   isAnalysisProviderUnreachable,
   type ErrorContext,
-  OPT_ACCEPT_CONTINUE,
   OPT_ACCEPT_PERMANENT,
   OPT_STOP_MANUAL,
   OPT_QUEUE,
   OPT_REANALYZE,
   type PendingErrorAnalysis,
   emitBlockingFindingAskq,
-  askqOffersAcceptOverride,
-  securityAcceptanceRecord,
-  securityAnalysisUnreadable,
   SECURITY_AUTO_ACCEPT_REFUSED_EVENT,
+  selfRepairAllowed,
+  autoRepairAuditDetail,
 } from "./error-analysis.js";
 import {
   type FindingQueue,
@@ -242,6 +240,12 @@ import {
   perFindingSig,
   advanceDecision,
   findingQueueAutoApply,
+  startRepair,
+  nextRepair,
+  closeRepair,
+  triedRepairs,
+  type RepairApproaches,
+  type RepairAttempt,
 } from "./finding-queue.js";
 import {
   recallAnswer,
@@ -286,7 +290,7 @@ import {
   parseAcIds,
   refusedAcIds,
 } from "./phase-8.js";
-import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings } from "./tech-debt-scanner.js";
+import { getLastTechDebtFindings, acceptedFindingKey, resetLastTechDebtFindings, SECURITY_TECH_DEBT_CATEGORIES } from "./tech-debt-scanner.js";
 import {
   countBlockingSecurityFindings,
   SECURITY_AUTOFIX_MAX,
@@ -857,13 +861,12 @@ function emitQueuedFinding(queue: FindingQueue): PendingErrorAnalysis {
   const pending = emitBlockingFindingAskq(finding, {
     phase: queue.phase,
     sig: perFindingSig(queue.sig_base, key),
-    acceptContinuePhase: queue.acceptContinuePhase,
     // Faz 13 GÜVENLİK kuyruğu: entegre opt-in — oto-cevap AÇIK + bu tur YAKINSIYOR (queue.converging → döngü koruması
     // TÜM bulgulara tutarlı) ise emin fix'i otomatik uygula (emitBlockingFindingAskq best-çözüm kapısı = güven). Diğer
     // kuyruklar eski davranış (kategori-bastırmalı). Mahkeme blocker fix: converging kontrolü finding[1+]'e de uygulanır.
     auto: findingQueueAutoApply(queue, {
       autoAnswerEnabled: isAutoAnswerEnabled(),
-      autoAnswerSuggested: autoAnswerSuggested(),
+      autoAnswerSuggested: selfRepairAllowed(autoAnswerSuggested(), runtime.state?.origin), // prompt 271: kendi projesinde soru yok
     }),
   });
   pending.findings = queue.findings; // izlenebilirlik — kuyruk asıl doğruluk kaynağı (index/awaitingRerun)
@@ -891,8 +894,143 @@ async function emitSecurityFixImpact(pending: PendingErrorAnalysis): Promise<voi
 const _autoAnsweredAskqIds = new Set<string>();
 
 /**
+ * Prompt 271 (Ümit: "mycl in kendisi ile ilgili soru sormaması gerekiyor"; "bütün legal yaklaşımları düşünecek. en yüksek
+ * olasılığa göre sıralayacak. sıra sıra dener"; "o sorun için evet"; "herşeye uygulanabilir"): kapı düşüşünün kendiliğinden
+ * onarımı. Var olan analiz çıktısı (`solutions_tr`, en iyisi başta, kalanlar sırasıyla) o sorunun deneme sırasıdır. Her denemeden
+ * sonra kapı gerçekten yeniden ölçülür: faz tamamlanınca (`recordPhaseComplete`) "tuttu", aynı faz yine düşünce "tutmadı" denetim
+ * kaydına yazılır (sohbete yazılmaz; Test Mühendisi okur). Tutmayan yaklaşım o sorun için bir daha denenmez, gerekçesiyle `tried`'a
+ * geçer. Sorun kimliği hata imzasıdır (`sig`); imza değişince sıra sıfırlanır. Kayıt bellekte durur; faz geçince, yeni projede ve
+ * yeni yinelemede silinir (proje ya da MyCL geneline yasak listesi yazılmaz). Durum geçişleri saf: `finding-queue.ts`.
+ */
+const _repairApproaches = new Map<number, RepairApproaches<PendingErrorAnalysis>>();
+
+function auditAutoRepair(phase: number, r: RepairAttempt, result: "bekliyor" | "tuttu" | "tutmadı", reason?: string): Promise<void> {
+  if (!runtime.state) return Promise.resolve();
+  const why = reason ? ` neden: ${reason.replace(/\s+/g, " ").slice(0, 200)}` : "";
+  return appendAuditModule(runtime.state.project_root, {
+    ts: Date.now(),
+    phase: phase as PhaseId,
+    event: "error-analysis",
+    caller: "mycl-orchestrator",
+    detail: autoRepairAuditDetail({ ...r, head: `deneme=${r.attempt}${why}`, result }),
+  }).catch(() => {});
+}
+
+/** Kendiliğinden seçilen onarımı sonucu bekleyen denemeye al. */
+function openAutoRepair(phase: number, pending: PendingErrorAnalysis, summary: string | undefined): RepairAttempt | null {
+  const started = startRepair(_repairApproaches.get(phase), pending, summary);
+  if (!started) return null;
+  _repairApproaches.set(phase, started.ra);
+  return started.rec;
+}
+
+/** Kapı yeniden ölçüldü: bekleyen denemelerin sonucu ("tuttu" ya da "tutmadı" ve nedeni) denetim kaydına yazılır. */
+async function closeAutoRepair(phase: number, held: boolean, reason?: string): Promise<void> {
+  const { ra, done } = closeRepair(_repairApproaches.get(phase), held, reason);
+  if (ra) _repairApproaches.set(phase, ra);
+  else _repairApproaches.delete(phase);
+  for (const r of done) await auditAutoRepair(phase, r, held ? "tuttu" : "tutmadı", held ? undefined : reason);
+}
+
+/** Kapı yine düştü ama fazın kendi içindeki düzeltme geçirdi: önceki onarım "tutmadı" yazılır, bu sorunun sırası biter. */
+async function closeRepairByInPhaseFix(phase: number): Promise<void> {
+  await closeAutoRepair(phase, false, "önceki onarımdan sonra kapı yine düştü; fazın içindeki düzeltmeyle geçti");
+  _repairApproaches.delete(phase);
+}
+
+/** Aynı sorun yine düştü: sıradaki denenmemiş yaklaşım varsa yeniden analiz etmeden onu uygular (soru yok). */
+async function tryNextRepairApproach(phase: number, sig: string | undefined): Promise<boolean> {
+  const ra = _repairApproaches.get(phase);
+  if (ra && ra.sig !== sig) _repairApproaches.delete(phase); // başka sorun → sıra o sorunundu
+  const next = nextRepair(ra, sig);
+  if (!next) return false;
+  const pending: PendingErrorAnalysis = { ...next.base, id: `error_analysis_${randomUUID()}`, sig, auto_selected_solution: next.rec.chosen };
+  runtime.pendingErrorAnalysis = pending;
+  await auditAutoRepair(phase, next.rec, "bekliyor");
+  await answerAskqAutomatically(pending.id, next.rec.chosen).catch((e: unknown) => log.error("orchestrator", "sıradaki onarım yönlendirilemedi", e));
+  return true;
+}
+
+/** Yeni proje ve yeni yineleme: faz döngü sayacı ve onarım sırası sıfırlanır (önceki işin sayacı ve sırası taşınmaz). */
+function clearLoopState(): void {
+  gateFailStreak.clear();
+  _repairApproaches.clear();
+}
+
+/** O sorun için denenip tutmayan yaklaşımlar; sıra bitince yeniden analize "önceki denemeler" olarak gider. */
+function triedRepairApproaches(phase: number, sig: string | undefined): string[] {
+  return triedRepairs(_repairApproaches.get(phase), sig);
+}
+
+/**
+ * Prompt 271 eki: güvenlik bulgusu taşıyan kapı düşüşü — Faz 13 (güvenlik), Faz 17 (sızma testi) ya da Faz 8/9 teknik borç
+ * kapısında güvenlik kategorisi (düz yazılmış parola). Bu düşüşte kabul seçeneği yoktur ve onarım bırakılmaz.
+ */
+function isSecurityFailure(n: PhaseId, root: string | undefined): boolean {
+  if (n === 13 || n === 17) return true;
+  return (n === 8 || n === 9) && !!root && getLastTechDebtFindings(root).some((f) => SECURITY_TECH_DEBT_CATEGORIES.has(f.category));
+}
+
+/**
+ * Prompt 271 eki (Ümit: "kullanıcı güvenlik bulgusunu kabul et geç diyemez"; "çözülemezse diye bişey yok. çözülecek"): Faz 13
+ * güvenlik kapısı, fazın kendi içindeki düzeltme denemelerinden sonra hâlâ düşük. Bulgu kabul edilmez, ertelenmez, bırakılmaz.
+ * MyCL'in kendi projesinde (ya da "Oto-cevap" açıkken) o bulgunun sıradaki yaklaşımı denenir; sıra bitince tutmayanların
+ * gerekçeleriyle yeniden analiz edilir (yeni sıra). Kullanıcıya soru gitmez. Yabancı projede "Oto-cevap" kapalıyken (ya da bulgular
+ * azalmıyorken) karar kullanıcıdadır; seçenekler yalnız çözen ya da durduran seçeneklerdir. Sınır: fazın süre bütçesi aşılınca faz
+ * bugünkü gibi dürüstçe düşer (`failIfPhaseBudgetExceeded`, PASS değil); başka çıkış yok.
+ */
+async function handleSecurityGateFail(state: State, stderr: string, regressionStopped: boolean): Promise<void> {
+  await closeAutoRepair(13, false, stderr);
+  if (await failIfPhaseBudgetExceeded(13 as PhaseId, stderr)) return;
+  // ENTEGRE opt-in (YZLLM 2026-07-09): yabancı projede "Oto-cevap" açık + bulgular azalıyorsa emin düzeltme otomatik uygulanır.
+  // Prompt 64: sağlayıcıya ulaşılamayan tur yakınsama adımı sayılmaz (aşağıda geri alınır).
+  const secBefore = { prevFindings: _securityFindingsPrev, noProgress: _securityNoProgress };
+  const secStep = stepSecurityConvergence(secBefore, sumSecurityFindings(stderr));
+  _securityFindingsPrev = secStep.prevFindings;
+  _securityNoProgress = secStep.noProgress;
+  const autoApply = selfRepairAllowed(autoAnswerSuggested(), state.origin) || (isAutoAnswerEnabled() && secStep.converging);
+  if (autoApply && (await tryNextRepairApproach(13, undefined))) return;
+  if (!runtime.state || !runtime.config) return;
+  const errCtx: ErrorContext = { phase: 13, message: "Faz 13 (Güvenlik) gate'i başarısız — otomatik düzeltiliyor.", detail: stderr, securityGate: true };
+  const tried = triedRepairApproaches(13, undefined);
+  if (tried.length > 0) errCtx.priorAttempts = tried;
+  const pending = await analyzeAndAskError(runtime.state, runtime.config, errCtx, { autoResolve: autoApply }).catch(() => null);
+  if (isAnalysisProviderUnreachable(pending)) {
+    _securityFindingsPrev = secBefore.prevFindings;
+    _securityNoProgress = secBefore.noProgress;
+    waitForProviderNetwork(13 as PhaseId);
+    return;
+  }
+  if (!pending) {
+    // Prompt 255 (deneme 277): çözümleme okunamadı → kapı kendiliğinden kabul EDİLMEZ, düşmüş kalır.
+    await appendAuditModule(state.project_root, { ts: Date.now(), phase: 13, event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT, caller: "mycl-orchestrator", detail: "analysis-unreadable" }).catch(() => {});
+    if (autoApply) return void (await startPhase(13 as PhaseId, "security-reanalyze")); // soru yok: tarama ve çözümleme yeniden koşar
+    const fbOptions = [OPT_REANALYZE, OPT_STOP_MANUAL];
+    runtime.pendingErrorAnalysis = { id: `error_analysis_${randomUUID()}`, phase: 13, blocking: true, options: fbOptions, solutions_tr: [] };
+    emitChatMessage("error", "🔴 Faz 13: güvenlik kapısı düştü ve hata çözümlemesi okunamadı — güvenlik bulgusu çözülmeden geçilmez; yeniden çözümle ya da dur.");
+    emitAskq({ id: runtime.pendingErrorAnalysis.id, question: "Faz 13 güvenlik kapısı düştü. Nasıl ilerleyelim?", options: fbOptions });
+    return;
+  }
+  if (autoApply) openAutoRepair(13, pending, pending.findings?.[0]?.summary_tr);
+  // YZLLM 2026-07-03 (teker teker): birden çok ayrı güvenlik sorunu → bulgu kuyruğu; kuyruk bitince kapı BİR kez yeniden koşar.
+  if (pending.findings && pending.findings.length > 1) {
+    runtime.findingQueue = { phase: 13, project_root: state.project_root, findings: pending.findings, index: 0, sig_base: "phase-13", awaitingRerun: false, anyFixed: false, converging: secStep.converging };
+    pending.sig = perFindingSig("phase-13", findingKey(pending.findings[0], 0));
+    if (!pending.auto_selected_solution) emitChatMessage("system", `🔎 Güvenlik taraması ${pending.findings.length} ayrı sorun buldu — her birini ayrı ayrı soracağım (bu 1.'si; çözünce sonrakine geçeceğim).`);
+  }
+  runtime.pendingErrorAnalysis = pending;
+  if (autoApply && pending.auto_selected_solution) {
+    await emitSecurityFixImpact(pending); // yabancı projede dokunulan davranış gösterilir (kendi projede sessiz)
+    await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) => log.error("orchestrator", "faz-13 onarımı yönlendirilemedi", e));
+    return;
+  }
+  if (regressionStopped) emitChatMessage("error", "🔴 Faz 13: güvenlik onarımı üç dönüşte de önceden geçen testleri kırdı ve geri alındı — kapı düşmüş kalıyor; nasıl ilerleneceğine sen karar ver.");
+}
+
+
+/**
  * Prompt 89 (koşu 69): askq'yı MyCL adına cevapla — `handleAskqAnswer` ile aynı yol, ama cevap süresince kimlik
- * işaretlenir; kabul dalı denetime ve sohbete seçimi MyCL'in yaptığını yazar (`securityAcceptanceRecord`).
+ * işaretlenir; kendiliğinden seçilen onarımın sohbet satırları susar, seçim denetim kaydına yazılır (prompt 271).
  */
 async function answerAskqAutomatically(id: string, selected: string): Promise<void> {
   _autoAnsweredAskqIds.add(id);
@@ -921,21 +1059,14 @@ async function advanceFindingQueue(): Promise<"asked" | "exhausted"> {
   const pending = emitQueuedFinding(queue);
   // Auto modda sonraki finding de otomatik çözülür (askq açılmadı) → dispatch et; concrete-solution dalı
   // awaitingRerun'ı tekrar set eder → intercept bir sonrakine ilerletir (tam otonom teker teker).
+  // Prompt 271: kuyruktaki bulgu kabul edilerek geçilmez (eski "kabul et + devam" güvenlik ağı silindi); MyCL'in kendi
+  // projesinde her bulgu otomatik çözülür, seçim denetim kaydına yazılır.
   if (pending.auto_selected_solution) {
+    const rec = openAutoRepair(queue.phase, pending, queue.findings[queue.index]?.summary_tr);
+    if (rec) await auditAutoRepair(queue.phase, rec, "bekliyor");
     await emitSecurityFixImpact(pending); // entegre opt-in: uygulamadan önce dokunulan davranışı göster (foreign)
     await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
       log.error("orchestrator", "finding-queue auto-solve routing failed", e),
-    );
-  } else if (autoAnswerSuggested()) {
-    // GÜVENLİK AĞI (mahkeme, YZLLM 2026-07-03): oto-modda bu finding için çözüm ÜRETİLEMEDİ (solutions_tr boş →
-    // emitBlockingFindingAskq GERÇEK askq açtı). finding[0] yolundakiyle SİMETRİK: headless'te askq'da asılı
-    // kalma YOK → OTOMATİK "kabul et + devam" (bulgu rapora/audit'e yazıldı, YUTULMADI — KATI #4/frozen-goal).
-    emitChatMessage(
-      "error",
-      `🔴 Faz 13: bir güvenlik sorunu otomatik çözülemedi — bulgu yutulmadı; "kabul et + devam" ile ilerliyorum (elle düzeltme istenmez).`,
-    );
-    await answerAskqAutomatically(pending.id, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
-      log.error("orchestrator", "finding-queue auto-accept-continue failed", e),
     );
   }
   return "asked";
@@ -1462,6 +1593,7 @@ async function recordPhaseComplete(n: PhaseId): Promise<void> {
   _inspectorUnavailableChain = 0; // faz gerçekten bitti → müfettiş-erişim zinciri de sıfır (aynı semantik)
   // (kaskat ara-tamamlanma ÜRETMEZ → bu reset devre-kesiciyi defeat etmez; mahkeme onayladı).
   gateFailStreak.delete(n); // gerçek tamamlanma → faz-seviyesi döngü sayacı sıfır (ardışık-fail semantiği korunur).
+  await closeAutoRepair(n, true); // prompt 271: kendiliğinden onarımdan sonra faz gerçekten geçti → "tuttu" kaydı.
 }
 
 /**
@@ -1473,7 +1605,7 @@ async function recordPhaseComplete(n: PhaseId): Promise<void> {
  */
 async function autoAcceptPhaseAfterLoop(p: PhaseId): Promise<void> {
   if (!runtime.state) return;
-  const findings = getLastTechDebtFindings(runtime.state.project_root);
+  const findings = getLastTechDebtFindings(runtime.state.project_root).filter((f) => !SECURITY_TECH_DEBT_CATEGORIES.has(f.category)); // prompt 271 eki
   const seen = new Set<string>();
   for (const f of findings) {
     const key = acceptedFindingKey(f.file, f.category, f.excerpt);
@@ -1693,7 +1825,7 @@ async function handleReuseConfirmAnswer(id: string, sel: string): Promise<void> 
  * (handleAskqAnswer) yeniden kullanır → kayıtlı metin doğrudan gönderilir (güncel seçenek listesine bakılmaz,
  * yeniden-ifadeye dayanıklı). fromRecall=true → handleAskqAnswer bu cevabı answer-memory'ye TEKRAR KAYDETMEZ.
  * DEĞİŞMEZ (mahkeme): Hook B YALNIZ answerKind="solution" kaydeder → buraya hep bir çözüm yönü gelir; sabit-etiket
- * (OPT_ACCEPT_CONTINUE/QUEUE/STOP_MANUAL) HİÇ ulaşmaz → blocking:false + acceptContinuePhase yokluğu güvenli
+ * (QUEUE/STOP_MANUAL) HİÇ ulaşmaz → blocking:false güvenli
  * (çözüm yönü executeDispatchedIntent debug akışına gider; güvenlik-kabul dalı gerektirmez).
  */
 /**
@@ -2650,6 +2782,7 @@ async function failPhase(
   // BAŞLAMAZ; faz son kanıtla dürüstçe düşer, iş kendiliğinden yeniden koşmaz. Hesap/ortam hatası, işletim sistemi engeli parkı
   // ve keşif bütçesi durması yukarıda kendi yollarıyla döndü (yeni iş başlatmadıkları için bütçe onları ezmez).
   _lastFailReasonByPhase.set(n, (ctrl?.lastFailReason ?? message).slice(0, 600));
+  await closeAutoRepair(n, false, ctrl?.lastFailReason ?? message); // prompt 271: onarımdan sonra faz yine düştü → "tutmadı" kaydı
   if (await failIfPhaseBudgetExceeded(n, ctrl?.lastFailReason ?? message)) return;
   // Merdiven KALDIRILDI (YZLLM 2026-06-16 "merdiven kullanmıcaz"): fail'de model yükseltme + aynı-fazı-tekrar YOK.
   // (Canlı kanıt: E2BIG yanlış-pozitifinde 3 tur boşa tırmandı.) Her faz iş-türüne uygun modelle TEK seferde çalışır
@@ -2659,7 +2792,11 @@ async function failPhase(
   // otomatik kod değiştirmez — seçenekleri kullanıcıya sorar (otonomi = kullanıcı opt-in'i). Ek olarak
   // döngü-kıran: AYNI imza AUTO_SOLVE_MAX kez denendiyse yine sor (sahte-yeşil/sonsuz-döngü önleme).
   const otoCevap = autoAnswerSuggested();
+  const selfRepair = selfRepairAllowed(otoCevap, runtime.state?.origin); // prompt 271: kendi projesinde onarımı MyCL seçer
   const sig = failSignature(n, ctrl);
+  const security = isSecurityFailure(n, runtime.state?.project_root); // prompt 271 eki: kabul ve bırakma yok
+  if (security) errCtx.securityGate = true;
+  if (selfRepair && !opts?.forceFresh && (await tryNextRepairApproach(n, sig))) return; // prompt 271: o sorunun sıradaki yaklaşımı
   // FAZ-SEVİYESİ DÖNGÜ-KIRICI (YZLLM 2026-07-15, cave 60-döngü): saf faz-sayacı — imzadan/moddan bağımsız.
   // sig drift edince (tech-debt stderr tur-tur değişir) per-imza backstop'lar (recallAutoCount/_escalateAcceptChain)
   // döngüyü kaçırıyordu. forceFresh (recall re-entry) çift saymasın. Ortam/abort/API/qa fail'i yukarıda RETURN etti
@@ -2671,7 +2808,7 @@ async function failPhase(
   if (!opts?.forceFresh && runtime.state) {
     const streak = (gateFailStreak.get(n) ?? 0) + 1;
     gateFailStreak.set(n, streak);
-    if (streak >= PHASE_LOOP_MAX) {
+    if (streak >= PHASE_LOOP_MAX && !security) {
       looped = true;
       gateFailStreak.delete(n); // devre bir kez ateşlensin (kabul/park sonrası taze başlasın)
       await appendAuditModule(runtime.state.project_root, {
@@ -2738,7 +2875,7 @@ async function failPhase(
   // kullanayım mı?" onayı. Oto-cevap AÇIKKEN atlanır → mevcut auto-resolve/loop-guard (priorSolutions ile
   // farklı yaklaşım dener) sahiplenir; recall onu kısa devre yaptırıp aynı çözümü tekrarlatmamalı. forceFresh
   // (Kademe 2 "Hayır") → recall bir kez atlanır (sonsuz onay döngüsü olmaz). looped → recall ATLA (döngü kır).
-  if (!otoCevap && !opts?.forceFresh && !looped && runtime.state) {
+  if (!selfRepair && !opts?.forceFresh && !looped && runtime.state) {
     const recalled = await recallAnswer(runtime.state.project_root, sig).catch(() => null);
     if (recalled) {
       const apply = () => applyRecalledErrorAnswer(n, sig, recalled);
@@ -2807,14 +2944,16 @@ async function failPhase(
   // tek noktadan sayılır (aşağıdaki eski set kaldırıldı; çift-say yok). Farklı sig → priorCount 0'dan (reset).
   autoSolveSig.set(n, { sig, count: priorCount + 1, priorSolutions });
   // FIX B: önceki denemeleri analize taşı (aynı hataysa) → LLM aynı çözüme dönmesin.
-  if (priorSolutions.length) errCtx.priorAttempts = priorSolutions;
-  let autoResolve = otoCevap && priorCount < AUTO_SOLVE_MAX;
+  const tried = triedRepairApproaches(n, sig); // prompt 271: o sorun için tutmayan yaklaşımlar (gerekçeleriyle)
+  if (tried.length || priorSolutions.length) errCtx.priorAttempts = tried.length ? tried : priorSolutions;
+  // Prompt 271: sıra bitti (denenen yaklaşım var, sırada yok) → güvenlik dışında bugünkü tükenme sorusu; güvenlikte yeniden üret.
+  let autoResolve = selfRepair && (security || (priorCount < AUTO_SOLVE_MAX && !looped && tried.length === 0));
   // FIX A: exhausted manuel modda DA — MANUAL_LOOP_MAX denemeden sonra körü körüne aynı soruyu sorma; mevcut
   // exhausted yolu (rollback + mahkeme döngü-incelemesi) manuel modda da çalışır + farklı seçenek askq'sı gelir.
   const exhausted =
-    (otoCevap && priorCount >= AUTO_SOLVE_MAX) || (!otoCevap && priorCount >= MANUAL_LOOP_MAX);
+    !security && ((selfRepair && (priorCount >= AUTO_SOLVE_MAX || tried.length > 0)) || (!selfRepair && priorCount >= MANUAL_LOOP_MAX));
   // FIX A: manuel-loop tükendiyse askq eski çözümleri TEKRAR sunmasın (farklı seçenek seti).
-  if (exhausted && !otoCevap) errCtx.loopExhausted = true;
+  if (exhausted && !selfRepair) errCtx.loopExhausted = true;
   // ⚖️ MAHKEME (sorun-zamanı / problem-triggered, YZLLM tasarımı): otomatik fix dispatch'inden ÖNCE müfettiş bu
   // faz-hatasını BAĞLAYICI inceler — gerçek kod sorunu mu, false-positive/gereksiz mi. Merkezi yol KUTSAL →
   // force-pass YOK: suppress/escalate (fix gereksiz/riskli/false-positive) → otomatik fix YERİNE İNSANA yönlendir
@@ -2828,7 +2967,7 @@ async function failPhase(
   const courtStep = failPhaseCourtStep({
     proofBearing: PROOF_BEARING_PHASES.has(n),
     gateLoopRuling: ctrl?.priorGateRuling !== undefined,
-    autoResolve,
+    autoResolve: autoResolve && otoCevap, // prompt 271: mahkemenin kabul ederek geçirmesi yalnız Oto-cevap açıkken
     inspectorEnabled: runtime.config.features.inspector_enabled === true,
   });
   if (courtStep !== "none") {
@@ -2895,11 +3034,7 @@ async function failPhase(
           armLlmOutageWait("müfettişe erişilemiyor", makePhaseOutageResume(n));
           return; // advance YOK → halt; ilerleme korunur (reconcile kesintide state'i sıfırlamaz)
         }
-        emitChatMessage(
-          "system",
-          `⚠️ Faz ${n}: bağımsız denetim yapılamadı (${cutMs === undefined ? "müfettişe ulaşılamadı" : courtTimeoutText(cutMs)}) — ` +
-            `bunu "geçti" saymıyorum. Hatanın gerçek çözümünü deniyorum.`,
-        );
+        // Prompt 271: kendiliğinden onarım sürer → sohbete yazılmaz; neden yukarıdaki denetim kaydında.
         // proofGateEscalate ile aynı yola düş: aşağıdaki kabul-devam dalı ATLANIR, gerçek çözüm akışı sürer.
       } else if (ruling.action !== "escalate") {
         _inspectorUnavailableChain = 0; // müfettiş konuştu (agree/suppress/flag) → sağlayıcı zinciri kırıldı
@@ -2913,22 +3048,15 @@ async function failPhase(
           event: "mahkeme-escalate-refused-proof-gate",
           caller: "mycl-orchestrator",
           detail: `kanıt taşıyan faz — kabul-devam reddedildi, gerçek çözüme yönlendirildi: ${ruling.summary.slice(0, 300)}`,
-        }).catch(() => {});
-        emitChatMessage(
-          "system",
-          `⛔ Faz ${n} bu işin ÇALIŞTIĞINI kanıtlayan kapılardan biri ve kırmızı. Müfettiş kesin hüküm veremedi ` +
-            `("escalate") — bunu kabul edip devam ETMİYORUM, çünkü doğrulanmamış işi "tamamlandı" saymak en kötü ` +
-            `sonuç olurdu. Gerçek çözümü deniyorum; çözemezsem işi kuyruğa yazıp duracağım ve sana söyleyeceğim.` +
-            `\n${ruling.summary}`,
-          { modelRole: "inspector" },
-        );
+        }).catch(() => {}); // prompt 271: müfettiş okuması sohbete yazılmaz; gerçek çözüm sürer, hüküm bu kayıtta.
       }
       if (
         ruling.convened &&
         ruling.action !== "proceed" &&
         !timeoutDivertActive &&
         !proofGateEscalate &&
-        !providerEscalate // denetim hiç yapılamadı → kabul-devam YOK (gerçek çözüme gider)
+        !providerEscalate && // denetim hiç yapılamadı → kabul-devam YOK (gerçek çözüme gider)
+        !security // prompt 271 eki: güvenlik bulgusu kabul edilerek geçilmez
       ) {
         // TIMEOUT-DIVERT İSTİSNASI (mahkeme 2026-07-09 sahte-yeşil fix): timeout-divert'te bu accept-continue dalı
         // ATLANIR — gate hiç yeniden koşulmadan "escalate → advanceToNextPhase" ile geçmek SAHTE-YEŞİL olurdu (E2E
@@ -2999,7 +3127,7 @@ async function failPhase(
   if (!autoResolve && !mahkemeDiverted) {
     emitChatMessage(
       "system",
-      !otoCevap
+      !selfRepair
         ? "ℹ️ Oto-cevap kapalı — hatayı otomatik düzeltmiyorum; seçenekleri sana soruyorum (Oto-cevap'ı açarsan otomatik çözer)."
         : `ℹ️ Aynı hata ${AUTO_SOLVE_MAX} otomatik çözüm denemesine rağmen sürüyor — demek ki sorun değiştirdiğim yerde DEĞİL.`,
     );
@@ -3110,6 +3238,7 @@ async function failPhase(
   if (runtime.pendingErrorAnalysis) runtime.pendingErrorAnalysis.sig = sig;
   const pendingAuto = runtime.pendingErrorAnalysis;
   if (pendingAuto?.auto_selected_solution) {
+    openAutoRepair(n, pendingAuto, pendingAuto.findings?.[0]?.summary_tr); // prompt 271: sonucu kapı yeniden ölçülünce yazılır
     // FIX B kaydı BURADA YAPILMAZ (mahkeme HIGH 2026-07-18): aşağıdaki handleAskqAnswer aynı (phase,sig)
     // için EN çeviriyi kaydediyor; buradaki TR kayıt çift + dil-karışık priorSolutions üretiyordu.
     // Aynı routing'i (askq-cevap dalı) otomatik sür — soru kartı hiç açılmadı.
@@ -3120,11 +3249,11 @@ async function failPhase(
         return false;
       });
     // FIX #3 (frozen-goal): oto-route throw etti + yeni park açılmadı → sessiz drop olmasın → fallback escalate.
-    if (!routed && !runtime.pendingErrorAnalysis) await escalateUnanalyzableError(n, autoResolve, sig);
+    if (!routed && !runtime.pendingErrorAnalysis) await escalateUnanalyzableError(n, otoCevap && autoResolve, sig);
   } else if (!pendingAuto) {
     // FIX #1 (frozen-goal EVRENSEL kök): hata analizi HİÇ üretilemedi (null) → eski davranış sessiz drop'tu →
     // artık pass-or-escalate (fallback askq + oto-modda OPT_QUEUE oto-route).
-    await escalateUnanalyzableError(n, autoResolve, sig);
+    await escalateUnanalyzableError(n, otoCevap && autoResolve, sig);
   }
 }
 
@@ -3412,7 +3541,7 @@ async function handleOpenProjectInner(path: string, integrate = false): Promise<
   // Timeout-divert sayacı da sıfırlanmalı (mahkeme minor 2026-07-09): faz-numarasıyla anahtarlı → eski projede TIMEOUT_
   // DIVERT_MAX'a ulaşan sayaç yeni projeye TAŞINIR → yeni projenin İLK timeout'u yanlışça "tükendi" sayılıp erken escalate olur.
   timeoutRetried.clear();
-  gateFailStreak.clear(); // faz-seviyesi döngü sayacı da sıfır (yeni proje → eski sayaç taşınmasın).
+  clearLoopState(); // faz döngü sayacı ve onarım sırası sıfır (yeni proje → eski sayaç taşınmasın).
   _batchFailedIds.clear(); // ⚡ paralel küme tek-atış seti de sıfır (proje değişti; eski id'ler anlamsız).
   setActiveOverlay(null); // eski projenin iterasyon gate'leri yeni projeye TAŞINMAZ (dosya kaynağı proje-içi).
   // MAHKEME HIGH (2026-07-16): bayat askq + kullanıcı-tetikli pending'ler proje-BAĞIMSIZ global durumda
@@ -6859,7 +6988,7 @@ async function runDevelopIteration(
     // v15.7 (2026-05-27): pending_backend_fix + pending_migrations +
     // pending_diagnostic da reset listesine alındı (R2-01 QC bulgusu) — yeni
     // alanlar eklenince listenin tutarlı genişlemesi gerekiyor.
-    gateFailStreak.clear(); // MAHKEME fix: yeni iterasyon → önceki iterasyonun parklı faz-döngü sayaçları taşınmasın.
+    clearLoopState(); // MAHKEME fix: yeni iterasyon → önceki iterasyonun parklı faz döngü sayaçları ve onarım sırası taşınmasın.
     runtime.state = {
       ...runtime.state,
       current_phase: 1,
@@ -11481,11 +11610,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       }
       // Güvenlik-baseline Unit 2: Faz 13 (Güvenlik) BLOCKING — soft-complete YAZMA.
       // YZLLM kararı: güvenlik-gate-fail "TAMAMLANDI" demesin (MEDIUM dahil bloklar).
-      // F1 analiz askq'ına yönlendir (Çöz / Kabul et devam / Tekrar analiz). security-fail
-      // / csp-evaluator-fail / semgrep-*-fail event'lerini runner zaten yazdı → harness
-      // bunları *-fail görür. Akış DURUR; "Kabul et, devam et" cevabı handleAskqAnswer'da
-      // phase-13-complete (security_accepted_by_user; MyCL otomatik seçtiyse security_accepted_auto) yazıp advanceToNextPhase(13) ile
-      // sürdürür (takılma yok — kullanıcı override edebilir).
+      // Prompt 271 eki: bulgu kabul edilerek geçilmez — fazın içindeki düzeltme denemelerinden sonra karar
+      // `handleSecurityGateFail`tedir (sıralı yaklaşım, soru yok; yabancı projede yalnız çözen ya da durduran seçenek).
       if (next === 13) {
         emitPhaseChanged(13, 13, "error");
         markPhaseRowFailed(state.project_root, 13, Date.now()); // prompt 194: faz satırı "düştü"
@@ -11584,6 +11710,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
               detail: "gate_autofix_resolved",
             });
             gateFailStreak.delete(13); // gate kendi içinde çözüldü (ilerleme) → döngü sayacı sıfır.
+            await closeRepairByInPhaseFix(13); // prompt 271: önceki onarım tutmadı, kapıyı fazın içindeki düzeltme geçirdi
             emitChatMessage("system", "✅ Faz 13 kendi içinde düzeltildi — güvenlik geçti (Faz 8'e dönülmedi).");
             _securityFindingsPrev = null; // yakınsama-kırıcı sıfırla (güvenlik çözüldü)
             _securityNoProgress = 0;
@@ -11650,181 +11777,8 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
             }
           }
         }
-        let pending: PendingErrorAnalysis | null = null;
-        // YZLLM 2026-06-14: "ASLA elle düzeltme önerme; güvenliği OTOMATİK düzelt." → Oto-cevap açıkken Faz 13 İNSANA
-        // ASLA devretmez; çözülemezse OTOMATİK "kabul et + devam" (LOUD rapor — sessiz değil, bulgular yutulmaz).
-        // Döngü-kırıcı TEK OTORİTE: security-convergence.ts bulgu-azalması (SAF + test'li; eski _securityAutoResolveCount
-        // zombi sayacı mahkeme denetimi 2026-07-11'de kaldırıldı). Oto-cevap KAPALIYSA blocking-askq (insan kabul/yeniden-analiz).
-        const auto = autoAnswerSuggested();
-        // ENTEGRE (foreign) opt-in "ajan eminse otomatik düzelt" (YZLLM 2026-07-09): güvenlik-fix'i foreign'de de otomatik
-        // uygula — AMA yalnız YAKINSARKEN (converging = bulgular azalıyor → döngü koruması) + EMİN'ken (analyzeAndAskError
-        // best-çözüm seçebiliyorsa). Değilse KULLANICIYA sor (riski otomatik KABUL ETME — accept-continue foreign'de yok).
-        const autoFixSec = isAutoAnswerEnabled();
-        // Prompt 64 inceleme bulgusu: sağlayıcıya ulaşılamayan tur yakınsama adımı SAYILMAZ (aşağıda geri alınır) — yoksa
-        // iki bekleme turunda "bulgu azalmıyor" deyip bulguları otomatik kabul ederdi.
-        const secBefore = { prevFindings: _securityFindingsPrev, noProgress: _securityNoProgress };
-        const secStep = stepSecurityConvergence(
-          { prevFindings: _securityFindingsPrev, noProgress: _securityNoProgress },
-          sumSecurityFindings(outcome.stderr),
-        );
-        _securityFindingsPrev = secStep.prevFindings;
-        _securityNoProgress = secStep.noProgress;
-        let secMaxedOut = false;
-        if (auto && !secStep.converging) {
-          // Merdiven KALDIRILDI (YZLLM 2026-06-16 "merdiven kullanmıcaz"): bulgular azalmıyorsa model yükseltme YOK →
-          // doğrudan otomatik terminal (kabul + devam, LOUD — bulgular yutulmaz). Yakınsama-kırıcı (security-convergence)
-          // korunur → sonsuz fix döngüsü yine önlenir; yalnız "daha güçlü modelle tekrar dene" basamağı kaldırıldı.
-          secMaxedOut = true;
-        }
-        // Prompt 146: karar noktası — Faz 13'ün kendi analiz yolu failPhase'den geçmez; bütçe aşıldıysa analiz başlamaz.
-        if (await failIfPhaseBudgetExceeded(13 as PhaseId, outcome.stderr)) return;
-        if (runtime.state && runtime.config && !secMaxedOut && !sec13RegressionStopped) {
-          const analysis13 = await analyzeAndAskError(
-            runtime.state,
-            runtime.config,
-            {
-              phase: 13,
-              message: "Faz 13 (Güvenlik) gate'i başarısız — otomatik düzeltiliyor.",
-              detail: outcome.stderr,
-              allowAcceptContinue: true,
-              acceptContinuePhase: 13,
-            },
-            // autoResolve: non-foreign=auto (parite); entegre opt-in foreign=yalnız yakınsarken
-            // (foreign'de emin-fix seçilirse aşağıdaki if(auto) dalı emitSecurityFixImpact ile dokunulan davranışı gösterir).
-            { autoResolve: autoFixSec && (auto || secStep.converging) },
-          ).catch(() => null);
-          // Prompt 64: ağdan ulaşılamıyor → erişim beklemesi (kabul + devam ya da iş listesine yazma YOK).
-          if (isAnalysisProviderUnreachable(analysis13)) {
-            _securityFindingsPrev = secBefore.prevFindings;
-            _securityNoProgress = secBefore.noProgress;
-            waitForProviderNetwork(13 as PhaseId);
-            return;
-          }
-          pending = analysis13;
-        }
-        // (z.ai sağlayıcı-geçiş dalı 2026-07-16'da kaldırıldı — Claude tükendiyse dürüst failPermanent.)
-        // YZLLM 2026-07-03 (teker teker sor): triage >1 DISTINCT güvenlik sorunu bulduysa bulgu-kuyruğu kur.
-        // analyzeAndAskError ZATEN finding[0]'ı emit etti (auto: auto_selected_solution + oto-mesaj; manuel:
-        // finding[0] askq'si). Kuyruk index=0'dan başlar; finding[0]'a per-finding sig ata. Aşağıdaki dispatch
-        // (auto veya kullanıcı seçimi) concrete-solution dalında awaitingRerun set eder → intercept sonraki
-        // finding'e ilerletir; kuyruk bitince gate BİR kez yeniden koşar (final doğrulama). 1 finding → kuyruk yok.
-        if (pending?.findings && pending.findings.length > 1) {
-          const sigBase = `phase-13`;
-          runtime.findingQueue = {
-            phase: 13,
-            project_root: state.project_root,
-            findings: pending.findings,
-            index: 0,
-            sig_base: sigBase,
-            acceptContinuePhase: 13,
-            awaitingRerun: false,
-            anyFixed: false,
-            // Mahkeme blocker fix: bu turun yakınsama kararını kuyruğa taşı → TÜM bulgular (finding[0] değil) aynı
-            // döngü/riski-kabul korumasıyla otomatik uygulanır (emitQueuedFinding → findingQueueAutoApply).
-            converging: secStep.converging,
-          };
-          pending.sig = perFindingSig(sigBase, findingKey(pending.findings[0], 0));
-          emitChatMessage(
-            "system",
-            `🔎 Güvenlik taraması ${pending.findings.length} ayrı sorun buldu — her birini ayrı ayrı soracağım (bu 1.'si; çözünce sonrakine geçeceğim).`,
-          );
-        }
-        // Prompt 255 (deneme 277): hata çözümlemesi koştu ama sonucu okunamadı (`analyzeAndAskError` null: model çıktısında geçerli
-        // blok yok, CLI ya da API hatası) → kapı model çıktısı okunamadığı için kendiliğinden KABUL edilmez. Görünür hata, kapı düşmüş
-        // kalır, aşağıdaki kullanıcı sorusu açılır (yalnız kullanıcı cevaplar). Yakınsama kırıcının bilinçli otomatik kabulü
-        // (`secMaxedOut`, bulgular azalmıyor) ayrı bir yoldur, değişmedi.
-        const analysisUnreadable = securityAnalysisUnreadable({
-          analysisRan: !secMaxedOut && !sec13RegressionStopped && Boolean(runtime.state && runtime.config),
-          pending,
-        });
-        if (analysisUnreadable) {
-          await appendAuditModule(state.project_root, {
-            ts: Date.now(),
-            phase: 13,
-            event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT,
-            caller: "mycl-orchestrator",
-            detail: "analysis-unreadable",
-          }).catch(() => {});
-          emitChatMessage(
-            "error",
-            "🔴 Faz 13: güvenlik kapısı düştü ve hata çözümlemesi okunamadı — kapı kendiliğinden kabul EDİLMİYOR, düşmüş kalıyor; nasıl ilerleneceğine sen karar ver.",
-          );
-        }
-        // Emin-fix dalında FOREIGN'de emitSecurityFixImpact ile dokunulan davranış GÖSTERİLİR (kör değil). Non-foreign davranış
-        // BİREBİR (emin-fix VEYA otomatik accept-continue).
-        if (sec13RegressionStopped) {
-          emitChatMessage(
-            "error",
-            "🔴 Faz 13: güvenlik onarımı üç dönüşte de önceden geçen testleri kırdı ve geri alındı — kapı düşmüş kalıyor, kendiliğinden kabul EDİLMİYOR; nasıl ilerleneceğine sen karar ver.",
-          );
-        }
-        if (auto && !analysisUnreadable && !sec13RegressionStopped) {
-          // ELLE DÜZELTME YOK (YZLLM 2026-06-14): otomatik fix varsa uygula; yoksa OTOMATİK "kabul et + devam" (LOUD).
-          if (pending?.auto_selected_solution) {
-            runtime.pendingErrorAnalysis = pending;
-            // Foreign: uygulamadan ÖNCE dokunulan mevcut davranışı GÖSTER.
-            if (state.origin === "foreign") await emitSecurityFixImpact(pending);
-            await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
-              log.error("orchestrator", "faz-13 auto-solve routing failed", e),
-            );
-          } else {
-            emitChatMessage(
-              "error",
-              `🔴 Faz 13: güvenlik ${secMaxedOut ? "en güçlü basamakta da " : ""}otomatik çözülemedi — bulgular YUTULMADI, rapora yazıldı; pipeline OTOMATİK "kabul et + devam" ile ilerliyor (elle düzeltme İSTENMEZ).` +
-                (outcome.stderr ? `\n\n${outcome.stderr.slice(0, 700)}` : ""),
-            );
-            const accId = pending?.id ?? `error_analysis_${randomUUID()}`;
-            runtime.pendingErrorAnalysis = pending ?? {
-              id: accId,
-              phase: 13,
-              blocking: true,
-              options: [OPT_ACCEPT_CONTINUE],
-              solutions_tr: [],
-              acceptContinuePhase: 13,
-            };
-            await answerAskqAutomatically(accId, OPT_ACCEPT_CONTINUE).catch((e: unknown) =>
-              log.error("orchestrator", "faz-13 auto-accept-continue failed", e),
-            );
-          }
-          return;
-        }
-        // ENTEGRE opt-in (foreign, auto=false): oto-cevap açık + EMİN (analyzeAndAskError best-çözüm seçti) + YAKINSIYOR
-        // → güvenlik fix'ini OTOMATİK uygula + neye dokunduğunu GÖSTER (emitSecurityFixImpact). accept-continue YOK
-        // (riski otomatik kabul etmez); emin değil/yakınsamıyorsa auto_selected boş → bu dal atlanır → aşağıdaki
-        // blocking-askq'ya düşer (kullanıcı KABUL/yeniden-analiz seçer). Non-foreign yukarıdaki `if (auto)` dalıyla işlendi.
-        if (autoFixSec && pending?.auto_selected_solution && secStep.converging) {
-          runtime.pendingErrorAnalysis = pending;
-          await emitSecurityFixImpact(pending);
-          await answerAskqAutomatically(pending.id, pending.auto_selected_solution).catch((e: unknown) =>
-            log.error("orchestrator", "faz-13 entegre auto-solve routing failed", e),
-          );
-          return;
-        }
-        // Oto-cevap KAPALI → blocking askq (insan KABUL/yeniden-analiz seçer; "elle DÜZELT" değil).
-        if (!pending) {
-          const fallbackId = `error_analysis_${randomUUID()}`;
-          const gateOptions = [OPT_ACCEPT_CONTINUE, OPT_REANALYZE]; // tek tanım — pending + emitAskq + protected aynı liste
-          pending = {
-            id: fallbackId,
-            phase: 13,
-            blocking: true,
-            options: gateOptions,
-            solutions_tr: [],
-            acceptContinuePhase: 13,
-          };
-          emitChatMessage(
-            "error",
-            "🔒 Faz 13 (Güvenlik) gate'i başarısız — çözülmeden TAMAMLANDI sayılmaz. Detay yukarıda.",
-          );
-          emitAskq({
-            id: fallbackId,
-            question: "Faz 13 güvenlik gate'i başarısız. Nasıl ilerleyelim?",
-            options: gateOptions,
-            // Güvenlik override (Kabul et, devam et) → KULLANICI-ONLY (composer metniyle cevaplanmaz).
-            protected: askqOffersAcceptOverride(gateOptions),
-          });
-        }
-        runtime.pendingErrorAnalysis = pending;
+        // Prompt 271 eki: güvenlik kapısı düşüşünün kararı tek yerde (`handleSecurityGateFail`); bulgu yalnız çözülerek geçilir.
+        await handleSecurityGateFail(state, outcome.stderr, sec13RegressionStopped);
         return;
       }
       // 2026-06-10 (YZLLM: "bitirdiğin bir faz olan Faz 8'e geri dönmen saçma; debug'dan sonra döneceği yeri yanlış
@@ -13291,7 +13245,6 @@ export async function handleAskqAnswer(
     // YALNIZ BU finding'e uygulanır (fazı TAMAMLAMAZ); somut çözüm → fix dispatch + intercept sonraki finding'e geçirir.
     if (runtime.findingQueue && runtime.findingQueue.phase === cached.phase && runtime.state) {
       const queue = runtime.findingQueue;
-      const curFinding = queue.findings[queue.index];
       if (sel === OPT_STOP_MANUAL) {
         // TÜM kuyruğu durdur (kullanıcı elle inceleyecek): kalan finding'leri iş listesine yaz, kuyruğu temizle, park.
         for (let i = queue.index; i < queue.findings.length; i++) {
@@ -13314,56 +13267,6 @@ export async function handleAskqAnswer(
       if (sel === OPT_REANALYZE) {
         emitChatMessage("system", "🔁 Bu bulguyu yeniden gösteriyorum.");
         emitQueuedFinding(queue); // aynı finding'i tekrar sor (index değişmez — kuyruğu bozma)
-        return;
-      }
-      if (sel === OPT_ACCEPT_CONTINUE || sel === OPT_ACCEPT_PERMANENT || sel === OPT_QUEUE) {
-        if (sel === OPT_QUEUE) {
-          await appendTask(runtime.state.project_root, {
-            id: randomUUID(),
-            ts: Date.now(),
-            text: `Faz ${cached.phase} güvenlik bulgusu (ertelendi): ${curFinding.summary_tr}`,
-            status: "pending",
-            source: "manual",
-          }).catch((e) => log.warn("orchestrator", "finding-queue defer task fail", e));
-        } else if (sel === OPT_ACCEPT_PERMANENT && curFinding.code_ref) {
-          await appendAcceptedFinding(runtime.state.project_root, {
-            ts: Date.now(),
-            scope: "tech-debt",
-            file: curFinding.code_ref.file,
-            category: "security",
-            snippet: curFinding.summary_tr,
-            reason: `kullanıcı Faz ${cached.phase} teker-teker akışında kalıcı kabul etti`,
-          }).catch((e) => log.warn("orchestrator", "finding-queue accept-permanent write fail", e));
-        }
-        emitChatMessage(
-          "system",
-          `⚠️ Bu güvenlik bulgusu ${sel === OPT_QUEUE ? "ertelendi" : "kabul edildi"} — sonraki soruna geçiyorum.`,
-        );
-        const r = await advanceFindingQueue();
-        if (r === "asked") return; // sonraki finding soruldu (manuel: askq açık, bekliyor)
-        // exhausted → kuyruk bitti
-        if (queue.anyFixed) {
-          emitChatMessage("system", "🔁 Tüm sorunlar ele alındı — güvenlik taramasını bir kez yeniden koşuyorum.");
-          await startPhase(13 as PhaseId, "finding-queue-rerun"); // → Faz 13 gate final doğrulama (kuyruk null → normal koşar)
-        } else {
-          const p = (cached.acceptContinuePhase ?? cached.phase) as PhaseId;
-          // Prompt 89: seçimi kim yaptı — MyCL otomatik seçtiyse kayıt ve ileti MyCL'i gösterir.
-          const acc = securityAcceptanceRecord(p, _autoAnsweredAskqIds.has(id));
-          await appendAuditModule(runtime.state.project_root, {
-            ts: Date.now(),
-            phase: p,
-            event: `phase-${p}-complete`,
-            caller: acc.caller,
-            detail: acc.detail,
-          }).catch((e) => log.warn("orchestrator", "finding-queue accept audit fail", e));
-          emitChatMessage(
-            "system",
-            acc.caller === "user"
-              ? `⚠️ Tüm güvenlik bulguları kabul edildi — akış devam ediyor (Faz ${p}).`
-              : acc.message,
-          );
-          await advanceToNextPhase(p);
-        }
         return;
       }
       // Somut çözüm → BU finding'in fix'ini dispatch et; awaitingRerun+anyFixed set → intercept fix sonrası sonraki
@@ -13400,7 +13303,7 @@ export async function handleAskqAnswer(
     // (security oto-değil). OPT_REANALYZE terminal değil (yukarıda return etti). Oto-seçilen (LLM best_index) cevap ve
     // recall'dan gelen yeniden-uygulama (fromRecall) da KAYDEDİLMEZ. sensitive=blocking gate: solution cevabı blocking
     // (güvenlik) kapıda seçilse bile Kademe 3 sessiz-oto YOK, hep Kademe 2 onayı (blocking↔sensitive bağı: bugün tek
-    // hassas sınıf blocking gate'ler — allowAcceptContinue hep blocking'e zorlanır).
+    // hassas sınıf blocking gate'ler — securityGate hep blocking'e zorlanır).
     if (
       cached.sig &&
       !cached.fromRecall &&
@@ -13486,34 +13389,12 @@ export async function handleAskqAnswer(
       }
       return;
     }
-    // Güvenlik-baseline Unit 2: "Kabul et, devam et" (blocking gate override). Kullanıcı
-    // güvenlik bulgusunu bilerek kabul edip akışı sürdürür. phase-N-complete yazılır
-    // ama detail "security_accepted_by_user" → soft_complete_after_fail DEĞİL (harness
-    // bunu fail saymaz; ancak runner'ın yazdığı *-fail event'leri durduğu için verdict
-    // yine PARTIAL = "tamamlandı ama güvenlik kabul edildi", asla çıplak PASS değil).
-    if (sel === OPT_ACCEPT_CONTINUE && cached.acceptContinuePhase !== undefined) {
-      const p = cached.acceptContinuePhase as PhaseId;
-      // Prompt 89: seçimi kim yaptı — MyCL otomatik seçtiyse kayıt ve ileti MyCL'i gösterir (kuşkuda "kullanıcı" denmez:
-      // işaret yalnız MyCL'in kendi cevap yolunda konur; arayüz ve sohbet cevabı kullanıcınındır).
-      const acc = securityAcceptanceRecord(p, _autoAnsweredAskqIds.has(id));
-      await appendAuditModule(runtime.state.project_root, {
-        ts: Date.now(),
-        phase: p,
-        event: `phase-${p}-complete`,
-        caller: acc.caller,
-        detail: acc.detail,
-      }).catch((e) => log.warn("orchestrator", "accept-continue audit fail", e));
-      emitChatMessage("system", acc.message);
-      gateFailStreak.delete(p); // kabul = faz kapandı → döngü sayacı sıfır (sonraki iterasyon taze).
-      await advanceToNextPhase(p);
-      return;
-    }
     // FIX D (YZLLM 2026-07-01: "kabul edilen bulgu bir daha sorulmasın"): KALICI kabul. Bu gate-fail'e neden olan
     // tech-debt bulgularını (dosya+kategori+snippet) `.mycl/accepted-findings.jsonl`'e yaz → sonraki iterasyonda
     // kapı ARTIK işaretlemez → aynı-soru döngüsü KALICI kırılır. GÖRÜNÜR + geri-alınabilir (satır sil = yeniden aktif).
     if (sel === OPT_ACCEPT_PERMANENT) {
-      const p = (cached.acceptContinuePhase ?? cached.phase) as PhaseId;
-      const findings = getLastTechDebtFindings(runtime.state.project_root);
+      const p = cached.phase as PhaseId;
+      const findings = getLastTechDebtFindings(runtime.state.project_root).filter((f) => !SECURITY_TECH_DEBT_CATEGORIES.has(f.category)); // prompt 271 eki
       // Aynı anahtarı iki kez yazma (idempotent kabul).
       const writtenKeys = new Set<string>();
       const acceptedList: { file: string; category: string }[] = [];
@@ -13589,10 +13470,8 @@ export async function handleAskqAnswer(
     if (cached.sig) recordSolutionChoice(cached.phase, cached.sig, selEn);
     // Diğer her seçim ("Çöz" jeneriği veya somut bir çözüm metni) → mevcut debug
     // akışı (Faz 0 / debug_triage). Kullanıcıya TR gösterilir; main'e EN gider.
-    emitChatMessage(
-      "system",
-      `🔧 Çözüm uygulanıyor: **${sel}** — debug akışı (Faz 0) başlatılıyor.`,
-    );
+    // Prompt 271: MyCL'in kendi seçtiği onarım sohbete yazılmaz (seçim `error-analysis` denetim kaydında).
+    if (!_autoAnsweredAskqIds.has(id)) emitChatMessage("system", `🔧 Çözüm uygulanıyor: **${sel}** — debug akışı (Faz 0) başlatılıyor.`);
     const bugReport =
       `Phase ${cached.phase} failed.\nChosen fix direction: ${selEn}` +
       (solutionsEn.length > 0 ? `\nProposed solutions:\n${solutionsEn.join("\n")}` : "");
@@ -13964,6 +13843,7 @@ export async function handleAskqAnswer(
     }
     // Otomatik seçim (auto_selected_label) audit'te dürüstçe orchestrator olarak görünür.
     const autoSelected = pending.auto_selected_label === selectedText;
+    const quietFix = autoSelected && !!pending.from_error_analysis; // prompt 271: MyCL'in kendi onarımı → teknik satırlar sohbete yazılmaz
     await appendAuditModule(runtime.state.project_root, {
       ts: Date.now(),
       phase: 0,
@@ -13985,7 +13865,7 @@ export async function handleAskqAnswer(
         // yazılıyordu; tükenmedeki geri alma, faz başında (kod yokken) kurulan noktaya dönüyordu. Faz başı noktası
         // kalkınca git'li projede hedefsiz kalmasın diye burada kurulur (alınma saati iletiye geçer).
         armFixSeriesRollback({ method: "git", ref: cp.ref, takenAt: Date.now() });
-        emitChatMessage(
+        if (!quietFix) emitChatMessage(
           "system",
           "📌 Fix öncesi checkpoint alındı — regresyonda otomatik geri alınabilir; mekanik kalite gate'leri değişen dosyalara odaklanacak (scoped).",
         );
@@ -13995,7 +13875,7 @@ export async function handleAskqAnswer(
       }
     }
     if (kind === "ui-only") {
-      emitChatMessage(
+      if (!quietFix) emitChatMessage(
         "system",
         `🔧 UI fix uygulanıyor: **${selected.label}**\n\nFaz 5 tweak modu başlatılıyor.`,
       );
@@ -14025,7 +13905,7 @@ export async function handleAskqAnswer(
       await saveState(runtime.state);
       await startPhase(5 as PhaseId, "fix-ui-only"); // prompt 256: sırası geldi (yukarıdaki kapı)
     } else if (kind === "backend-only") {
-      emitChatMessage(
+      if (!quietFix) emitChatMessage(
         "system",
         `🔧 Backend fix uygulanıyor: **${selected.label}**\n\nFaz 8 (TDD) fix modunda başlatılıyor.`,
       );

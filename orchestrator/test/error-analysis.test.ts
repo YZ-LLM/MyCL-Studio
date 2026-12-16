@@ -6,7 +6,6 @@
 import { describe, expect, it } from "vitest";
 import {
   buildErrorAnalysisAskq,
-  securityAcceptanceRecord,
   OPT_ACCEPT_CONTINUE,
   OPT_ACCEPT_PERMANENT,
   OPT_STOP_MANUAL,
@@ -183,22 +182,24 @@ describe("parseErrorAnalysisBlock — malformed / savunmacı", () => {
   });
 });
 
-describe("buildErrorAnalysisAskq — allowAcceptContinue (güvenlik gate, Unit 2)", () => {
-  it("blocking + allowAcceptContinue → çözümler + 'Kabul et, devam et' + 'Tekrar analiz et' (OPT_QUEUE YOK)", () => {
+describe("buildErrorAnalysisAskq — securityGate (güvenlik gate, Unit 2)", () => {
+  it("blocking + securityGate → çözümler + dur + yeniden analiz; kabul ve erteleme YOK (prompt 271)", () => {
     const { options } = buildErrorAnalysisAskq(["CSP ekle", "helmet kur"], true, {
-      allowAcceptContinue: true,
+      securityGate: true,
     });
-    expect(labels(options)).toEqual(["CSP ekle", "helmet kur", OPT_ACCEPT_CONTINUE, OPT_REANALYZE]);
+    expect(labels(options)).toEqual(["CSP ekle", "helmet kur", OPT_STOP_MANUAL, OPT_REANALYZE]);
+    expect(labels(options)).not.toContain(OPT_ACCEPT_CONTINUE);
+    expect(labels(options)).not.toContain(OPT_ACCEPT_PERMANENT);
     expect(labels(options)).not.toContain(OPT_QUEUE);
   });
 
-  it("blocking + allowAcceptContinue + çözüm YOK → 'Çöz' + 'Kabul et, devam et' + 'Tekrar analiz et'", () => {
-    // Solve yolu garanti (debug tetiklenebilsin) + kabul-et-devam override + reanaliz.
-    const { options } = buildErrorAnalysisAskq([], true, { allowAcceptContinue: true });
-    expect(labels(options)).toEqual([OPT_SOLVE, OPT_ACCEPT_CONTINUE, OPT_REANALYZE]);
+  it("blocking + securityGate + çözüm YOK → çöz + dur + yeniden analiz (prompt 271: kabul yok)", () => {
+    // Solve yolu garanti (debug tetiklenebilsin) + dur + reanaliz; güvenlik bulgusu kabul edilerek geçilmez.
+    const { options } = buildErrorAnalysisAskq([], true, { securityGate: true });
+    expect(labels(options)).toEqual([OPT_SOLVE, OPT_STOP_MANUAL, OPT_REANALYZE]);
   });
 
-  it("allowAcceptContinue=false (varsayılan) → 'Kabul et, devam et' EKLENMEZ", () => {
+  it("securityGate=false (varsayılan) → 'Kabul et, devam et' EKLENMEZ", () => {
     const { options } = buildErrorAnalysisAskq(["X"], true);
     expect(labels(options)).not.toContain(OPT_ACCEPT_CONTINUE);
   });
@@ -235,6 +236,27 @@ describe("parseErrorAnalysisBlock — best_index (oto-çözüm)", () => {
 });
 
 // 2026-06-10 (YZLLM: "bunu çözmüştük" — API modunda da analiz): prompt no-tools varyantı.
+// Prompt 271 ve eki: her kapı düşüşünde bütün meşru yaklaşımlar olasılık sırasıyla istenir; güvenlik bulgusunda kabul önerilmez.
+describe("buildErrorAnalysisPrompt — sıralı yaklaşım listesi ve güvenlik kapısı (prompt 271)", () => {
+  const prior = ["Ortam değişkenine taşı — did not hold: tarama yine buldu"];
+  it("her analiz bütün meşru yaklaşımları olasılık sırasıyla ister", () => {
+    const p = buildErrorAnalysisPrompt({ phase: 10, message: "lint failed" } as never, true);
+    expect(p).toContain("solutions_en: list EVERY legitimate approach (up to 6), ordered from MOST to LEAST likely");
+    expect(p).toContain("never retries an approach that already failed for this problem.");
+    expect(p).not.toContain("SECURITY GATE");
+  });
+  it("güvenlik kapısı: kabul, bastırma ve tarayıcıyı daraltma yasak; önceki denemelerde kabul önerisi YOK", () => {
+    const p = buildErrorAnalysisPrompt({ phase: 13, message: "security", securityGate: true, priorAttempts: prior } as never, true);
+    expect(p).toContain("SECURITY GATE: this is a security finding. It can NEVER be accepted, waived or deferred");
+    expect(p).toContain("- Ortam değişkenine taşı — did not hold: tarama yine buldu");
+    expect(p).not.toContain("recommend the user ACCEPT it");
+  });
+  it("güvenlik dışı kapıda önceki denemeler bloğu bugünkü gibi", () => {
+    const p = buildErrorAnalysisPrompt({ phase: 10, message: "lint", priorAttempts: prior } as never, true);
+    expect(p).toContain("recommend the user ACCEPT it");
+  });
+});
+
 describe("buildErrorAnalysisPrompt — backend varyantı", () => {
   const ctx = { phase: 5 as const, message: "dev server chain exhausted", detail: "port_timeout" };
   it("canInvestigate=true → araç (Read/Grep) ima eder", () => {
@@ -272,12 +294,12 @@ describe("buildErrorAnalysisAskq — kalıcı sağlayıcı-yok (permanentNoProvi
     expect(labels(options)).not.toContain(OPT_SOLVE);
   });
 
-  it("permanentNoProvider + allowAcceptContinue (blocking gate) → OPT_QUEUE + OPT_ACCEPT_CONTINUE; reanalyze YOK", () => {
+  it("permanentNoProvider + securityGate → yalnız dur; erteleme, kabul, yeniden analiz YOK (prompt 271)", () => {
     const { options } = buildErrorAnalysisAskq([], true, {
       permanentNoProvider: true,
-      allowAcceptContinue: true,
+      securityGate: true,
     });
-    expect(labels(options)).toEqual([OPT_QUEUE, OPT_ACCEPT_CONTINUE]);
+    expect(labels(options)).toEqual([OPT_STOP_MANUAL]);
     expect(labels(options)).not.toContain(OPT_REANALYZE);
   });
 });
@@ -441,21 +463,3 @@ describe("parseErrorAnalysisBlock — findings[] (teker teker)", () => {
   });
 });
 
-// Prompt 89 (koşu 69): MyCL otomatik "kabul et + devam" seçti ama denetim ve sohbet "kullanıcı kabul etti" dedi.
-describe("securityAcceptanceRecord — kabulü kimin seçtiği", () => {
-  it("MyCL'in otomatik seçimi → denetim MyCL'i gösterir, ayrıntı security_accepted_auto", () => {
-    const r = securityAcceptanceRecord(13, true);
-    expect(r.caller).toBe("mycl-orchestrator");
-    expect(r.detail).toBe("security_accepted_auto");
-    expect(r.message).toBe(
-      '⚠️ Faz 13 güvenlik bulgusu en güçlü düzeltme basamağında da çözülemedi; MyCL otomatik "kabul et + devam" seçti — bulgu rapora yazıldı, bu iş "mükemmel" sayılmaz.',
-    );
-    expect(r.message).not.toContain("kullanıcı");
-  });
-  it("kullanıcı seçimi → bugünkü metin ve ayrıntı aynen", () => {
-    const r = securityAcceptanceRecord(13, false);
-    expect(r.caller).toBe("user");
-    expect(r.detail).toBe("security_accepted_by_user");
-    expect(r.message).toBe('⚠️ Faz 13 güvenlik bulgusu kullanıcı tarafından kabul edildi — akış devam ediyor (bu iş "mükemmel" sayılmaz).');
-  });
-});
