@@ -4,7 +4,16 @@
 
 # MyCL Studio
 
-MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. You write what you want; MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
+**With MyCL Studio you do not need to review the written code by hand; the project passes quality checks clean.**
+
+AI models can write code, but they skip steps, forget things, and say "done" without testing. MyCL puts the model inside a strict framework and backs these two claims like this:
+
+- **It understands first, then writes.** It clarifies the request, writes a spec and gets your approval. It neither asks about nor adds anything you did not ask for.
+- **The order never breaks.** The work goes through 17 phases in order; none is skipped.
+- **It looks at measurements, not words.** Everything the model says it "did", MyCL measures itself: tests, security scan, the running app.
+- **The writer does not review.** One model writes the code, another model looks for bugs; the tests themselves are tested too.
+- **It does not give up.** If a measurement does not hold, it finds the cause, fixes it and measures again. A security finding cannot be waved through.
+- **It does not break what exists.** When a new request comes to a working project, the old behaviors are kept.
 
 It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React interface ([src/](src/)) and a Node orchestrator that runs the phases ([orchestrator/](orchestrator/)). It reaches the models through a Claude Code subscription (the `claude` command) or through the Anthropic API.
 
