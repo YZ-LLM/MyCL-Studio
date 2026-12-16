@@ -434,3 +434,14 @@ export function textSimilarity(a: string, b: string): number {
   const union = wa.size + wb.size - inter;
   return union === 0 ? 0 : inter / union;
 }
+
+/**
+ * SAF (prompt 283, deneme 302): ileti, işin metninin ya da kaynak iletisinin BİREBİR aynısı mı (yalnız boşluklar sadeleşir).
+ * Çalışan işin metni yeniden gönderilince kuyruğa ikinci iş eklenmiyor; benzerlik eşiği yok (değiştirilmiş talimat yeni iştir).
+ */
+export function isResendOfTask(task: { text: string; source_text?: string } | undefined, message: string): boolean {
+  if (!task) return false;
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  const m = norm(message);
+  return m !== "" && (norm(task.text) === m || (task.source_text !== undefined && norm(task.source_text) === m));
+}

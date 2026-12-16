@@ -18,7 +18,7 @@ import { REGRESSION_GUARD_GREEN_DETAIL } from "./harness-verdict.js";
 import { OLD_TEST_RESTORED_EVENT, putBackRestoredOldTests, restoreOldTestLosses } from "./gate-autofix.js";
 import type { MyclConfig } from "./config.js";
 import type { PhaseId, State } from "./types.js";
-import { baselineFromRun, regressionFailureText, regressionVerdict, type RegressionBaseline } from "./regression-diff.js";
+import { baselineFromRun, parseFailures, regressionFailureText, regressionVerdict, testNamesLine, type RegressionBaseline } from "./regression-diff.js";
 
 /**
  * Prompt 251: Faz 9 düzeltmesinden sonra MyCL'in kabul ettiği takım durumu (yeşil, yeni kırılma yok ya da kullanıcı kırmızıyla
@@ -570,6 +570,12 @@ export async function restoreOldTestsAndRerun(state: State): Promise<OldTestRest
     reason:
       `Daha önce var olan test (${files.join(", ")}) bu istekte onaysız değişmişti; MyCL onu istekten önceki hâline geri yükledi ve ` +
       `test takımı kırıldı (\`${run.cmd}\`). Bu gerçek bir gerileme: uygulamayı düzelt; testi değiştirme ya da silme.\n` +
-      run.out.slice(-1500),
+      namesFirst(run.out) + run.out.slice(-1500), // prompt 283: düşen testler önce (hata analizi onları görür)
   };
+}
+
+/** SAF (prompt 283): çıktıdan okunabilen düşen testlerin ad satırı ve satır sonu; okunamazsa boş (metin bugünkü gibi). */
+export function namesFirst(output: string): string {
+  const names = [...parseFailures(output)];
+  return names.length > 0 ? `${testNamesLine(names)}\n` : "";
 }

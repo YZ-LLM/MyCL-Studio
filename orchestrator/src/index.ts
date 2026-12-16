@@ -141,7 +141,7 @@ import {
 import { closePhaseRows, markPhaseRowFailed, startPhaseRow, writeTaskLogs } from "./task-queue/piece-log.js";
 import { intakeAndEnqueue, intakeTasks } from "./task-queue/intake.js";
 import { MAX_TASK_AUTO_RETRIES, type PieceCodeInput, type TaskQueueItem } from "./task-queue/types.js";
-import { textSimilarity } from "./task-queue/intake.js";
+import { isResendOfTask, textSimilarity } from "./task-queue/intake.js";
 import {
   decideSystemTask,
   systemTaskKey,
@@ -233,6 +233,7 @@ import {
   SECURITY_AUTO_ACCEPT_REFUSED_EVENT,
   selfRepairAllowed,
   autoRepairAuditDetail,
+  findingOfSelection,
 } from "./error-analysis.js";
 import {
   type FindingQueue,
@@ -557,6 +558,8 @@ import {
   verifyIntentAgainstApp,
   WAITING_STEP_UNKNOWN,
   INDEPENDENT_REWRITE_MARK,
+  retireWrongVerifySpec,
+  WRONG_VERIFY_SPEC_RETIRED_EVENT,
   type RealAppGateOutcome,
 } from "./verify-feature.js";
 import {
@@ -5399,6 +5402,8 @@ async function handleOrchestratorDirective(text: string): Promise<void> {
 }
 
 async function handleUserMessage(text: string, opts?: { keepRunning?: boolean }): Promise<void> {
+  // Prompt 283: çalışan işin metninin birebir yeniden gönderimi yönlendirme değildir — çalışan iş durdurulmaz, ikinci iş eklenmez.
+  if (_handlingUserMessage && runtime.state && (await handleRunningTaskResend(runtime.state.project_root, text))) return;
   if (_handlingUserMessage) {
     // REDDETME (eski "beni dinlemedi" hatası): kullanıcı çalışan iş varken yeni bir şey yazdıysa,
     // bu açık bir yönlendirmedir → çalışanı DURDUR + bu mesajı sıraya al; lock boşalınca işlenir.
@@ -5503,12 +5508,40 @@ async function handlePlanModeMessage(text: string, revisePrevious?: PlanProposal
   });
 }
 
+/** Prompt 283: çalışan işin metninin birebir yeniden gönderimi (denetim olayı). */
+const TASK_RESEND_EVENT = "task-resend-running";
+
+/**
+ * Prompt 283 (deneme 302): kullanıcı çalışan kuyruk işinin metnini BİREBİR yeniden gönderdi. Eskiden ileti yeni tur sayılıyordu:
+ * geri alma noktası silindi ("Geri alınacak snapshot yok"), aynı metin ikinci iş olarak kuyruğa eklendi ve çalışan iş bitmediği
+ * için hiç başlamadı. Artık ileti kayda ve geçmişe yazılır, görünür bir satırla iş sürer; tur durumu değişmez. Çalışan işi
+ * durdurup Faz 1'den yeniden başlatma burada yapılmaz (durdurmanın bitişiyle yeniden başlatmanın sırası güvenli değil).
+ */
+async function handleRunningTaskResend(root: string, text: string): Promise<boolean> {
+  if (!runtime.currentTaskId) return false;
+  const task = (await readTasks(root).catch(() => [])).find((t) => t.id === runtime.currentTaskId);
+  if (!task || taskStatus(task) !== "running" || !isResendOfTask(task, text)) return false;
+  appendHistory(root, { ts: Date.now(), kind: "chat_message", data: { role: "user", text } }).catch((err) => log.warn("orchestrator", "user msg history fail", err));
+  await appendAuditModule(root, { ts: Date.now(), phase: runtime.state?.current_phase ?? 0, event: TASK_RESEND_EVENT, caller: "user", detail: `task=${task.id}` }).catch(() => {});
+  // İnceleme bulgusu: iş bir soruda ya da parkta bekliyorsa "sürüyor" demek yanlış olurdu; ileti gerçek durumu söyler.
+  const waiting = getActiveAskq() !== null || runtime.state?.pending_ui_review === true;
+  emitChatMessage(
+    "system",
+    `ℹ️ Bu metin şu an üzerinde çalışılan iş: kuyruğa ikinci kez eklenmedi. ${
+      waiting ? "İş şu an senin cevabını ya da kararını bekliyor; açık soruyu ya da park iletisini yanıtla." : "İş kaldığı yerden sürüyor."
+    }`,
+  );
+  return true;
+}
+
 async function handleUserMessageInner(text: string): Promise<void> {
   log.info("orchestrator", "user_message", { text_len: text.length });
   if (!runtime.state || !runtime.config) {
     emitError("Aktif proje yok", null);
     return;
   }
+  // Prompt 283: çalışan işin metni birebir yeniden geldi → yeni tur değil (geri alma noktası ve tur durumu korunur, ikinci iş yok).
+  if (await handleRunningTaskResend(runtime.state.project_root, text)) return;
   // İzolasyon bayrağını temizle (YZLLM 2026-06-15): yeni kullanıcı turu kuyruk-işi DEĞİL
   // (orkestratör kararı konuşma geçmişini görmeli). runDevelopIteration kuyruk-işine girince
   // yeniden true yapar. Önceki kuyruk-işinden kalan bayat true'yu sızdırma.
@@ -13478,9 +13511,10 @@ export async function handleAskqAnswer(
     const selIdx = cached.solutions_tr.indexOf(sel);
     const selEn =
       (selIdx >= 0 ? cached.solutions_en?.[selIdx] : undefined) ?? (await toEnglishForMain(sel));
-    const solutionsEn =
-      cached.solutions_en ?? (await Promise.all(cached.solutions_tr.map((s2) => toEnglishForMain(s2))));
+    const solutionsEn = cached.solutions_en ?? (await Promise.all(cached.solutions_tr.map((s2) => toEnglishForMain(s2))));
     if (cached.sig) recordSolutionChoice(cached.phase, cached.sig, selEn);
+    // Prompt 283: "test yanlış" ve test MyCL'in bu istekte yazdığı doğrulama testi → uygulamaya dokunulmaz, test kaldırılır, faz yeniden koşar.
+    if (await retireWrongVerifySpec(runtime.state, findingOfSelection(cached.findings, sel, selEn), cached.phase)) return startPhase(cached.phase, WRONG_VERIFY_SPEC_RETIRED_EVENT);
     // Diğer her seçim ("Çöz" jeneriği veya somut bir çözüm metni) → mevcut debug
     // akışı (Faz 0 / debug_triage). Kullanıcıya TR gösterilir; main'e EN gider.
     // Prompt 271: MyCL'in kendi seçtiği onarım sohbete yazılmaz (seçim `error-analysis` denetim kaydında).

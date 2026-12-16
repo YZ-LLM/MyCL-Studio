@@ -13,6 +13,7 @@
 // sayfa-yükleme testi prompt'ta yasak.
 
 import { exec } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -53,7 +54,7 @@ import { loadProfile } from "./profile-loader.js";
 import { TOOLS_CODEGEN, type ToolContext } from "./tool-handlers.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { translate } from "./translator.js";
-import type { State } from "./types.js";
+import type { PhaseId, State } from "./types.js";
 import { requestIdentityOf } from "./resume-decision.js";
 import { stripAnsi } from "./strip-ansi.js";
 import { testTokenLines } from "./gate-autofix.js";
@@ -140,7 +141,27 @@ export function slugifyFeature(text: string): string {
  * (`requestIdentityOf`); önceden her deneme yeni damga aldığı için düşen denemenin testi yerinde kalıyordu.
  */
 export function verifySpecSlug(prefix: string, intentEn: string, requestTs?: number): string {
+  // Prompt 283 (deneme 302): ad kullanıcının isteğindeki sözcükleri TAŞIMAZ; istekteki bir sözcük dosya adına geçip o isteğin
+  // dosya adına bakan onaylı ölçütünü kırmaz (302: "kilavuz" adlı doğrulama dosyası AC5'i kırdı). İstek damgası verilirse ad
+  // yalnız önek ve damgadır: niyet metni her kapı koşusunda yeniden çevrilir, metne bağlı ad aynı istekte değişebilirdi
+  // (prompt 232: bir istek, bir dosya). Damga yoksa (Tam Test) niyet yalnız rakamlı özetle girer: aynı niyet aynı ad.
+  if (requestTs !== undefined) return slugifyFeature(`${prefix} ${requestTs}`);
+  return slugifyFeature(`${prefix} ${createHash("sha256").update(intentEn).digest().readUInt32BE(0)}`);
+}
+
+/** Prompt 283: 283 öncesi ad (niyetin sözcükleriyle). Yalnız o adla yazılmış dosya diskteyse o ad sürer (yeni kopya açılmaz). */
+export function legacyVerifySpecSlug(prefix: string, intentEn: string, requestTs?: number): string {
   return slugifyFeature(requestTs === undefined ? `${prefix} ${intentEn}` : `${prefix} ${requestTs} ${intentEn}`);
+}
+
+/**
+ * Prompt 283: doğrulama testinin adı. 283 öncesi adla yazılmış dosya diskte duruyorsa o ad kullanılır: dosya silinmez
+ * (önceki isteğin testi eski test korumasında kayıp sayılırdı), yanına aynı işi yapan ikinci dosya da açılmaz.
+ */
+export async function resolveVerifySpecSlug(root: string, layout: E2eLayout, prefix: string, intentEn: string, requestTs?: number): Promise<string> {
+  const legacy = legacyVerifySpecSlug(prefix, intentEn, requestTs);
+  const kept = await access(join(root, e2eSpecPath(layout, legacy))).then(() => true, () => false);
+  return kept ? legacy : verifySpecSlug(prefix, intentEn, requestTs);
 }
 
 /**
@@ -927,6 +948,56 @@ export async function approvedAcceptanceCriteria(state: State): Promise<AcRecord
   return spec ? parseAcRecords(spec) : [];
 }
 
+/** Prompt 283: hata analizinin "test yanlış" dediği, MyCL'in bu istekte yazdığı doğrulama testi kaldırıldı (denetim olayı). */
+export const WRONG_VERIFY_SPEC_RETIRED_EVENT = "wrong-verify-spec-retired";
+
+/**
+ * SAF (prompt 283): dosya MyCL'in BU istekte yazdığı gerçek uygulama doğrulama testi mi? İlk satır MyCL imzası ve ad isteğin
+ * damgasıyla başlar (`verifySpecSlug("bug", …, requestTs)`: istek başına ad). Full Test'in `verify-` testleri ve önceki
+ * isteklerin testleri değildir (onlar eski testtir: var olan eski test onayı yolu).
+ */
+export function isRequestVerifySpec(rel: string, content: string, requestTs: number): boolean {
+  const name = rel.split(/[\\/]/).pop() ?? "";
+  return (name.startsWith(`bug-${requestTs}-`) || name.startsWith(`bug-${requestTs}.`)) && content.replace(/^﻿/, "").trimStart().startsWith(MYCL_GENERATED_E2E_MARK);
+}
+
+/**
+ * Prompt 283 (denemeler 297, 301, 302): hata analizi yapıda "test yanlış" (`fault: "test"`) dedi ve yanlış test MyCL'in bu
+ * istekte yazdığı doğrulama testiyse uygulamaya dokunulmaz; test kaldırılır. Gerçek uygulama doğrulaması akış sonunda onu
+ * yalnız onaylı ölçütlerden, eski testin beklentileri girdi olmadan yeniden yazar (var olan bağımsız yazım yolu: bağ denetimi,
+ * düşüş türü, üç hak). Dönüş: kaldırılan dosyanın yolu; koşul tutmazsa null (bugünkü onarım yolu sürer).
+ */
+export async function retireWrongVerifySpec(
+  state: State,
+  finding: { fault?: "app" | "test"; test_file?: string } | undefined,
+  phase: PhaseId,
+): Promise<string | null> {
+  if (finding?.fault !== "test" || !finding.test_file) return null;
+  const root = state.project_root;
+  const given = finding.test_file.replace(/:\d+(?::\d+)?$/, ""); // ajan yolu satır:sütun ekiyle verebilir
+  const rel = (isAbsolute(given) ? relative(root, given) : given).replace(/^\.[\\/]/, "");
+  const safe = rel !== "" && !isAbsolute(rel) && !rel.split(/[\\/]/).includes("..");
+  const content = safe ? await readFile(join(root, rel), "utf-8").catch(() => null) : null;
+  const requestTs = requestIdentityOf(state).ts;
+  if (content === null || requestTs === undefined || !isRequestVerifySpec(rel, content, requestTs)) {
+    // Sessiz düşüş yok: hüküm kayıtta "test" diyor; neden kaldırılmadığı ve bugünkü yolun sürdüğü görünür.
+    emitChatMessage(
+      "system",
+      `ℹ️ Hata analizi düşen testi yanlış buldu (${given.slice(0, 160)}); bu, MyCL'in bu istekte yazdığı doğrulama testi değil` +
+        `${content === null ? " (dosya okunamadı)" : ""} — bugünkü onarım yolu sürüyor.`,
+    );
+    return null;
+  }
+  await rm(join(root, rel), { force: true });
+  await appendAudit(root, { ts: Date.now(), phase, event: WRONG_VERIFY_SPEC_RETIRED_EVENT, caller: "mycl-orchestrator", detail: `${rel} fault=test`.slice(0, 300) });
+  emitChatMessage(
+    "system",
+    `ℹ️ ${rel}: hata analizi bu doğrulama testini yanlış buldu (uygulama doğru). Uygulamaya dokunulmadı; test kaldırıldı, ` +
+      "gerçek uygulama doğrulaması onu onaylı ölçütlerden bağımsız olarak yeniden yazacak. Faz yeniden koşuyor.",
+  );
+  return rel;
+}
+
 /** Olay adı (prompt 278): onarım beklentiyi değiştirdi → bağımsız yeniden yazılan testin tek koşusu (`pass|fail|<neden> spec=…`). */
 export const VERIFY_INDEPENDENT_EVENT = "verify-independent-rewrite";
 /** `realapp-verify-pass` ayrıntısında bağımsız yeniden yazımı ayırt eden ek. */
@@ -1005,6 +1076,12 @@ export async function ensureAcBound(
   return acBindingErrors(await safeRead(specAbs), ids);
 }
 
+/** SAF (prompt 283): `word` metinde tam sözcük olarak geçiyor mu (harf ya da rakamla bitişik değil; Türkçe harfler dahil). */
+export function containsWord(text: string, word: string): boolean {
+  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, "u").test(text);
+}
+
 /**
  * SAF (prompt 282, deneme 297 ve 301): düşen doğrulama koşusu kimin hatası? Playwright satır raporundaki her düşüş bloğu test
  * hatasıysa `test` (olgularla), biri bile değilse `app` (bugünkü yol: uygulama onarımı). Test hatası: düşen testin başlığı onaylı
@@ -1013,7 +1090,7 @@ export async function ensureAcBound(
  */
 export function classifyVerifyFailure(output: string, acs: readonly AcRecord[]): { kind: "app" } | { kind: "test"; facts: string[] } {
   const ids = new Set(acs.map((a) => a.id));
-  const texts = acs.map((a) => a.statement.toLocaleLowerCase("tr"));
+  const statementOf = new Map(acs.map((a) => [a.id, a.statement.toLocaleLowerCase("tr")]));
   const lines = stripAnsi(output).split("\n");
   const heads: Array<{ at: number; title: string }> = [];
   lines.forEach((l, at) => {
@@ -1025,14 +1102,16 @@ export function classifyVerifyFailure(output: string, acs: readonly AcRecord[]):
   for (let h = 0; h < heads.length; h++) {
     const { at, title } = heads[h]!;
     const body = lines.slice(at + 1, heads[h + 1]?.at ?? lines.length).join("\n");
-    if (!(title.match(/\bAC\d+\b/g) ?? []).some((id) => ids.has(id))) {
+    const titleIds = (title.match(/\bAC\d+\b/g) ?? []).filter((id) => ids.has(id));
+    if (titleIds.length === 0) {
       facts.add(`The test "${title.slice(0, 120)}" named no approved criterion; every test must be named after the criterion it proves.`);
       continue;
     }
     const hidden = /element\(s\) not found|Received:\s*hidden|element is not visible|Expected:\s*visible/i.test(body);
     const locator = (/Locator:\s*(.+)/.exec(body) ?? /waiting for ((?:getBy\w+|locator)\(.+\))/.exec(body))?.[1]?.trim();
     const names = locator ? [...locator.matchAll(/([\x27\x22])((?:(?!\1).)+)\1/g)].map((m) => m[2]!).slice(/^getByRole\(/.test(locator) ? 1 : 0) : [];
-    const mentioned = names.some((n) => n.length >= 2 && texts.some((t) => t.includes(n.toLocaleLowerCase("tr"))));
+    // Prompt 283: yalnız düşen testin başlığındaki ölçüt ve tam sözcük ("Menü", AC1 metnindeki "Menüdeki" sözcüğüyle eşleşmez).
+    const mentioned = names.some((n) => n.length >= 2 && titleIds.some((id) => containsWord(statementOf.get(id) ?? "", n.toLocaleLowerCase("tr"))));
     if (!hidden || !locator || names.length === 0 || mentioned) return { kind: "app" };
     facts.add(
       `At ${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} the element ${locator.slice(0, 160)} is not present or is hidden by CSS ` +
@@ -1286,8 +1365,8 @@ export async function verifyIntentAgainstApp(
   const authConfigured =
     deps.authConfigured ??
     (await assessPhase16Verification(state.project_root)).authStatus === "configured";
-  const slug = verifySpecSlug(deps.slugPrefix ?? "verify", intentEn, deps.requestTs);
   const layout = await resolveE2eLayout(state.project_root);
+  const slug = await resolveVerifySpecSlug(state.project_root, layout, deps.slugPrefix ?? "verify", intentEn, deps.requestTs);
   const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);
   const toolCtx: ToolContext = { project_root: state.project_root };

@@ -88,9 +88,17 @@ describe("düşüş sınıflandırması: uygulama mı test mi", () => {
     expect(v.facts).toHaveLength(1);
     expect(v.facts[0]).toContain(`At ${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} the element getByRole('button', { name: 'Menü', exact: true })`);
   });
-  it("ölçütün andığı öğe bulunamazsa uygulama hatası (bugünkü yol)", () => {
-    const acs = [...ACS, { id: "AC2", statement: "Üst çubukta Menü düğmesi her zaman görünür." }];
+  it("düşen testin başlığındaki ölçüt öğeyi tam sözcükle anarsa uygulama hatası (bugünkü yol)", () => {
+    const acs = [ACS[0]!, { id: "AC6", statement: "Diğer sayfalar ve üst çubuktaki Menü düğmesi aynen korunur." }];
     expect(classifyVerifyFailure(OUT_301, acs)).toEqual({ kind: "app" });
+  });
+  // Prompt 283 (deneme 302): eşleme yalnız düşen testin başlığındaki ölçüte ve tam sözcüğe bakar. Eski alt dize eşlemesi
+  // "Menü"yü AC1'deki "Menüdeki" sözcüğünde buluyordu ve 301 düşüşünü uygulama hatası sayardı.
+  it("öğeyi başka bir ölçüt ansa da ya da ad yalnız bir sözcüğün parçası olsa da test hatası", () => {
+    const other = [...ACS, { id: "AC2", statement: "Üst çubukta Menü düğmesi her zaman görünür." }];
+    expect(classifyVerifyFailure(OUT_301, other).kind).toBe("test");
+    const part = [{ id: "AC1", statement: "Menüdeki \"Kılavuz\" girişi kaldırılır." }, { id: "AC6", statement: "Menüdeki öteki girişler ve üst çubuk aynen korunur." }];
+    expect(classifyVerifyFailure(OUT_301, part).kind).toBe("test");
   });
   it("öğe bulunamadı türünde olmayan düşüş (yanlış metin) uygulama hatası", () => {
     const out = OUT_301.replace(/Error: element\(s\) not found/g, "Expected: \"Otopark\"\nReceived: \"Otoprk\"");

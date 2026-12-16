@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { appFixSuiteVerdict, postAdversarialFailures } from "../src/phase-8.js";
+import { parseFailures, testNamesLine } from "../src/regression-diff.js";
 
 const ADV = "tests/integration/test_shipment_adversarial.py";
 const three = [`FAILED ${ADV}::test_negative_weight`, `FAILED ${ADV}::test_empty_address`, `FAILED ${ADV}::test_huge_payload`];
@@ -26,7 +27,8 @@ describe("düzeltmeden sonraki takım denetimi — düşman testinin kırıklar�
   });
   it("(c) düşman testi koşmadı (temel yok), düzeltmeden sonra kırık var → bugünkü gibi mutlak kırmızı", () => {
     const v = appFixSuiteVerdict({ code: 1, stdout: out(three), stderr: "boom" }, null);
-    expect(v).toEqual({ ok: false, reason: "boom" });
+    // Prompt 283: okunabilen düşen testler adlandırılır, ardından bugünkü çıktı sonu.
+    expect(v).toEqual({ ok: false, reason: `${testNamesLine([...parseFailures(out(three))])}\nboom` });
   });
 });
 
@@ -35,7 +37,7 @@ describe("davranış regresyonu (kural 14)", () => {
     expect(postAdversarialFailures(0, "=== 11 passed ===")).toBeNull();
     expect(appFixSuiteVerdict({ code: 1, stdout: out(three), stderr: "" }, postAdversarialFailures(0, ""))).toEqual({
       ok: false,
-      reason: out(three).slice(-300),
+      reason: `${testNamesLine([...parseFailures(out(three))])}\n${out(three).slice(-300)}`,
     });
   });
   it("takım kırmızı ama ayrıştırıcı kırık okuyamadı → temel null; düzeltme sonrası okunamayan kırmızı mutlak sayılır", () => {

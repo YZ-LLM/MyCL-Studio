@@ -202,8 +202,8 @@ describe("prompt 231 · 3. düz kırmızı tam koşuda düşen testin adı", () 
   it("tam koşu: düz kırmızıda kayıt ve ileti aynı ad satırını taşır, kapı kararına gider; regresyon dalı ve boş ayrıştırma aynen", () => {
     const p8 = oneLine(codeText(p8Src()));
     expect(p8).toContain(
-      "this.anchorFailedTests = !pass && !this.baseline ? [...parseFailures(`${res.stdout}\\n${res.stderr}`)] : []; " +
-        "if (this.anchorFailedTests.length > 0) { const namesLine = testNamesLine(this.anchorFailedTests); " +
+      "this.anchorFailedTests = pass ? [] : this.baseline ? [...anchorNewRegressions] : [...parseFailures(`${res.stdout}\\n${res.stderr}`)]; " +
+        "if (this.anchorFailedTests.length > 0 && !this.baseline) { const namesLine = testNamesLine(this.anchorFailedTests); " +
         "detailTail = `FAIL — ${namesLine}`; verdictMsg = `${verdictMsg}\\n${namesLine}`; }",
     );
     // Koşunun başında sıfırlanır: erken dönüşte (test komutu yok, koşucu yok, ortam hatası) önceki koşunun adları kalmaz.
@@ -211,8 +211,8 @@ describe("prompt 231 · 3. düz kırmızı tam koşuda düşen testin adı", () 
       "private async runIntegrityAnchor(): Promise<void> { this.anchorFailedTests = []; if (this.cliMode) await Promise.allSettled(this.testResultWrites);",
     );
     // Ad satırı regresyon kararından SONRA ve kayıttan ÖNCE hesaplanır; regresyon dalı ile bugünkü metinler aynen.
-    expect(p8.indexOf("this.anchorFailedTests = !pass && !this.baseline")).toBeGreaterThan(p8.indexOf("if (!pass && this.baseline) {"));
-    expect(p8.indexOf("this.anchorFailedTests = !pass && !this.baseline")).toBeLessThan(
+    expect(p8.indexOf("this.anchorFailedTests = pass ? [] : this.baseline")).toBeGreaterThan(p8.indexOf("if (!pass && this.baseline) {"));
+    expect(p8.indexOf("this.anchorFailedTests = pass ? [] : this.baseline")).toBeLessThan(
       p8.indexOf("detail: `final suite (MyCL anchor, ${source}): ${detailTail}`,"),
     );
     expect(p8).toContain('let detailTail = pass ? "pass" : `FAIL — ${(res.stderr || res.stdout).slice(0, 120)}`;');

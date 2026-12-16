@@ -433,7 +433,10 @@ describe("verify-feature — yeni test iki kez koşar; veri kuralı geniş aral�
 // dosyasına yazıldı ve eski test koruması geçen işi KISMÎ bitirdi. Ad artık istek damgasını (`iteration_started_at`) taşır.
 import { codeText, oneLine } from "./helpers/source-text.js";
 import { e2eSpecPath, MYCL_E2E_LAYOUT } from "../src/playwright-setup.js";
-import { verifySpecSlug } from "../src/verify-feature.js";
+import { legacyVerifySpecSlug, resolveVerifySpecSlug, verifySpecSlug } from "../src/verify-feature.js";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı istek başına benzersiz)", () => {
   const WITHDRAW =
@@ -443,17 +446,20 @@ describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı
   const TS_A = 1765454765000;
   const TS_B = 1765466939000;
 
-  it("damgasız ad deneme 249'daki çakışmayı üretir; damgalı ad aynı sözlerle başlayan iki istekte farklı yola gider", () => {
-    expect(verifySpecSlug("bug", WITHDRAW)).toBe("bug-mevcut-yerel-e-cuzdan-uygulamasina-3210-portu-");
-    expect(verifySpecSlug("bug", TOPUP_CAP)).toBe(verifySpecSlug("bug", WITHDRAW));
+  it("damgasız eski ad deneme 249'daki çakışmayı üretir; yeni ad tüm niyetin özetidir ve damgalı ad iki istekte farklı yola gider", () => {
+    expect(legacyVerifySpecSlug("bug", WITHDRAW)).toBe("bug-mevcut-yerel-e-cuzdan-uygulamasina-3210-portu-");
+    expect(legacyVerifySpecSlug("bug", TOPUP_CAP)).toBe(legacyVerifySpecSlug("bug", WITHDRAW));
+    expect(verifySpecSlug("bug", TOPUP_CAP)).not.toBe(verifySpecSlug("bug", WITHDRAW));
     const a = e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A));
     const b = e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", TOPUP_CAP, TS_B));
-    expect(a).toBe("mycl-e2e/bug-1765454765000-mevcut-yerel-e-cuzdan-uygulamasi.e2e.ts");
-    expect(b).toBe("mycl-e2e/bug-1765466939000-mevcut-yerel-e-cuzdan-uygulamasi.e2e.ts");
+    expect(a).toBe("mycl-e2e/bug-1765454765000.e2e.ts"); // prompt 283: damgalı ad yalnız önek ve damga
+    expect(b).toBe("mycl-e2e/bug-1765466939000.e2e.ts");
     expect(a).not.toBe(b);
   });
 
   it("aynı istek damgası ve niyet her seferinde aynı yolu verir (yeniden deneme, düzeltme turu, sürdürme)", () => {
+    // Prompt 283 (inceleme): niyet her kapı koşusunda yeniden çevrilir; aynı istekte farklı söz aynı dosyaya gider.
+    expect(verifySpecSlug("bug", WITHDRAW, TS_A)).toBe(verifySpecSlug("bug", `${WITHDRAW} (reworded)`, TS_A));
     expect(e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A))).toBe(
       e2eSpecPath(MYCL_E2E_LAYOUT, verifySpecSlug("bug", WITHDRAW, TS_A)),
     );
@@ -474,8 +480,33 @@ describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı
     }
   });
 
-  it("damga verilmezse ad bugünkü gibi (Full Test'in verify öneki aynen)", () => {
-    expect(verifySpecSlug("verify", WITHDRAW)).toBe(slugifyFeature(`verify ${WITHDRAW}`));
+  it("damga verilmezse yeni ad önek ve niyet özeti (Full Test'in verify öneki); eski ad bugünkü gibi", () => {
+    expect(verifySpecSlug("verify", WITHDRAW)).toMatch(/^verify-\d+$/);
+    expect(legacyVerifySpecSlug("verify", WITHDRAW)).toBe(slugifyFeature(`verify ${WITHDRAW}`));
+  });
+
+  // Prompt 283 (deneme 302): "kilavuz" sözcüğü doğrulama dosyasının adına geçti, isteğin dosya adına bakan AC5 testi kırıldı.
+  it("yeni ad kullanıcının isteğindeki hiçbir sözcüğü taşımaz", () => {
+    const intent = "Remove the Kilavuz (guide) page from the menu; keep yardim links intact.";
+    for (const s of [verifySpecSlug("bug", intent, TS_A), verifySpecSlug("verify", intent)]) {
+      expect(s).not.toMatch(/kilavuz|guide|yardim|menu|remove|page/);
+      expect(s).toMatch(/^(bug|verify)-[\d-]+$/);
+    }
+  });
+
+  it("283 öncesi adla yazılmış dosya diskteyse o ad sürer; yoksa yeni ad (eski dosya silinmez, yanına kopya açılmaz)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mycl-283-slug-"));
+    try {
+      const intent = "Remove the guide page";
+      expect(await resolveVerifySpecSlug(root, MYCL_E2E_LAYOUT, "bug", intent, TS_A)).toBe(verifySpecSlug("bug", intent, TS_A));
+      const legacy = legacyVerifySpecSlug("bug", intent, TS_A);
+      await mkdir(join(root, "mycl-e2e"), { recursive: true });
+      await writeFile(join(root, e2eSpecPath(MYCL_E2E_LAYOUT, legacy)), "// MyCL generated E2E\n", "utf-8");
+      expect(await resolveVerifySpecSlug(root, MYCL_E2E_LAYOUT, "bug", intent, TS_A)).toBe(legacy);
+      expect(await resolveVerifySpecSlug(root, MYCL_E2E_LAYOUT, "bug", intent, TS_B)).toBe(verifySpecSlug("bug", intent, TS_B));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("adı kullanan öteki yerler aynı yolu üretir: ajanın sistem istemi aynı ad, kaynakta ad tek yerde", () => {
@@ -486,9 +517,10 @@ describe("verify-feature · verifySpecSlug (prompt 230: doğrulama testinin adı
     const vf = oneLine(codeText(readSrc128(new URL("../src/verify-feature.ts", import.meta.url), "utf-8")));
     // Çekirdekte tek ad: iş metni, sistem istemi, onarım turları ve kanıt dosyası bu `slug`tan.
     expect(vf).toContain(
-      'const slug = verifySpecSlug(deps.slugPrefix ?? "verify", intentEn, deps.requestTs); const layout = await resolveE2eLayout(state.project_root); const specRel = e2eSpecPath(layout, slug);',
+      'const layout = await resolveE2eLayout(state.project_root); const slug = await resolveVerifySpecSlug(state.project_root, layout, deps.slugPrefix ?? "verify", intentEn, deps.requestTs); const specRel = e2eSpecPath(layout, slug);',
     );
-    expect(vf.split("verifySpecSlug(").length - 1).toBe(2); // tanım + tek çağrı
+    expect(vf.split("verifySpecSlug(").length - 1).toBe(2); // tanım + tek çağrı (resolveVerifySpecSlug içinde)
+    expect(vf.split("resolveVerifySpecSlug(").length - 1).toBe(2); // tanım + tek çağrı
     // Prompt 232: gerçek uygulama doğrulaması isteğin damgasını verir (kuyruğa dönüp yeniden başlayan işte ilk denemeninki).
     expect(vf).toContain('slugPrefix: "bug", requestTs: requestIdentityOf(state).ts, toolCounts, });');
     // Full Test çağrısı damga vermez (adı değişmez).

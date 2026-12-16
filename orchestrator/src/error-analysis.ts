@@ -94,6 +94,10 @@ export interface ErrorFinding {
   solutions_en?: string[];
   best_index: number;
   code_ref?: CodeRef;
+  /** Prompt 283: analizin yapısal hükmü — ürün kodu mu (`app`) test mi (`test`) yanlış. Ajan vermezse yok (bugünkü yol). */
+  fault?: "app" | "test";
+  /** Prompt 283: `fault: "test"` iken yanlış testin proje köküne göre yolu. */
+  test_file?: string;
 }
 
 /** Ajanın döndüğü analiz bloğu (parse + doğrulama sonrası). */
@@ -307,7 +311,11 @@ function parseOneFinding(obj: unknown): ErrorFinding | null {
   const detail_en = str(o.detail_en);
   const detail = detail_en ?? str(o.detail_tr);
   const code_ref = parseCodeRefLoose(o.code_ref);
+  const fault = o.fault === "app" || o.fault === "test" ? o.fault : undefined;
+  const test_file = fault === "test" ? str(o.test_file) : undefined;
   return {
+    ...(fault ? { fault } : {}),
+    ...(test_file ? { test_file } : {}),
     summary_tr: summary, // _en kaynaklıysa geçici EN — localizeFinding TR'ye çevirir
     detail_tr: detail,
     solutions_tr: solutions,
@@ -594,6 +602,9 @@ export function buildErrorAnalysisPrompt(
                 "INTENTIONAL / by-design (e.g. a dev-only seeded credential a test/review harness needs, a marker the",
                 "spec asked for)? If so, it is a FALSE-POSITIVE — say so and recommend the user ACCEPT it (document it),",
                 "NOT re-fix it. Repeating the same fix that already failed is the wrong move.",
+                // Prompt 283 (deneme 302): "tasarım gereği kabul et, ürün koduna dokunma" seçeneği kırık testi kalıcı bırakıyordu.
+                "Accepting is NEVER an option while a TEST still fails: it would leave a broken test. If the failing test is",
+                'what is wrong, that is fault "test" (the test is rewritten from the approved criteria), not an acceptance.',
               ]),
         ]
       : []),
@@ -616,11 +627,13 @@ export function buildErrorAnalysisPrompt(
     "passwords, and a vulnerable 3rd-party calendar dependency = 3 DISTINCT problems), emit ONE `findings` entry",
     "per DISTINCT problem — GROUP related low-level results into a single finding (3 problems, NOT 20 separate",
     "semgrep lines). If there is only ONE problem, `findings` has exactly ONE entry.",
-    '{"kind":"error_analysis","blocking":<true|false>,"findings":[{"summary_en":"<1-2 SHORT plain-language sentences IN ENGLISH: what broke, in human terms — NO file paths, line numbers, or code>","detail_en":"<fuller technical explanation IN ENGLISH (file/line/code OK) — shown ONLY on demand via Details; PREFER filling it for a code-level failure; use \"\" only for a pure environment error>","solutions_en":["<a SHORT plain-language DIRECTION IN ENGLISH — a few words, NOT a full patch, no line numbers/code/endpoint paths>","<option 2>"],"best_index":<0-based index of the solution YOU would apply>,"code_ref":{"file":"<repo-relative path this finding is about>","startLine":<1-based line>,"endLine":<1-based end line>}}]}',
+    '{"kind":"error_analysis","blocking":<true|false>,"findings":[{"summary_en":"<1-2 SHORT plain-language sentences IN ENGLISH: what broke, in human terms — NO file paths, line numbers, or code>","detail_en":"<fuller technical explanation IN ENGLISH (file/line/code OK) — shown ONLY on demand via Details; PREFER filling it for a code-level failure; use \"\" only for a pure environment error>","solutions_en":["<a SHORT plain-language DIRECTION IN ENGLISH — a few words, NOT a full patch, no line numbers/code/endpoint paths>","<option 2>"],"best_index":<0-based index of the solution YOU would apply>,"fault":"<app|test>","test_file":"<repo-relative path of the wrong test file when fault is test, else \"\">","code_ref":{"file":"<repo-relative path this finding is about>","startLine":<1-based line>,"endLine":<1-based end line>}}]}',
     "",
     "`code_ref` is OPTIONAL per finding: include it ONLY when the finding points to a SPECIFIC place in the",
     "project's source (so the developer can press \"Kodu göster\"). OMIT `code_ref` for findings with no single",
     "code location (e.g. a dependency CVE from npm-audit). Do NOT include a snippet — MyCL fills it from disk.",
+    "",
+    ...FAULT_RULE,
     "",
     ANALYSIS_LANGUAGE_RULE_EN,
     ANALYSIS_TRANSLATOR_LINE_EN,
@@ -665,6 +678,18 @@ export function buildErrorAnalysisPrompt(
   return turkish ? turkishAnalysisPrompt(text) : text;
 }
 
+/**
+ * Prompt 283 (denemeler 297, 301, 302): analiz "uygulama doğru, test yanlış" diyordu ama bu yalnız metindeydi; onarım yolu
+ * yine de uygulamayı ya da testi rastgele değiştirip geri alıyordu. Sonuç artık yapıda: `fault` (app | test) ve `test_file`.
+ */
+export const FAULT_RULE: readonly string[] = [
+  'fault (REQUIRED per finding): "app" when the product code is wrong; "test" when the failing TEST is wrong — it asserts',
+  "something the approved acceptance criteria do not say, or checks a criterion the wrong way (e.g. an element that CSS",
+  "hides at the test's viewport). Decide from the approved criteria and the code, NOT from which side is easier to change.",
+  'When fault is "test": put the wrong test file in test_file, and every solution changes ONLY that test (rewritten from',
+  "the approved criteria; every criterion it checks stays checked) — never the product code, never deleting or skipping it.",
+];
+
 const SECURITY_APPROACHES_RULE = [
   "",
   "SECURITY GATE: this is a security finding. It can NEVER be accepted, waived or deferred — it passes only when the",
@@ -686,6 +711,21 @@ const ANALYSIS_LANGUAGE_RULE_TR =
  */
 export function selfRepairAllowed(autoAnswer: boolean, origin: string | undefined): boolean {
   return autoAnswer || origin !== "foreign";
+}
+
+/**
+ * SAF (prompt 283): seçilen çözümün ait olduğu bulgu (çözüm metni o bulgunun listesinde). Serbest metin cevap hiçbir bulguya
+ * ait değildir (undefined): yapısal hüküm yalnız seçimin kendi bulgusundan okunur, öteki bulgunun hükmü seçimi ezmez.
+ */
+export function findingOfSelection(findings: readonly ErrorFinding[] | undefined, sel: string, selEn: string): ErrorFinding | undefined {
+  return findings?.find((f) => f.solutions_tr.includes(sel) || (f.solutions_en?.includes(selEn) ?? false));
+}
+
+/** SAF (prompt 283): `error-analysis` kaydına analizin yapısal hükmü (ilk bulgu); hüküm yoksa boş (kayıt bugünkü gibi). */
+export function faultAuditTag(findings: readonly ErrorFinding[]): string {
+  const f = findings[0];
+  if (!f?.fault) return "";
+  return f.fault === "test" && f.test_file ? ` fault=test test_file=${f.test_file.slice(0, 160)}` : ` fault=${f.fault}`;
 }
 
 /** Prompt 271: kendiliğinden onarımın sonucu. "bekliyor" = seçildi, kapı henüz yeniden ölçülmedi. */
@@ -994,7 +1034,7 @@ export async function analyzeAndAskError(
         event: "error-analysis",
         caller: "mycl-orchestrator",
         detail: autoRepairAuditDetail({
-          head: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length}`,
+          head: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length}${faultAuditTag(analysis.findings)}`,
           summary: analysis.summary_tr,
           chosen: best,
           others: analysis.solutions_tr.filter((_, i) => i !== analysis.best_index),
@@ -1051,7 +1091,7 @@ export async function analyzeAndAskError(
       phase: errCtx.phase,
       event: "error-analysis",
       caller: "mycl-orchestrator",
-      detail: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length}`,
+      detail: `blocking=${blocking} solutions=${analysis.solutions_tr.length} findings=${analysis.findings.length}${faultAuditTag(analysis.findings)}`,
     }).catch((e) => log.error("error-analysis", "error-analysis audit yazılamadı (denetim izi eksik)", { error: String(e) }));
 
     return {

@@ -1635,7 +1635,10 @@ export function appFixSuiteVerdict(
       return { ok: false, reason: `new failing tests: ${reg.regressed.slice(0, 5).join(" | ")}` };
     }
   }
-  return { ok: false, reason: (res.stderr || res.stdout).slice(-300) };
+  // Prompt 283: temel yoksa ya da kırıklar temelle ayrıştırılamadıysa da okunabilen düşen testler adlandırılır (hata analizi).
+  const names = [...parseFailures(`${res.stdout}\n${res.stderr}`)];
+  const tail = (res.stderr || res.stdout).slice(-300);
+  return { ok: false, reason: names.length > 0 ? `${testNamesLine(names)}\n${tail}` : tail };
 }
 
 /**
@@ -2689,6 +2692,7 @@ export class Phase8Controller {
       let failure: { cmd: string; output: string; returnNo: number; oldTests?: readonly string[] } | undefined;
       let tries = 0;
       let status = "green" as "green" | "red-continued" | "red-stopped" | "unverified";
+      let redNames: string[] = []; // prompt 283: kullanıcı durdurursa düşüş nedeni düşen testleri adlandırır (hata analizi)
       for (;;) {
         tries++;
         this.base = createCodegenBackend({
@@ -2748,6 +2752,7 @@ export class Phase8Controller {
             [SLICE_ASK_NEXT, SLICE_ASK_STOP],
           );
           status = pick === SLICE_ASK_NEXT ? "red-continued" : "red-stopped";
+          redNames = v.kind === "new" ? v.regressed : [...parseFailures(out)];
           break;
         }
         failure = { cmd, output: out, returnNo: tries };
@@ -2777,7 +2782,7 @@ export class Phase8Controller {
         }),
       });
       if (status === "red-stopped") {
-        this.lastFailReason = `phase 8 slice ${slice.index}/${total} still red after ${SLICE_MAX_RETURNS} returns; user stopped`;
+        this.lastFailReason = `phase 8 slice ${slice.index}/${total} still red after ${SLICE_MAX_RETURNS} returns; user stopped${redNames.length > 0 ? `\n${testNamesLine(redNames)}` : ""}`;
         this.lastFailEscalatable = false; // kullanıcı kararı: model gücü tırmandırılmaz
         return false;
       }
@@ -4491,8 +4496,10 @@ export class Phase8Controller {
     // Prompt 231 (deneme 250): düz kırmızıda (regresyon dalına girilmedi) kayıt stderr'in başını taşıyordu (geçen bir testin
     // gürültüsü); ne ileti ne düşüş nedeni düşen testi adlandırıyordu, hata analizi onu 5 dakikada yeniden buldu. Var olan
     // ayrıştırıcı kimlik bulursa kayıt, ileti ve (kapı kararında) düşüş nedeni aynı ad satırını taşır; bulamazsa metinler aynen.
-    this.anchorFailedTests = !pass && !this.baseline ? [...parseFailures(`${res.stdout}\n${res.stderr}`)] : [];
-    if (this.anchorFailedTests.length > 0) {
+    // Prompt 283 (deneme 302): düzeltme kipinde (temel var) kapıyı düşüren testler regresyon listesidir; eskiden boş kalıyordu,
+    // hata analizi yalnız "final tam-suite KIRMIZI" metnini alıp yanlış testi onardı. Regresyon dalının kayıt ve iletisi aynen.
+    this.anchorFailedTests = pass ? [] : this.baseline ? [...anchorNewRegressions] : [...parseFailures(`${res.stdout}\n${res.stderr}`)];
+    if (this.anchorFailedTests.length > 0 && !this.baseline) {
       const namesLine = testNamesLine(this.anchorFailedTests);
       detailTail = `FAIL — ${namesLine}`;
       verdictMsg = `${verdictMsg}\n${namesLine}`;
