@@ -331,33 +331,44 @@ export function testBlocks(lines: readonly string[], python: boolean): Array<{ s
       continue;
     }
     if (!/^\s*(?:describe|context|suite|it|test)(?:\.[\w$]+)*\s*\(/.test(l)) continue;
-    let depth = 0;
-    let opened = false;
-    let q: string | null = null;
-    let end = lines.length - 1;
-    scan: for (let j = i; j < lines.length; j++) {
-      const s = lines[j]!;
-      for (let k = 0; k < s.length; k++) {
-        const c = s[k]!;
-        if (q) {
-          if (c === "\\") k++;
-          else if (c === q) q = null;
-          continue;
-        }
-        if (c === "/" && s[k + 1] === "/") break;
-        if (c === '"' || c === "'" || c === "`") q = c;
-        else if (c === "(" || c === "{" || c === "[") (depth++, (opened = true));
-        else if (c === ")" || c === "}" || c === "]") depth--;
-        if (opened && depth === 0) {
-          end = j;
-          break scan;
-        }
-      }
-      if (q !== "`") q = null; // tek satırlık dize satır sonunda biter
-    }
-    out.push({ start: i, end });
+    out.push({ start: i, end: bracketEnd(lines, i) });
   }
   return out;
+}
+
+/**
+ * SAF: `i`. satırda açılan ilk parantez grubunun kapandığı satır (dize ve `//` yorumu atlanır; kapanmazsa son satır). `body` (prompt
+ * 284, işlev tanımı) verilirse parametre ve tür parantezleri sayılmaz: derinlik 0'daki ilk `{` gövdedir; gövdeden önce derinlik 0'da
+ * `;` gelirse (gövdesiz ok işlevi) o satır. Gövdeden önce `<…>` içindeki `{` (dönüş ya da kısıt türü) gövde sayılmaz.
+ */
+export function bracketEnd(lines: readonly string[], i: number, body = false): number {
+  let angle = 0;
+  let depth = 0;
+  let opened = false;
+  let q: string | null = null;
+  for (let j = i; j < lines.length; j++) {
+    const s = lines[j]!;
+    for (let k = 0; k < s.length; k++) {
+      const c = s[k]!;
+      if (q) {
+        if (c === "\\") k++;
+        else if (c === q) q = null;
+        continue;
+      }
+      if (c === "/" && s[k + 1] === "/") break;
+      if (c === '"' || c === "'" || c === "`") q = c;
+      else if (body && !opened && c === "<") angle++; // tür açısı: `Promise<{ id: number }>`, `<T extends { … }>`
+      else if (body && !opened && c === ">" && s[k - 1] !== "=") angle = Math.max(0, angle - 1);
+      else if (c === "(" || c === "{" || c === "[") {
+        if (!body || (c === "{" && depth === 0 && angle === 0)) opened = true;
+        depth++;
+      } else if (c === ")" || c === "}" || c === "]") depth--;
+      else if (body && !opened && c === ";" && depth === 0) return j;
+      if (opened && depth === 0) return j;
+    }
+    if (q !== "`") q = null; // tek satırlık dize satır sonunda biter
+  }
+  return lines.length - 1;
 }
 
 /**

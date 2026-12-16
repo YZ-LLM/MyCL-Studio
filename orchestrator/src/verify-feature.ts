@@ -60,7 +60,7 @@ import { stripAnsi } from "./strip-ansi.js";
 import { testTokenLines } from "./gate-autofix.js";
 import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
-import { testBlocks } from "./planned-deletion.js";
+import { bracketEnd, testBlocks } from "./planned-deletion.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -935,7 +935,9 @@ export function acceptanceCriteriaSection(acs: readonly AcRecord[]): string {
   return (
     `Approved acceptance criteria of this request (the ONLY behavior your assertions may claim):\n` +
     acs.map((a) => `- ${a.id}: ${a.statement}`).join("\n") +
-    "\nAssert what these criteria state, and name each test after the criteria it covers (e.g. `test('AC2 …')`). Do NOT add " +
+    "\nAssert what these criteria state, and name each test after the criteria it covers (e.g. `test('AC2 …')`): every `test(…)` " +
+    "title, or the title of the `test.describe` around it, carries an approved criterion id; setup checks (e.g. the status of a " +
+    "seeding request) may live in helper functions those tests call. Do NOT add " +
     "assertions about elements or layout the criteria do not mention (navigation controls, menus, other pages); if you must " +
     `click such an element to reach the scenario, read its CSS and responsive rules first (an element hidden at the default ` +
     `${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} viewport is not clickable there). A removal criterion is proven by the removed element being absent.`
@@ -1030,23 +1032,79 @@ export function independentFactsNote(facts: readonly string[]): string {
  * SAF (prompt 282, deneme 301): doğrulama testindeki her `expect` bir onaylı ölçüte bağlı mı — kendisini saran test ya da `describe`
  * başlıklarından biri onaylı bir ölçüt adı (ACn) taşımalı (istem "name each test after the criteria it covers" der; bu onun yapısal
  * denetimi). Bağsız beklentilerin satırları döner (en çok 10); ölçüt yoksa denetim yok (boş).
+ *
+ * Prompt 284 (deneme 303): AC adlı testten ÇAĞRILAN yardımcı işlevin içindeki beklenti (veri tohumlamanın `expect(res.status())`
+ * denetimi) o teste bağlıdır; 303'te bu iki yeniden yazıma ve ~9 dakikaya yol açtı. Ölçü çağrı erişimidir: yardımcı, AC kapsamındaki
+ * bir bloğun (ya da erişilen başka bir yardımcının) içinde adıyla anılıyorsa erişilmiştir. Kanca (`beforeEach` …) kendi kapsamında AC
+ * adlı bir blok varsa bağlıdır. Reddedilen: AC adı taşımayan testteki beklenti, hiçbir AC testinden erişilmeyen beklenti ve beklentisiz
+ * AC adsız test. Kaçırabileceği: erişilen yardımcının İÇERİĞİ denetlenmez (ölçütün söylemediği bir şeyi iddia eden yardımcı geçer).
  */
 export function acBindingErrors(spec: string, acIds: ReadonlySet<string>): string[] {
   if (acIds.size === 0) return [];
   const lines = spec.split("\n");
-  const titleIds = (l: string): string[] => {
-    const m = /^\s*(?:describe|context|suite|it|test)(?:\.[\w$]+)*\s*\(\s*([\x27\x22\x60])((?:\\.|(?!\1).)*)\1/.exec(l);
-    return m ? (m[2]!.match(/\bAC\d+\b/g) ?? []) : [];
+  const scopes = specScopes(lines, acIds);
+  const around = (i: number) => scopes.filter((s) => s.start <= i && i <= s.end).sort((a, b) => b.start - a.start);
+  const acCovered = (s: SpecScope) => around(s.start).some((x) => x.ac && x.kind !== "helper");
+  const hookBound = (h: SpecScope) => {
+    const parent = around(h.start).find((x) => x !== h && x.kind !== "helper");
+    return scopes.some((x) => x.ac && (!parent || (parent.start <= x.start && x.end <= parent.end)));
   };
-  const blocks = testBlocks(lines, false).map((b) => ({ ...b, ids: titleIds(lines[b.start]!) }));
-  const out: string[] = [];
-  for (let i = 0; i < lines.length && out.length < 10; i++) {
-    const l = lines[i]!;
-    if (/^\s*\/\//.test(l) || !/\bexpect(?:\.[\w$]+)*\s*\(/.test(l)) continue;
-    const bound = blocks.some((b) => b.start <= i && i <= b.end && b.ids.some((id) => acIds.has(id)));
-    if (!bound) out.push(`line ${i + 1}: ${l.trim().slice(0, 160)}`);
+  const seeds = scopes.filter((s) => acCovered(s) || (s.kind === "hook" && hookBound(s))); // AC kapsamında tanımlı yardımcı da (eski davranış)
+  const reached = new Set<SpecScope>(seeds);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const h of scopes) {
+      if (h.kind !== "helper" || reached.has(h)) continue;
+      const named = new RegExp(`(?<![\\w$])${h.name!.replace(/\$/g, "\\$")}(?![\\w$])`);
+      if ([...reached].some((r) => lines.slice(r.start, r.end + 1).some((l, k) => r.start + k !== h.start && named.test(l)))) (reached.add(h), (grew = true));
+    }
   }
-  return out;
+  const isExpect = (l: string) => !/^\s*\/\//.test(l) && /\bexpect(?:\.[\w$]+)*\s*\(/.test(l);
+  const out: Array<[number, string]> = [];
+  lines.forEach((l, i) => {
+    if (!isExpect(l)) return;
+    const inn = around(i)[0];
+    if (!inn || !reached.has(inn)) out.push([i, `line ${i + 1}: ${l.trim().slice(0, 160)}`]);
+  });
+  for (const s of scopes) {
+    const leaf = s.kind === "test" && !around(s.start).some((x) => x !== s && x.kind === "test");
+    if (leaf && !acCovered(s) && !lines.slice(s.start, s.end + 1).some(isExpect)) {
+      out.push([s.start, `line ${s.start + 1}: test without an approved criterion id: ${lines[s.start]!.trim().slice(0, 160)}`]);
+    }
+  }
+  return out.sort((a, b) => a[0] - b[0]).slice(0, 10).map(([, e]) => e);
+}
+
+interface SpecScope {
+  start: number;
+  end: number;
+  kind: "container" | "test" | "hook" | "helper";
+  ac: boolean;
+  name?: string;
+}
+
+const SPEC_TITLE = /^\s*(?:describe|context|suite|it|test)(?:\.[\w$]+)*\s*\(\s*([\x27\x22\x60])((?:\\.|(?!\1).)*)\1/;
+const SPEC_HOOK = /^\s*(?:(?:test|it|describe)\.)?(?:beforeEach|afterEach|beforeAll|afterAll)\s*\(/;
+const SPEC_CONTAINER = /^\s*(?:describe|context|suite|test\.describe)\b/;
+const SPEC_HELPER = [
+  /^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*[<(]/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=]*)?=\s*(?:async\s+)?(?:function\b|\(|[\w$]+\s*=>|<)/,
+];
+
+/** SAF (prompt 284): test dosyasının kapsamları — test blokları (AC adlı mı), kancalar ve adlı yardımcı işlevler (gövde aralığıyla). */
+function specScopes(lines: readonly string[], acIds: ReadonlySet<string>): SpecScope[] {
+  const hasAc = (l: string) => (SPEC_TITLE.exec(l)?.[2]?.match(/\bAC\d+\b/g) ?? []).some((id) => acIds.has(id));
+  const scopes: SpecScope[] = testBlocks(lines, false).map((b) => {
+    const l = lines[b.start]!;
+    const kind = SPEC_HOOK.test(l) ? "hook" : SPEC_CONTAINER.test(l) || !SPEC_TITLE.test(l) ? "container" : "test"; // başlıksız `test.use(…)` test değil
+    return { ...b, kind, ac: hasAc(l) };
+  });
+  lines.forEach((l, i) => {
+    if (SPEC_HOOK.test(l) && !scopes.some((s) => s.start === i)) scopes.push({ start: i, end: bracketEnd(lines, i), kind: "hook", ac: false });
+    const name = SPEC_HELPER.map((re) => re.exec(l)?.[1]).find(Boolean);
+    if (name) scopes.push({ start: i, end: bracketEnd(lines, i, true), kind: "helper", ac: false, name });
+  });
+  return scopes;
 }
 
 /** SAF (prompt 282): bağsız beklentilerin sonraki yazıma giden olgusu (İngilizce). */
@@ -1067,14 +1125,22 @@ export async function ensureAcBound(
   const ids = new Set(acs.map((a) => a.id));
   const errors = acBindingErrors(await safeRead(specAbs), ids);
   if (errors.length === 0) return [];
+  // Prompt 284 (deneme 303): ret ve yeniden yazım kayıtsızdı; adım dakikalarca olaysız kalıyordu.
+  const audit = (detail: string) => appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_AC_BINDING_EVENT, caller: "mycl-orchestrator", detail: detail.slice(0, 400) });
+  await audit(`reject n=${errors.length} rewrite | ${errors[0]}`);
   await clearHistory(root, VERIFY_PHASE_ID);
   await regenerate(
     `\n\nYOUR PREVIOUS ATTEMPT HAD ASSERTIONS NOT TIED TO AN APPROVED CRITERION:\n${errors.map((e) => `- ${e}`).join("\n")}\n` +
       "Put every expect(...) inside a test (or test.describe) whose title names the approved criterion id it proves " +
-      "(e.g. test('AC2 …')); delete assertions that no approved criterion states.",
+      "(e.g. test('AC2 …')); setup checks may stay in helper functions those tests call; delete assertions that no approved criterion states.",
   );
-  return acBindingErrors(await safeRead(specAbs), ids);
+  const after = acBindingErrors(await safeRead(specAbs), ids);
+  await audit(after.length === 0 ? "rewrite bound" : `rewrite unbound n=${after.length} | ${after[0]}`);
+  return after;
 }
+
+/** Olay adı (prompt 284): ölçüte bağ denetiminin reddi ve yeniden yazımın sonucu (`reject n=<k> rewrite | …`, `rewrite bound|unbound …`). */
+export const VERIFY_AC_BINDING_EVENT = "verify-ac-binding";
 
 /** SAF (prompt 283): `word` metinde tam sözcük olarak geçiyor mu (harf ya da rakamla bitişik değil; Türkçe harfler dahil). */
 export function containsWord(text: string, word: string): boolean {
@@ -1154,6 +1220,7 @@ export async function independentRealAppRewrite(p: {
   let last: RealAppGateOutcome | null = null;
   for (let attempt = 1; attempt <= VERIFY_INDEPENDENT_MAX_ATTEMPTS; attempt++) {
     const tag = `attempt=${attempt}/${VERIFY_INDEPENDENT_MAX_ATTEMPTS}`;
+    await audit(`start ${tag}`); // prompt 284: deneme başlangıcı da kayıtta (sonuç satırı denemenin sonunda)
     await rm(specAbs, { force: true }); await clearHistory(root, VERIFY_PHASE_ID);
     const sys =
       buildBugGateSystemPrompt(p.intentEn, `${p.slug}-independent`, p.snapshot, p.authConfigured, { acceptanceCriteria: acs }, p.layout) +
@@ -1261,9 +1328,12 @@ export async function runRealAppBugGate(
   emitChatMessage(
     "system",
     deps.synthesized
-      ? "🔬 Gerçek uygulama doğrulaması (E2E) — isteğin temel senaryosunu çalışan uygulamada, gerçek arka uçla uçtan uca deniyorum… (~1-3 dk)"
-      : "🔬 Gerçek uygulama doğrulaması (E2E) — bildirilen bug gerçekten çözüldü mü, çalışan app'te kontrol ediyorum… (~1-3 dk)",
+      ? "🔬 Gerçek uygulama doğrulaması (E2E) — isteğin temel senaryosunu çalışan uygulamada, gerçek arka uçla uçtan uca deniyorum…"
+      : "🔬 Gerçek uygulama doğrulaması (E2E) — bildirilen bug gerçekten çözüldü mü, çalışan app'te kontrol ediyorum…",
   );
+  // Prompt 284 (deneme 303): sabit süre sözü ("~1-3 dk") ölçülen süreyle (tek yazım ~4,5 dk + koşu) uyuşmuyordu, kalktı; adımın
+  // başlangıcı kayıtta. Ad `realapp-verify-` ile başlamaz: o önek açılışta kapının SONUCU olarak okunur (`bootRealAppGateStep`).
+  await appendAudit(state.project_root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: REALAPP_GATE_START_EVENT, caller: "mycl-orchestrator", detail: `synthesized=${deps.synthesized === true} max_calls=${VERIFY_STEP_MAX_CALLS}` });
 
   // TR bug → EN (main ajan İngilizce çalışır). bug_intent_en verilmişse (tam-develop sentezi, intent_summary zaten
   // İngilizce) çeviriyi ATLA — İngilizceyi TR→EN çevirmeni bozar/no-op yapar.
@@ -1341,22 +1411,42 @@ export async function runRealAppBugGate(
  * authConfigured verilmezse hesaplar (Full Test bir kez üretip N kez paylaşır → maliyet). signal ile özellikler-
  * arası iptal (codegen/test öncesi kontrol). Dönüş cannot_run nedenleri: codegen_failed | not_found | error(abort).
  */
-export async function verifyIntentAgainstApp(
-  intentEn: string,
-  deps: {
-    state: State;
-    config: MyclConfig;
-    snapshot?: string;
-    authConfigured?: boolean;
-    context?: VerifyContext;
-    slugPrefix?: string;
-    /** Prompt 230: istek damgası; verilirse test adına girer (`verifySpecSlug`), verilmezse ad bugünkü gibi. */
-    requestTs?: number;
-    signal?: AbortSignal;
-    /** Prompt 249: verilirse doğrulama ve onarım ajanlarının araç çağrıları ada göre sayılır (denetim satırı). */
-    toolCounts?: Record<string, number>;
-  },
-): Promise<{ result: RealAppGateOutcome }> {
+export async function verifyIntentAgainstApp(intentEn: string, deps: VerifyIntentDeps): Promise<{ result: RealAppGateOutcome }> {
+  return verifyIntentCore(intentEn, deps, { left: VERIFY_STEP_MAX_CALLS });
+}
+
+/**
+ * Prompt 284 (deneme 303): gerçek uygulama doğrulaması adımının (ilk yazım, koruma ve bağ yeniden yazımları, onarım turları, bağımsız
+ * yazımlar) toplam model çağrısı sınırı. Bugüne kadar adımın toplam sınırı yoktu (en kötü 7 çağrı, çağrı başına 30 dk); tek yazım ~4,5 dk.
+ * Sınır dolunca çağrı yapılmaz, `{ kind: "failed" }` döner: her çağrı yeri bunu bugünkü "yazım tutmadı" yolu gibi işler, adım hakları
+ * tükenmiş gibi biter. Düşen bir koşu varsa sonuç o koşunun kanıtlı düşüşüdür (sıralı onarım: Faz 16 dönüşü, hata analizi); koşu yoksa
+ * ya da son koşu yeşilse bugünkü "kanıtlanamadı" sonucu. Kanıtsız düşüş (sahte kırmızı) üretilmez.
+ */
+export const VERIFY_STEP_MAX_CALLS = 5;
+/** Olay adı (prompt 284): adım model çağrısı sınırına ulaştı, bir çağrı yapılmadı (`calls=<n> refused`). */
+export const VERIFY_CALL_CAP_EVENT = "verify-call-cap";
+/** Olay adı (prompt 284): gerçek uygulama doğrulaması başladı. `realapp-verify-` öneki kapı SONUCU için ayrılmıştır. */
+export const REALAPP_GATE_START_EVENT = "realapp-gate-start";
+
+interface VerifyCallBudget {
+  left: number;
+}
+
+type VerifyIntentDeps = {
+  state: State;
+  config: MyclConfig;
+  snapshot?: string;
+  authConfigured?: boolean;
+  context?: VerifyContext;
+  slugPrefix?: string;
+  /** Prompt 230: istek damgası; verilirse test adına girer (`verifySpecSlug`), verilmezse ad bugünkü gibi. */
+  requestTs?: number;
+  signal?: AbortSignal;
+  /** Prompt 249: verilirse doğrulama ve onarım ajanlarının araç çağrıları ada göre sayılır (denetim satırı). */
+  toolCounts?: Record<string, number>;
+};
+
+async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget: VerifyCallBudget): Promise<{ result: RealAppGateOutcome }> {
   const { state, config, signal } = deps;
   const aborted = (): boolean => signal?.aborted === true;
   if (aborted()) return { result: { outcome: "cannot_run", reason: "aborted" } };
@@ -1380,7 +1470,7 @@ export async function verifyIntentAgainstApp(
   const codegenOutcome = await runCodegen(
     sysPrompt,
     `Write the Playwright E2E test that reproduces this scenario and proves the behavior is correct: ${intentEn}. Target file: ${specRel}.`,
-    { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
+    { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget },
   );
   if (codegenOutcome.kind === "failed" || codegenOutcome.kind === "aborted") {
     // aborted ≠ üretim hatası (MAHKEME 2026-07-24): iptal/kesinti "uygulanamaz" ile ASLA karışmasın.
@@ -1400,7 +1490,7 @@ export async function verifyIntentAgainstApp(
       sysPrompt +
         `\n\nYOUR PREVIOUS ATTEMPT USED MOCKING — FORBIDDEN. Rewrite ${specRel} with NO mocking: reproduce the scenario against the real backend and assert the correct behavior.`,
       `Rewrite ${specRel} — NO mocking, real backend reproduction of: ${intentEn}.`,
-      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
+      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget },
     );
     specContent = await safeRead(specAbs);
     if (containsMocking(specContent)) {
@@ -1418,7 +1508,7 @@ export async function verifyIntentAgainstApp(
       sysPrompt +
         `\n\nYOUR PREVIOUS ATTEMPT WAS VACUOUS — it had no real assertion (missing expect(...) or used test.skip/test.fixme). A test that asserts nothing proves nothing. Rewrite ${specRel} so it reproduces the scenario and asserts the CORRECT behavior with at least one concrete expect(...). No skipped tests.`,
       `Rewrite ${specRel} with a real assertion (expect) reproducing: ${intentEn}.`,
-      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
+      { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget },
     );
     specContent = await safeRead(specAbs);
     if (containsMocking(specContent) || !hasSubstantiveTest(specContent)) {
@@ -1430,7 +1520,7 @@ export async function verifyIntentAgainstApp(
   // Prompt 282: her beklenti onaylı bir ölçüte bağlı olmalı (yapıyla); bağsız test koşmadan reddedilir, bir kez yeniden yazdırılır,
   // yine bağsızsa olgusuyla bağımsız yazıma gider. Düşüş test hatası sayılırsa (`classifyVerifyFailure`) da aynı yol.
   const acs = deps.context?.acceptanceCriteria ?? [];
-  const gen = { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts };
+  const gen = { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget };
   const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts, codegen: (s, u) => runCodegen(s, u, gen) });
   const bound = await ensureAcBound(state.project_root, specAbs, acs, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel}: every assertion in a test named after the approved criterion it proves, for: ${intentEn}.`, gen));
   if (bound.length > 0) return { result: (aborted() ? null : await rewrite([unboundFact(bound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
@@ -1455,7 +1545,7 @@ export async function verifyIntentAgainstApp(
           `\n\nPREVIOUS RUN FAILED:\n${buildRepairContext(latest)}\nFix ONLY selectors/assertions/navigation that are wrong about the app, or test data that breaks the data rules (a re-run or parallel run collides) — do NOT weaken the correctness assertion.` +
           appBugInstruction(specRel),
         `Fix the test at ${specRel} (selectors or test data only, keep the correctness assertion intact) for: ${intentEn}.`,
-        { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },
+        { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget },
       );
     },
     rerun: () => runGeneratedTest(state.project_root, specRel),
@@ -1496,7 +1586,7 @@ export async function verifyIntentAgainstApp(
       await rounds("weakened");
       // Prompt 186: neden ayrı (hile koruması değil) — kullanıcıya "test koştu, geçti ama onarım beklentiyi değiştirdi" yazılır.
       // Prompt 278: "kanıt sayılmadı" son durum değil — onarımı yapmayan ayrı bir ajan çağrısı ölçütlerden yeni test yazar, bir kez koşar.
-      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts }) });
+      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget }) });
       return { result: independent ?? { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
     }
     await rounds("pass");
@@ -1657,6 +1747,8 @@ interface CodegenDeps {
   toolCtx: ToolContext;
   /** Prompt 249: verilirse ajanın araç çağrıları ada göre buraya sayılır (yazma, MyCL'in kanıt süzgecinden geçenler). */
   toolCounts?: Record<string, number>;
+  /** Prompt 284: gerçek uygulama doğrulaması adımının kalan model çağrısı hakkı; dolunca çağrı yapılmaz (`VerifyCallCapError`). */
+  budget?: VerifyCallBudget;
 }
 
 /**
@@ -1677,6 +1769,13 @@ async function runCodegen(
   initialUserMessage: string,
   deps: CodegenDeps,
 ): Promise<CodegenOutcome> {
+  if (deps.budget) {
+    if (deps.budget.left <= 0) {
+      await appendAudit(deps.state.project_root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_CALL_CAP_EVENT, caller: "mycl-orchestrator", detail: `calls=${VERIFY_STEP_MAX_CALLS} refused` });
+      return { kind: "failed", reason: "verify step model call cap" };
+    }
+    deps.budget.left--;
+  }
   const controller = createCodegenBackend({
     tag: "verify-feature",
     phaseId: VERIFY_PHASE_ID,

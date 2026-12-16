@@ -27,7 +27,7 @@ describe("akış sonu adımlarının süre satırı (prompt 249)", () => {
   it("kablolama: doğrulama ve onarım çağrılarının hepsi sayılır; satırlar geçti ve düştü ayrıntısının sonunda", () => {
     const vf = src("verify-feature.ts");
     const core = vf.slice(vf.indexOf("export async function verifyIntentAgainstApp("), vf.indexOf("export async function writeRealAppFailEvidence("));
-    expect(core.split("{ state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts },").length - 1).toBe(4);
+    expect(core.split("{ state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget },").length - 1).toBe(4); // prompt 284: adım sayacı da
     expect(vf).toContain("...(deps.toolCounts ? { observer: toolCountObserver(deps.toolCounts) } : {}),");
     expect(vf).toContain("return { result: core.result, statePatch: dev.statePatch, toolCounts };");
     const idx = src("index.ts");
