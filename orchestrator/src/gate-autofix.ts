@@ -19,7 +19,7 @@ import { resolveWorkBase } from "./fix/scope.js";
 import { requestIdentityOf } from "./resume-decision.js";
 import {
   approvedOldTestLosses,
-  askOldTestChangeConsent,
+  askOldTestChangesConsent,
   askRuleSuppressionConsent,
   recordRuleSuppressionApproval,
 } from "./behavior-consent-gate.js";
@@ -2024,13 +2024,9 @@ export async function runGateAutofix(
     const supp = viol.filter((v) => v.kind === "rule-suppression");
     const oldFiles = [...new Set(old.map((v) => v.file))];
     const suppFiles = [...new Set(supp.map((v) => v.file))];
-    const decisions = new Map<string, "yes" | "no">();
+    // Prompt 286: bütün eski test dosyaları için tek soru.
+    const decisions = oldFiles.length === 0 ? new Map<string, "yes" | "no">() : await askOldTestChangesConsent(state, config, oldFiles.map((f) => ({ file: f, oldExpectation: obsoleteReports.get(f)!.oldExpectation, newBehavior: obsoleteReports.get(f)!.newBehavior, approvedLoss: old.filter((v) => v.file === f).flatMap((v) => v.lost ?? []) })));
     const suppDecisions = new Map<string, "yes" | "no">();
-    for (const f of oldFiles) {
-      const rep = obsoleteReports.get(f)!;
-      const approvedLoss = old.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
-      decisions.set(f, await askOldTestChangeConsent(state, config, { file: f, oldExpectation: rep.oldExpectation, newBehavior: rep.newBehavior, approvedLoss }));
-    }
     for (const f of suppFiles) {
       const rep = falsePositiveReports.get(f)!;
       const markers = supp.filter((v) => v.file === f).flatMap((v) => v.markers ?? []);
@@ -2664,7 +2660,7 @@ export async function integrityOf(
   }
   return {
     violations: [
-      ...(await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase)),
+      ...(await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved)),
       ...(opts.requestAcTests ? await requestAcTestViolations(state, testChanges) : []),
       ...detectSuppressionViolations(suppression, suppressionApproved),
       ...configViolations,
@@ -2729,7 +2725,8 @@ export async function measureOldTestLosses(
     changes.push({ rel: c.path, before, after });
   }
   const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
-  return { ok: true, violations: await approvePlanDeletionLosses(state, await approveSecurityFixLosses(state, violations, changes), changes), unknown };
+  const kept = await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved);
+  return { ok: true, violations: await approvePlanDeletionLosses(state, kept, changes), unknown };
 }
 
 /** Prompt 281: eski testteki kayıp bu işin yapı planının sildiği modüle bağlı; soru sorulmadan onaylandı (`<dosya> units=N silinen=<modül>`). */
@@ -2954,6 +2951,182 @@ export async function approveSecurityFixLosses(
       "system",
       `ℹ️ ${v.file}: MyCL'in önceki istekte yazdığı doğrulama testinde yalnız güvenlik taramasının işaretlediği satırlar değişti, iddiaların hepsi aynı — onaylı, soru sorulmadı.`,
     );
+  }
+  return out;
+}
+
+/** Prompt 286: eski testteki kayıp, şartnamenin açıkça değiştirdiği (ya da aynı dosyada onaylanmış) değer değişikliğiyle birebir yeni hâle dönüştü (`<dosya> units=N şartname=a onay=b`). */
+export const OLD_TEST_SPEC_CHANGE_APPROVED_EVENT = "old-test-spec-change-approved";
+
+/**
+ * SAF (prompt 286, deneme 308): onaylı şartnamenin açıkça söylediği sayı değişiklikleri, eski → yeni: "14 günden 21 güne",
+ * "14'ten 21'e", "14 TL'den 21 TL'ye", "30 dakikadan 45 dakikaya", "14 gün yerine 21 gün", "increase … from 14 to 21",
+ * "21 days instead of 14", "14 → 21" (cümle sonu ve virgül dahil). Türkçe ayrılma/yönelme kalıbında iki yanın birimi aynı olmalıdır
+ * ("10 elmadan 3 tane", "50 öğrenciden 30 kişiye" değişiklik değil); İngilizce "from … to" kalıbının önünde değişiklik fiili
+ * (increase, decrease, raise, reduce, lower, extend, shorten, change) olmalıdır. Ardından "kadar", "arası", "arasında", "range" ya da
+ * "inclusive" gelen eşleşme aralıktır, alınmaz. Aynı eski değer iki farklı yeni değere gidiyorsa (belirsiz) o değer alınmaz.
+ */
+export function specValueChanges(spec: string): Map<string, string> {
+  const N = String.raw`(\d+)`;
+  const W = String.raw`(?:\s*\p{L}+)?`;
+  const NUM_END = String.raw`(?![.,]?\d)`;
+  const RANGE = String.raw`(?!\s*(?:kadar|aras[ıi](?:nda)?|range|inclusive)(?!\p{L}))`;
+  const VERB = String.raw`\b(?:increas|decreas|rais|reduc|lower|extend|shorten|chang)(?:e|es|ed|ing)?\b[^.\n]{0,40}?`;
+  const pats: ReadonlyArray<readonly [RegExp, "tr" | "fwd" | "rev"]> = [
+    [new RegExp(String.raw`(?<![\d.,])${N}\s*(\p{L}*?)['’]?(?:dan|den|tan|ten)\s+${N}\s*(\p{L}*?)['’]?(?:ye|ya|e|a)(?!\p{L})${RANGE}`, "giu"), "tr"],
+    [new RegExp(String.raw`(?<![\d.,])${N}${W}\s+yerine\s+${N}${NUM_END}${RANGE}`, "giu"), "fwd"],
+    [new RegExp(String.raw`${VERB}\bfrom\s+${N}${W}\s+to\s+${N}${NUM_END}${RANGE}`, "giu"), "fwd"],
+    [new RegExp(String.raw`(?<![\d.,])${N}${W}\s+instead\s+of\s+${N}${NUM_END}${RANGE}`, "giu"), "rev"],
+    [new RegExp(String.raw`(?<![\d.,])${N}${W}\s*(?:→|->)\s*${N}${NUM_END}${RANGE}`, "gu"), "fwd"],
+  ];
+  const out = new Map<string, string>();
+  const conflict = new Set<string>();
+  for (const [re, kind] of pats)
+    for (const m of spec.matchAll(re)) {
+      if (kind === "tr" && m[2]!.toLocaleLowerCase("tr") !== m[4]!.toLocaleLowerCase("tr")) continue;
+      const [from, to] = kind === "rev" ? [m[2]!, m[1]!] : kind === "tr" ? [m[1]!, m[3]!] : [m[1]!, m[2]!];
+      if (from === to) continue;
+      if (out.has(from) && out.get(from) !== to) conflict.add(from);
+      else out.set(from, to);
+    }
+  for (const k of conflict) out.delete(k);
+  return out;
+}
+
+/**
+ * SAF (prompt 286): sözcük dizisinde eski değerleri yenisiyle değiştir. Tek başına sayı sözcüğü (ondalık parçası değil: yanında `.`
+ * yok) ve dize içinde harf, rakam, alt çizgi, nokta, virgül, tire, bölü ya da iki noktayla bitişik olmayan sayı (tarih, saat, `user14` değil).
+ */
+function substituteValues(tokens: readonly string[], map: ReadonlyMap<string, string>): string[] {
+  return tokens.map((t, i) => {
+    if (map.has(t)) return tokens[i - 1] === "." || tokens[i + 1] === "." ? t : map.get(t)!;
+    if (!/^["'`]/.test(t)) return t;
+    return t.replace(/(?<![\p{L}\d_.,\-/:])\d+(?![\p{L}\d_.,\-/:])/gu, (n) => map.get(n) ?? n);
+  });
+}
+
+/** SAF (prompt 286): yeni hâlde tabana göre EKLENEN satırlar (tam sözcük dizisi, çoklu küme). Tabanda zaten olan satır sayılmaz. */
+function addedTokenLines(base: string, after: string, rel: string): string[] {
+  const join = (t: string) => testTokenLines(t, rel).filter((k) => k.length > 0).map((k) => k.join(" "));
+  return multisetMinus(join(after), join(base));
+}
+
+/**
+ * SAF (prompt 286): kayıp birimlerden (`lostExpectations` biçimi), tabandaki satırı değer değişikliğiyle (`map`) BİREBİR yeni hâlde
+ * EKLENMİŞ bir satıra dönüşenler. Karşılaştırma tam satırladır (kayıt kimliğinin 200 karakter kırpması değil); her eklenen satır bir
+ * kez kullanılır (iki kopyadan biri değişip öteki silindiyse silinen onaylanmaz). Satırda başka bir şey de değiştiyse birim dönmez.
+ */
+export function valueChangeUnits(base: string, after: string, rel: string, lost: readonly string[], map: ReadonlyMap<string, string>): string[] {
+  if (map.size === 0 || lost.length === 0) return [];
+  const pool = addedTokenLines(base, after, rel);
+  const baseLines = testTokenLines(base, rel).filter((k) => k.length > 0);
+  const used = new Set<number>();
+  const out: string[] = [];
+  for (const u of lost) {
+    // Kayıt kimliği 200 karakterde kırpılır: aynı kimliği taşıyan farklı taban satırları varsa hangisinin kaybolduğu bilinmez, onay yok.
+    if (new Set(baseLines.filter((k) => lostItem(k.join(" ")) === u).map((k) => k.join(" "))).size > 1) continue;
+    for (let i = 0; i < baseLines.length; i++) {
+      const k = baseLines[i]!;
+      if (used.has(i) || lostItem(k.join(" ")) !== u) continue;
+      const s = substituteValues(k, map).join(" ");
+      const at = s === k.join(" ") ? -1 : pool.indexOf(s);
+      if (at < 0) continue;
+      pool.splice(at, 1);
+      used.add(i);
+      out.push(u);
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 286): aynı dosyada onaylanmış satırlardan öğrenilen sayı değişiklikleri — onaylı taban satırıyla yalnız sayı sözcüklerinde
+ * farklı, aynı uzunlukta ve yeni hâlde EKLENMİŞ satırlar (tabanda zaten olan ilgisiz satırdan öğrenilmez). Bir satırın adayları farklı
+ * eşleme verirse (belirsiz) o satırdan öğrenilmez; çelişen eşleme alınmaz.
+ */
+export function learnedValueChanges(base: string, after: string, rel: string, approved: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (approved.length === 0) return out;
+  const ok = new Set(approved);
+  const added = addedTokenLines(base, after, rel).map((l) => l.split(" "));
+  for (const k of testTokenLines(base, rel)) {
+    if (k.length === 0 || !ok.has(lostItem(k.join(" ")))) continue;
+    const found = new Set<string>();
+    let pairs: [string, string][] = [];
+    for (const a of added) {
+      if (a.length !== k.length) continue;
+      const diff: [string, string][] = [];
+      let numericOnly = true;
+      for (let i = 0; i < k.length && numericOnly; i++) {
+        if (k[i] === a[i]) continue;
+        if (/^\d+$/.test(k[i]!) && /^\d+$/.test(a[i]!) && k[i - 1] !== "." && k[i + 1] !== ".") diff.push([k[i]!, a[i]!]);
+        else numericOnly = false;
+      }
+      if (!numericOnly || diff.length === 0) continue;
+      found.add(JSON.stringify(diff));
+      pairs = diff;
+    }
+    if (found.size !== 1) continue;
+    if (pairs.some(([x, y]) => (out.get(x) ?? y) !== y)) continue;
+    for (const [x, y] of pairs) out.set(x, y);
+  }
+  return out;
+}
+
+const valueChangeAnnounced = new Set<string>();
+
+/**
+ * I/O (prompt 286, deneme 308): istekte açıkça istenen davranış değişikliği için eski test sorusu çıkmasın; bir kez onaylanan
+ * değişiklik aynı işin sonraki düzeltme turlarında da onaylı sayılsın. Eski testin kaybından, tabandaki satırı (1) onaylı şartnamenin
+ * açık değer değişikliğiyle (`specValueChanges`) ya da (2) aynı dosyada bu işte onaylanmış satırlardan öğrenilen değişiklikle
+ * (`learnedValueChanges`; kullanıcının "evet"i, Faz 9 "şartname istiyor", şartname onayı) BİREBİR yeni hâle dönüşen satırlar ihlalden
+ * düşer (soru sorulmaz). Onay kayda yazılmaz: her ölçüm şimdiki içerikle yeniden karar verir; içerik başına bir kez
+ * `old-test-spec-change-approved` olayı ve görünür satır. Silinen test, başka bir şeyi de değişen satır ve şartnamenin söylemediği
+ * değer (ör. hesaplanmış tarih) ihlal kalır; onlar için soru yine çıkar. Kalan ihlaller döner.
+ */
+export async function approveValueChangeLosses(
+  state: State,
+  violations: IntegrityViolation[],
+  changes: ReadonlyArray<{ rel: string; before: string | null; after: string | null; base?: string | null }>,
+  approved: ReadonlyMap<string, readonly string[]>,
+): Promise<IntegrityViolation[]> {
+  if (!violations.some((v) => v.kind === "old-test-expectation")) return violations;
+  const spec = specValueChanges((await readApprovedSpec(state).catch(() => null)) ?? "");
+  const out: IntegrityViolation[] = [];
+  for (const v of violations) {
+    const c = changes.find((x) => x.rel === v.file);
+    const base = c?.base === undefined ? c?.before : c.base;
+    const lost = v.lost ?? [];
+    if (v.kind !== "old-test-expectation" || typeof base !== "string" || typeof c?.after !== "string" || lost.includes(OLD_TEST_DELETED_MARK)) {
+      out.push(v);
+      continue;
+    }
+    const fromSpec = valueChangeUnits(base, c.after, v.file, lost, spec);
+    const fromApproval = valueChangeUnits(base, c.after, v.file, multisetMinus(lost, fromSpec), learnedValueChanges(base, c.after, v.file, approved.get(v.file) ?? []));
+    const take = [...fromSpec, ...fromApproval];
+    if (take.length === 0) {
+      out.push(v);
+      continue;
+    }
+    const seen = `${state.project_root}\0${v.file}\0${c.after}`;
+    if (!valueChangeAnnounced.has(seen)) {
+      valueChangeAnnounced.add(seen);
+      await appendAudit(state.project_root, {
+        ts: Date.now(),
+        phase: state.current_phase,
+        event: OLD_TEST_SPEC_CHANGE_APPROVED_EVENT,
+        caller: "mycl-orchestrator",
+        detail: `${v.file} units=${take.length} şartname=${fromSpec.length} onay=${fromApproval.length}`.slice(0, 300),
+      }).catch((e) => log.warn("gate-autofix", "şartname onayı kaydı yazılamadı", e));
+      emitChatMessage(
+        "system",
+        `ℹ️ ${v.file}: eski testin ${take.length} satırı yalnız ${fromSpec.length > 0 ? "onaylı şartnamenin açıkça değiştirdiği" : "bu işte onaylanmış"} değerle değişti — onaylı, soru sorulmadı.`,
+      );
+    }
+    const rest = multisetMinus(lost, take);
+    if (rest.length === 0) continue;
+    out.push({ ...v, lost: rest, reason: `${v.file}: bu istekten önce var olan testin ${rest.length} yeri değişti ya da silindi (ilk: \`${rest[0]!.slice(0, 160)}\`)` });
   }
   return out;
 }

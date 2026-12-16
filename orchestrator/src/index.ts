@@ -99,6 +99,7 @@ import { clearClarifyLog } from "./clarify-log.js";
 import { SerialWorkQueue } from "./serial-queue.js";
 import {
   runDast,
+  runFastPentestWithRetries,
   findingToTaskText,
   severityToPriority,
   dedupeFindingsByTemplate,
@@ -12648,7 +12649,7 @@ async function runPhase17Pentest(
   setPentestActive(true);
   let res;
   try {
-    res = await runDast(state, { profile: "fast" });
+    res = await runFastPentestWithRetries(state, { say: (t) => emitChatMessage("system", t) }); // prompt 286: dışarıdan kesilirse yeniden
   } finally {
     setPentestActive(false);
   }

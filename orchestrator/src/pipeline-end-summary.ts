@@ -107,6 +107,10 @@ export function oldTestChanges(events: ReadonlyArray<{ event?: string; phase?: n
       if (m) add(m[1]!, `Faz ${m[2]} kapı düzeltmesi`);
     } else if (e.event === "regression-old-test-approved") {
       add(d.replace(/ units=\d+$/, ""), "Faz 9, şartname istiyor onayı");
+    } else if (e.event === "old-test-spec-change-approved") {
+      // Prompt 286: `<dosya> units=N şartname=a onay=b` — şartnamenin açık değer değişikliği ya da bu işte onaylanmış değişiklik.
+      const m = /^(.+?) units=\d+ şartname=(\d+)/.exec(d);
+      if (m) add(m[1]!, m[2] !== "0" ? "şartname onayıyla" : "bu işteki onayla");
     }
   }
   return out;

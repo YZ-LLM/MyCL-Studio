@@ -208,8 +208,8 @@ describe("eski MyCL doğrulama dosyasında güvenlik düzeltmesinin sınırı (d
     expect(assertionTails("await expect.soft(x).toBe(2);", REL)).toEqual([". toBe ( 2 )"]);
   });
   it("kablolama: Faz 8 ve kapı düzeltmesinin ölçüsü ile akış sonu ölçüsü aynı onaydan geçer; onay kayda yazılmaz, her ölçüm içerikle karar verir", () => {
-    expect(ga).toContain("...(await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase)),");
-    expect(ga).toContain("return { ok: true, violations: await approvePlanDeletionLosses(state, await approveSecurityFixLosses(state, violations, changes), changes), unknown };");
+    expect(ga).toContain("...(await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved)),"); // prompt 286: değer değişikliği onayı dışta
+    expect(ga).toContain("const kept = await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved); return { ok: true, violations: await approvePlanDeletionLosses(state, kept, changes), unknown };");
     expect(ga).toContain("if (sorted(base) !== sorted(after)) { securityFixAllowanceCache.set(key, null); return null; }");
     expect(ga).toContain('if (now.kind === "skipped" || now.skipped.length > 0) transient = true; else if (now.kind === "clean") {');
     expect(ga).toContain('if (was.kind === "findings") units = securityFixUnits(base, after, rel, was.findings);');

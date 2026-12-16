@@ -29,7 +29,7 @@ It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React in
 | 5 | UI Build | Writes the interface, starts the application and opens it in the browser. |
 | 6 | UI Review | Presents the interface for your review and waits for your decision; if the interface changes after approval, the review is requested once more. |
 | 7 | Database Design | Designs the database schema. |
-| 8 | BDD + TDD Implementation | Writes the tests first, then the code; when there is a structure plan, it works in a separate session per acceptance criterion, and MyCL itself checks each slice's tests and that the old tests are preserved. Files the plan says to delete are deleted by MyCL itself, with a backup, before the code is written (agents can not delete files). |
+| 8 | BDD + TDD Implementation | Writes the tests first, then the code; when there is a structure plan, it works in a separate session per acceptance criterion, and MyCL itself checks each slice's tests and that the old tests are preserved. Files the plan says to delete are deleted by MyCL itself, with a backup, before the code is written (agents can not delete files). If the approved spec explicitly changes a value (e.g. 21 days instead of 14), old test lines changed only by that value pass without a question; when a question is needed, one question covers all affected old tests. |
 | 9 | Risk Review | Reviews the risks and immediately fixes what needs to be fixed. |
 | 10 | Lint | Runs the project's lint tool and MyCL's code quality checks. |
 | 11 | Simplification | Measures duplication in the product code. |
@@ -38,7 +38,7 @@ It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React in
 | 14 | Unit Tests | Runs the unit tests. |
 | 15 | Integration Tests | Runs the integration tests. |
 | 16 | E2E Tests | Runs end-to-end tests in the browser. |
-| 17 | Penetration Test | Runs a quick penetration scan on the running application (it kicks in once the project is 6 months old). |
+| 17 | Penetration Test | Runs a quick penetration scan on the running application (it kicks in once the project is 6 months old). If the scan is cut off from outside MyCL, it is retried, first with the same settings, then with a lighter load; it never counts as passed. |
 
 The phases run in order: a phase starts only when the ones before it are closed. If a later phase whose turn has not come yet is requested (from the sidebar, a model decision or a fix), the flow continues from the first phase that is not closed and the reason is written to the chat; the request is kept and the phase runs when its turn comes. Going back to a closed phase is allowed. Phase 1 always starts through a single entry path; the end of the flow (verdict, summary) runs only when Phase 17 is closed ([details](docs/fazlar.md#nasıl-çalışır)).
 

@@ -36,6 +36,7 @@ import {
 } from "./intent-router/handlers/command.js";
 import { devServerCandidates } from "./dev-server-command.js";
 import { log } from "./logger.js";
+import { pentestFailureDetail } from "./phase-17-decision.js";
 import { isProcessAliveSync } from "./process-utils.js";
 import { safeEnv } from "./safe-env.js";
 import type { State } from "./types.js";
@@ -75,6 +76,8 @@ export interface DastProfile {
     timeoutMs: number;
     /** Verilirse yalnız bu şablon aileleri (`-t`) koşar; yoksa nuclei'nin tüm şablonları. */
     templates?: readonly string[];
+    /** Prompt 286: verilirse nuclei eşzamanlılığı (`-c`, `-bs`); düşük yüklü yeniden deneme. Yoksa nuclei varsayılanı. */
+    concurrency?: number;
   };
   /** nuclei'ye verilecek URL tavanı. */
   maxScanUrls: number;
@@ -546,6 +549,7 @@ export function buildNucleiArgs(
     "-severity",
     profile.nuclei.severities,
     ...(profile.nuclei.templates ?? []).flatMap((t) => ["-t", t]),
+    ...(profile.nuclei.concurrency ? ["-c", String(profile.nuclei.concurrency), "-bs", String(profile.nuclei.concurrency)] : []),
     // PAZARLIKSIZ (her iki profilde): yıkıcı/DoS/fuzz şablonları asla koşmaz.
     "-exclude-tags",
     "intrusive,dos,fuzz",
@@ -791,11 +795,13 @@ async function ensureNucleiTemplatesUpdated(cwd: string): Promise<boolean> {
 
 export async function runDast(
   state: State,
-  opts?: { updateTemplates?: boolean; noAutologin?: boolean; profile?: DastProfileId },
+  opts?: { updateTemplates?: boolean; noAutologin?: boolean; profile?: DastProfileId; lowLoad?: boolean },
 ): Promise<DastResult> {
   // Profil VARSAYILANI "full" → 🛡️ butonunun bugünkü davranışı BİREBİR korunur (KATI #14).
   // Faz 17'nin otomatik koşumu "fast" geçer. Açık `opts` alanları profili EZER (geriye uyum).
-  const profile = DAST_PROFILES[opts?.profile ?? "full"];
+  const picked = DAST_PROFILES[opts?.profile ?? "full"];
+  // Prompt 286: düşük yüklü yeniden deneme yalnız nuclei eşzamanlılığını düşürür (şablonlar, hız ve süre aynı).
+  const profile = opts?.lowLoad ? { ...picked, nuclei: { ...picked.nuclei, concurrency: DAST_LOW_LOAD_CONCURRENCY } } : picked;
   // YZLLM 2026-06-20: login modülünü autologin BYPASS'lamadan test et — `mycl_no_autologin`
   // çerezi katana+nuclei'ye eklenir → app otomatik dev-oturumu açmaz, gerçek login akışı taranır.
   const headers = opts?.noAutologin ? ["Cookie: mycl_no_autologin=1"] : [];
@@ -990,4 +996,62 @@ export async function runDast(
       }
     }
   }
+}
+
+/** Prompt 286: düşük yüklü yeniden denemede nuclei eşzamanlılığı (varsayılan 25 şablon × 25 adres yerine 5 × 5). */
+export const DAST_LOW_LOAD_CONCURRENCY = 5;
+
+/**
+ * Prompt 286 (deneme 308): MyCL dışından kesilen hızlı taramanın yeniden deneme sırası — ilk denemeden sonra önce aynı ayarla (geçici
+ * kesinti), sonra düşük yükle (bellek darlığı). Her deneme `phase-17-scan-retry` olayıyla kayda yazılır.
+ */
+export const PENTEST_RETRY_LOADS = ["same", "low"] as const;
+export const PENTEST_RETRY_EVENT = "phase-17-scan-retry";
+const PENTEST_RETRY_WAIT_MS = 5_000;
+
+/** SAF (prompt 286): denemeler tükenince kullanıcıya düz Türkçe: ne oldu, kimin hatası değil, ne yapmalı. */
+export function pentestRetriesExhaustedText(res: DastResult, attempts: number): string {
+  const p = res.progress ? ` Son denemede taramanın yüzde ${res.progress.percent}'i tamamlanmıştı (${res.progress.requests}/${res.progress.total} istek).` : "";
+  return (
+    `⏹ Güvenlik taraması ${attempts} kez denendi; her seferinde MyCL'in dışından gelen bir sinyalle durduruldu (son deneme düşük yükle).${p} ` +
+    "Bu MyCL'in ya da projenin hatası değil: genelde makinenin belleği daralınca ya da bir güvenlik yazılımı taramayı durdurunca olur. " +
+    "Tarama tamamlanmadı, sonuç temiz DEĞİL; bu iş kısmî kaldı. Ne yapmalı: makinedeki ağır programları kapatıp 🛡️ Güvenlik Taraması " +
+    "butonuyla taramayı yeniden başlat."
+  );
+}
+
+/**
+ * I/O (prompt 286): Faz 17'nin hızlı taraması. Tarama MyCL dışından bir sinyalle kesilirse (`killed_by_signal`; başlar başlamaz
+ * durdurulan `killed_at_start` işletim sistemi engelidir, zaman aşımı MyCL'in kendi sınırıdır — ikisi yeniden denenmez) bu bir tarama
+ * sonucu değildir: `PENTEST_RETRY_LOADS` sırasıyla yeniden koşulur, her deneme kayda ve sohbete yazılır. Tarama hiçbir biçimde
+ * "geçti" sayılmaz; denemeler tükenirse sonuç yine `ok: false` (Faz 17 görünür atlama yazar, hüküm KISMİ) ve ileti düz Türkçedir.
+ */
+export async function runFastPentestWithRetries(
+  state: State,
+  deps: {
+    run?: typeof runDast;
+    sleep?: (ms: number) => Promise<void>;
+    say?: (text: string) => void;
+  } = {},
+): Promise<DastResult> {
+  const run = deps.run ?? runDast;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let res = await run(state, { profile: "fast" });
+  const total = PENTEST_RETRY_LOADS.length + 1;
+  for (let i = 0; i < PENTEST_RETRY_LOADS.length && res.error === "killed_by_signal"; i++) {
+    const load = PENTEST_RETRY_LOADS[i]!;
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: 17,
+      event: PENTEST_RETRY_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `attempt=${i + 2}/${total} load=${load} after=${pentestFailureDetail(res)}`.slice(0, 300),
+    }).catch(() => {});
+    deps.say?.(
+      `🔁 Sızma testi MyCL'in dışından kesildi; yeniden deneniyor (${i + 2}/${total}${load === "low" ? ", düşük yükle" : ", aynı ayarla"}).`,
+    );
+    await sleep(PENTEST_RETRY_WAIT_MS);
+    res = await run(state, { profile: "fast", ...(load === "low" ? { lowLoad: true } : {}) });
+  }
+  return res.error === "killed_by_signal" ? { ...res, summary_tr: pentestRetriesExhaustedText(res, total) } : res;
 }

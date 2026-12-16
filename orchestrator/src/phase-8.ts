@@ -142,7 +142,7 @@ import {
   type PostFixInstall,
 } from "./gate-autofix.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
-import { askConsentChoice, askOldTestChangeConsent } from "./behavior-consent-gate.js";
+import { askConsentChoice, askOldTestChangesConsent } from "./behavior-consent-gate.js";
 import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
@@ -2826,16 +2826,24 @@ export class Phase8Controller {
   ): Promise<void> {
     const root = this.state.project_root;
     const baseRef = (await oldTestGuardContext(this.state)).baseRef;
+    // Prompt 286: bütün dosyalar için tek soru (aynı karar); karar dosya başına kayda yazılır.
+    const decisions = await askOldTestChangesConsent(
+      this.state,
+      this.config,
+      files.map((f) => {
+        const approvedLoss = lost.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
+        const rep = reports.get(f);
+        return {
+          file: f,
+          oldExpectation: rep?.oldExpectation ?? `the old test checked: ${approvedLoss.slice(0, 3).join(" | ").slice(0, 300)}`,
+          newBehavior:
+            rep?.newBehavior ?? `this request's Phase 8 changed or removed these checks and did not restore them after ${SLICE_MAX_RETURNS} returns`,
+          approvedLoss,
+        };
+      }),
+    );
     for (const f of files) {
-      const approvedLoss = lost.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
-      const rep = reports.get(f);
-      const d = await askOldTestChangeConsent(this.state, this.config, {
-        file: f,
-        oldExpectation: rep?.oldExpectation ?? `the old test checked: ${approvedLoss.slice(0, 3).join(" | ").slice(0, 300)}`,
-        newBehavior:
-          rep?.newBehavior ?? `this request's Phase 8 changed or removed these checks and did not restore them after ${SLICE_MAX_RETURNS} returns`,
-        approvedLoss,
-      });
+      const d = decisions.get(f) ?? "no";
       await appendAudit(root, { ts: Date.now(), phase: 8, event: "phase-8-old-test-consent", caller: "mycl-orchestrator", detail: `${d} ${f}`.slice(0, 300) });
       if (d === "yes") continue;
       const base = baseRef !== null ? await readFileAtRef(root, baseRef, f) : undefined;
@@ -3819,13 +3827,9 @@ export class Phase8Controller {
       const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
       if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {
         const files = [...new Set(oldViolations.map((v) => v.file))];
-        let allYes = true;
-        for (const f of files) {
-          const rep = reports.get(f)!;
-          const approvedLoss = oldViolations.filter((v) => v.file === f).flatMap((v) => v.lost ?? []);
-          const d = await askOldTestChangeConsent(this.state, this.config, { file: f, oldExpectation: rep.oldExpectation, newBehavior: rep.newBehavior, approvedLoss });
-          if (d !== "yes") allYes = false;
-        }
+        // Prompt 286: bütün dosyalar için tek soru.
+        const ds = await askOldTestChangesConsent(this.state, this.config, files.map((f) => ({ file: f, oldExpectation: reports.get(f)!.oldExpectation, newBehavior: reports.get(f)!.newBehavior, approvedLoss: oldViolations.filter((v) => v.file === f).flatMap((v) => v.lost ?? []) })));
+        const allYes = files.every((f) => ds.get(f) === "yes");
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
           phase: 8,

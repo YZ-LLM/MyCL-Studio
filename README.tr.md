@@ -29,7 +29,7 @@ Yapay zekâ modelleri kod yazabiliyor ama adım atlıyor, unutuyor, sınamadan "
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
 | 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |
 | 7 | Veritabanı Tasarımı | Veritabanı şemasını tasarlar. |
-| 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar; yapı planı varsa kabul ölçütü başına ayrı oturumlarda, her dilimin testini ve eski testlerin korunduğunu MyCL ölçer. Planın silinecek dediği dosyaları kod yazılmadan önce MyCL kendisi yedekli siler (ajanlar dosya silemez). |
+| 8 | BDD + TDD Uygulama | Önce testleri, sonra kodu yazar; yapı planı varsa kabul ölçütü başına ayrı oturumlarda, her dilimin testini ve eski testlerin korunduğunu MyCL ölçer. Planın silinecek dediği dosyaları kod yazılmadan önce MyCL kendisi yedekli siler (ajanlar dosya silemez). Onaylı şartname bir değeri açıkça değiştiriyorsa (ör. 14 gün yerine 21 gün) yalnız o değerle değişen eski test satırları soru sorulmadan geçer; soru gerekirse etkilenen bütün eski testler için tek soru sorulur. |
 | 9 | Risk İncelemesi | Riskleri inceler, düzeltilmesi gerekenleri hemen düzeltir. |
 | 10 | Lint | Projenin lint aracını ve MyCL'in kod kalitesi denetimlerini koşturur. |
 | 11 | Sadeleştirme | Ürün kodundaki kopyayı ölçer. |
@@ -38,7 +38,7 @@ Yapay zekâ modelleri kod yazabiliyor ama adım atlıyor, unutuyor, sınamadan "
 | 14 | Birim Testler | Birim testlerini koşturur. |
 | 15 | Entegrasyon Testleri | Entegrasyon testlerini koşturur. |
 | 16 | E2E Testler | Tarayıcıda uçtan uca testleri koşturur. |
-| 17 | Sızma Testi | Çalışan uygulamada hızlı sızma taraması yapar (proje 6 aylık olunca devreye girer). |
+| 17 | Sızma Testi | Çalışan uygulamada hızlı sızma taraması yapar (proje 6 aylık olunca devreye girer). Tarama MyCL dışından kesilirse önce aynı ayarla, sonra düşük yükle yeniden denenir; hiçbir zaman geçti sayılmaz. |
 
 Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; istek saklanır ve faz sırası gelince koşar. Kapanmış bir faza geri dönmek serbesttir. Faz 1 her zaman tek yoldan başlar; akış sonu (hüküm, özet) yalnız Faz 17 kapanınca koşar ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
 

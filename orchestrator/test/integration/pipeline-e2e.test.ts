@@ -65,6 +65,7 @@ vi.mock("node:child_process", async (orig) => ({
 vi.mock("../../src/dast-runner.js", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   runDast: vi.fn(async () => ({ ok: true, findings_count: 0, summary_tr: "🔪 (test) temiz", summary: "" })),
+  runFastPentestWithRetries: vi.fn(async () => ({ ok: true, findings_count: 0, summary_tr: "🔪 (test) temiz", summary: "" })), // prompt 286
 }));
 vi.mock("../../src/smoke-test.js", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),

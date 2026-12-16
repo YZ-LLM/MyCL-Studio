@@ -37,6 +37,12 @@ vi.mock("../src/ipc.js", async (orig) => ({
 vi.mock("../src/behavior-consent-gate.js", async (orig) => ({
   ...(await orig<typeof import("../src/behavior-consent-gate.js")>()),
   askOldTestChangeConsent: h.consent,
+  // Prompt 286: çağıranlar toplu biçimi kullanır; sahte her dosya için tekli sahteyi çağırır (eski sayımlar korunur).
+  askOldTestChangesConsent: async (s: unknown, c: unknown, qs: Array<{ file: string }>) => {
+    const m = new Map<string, "yes" | "no">();
+    for (const q of qs) m.set(q.file, await (h.consent as (a: unknown, b: unknown, q: unknown) => Promise<"yes" | "no">)(s, c, q));
+    return m;
+  },
   askRuleSuppressionConsent: h.suppConsent,
 }));
 

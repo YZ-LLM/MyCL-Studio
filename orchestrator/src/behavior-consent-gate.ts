@@ -129,45 +129,76 @@ async function askOneBehavior(
 const OLD_TEST_YES = "Evet, davranış değişsin";
 const OLD_TEST_NO = "Hayır, eski davranış kalsın";
 
+/** Eski test beklentisi değişikliği sorusunun bir dosyası. */
+export interface OldTestChangeQuestion {
+  file: string;
+  oldExpectation: string;
+  newBehavior: string;
+  approvedLoss: readonly string[];
+}
+
 /**
  * Kapı düzelticisi "eski beklenti bu isteğin değişikliğiyle geçersiz" dediğinde (yapılandırılmış bildirim) sorulur: eski beklenti,
  * yeni davranış, iki seçenek. Karar `behavior-consent.jsonl`'e `old-test-change` kapsamıyla yazılır (akış sonu emniyeti okur).
+ * Tek dosyalık biçim; `askOldTestChangesConsent` ile aynı yoldur.
  */
-export async function askOldTestChangeConsent(
+export async function askOldTestChangeConsent(state: State, config: MyclConfig, q: OldTestChangeQuestion): Promise<ConsentDecision> {
+  return (await askOldTestChangesConsent(state, config, [q])).get(q.file) ?? "no";
+}
+
+/**
+ * Prompt 286 (deneme 308: aynı karar için dört ayrı soru): aynı anda değişen bütün eski test dosyaları için TEK soru (etkilenen
+ * dosyalar ve her birinin eski beklentisi listelenir); karar her dosyaya ayrı kayıt olarak yazılır. Bu istekte aynı dosyanın aynı
+ * eski beklentisi zaten sorulduysa (prompt 281) o dosya sorulmaz, önceki karar yeni kayıplar için de kayda yazılır.
+ */
+export async function askOldTestChangesConsent(
   state: State,
   config: MyclConfig,
-  q: { file: string; oldExpectation: string; newBehavior: string; approvedLoss: readonly string[] },
-): Promise<ConsentDecision> {
+  qs: readonly OldTestChangeQuestion[],
+): Promise<Map<string, ConsentDecision>> {
   const taskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin sonraki denemesi bu kararı kullanır
-  // Prompt 281 (deneme 300): aynı dosyanın aynı eski beklentisi bu istekte zaten soruldu (başka bir dilim aynı davranışın başka
-  // satırını değiştirdi) → soru yinelenmez; önceki karar yeni kayıplar için de kayda yazılır ve görünür satır düşer.
-  const prior = (await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]))
-    .filter((r) => r.sig === `old-test:${q.file}` && r.priorStatement === q.oldExpectation.slice(0, 500) && sameRequestRecord(r, state.iteration_count ?? 1, taskId))
-    .pop();
-  let decision: ConsentDecision;
-  if (prior) {
-    decision = prior.decision;
+  const records = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
+  const out = new Map<string, ConsentDecision>();
+  const ask: OldTestChangeQuestion[] = [];
+  for (const q of qs) {
+    // Prompt 281 (deneme 300): aynı dosyanın aynı eski beklentisi bu istekte zaten soruldu → soru yinelenmez.
+    const prior = records
+      .filter((r) => r.sig === `old-test:${q.file}` && r.priorStatement === q.oldExpectation.slice(0, 500) && sameRequestRecord(r, state.iteration_count ?? 1, taskId))
+      .pop();
+    if (!prior) {
+      ask.push(q);
+      continue;
+    }
+    out.set(q.file, prior.decision);
     emitChatMessage("system", `ℹ️ ${q.file}: aynı eski beklenti bu istekte zaten soruldu ("${prior.decision === "yes" ? OLD_TEST_YES : OLD_TEST_NO}"); karar yinelendi, yeniden sorulmadı.`);
-  } else {
-    const [oldTr, newTr] = await Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)]);
-    const question =
-      `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${q.file}\`):\n\n` +
-      `• Eski beklenti: ${oldTr}\n• Yeni davranış: ${newTr}\n\nVar olan davranış değişsin mi?`;
-    decision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
   }
-  await appendBehaviorConsent(state.project_root, {
-    ts: Date.now(),
-    iteration: state.iteration_count ?? 1,
-    sig: `old-test:${q.file}`,
-    decision,
-    scope: "old-test-change",
-    priorStatement: q.oldExpectation.slice(0, 500),
-    featureFiles: [],
-    testFiles: [q.file],
-    approvedLoss: [...q.approvedLoss],
-    ...(taskId ? { taskId } : {}),
-  });
-  return decision;
+  if (ask.length > 0) {
+    const tr = await Promise.all(ask.map((q) => Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)])));
+    const question =
+      ask.length === 1
+        ? `Bu istekten önce var olan bir testin beklentisi değişmek üzere (\`${ask[0]!.file}\`):\n\n` +
+          `• Eski beklenti: ${tr[0]![0]}\n• Yeni davranış: ${tr[0]![1]}\n\nVar olan davranış değişsin mi?`
+        : `Bu istekten önce var olan ${ask.length} testin beklentisi değişmek üzere:\n\n` +
+          ask.map((q, i) => `• \`${q.file}\`\n  Eski beklenti: ${tr[i]![0]}\n  Yeni davranış: ${tr[i]![1]}`).join("\n") +
+          "\n\nVar olan davranış bu testlerin hepsinde değişsin mi?";
+    const d: ConsentDecision = (await emitConsentAskq(question, [OLD_TEST_YES, OLD_TEST_NO])) === OLD_TEST_YES ? "yes" : "no";
+    for (const q of ask) out.set(q.file, d);
+  }
+  for (const q of qs) {
+    await appendBehaviorConsent(state.project_root, {
+      ts: Date.now(),
+      iteration: state.iteration_count ?? 1,
+      sig: `old-test:${q.file}`,
+      decision: out.get(q.file)!,
+      scope: "old-test-change",
+      priorStatement: q.oldExpectation.slice(0, 500),
+      featureFiles: [],
+      testFiles: [q.file],
+      approvedLoss: [...q.approvedLoss],
+      ...(taskId ? { taskId } : {}),
+    });
+  }
+  return out;
 }
 
 /**
