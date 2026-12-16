@@ -3794,14 +3794,14 @@ export class Phase8Controller {
       await reportIntegrityGaps(this.state.project_root, 8, { violations: [], unverified: [], oldTestsUnknown: "düzeltme yedeği yok" });
     }
     if (gate.pass && this.isFixMode && this.fixSnapshot && this.fixSnapshot.method !== "none") {
-      let integ = await integrityOf(this.state, [], this.fixSnapshot);
+      let integ = await integrityOf(this.state, [], this.fixSnapshot, { requestAcTests: this.gateFixFailedPhase !== null });
       // Hesaplanamayan karşılaştırmalar görünür yazılır (kapı düzeltmesiyle aynı satır ve denetim olayı; kural 4).
       await reportIntegrityGaps(this.state.project_root, 8, integ);
-      let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation");
+      let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
       // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur. Hepsi "evet" → onay
       // kaydı yazılır, ölçü yeniden yapılır.
       const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
-      if (oldViolations.length > 0 && oldViolations.every((v) => reports.has(v.file))) {
+      if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {
         const files = [...new Set(oldViolations.map((v) => v.file))];
         let allYes = true;
         for (const f of files) {
@@ -3818,27 +3818,27 @@ export class Phase8Controller {
           detail: `${allYes ? "yes" : "no"} ${files.join(", ")}`.slice(0, 300),
         });
         if (allYes) {
-          integ = await integrityOf(this.state, [], this.fixSnapshot);
-          oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation");
+          integ = await integrityOf(this.state, [], this.fixSnapshot, { requestAcTests: this.gateFixFailedPhase !== null });
+          oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
         }
       }
       if (oldViolations.length > 0) {
         const reasons = oldViolations.map((v) => v.reason);
-        this.lastFailReason = `old test changed: ${reasons.join("; ")}`.slice(0, 600);
+        this.lastFailReason = `${oldViolations.some((v) => v.kind === "request-ac-test") ? "request acceptance-criterion test changed" : "old test changed"}: ${reasons.join("; ")}`.slice(0, 600);
         this.lastFailEscalatable = true; // üretim kodu eski beklentiye göre düzeltilebilir
         this.lastFailSuiteGreen = false; // eski beklenti değiştirilerek alınan yeşil sayılmaz
         this.oldTestViolationsForRevert = [...new Set(oldViolations.map((v) => v.file))];
         await appendAudit(this.state.project_root, {
           ts: Date.now(),
           phase: 8,
-          event: "phase-8-old-test-refused",
+          event: oldViolations.some((v) => v.kind === "request-ac-test") ? "phase-8-ac-test-refused" : "phase-8-old-test-refused",
           caller: "mycl-orchestrator",
           detail: reasons.join(" | ").slice(0, 300),
         });
         emitChatMessage(
           "system",
-          `⛔ Faz 8 düzeltmesi geçmedi: bu istekten önce var olan testi değiştirdi (${reasons.join("; ").slice(0, 300)}). ` +
-            "Eski testin beklentisi doğru kabul edilir; düzeltme geri alınıyor.",
+          `⛔ Faz 8 düzeltmesi geçmedi: ${oldViolations.some((v) => v.kind === "request-ac-test") ? "bu isteğin onaylı şartnamesine karşı test değiştirdi" : "bu istekten önce var olan testi değiştirdi"} (${reasons.join("; ").slice(0, 300)}). ` +
+            `${oldViolations.some((v) => v.kind === "request-ac-test") ? "Onaylı şartname testten üstündür" : "Eski testin beklentisi doğru kabul edilir"}; düzeltme geri alınıyor.`,
         );
         await recordCodeMapAfterGate({ state: this.state, phase: 8, gatePassed: false, gatesPassed: [], agentText: this.agentText });
         await this.rollbackFixIfNeeded();

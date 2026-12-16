@@ -208,7 +208,7 @@ describe("iş paketi metni ve ileti kablolaması", () => {
     if (r.kind !== "ok") return;
     expect(workPacketDetail(r.packet)).toBe("files=2 old_tests=? indirect_units=? | src/hooks/usePayment.js, src/pages/HomePage.jsx");
     const t = workPacketForAgent({ phase3_impact: impact({ work_packet: r.packet }), iteration_started_at: ITER_TS });
-    expect(t).toContain("Old tests that import them: could not be computed (dependency graph unavailable)");
+    expect(t).toContain("Old tests covering them (importers and E2E tests): could not be computed (dependency graph unavailable)");
     expect(t).toContain("Indirectly affected units (names only): could not be computed (dependency graph unavailable)");
     expect(workPacketCoverage(r.packet, [{ path: "src/pages/HomePage.jsx", status: "M" }]).in_packet).toBe(1);
   });
@@ -217,7 +217,7 @@ describe("iş paketi metni ve ileti kablolaması", () => {
     expect(t.split("## Work packet").length - 1).toBe(1);
     expect(t).toContain("Read these existing files first");
     expect(t).toContain("\n- src/pages/HomePage.jsx\n");
-    expect(t).toContain("Old tests that import them: none");
+    expect(t).toContain("Old tests covering them (importers and E2E tests): none");
     expect(t).toContain("Indirectly affected units (names only): endpoint:pay");
     expect(t).toContain("Open other project files only to understand what one of these files imports.");
     expect(t).toContain("This list may be incomplete");

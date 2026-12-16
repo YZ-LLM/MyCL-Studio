@@ -126,8 +126,8 @@ describe("prompt 231 · 2. eski testteki süre eşiği için bildirim satırı",
     ]);
     const p8 = codeText(p8Src());
     expect(p8).toContain("if (this.isFixMode) fixModeNote += OLD_TEST_FIX_NOTE;");
-    expect(p8).toContain("if (oldViolations.length > 0 && oldViolations.every((v) => reports.has(v.file))) {");
-    expect(p8).toContain('event: "phase-8-old-test-refused",');
+    expect(p8).toContain('if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {');
+    expect(p8).toContain('? "phase-8-ac-test-refused" : "phase-8-old-test-refused",');
   });
 });
 

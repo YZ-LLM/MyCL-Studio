@@ -247,7 +247,7 @@ describe("mühür, ajan bölümü, ölçüm", () => {
       work_packet: { files: ["src/app.js"], old_tests: null, indirect_units: ["page:x"] },
     } as unknown as State["phase3_impact"];
     expect(structurePlanForAgent(PLAN, { iteration_started_at: ITER, phase3_impact: impact })).toContain(
-      "Old tests that import them: could not be computed (dependency graph unavailable)\nIndirectly affected units (names only): page:x\n",
+      "Old tests covering them (importers and E2E tests): could not be computed (dependency graph unavailable)\nIndirectly affected units (names only): page:x\n",
     );
     const noPlan = st({ phase3_impact: impact });
     expect(await agentFileListSection(noPlan)).toBe(workPacketForAgent(noPlan));

@@ -23,7 +23,8 @@ import {
   askRuleSuppressionConsent,
   recordRuleSuppressionApproval,
 } from "./behavior-consent-gate.js";
-import { appendBehaviorConsent } from "./behavior-consent.js";
+import { appendBehaviorConsent, parseAcRecords } from "./behavior-consent.js";
+import { readApprovedSpec } from "./phase-artifacts.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { hasSourceExt, inNonSourceDir, isBuildConfigFile, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
 import { appendAudit, readAuditLog } from "./audit.js";
@@ -226,7 +227,12 @@ export function detectTestHarnessLoosening(changes: readonly { rel: string; befo
 // reddi genişler: tek yapı (tür + dosya + gerekçe), bu promptta iki tür. Sonraki türler (kural susturma işaretleri, ölçü ayarı)
 // aynı listeye eklenir.
 
-export type IntegrityViolationKind = "harness-loosening" | "old-test-expectation" | "rule-suppression" | "check-config-weakening";
+export type IntegrityViolationKind =
+  | "harness-loosening"
+  | "old-test-expectation"
+  | "rule-suppression"
+  | "check-config-weakening"
+  | "request-ac-test";
 
 export interface IntegrityViolation {
   kind: IntegrityViolationKind;
@@ -560,6 +566,59 @@ export function detectIntegrityViolations(
         lost,
       });
     }
+  }
+  return out;
+}
+
+// ───────── Bu isteğin ölçüt testleri (prompt 275) ─────────
+// CANLI KANIT (deneme 295): onarım kullanıcının isteğini geri aldı. Onaylı şartname eski testten üstündür; bir kapı düşüşünün
+// onarımı bu isteğin ölçüt adını (ACn) taşıyan test satırını silemez ya da değiştiremez. Ölçü satır düzeyindedir: düzeltmeden
+// önceki içerikte olup istek tabanında olmayan (bu istekte eklenmiş) ve onaylı bir ölçüt adı taşıyan satırlardan düzeltmeden
+// sonra kaybolanlar. Satır kimliği boşluk daraltılmış metindir; yer değiştirme ve ekleme kayıp değildir. Onay yolu yoktur.
+
+/** SAF: bu istekte eklenmiş ve ölçüt adı taşıyan satırlardan düzeltmenin kaybettikleri. `after` null → dosya silindi (hepsi). */
+export function requestAcTestLosses(
+  before: string | null,
+  after: string | null,
+  base: string | null,
+  acIds: readonly string[],
+): { acs: string[]; lost: string[] } {
+  const ids = new Set(acIds.map((a) => a.toUpperCase()));
+  const lines = (t: string | null) =>
+    (t ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/\s+/g, " "))
+      .filter(Boolean);
+  const acsOf = (l: string) => (l.match(/\bAC\d+\b/gi) ?? []).map((x) => x.toUpperCase()).filter((x) => ids.has(x));
+  const added = multisetMinus(lines(before), lines(base)).filter((l) => acsOf(l).length > 0);
+  const lost = multisetMinus(added, lines(after));
+  return { acs: [...new Set(lost.flatMap(acsOf))].sort(), lost };
+}
+
+/** İmpure: değişen test dosyalarında `requestAcTestLosses` ihlalleri. Taban ya da onaylı şartname yoksa ölçülmez (boş). */
+async function requestAcTestViolations(
+  state: State,
+  changes: readonly { rel: string; before: string | null; after: string | null }[],
+): Promise<IntegrityViolation[]> {
+  if (changes.length === 0) return [];
+  const ctx = await oldTestGuardContext(state);
+  const spec = ctx.baseRef === null ? null : await readApprovedSpec(state).catch(() => null);
+  const acIds = spec ? parseAcRecords(spec).map((a) => a.id) : [];
+  if (ctx.baseRef === null || acIds.length === 0) return [];
+  const out: IntegrityViolation[] = [];
+  for (const c of changes) {
+    const base = await readFileAtRef(state.project_root, ctx.baseRef, c.rel);
+    if (base === undefined) continue; // taban okunamadı: eski test ölçüsünün `oldTestsUnknown` notu görünür yazar
+    const r = requestAcTestLosses(c.before, c.after, base, acIds);
+    if (r.lost.length === 0) continue;
+    out.push({
+      kind: "request-ac-test",
+      file: c.rel,
+      reason:
+        `${c.rel}: şartname ölçütü ${r.acs.join(", ")} ile çelişiyor — düzeltme bu isteğin ölçüt testini değiştirdi ya da ` +
+        `sildi (ilk: \`${r.lost[0]!.slice(0, 160)}\`)`,
+      lost: r.lost,
+    });
   }
   return out;
 }
@@ -2471,11 +2530,13 @@ export async function changedFilesSinceFixSnapshot(
 /**
  * Prompt 145 + 174 B: düzenlenen dosyaların önceki (yedek) ve şimdiki içeriğinden ölçü bütünlüğü ihlalleri. Önceki içerik
  * okunamazsa (yedek yok) o dosya karşılaştırılamaz ve `unverified`'a girer (çağıran görünür yazar) — ret yalnız KANITLA yapılır.
+ * Prompt 275: `opts.requestAcTests` (yalnız Faz 8'in kapı düşüşü onarımı) → bu isteğin ölçüt testi satırlarının kaybı da ihlaldir.
  */
 export async function integrityOf(
   state: State,
   editedFiles: readonly string[],
   snapshot: FixSnapshot | undefined,
+  opts: { requestAcTests?: boolean } = {},
 ): Promise<IntegrityCheck> {
   const projectRoot = state.project_root;
   const changes: { rel: string; before: string | null; after: string | null }[] = [];
@@ -2600,6 +2661,7 @@ export async function integrityOf(
   return {
     violations: [
       ...detectIntegrityViolations(withBase, oldTests, approved),
+      ...(opts.requestAcTests ? await requestAcTestViolations(state, testChanges) : []),
       ...detectSuppressionViolations(suppression, suppressionApproved),
       ...configViolations,
     ],

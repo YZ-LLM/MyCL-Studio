@@ -20,9 +20,15 @@ Kullanıcı talebi: "sadece o iterasyondaki iş için yapılacak değil mi test?
 *.test.* dosyaları). Onları silme, kırma, yeniden yazma. Sadece bu iterasyonun
 ek işi için test ekle.
 
+**Tek istisna — onaylı şartname eski testten üstündür:** bu isteğin onaylı bir ölçütü (AC) var olan bir davranışı bilerek
+değiştiriyorsa, o eski davranışı doğrulayan eski test (E2E testleri dahil: `mycl-e2e/` altındaki `*.e2e.*` dosyaları) bu
+istekte geçersiz olur. Kodu eski davranışta bırakma; o eski testin yalnız çelişen beklentisini ölçüte göre güncelle ve her
+böyle dosya için tek satır yaz: `MYCL_OLD_TEST_OBSOLETE: <dosya> :: <eski beklenti> :: <yeni davranış (ACn)>`. Çelişmeyen eski
+beklentilere dokunma.
+
 ### Tespit prosedürü
 
-1. **Mevcut test envanteri**: `find . -name "*.test.*" -o -name "*.spec.*" | head -30` ve test komutunun çıktısını incele (eski testleri bozmamak için).
+1. **Mevcut test envanteri**: `find . -name "*.test.*" -o -name "*.spec.*" -o -name "*.e2e.*" | grep -v node_modules | head -40` ve test komutunun çıktısını incele (eski testleri bozmamak için; E2E testleri de eski testtir).
 2. **Spec.md = bu isteğin ölçütleri**: spec yalnız BU isteğin yeni ya da değişen ölçütlerini taşır (önceki isteklerin ölçütleri
    orada yok). Spec'teki HER ölçüt bu istekte bir test ister — davranış onayında "dokunma" denen ölçüt hariç.
 3. **Edge case — her şey zaten green**: Eğer `npm test` zaten her şeyin yeşil olduğunu gösteriyorsa ve bu iterasyon sadece refactor/dokümantasyon ise → tek bir smoke test eklemen yeterli (adında spec'teki ölçüt adları ya da aralığı geçsin, örn. `(AC1-AC3)`); final suite koş + dur. Phase tamamlanır.

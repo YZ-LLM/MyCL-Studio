@@ -13474,7 +13474,7 @@ export async function handleAskqAnswer(
     if (!_autoAnsweredAskqIds.has(id)) emitChatMessage("system", `🔧 Çözüm uygulanıyor: **${sel}** — debug akışı (Faz 0) başlatılıyor.`);
     const bugReport =
       `Phase ${cached.phase} failed.\nChosen fix direction: ${selEn}` +
-      (solutionsEn.length > 0 ? `\nProposed solutions:\n${solutionsEn.join("\n")}` : "");
+      (solutionsEn.length > 0 ? `\nProposed solutions:\n${solutionsEn.join("\n")}` : "") + (cached.request_contract ?? "");
     const fakeOutcome: DispatchOutcome = {
       handled: false,
       action: "debug_triage",

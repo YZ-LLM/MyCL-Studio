@@ -862,6 +862,28 @@ export async function resolveE2eLayout(projectRoot: string): Promise<E2eLayout> 
   return layoutFromConfig(await readPlaywrightConfig(projectRoot));
 }
 
+/**
+ * Prompt 275: projede şu an duran E2E testleri (proje köküne göreli, sıralı). Faz 3'te, istek kod yazılmadan çağrılır: hepsi bu
+ * istekten önce var olan testtir. E2E testleri ürün kodunu içe aktarmadığı için bağımlılık grafiği onları bulmaz (deneme 295:
+ * eski E2E testleri eski test listesinde yoktu, Faz 8 güncellemedi). MyCL'in imzalı iskele içeriği eski test değildir. Klasör
+ * yoksa boş; başka okuma hatası fırlatılır (çağıran görünür yazar).
+ */
+export async function listOldE2eTests(projectRoot: string): Promise<string[]> {
+  const layout = await resolveE2eLayout(projectRoot);
+  const names = await readdir(join(projectRoot, layout.dir), { recursive: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e?.code === "ENOENT") return [] as string[];
+    throw e;
+  });
+  const out: string[] = [];
+  for (const n of names) {
+    const rel = `${layout.dir}/${String(n).split("\\").join("/")}`;
+    if (!rel.endsWith(layout.suffix) || rel.includes("node_modules/")) continue;
+    const text = await readFile(join(projectRoot, rel), "utf-8");
+    if (!isMyclScaffoldContent(text)) out.push(rel);
+  }
+  return out.sort();
+}
+
 /** Doğrulama ajanının ürettiği E2E dosyalarının ilk satırı (verify-feature.ts sistem prompt'u). */
 export const MYCL_GENERATED_E2E_MARK = "// MyCL generated E2E";
 

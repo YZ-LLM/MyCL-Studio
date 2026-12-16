@@ -430,7 +430,7 @@ export function structurePlanForAgent(
   const imp = state.phase3_impact;
   const impactLines =
     imp && imp.iteration_started_at === state.iteration_started_at && imp.map === "ok"
-      ? `Old tests that import them: ${agentList(imp.old_tests)}\nIndirectly affected units (names only): ${agentList(imp.indirect_units)}\n`
+      ? `Old tests covering them (importers and E2E tests): ${agentList(imp.old_tests)}\nIndirectly affected units (names only): ${agentList(imp.indirect_units)}\n`
       : "";
   return (
     "\n\n## Structure plan (sealed by MyCL after spec approval)\n" +

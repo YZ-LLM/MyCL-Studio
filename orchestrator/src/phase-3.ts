@@ -11,6 +11,7 @@ import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase } f
 import { formatIterationTs } from "./devs-paths.js";
 import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
 import { isTestPath } from "./file-classify.js";
+import { listOldE2eTests } from "./playwright-setup.js";
 import { isExcludedScopePath } from "./git.js";
 import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
 import { resolveUnits, type ResolvedUnit } from "./fix/route-resolver.js";
@@ -573,13 +574,15 @@ export function escalatedItems<T extends { effect: string; requested: boolean }>
 /**
  * SAF: kesin genişletme — dokunulan birimlerin dosyalarından bağımlılık grafiğinde (derinlik 2) içe aktaranlara gidilir:
  * (a) ajanın saymadığı ama dosyası etkilenen birimler, (b) bu dosyaları içe aktaran eski test dosyaları. Grafik yoksa ya da
- * kurulamadıysa ikisi de null ("bağımlılar hesaplanamadı"; boş liste değil).
+ * kurulamadıysa ikisi de null ("bağımlılar hesaplanamadı"; boş liste değil). Prompt 275: `e2e` (istek başında duran E2E testleri)
+ * ürün kodunu içe aktarmaz, grafik onları bulmaz; dokunulan dosya varken hepsi eski test listesine girer (kuşkuda hepsi).
  */
 export function expandImpact(
   map: ExistingMap,
   touched: readonly string[],
   graph: DependencyGraph | null,
   projectRoot: string,
+  e2e: readonly string[] = [],
 ): { indirect_units: string[] | null; old_tests: string[] | null } {
   if (map.kind === "none") return { indirect_units: [], old_tests: [] };
   const touchedSet = new Set(touched);
@@ -592,7 +595,7 @@ export function expandImpact(
   );
   const hit = new Set(affected);
   const indirect = map.units.filter((u) => !touchedSet.has(u.name) && u.files.some((f) => hit.has(f))).map((u) => u.name);
-  const oldTests = [...new Set(affected.filter((m) => isTestPath(m)))].sort();
+  const oldTests = [...new Set([...affected.filter((m) => isTestPath(m)), ...e2e])].sort();
   return { indirect_units: indirect, old_tests: oldTests };
 }
 
@@ -679,7 +682,7 @@ export function impactContextForAgent(state: Pick<State, "phase3_impact" | "iter
     `Units this request touches: ${imp.touched_units.join(", ") || "none"}\n` +
     `Existing behavior affected:\n${lines.join("\n") || "- none"}\n` +
     `Indirectly affected units (dependency graph): ${list(imp.indirect_units)}\n` +
-    `Old tests importing the touched files: ${list(imp.old_tests)}\n` +
+    `Old tests covering the touched files (importers and E2E tests): ${list(imp.old_tests)}\n` +
     (imp.decision === "continue" && imp.escalate ? "The user accepted the breaking/unrequested changes above and asked to continue.\n" : "")
   );
 }
@@ -776,7 +779,7 @@ export function workPacketForAgent(state: Pick<State, "phase3_impact" | "iterati
     "Read these existing files first — they belong to the existing units this request touches:\n" +
     shown.map((f) => `- ${f}`).join("\n") +
     (more > 0 ? `\n- (+${more} more files of the same units, not listed)` : "") +
-    `\nOld tests that import them: ${agentList(p.old_tests)}\n` +
+    `\nOld tests covering them (importers and E2E tests): ${agentList(p.old_tests)}\n` +
     `Indirectly affected units (names only): ${agentList(p.indirect_units)}\n` +
     "Open other project files only to understand what one of these files imports. This list may be incomplete: if you must " +
     "change an existing file that is not listed, change it and say in your final report which file and why. New files are free.\n"
@@ -859,13 +862,15 @@ export class Phase3Controller {
   /** Prompt 178: bu çağrının var olan proje haritası ve bağımlılık grafiği (run başında bir kez kurulur). */
   private existingMap: ExistingMap = { kind: "none", reason: "var olan davranış yok" };
   private depGraph: DependencyGraph | null = null;
+  /** Prompt 275: istek başında duran E2E testleri (eski test listesine girer; grafik onları bulmaz). */
+  private oldE2e: string[] = [];
 
   /** Prompt 178: yazma girdisinden etki analizi; geçersizse hata fırlatır (yazma işleyicisi ajana döndürür). */
   private impactOf(input: Record<string, unknown>): Phase3Impact {
     const r = readImpact(input.impact, this.existingMap);
     if (!r.ok) throw new Error(r.error);
     const expansion = r.impact
-      ? expandImpact(this.existingMap, r.impact.touched_units, this.depGraph, this.state.project_root)
+      ? expandImpact(this.existingMap, r.impact.touched_units, this.depGraph, this.state.project_root, this.oldE2e)
       : { indirect_units: [], old_tests: [] };
     return buildPhase3Impact(this.existingMap, r.impact, expansion, this.state.iteration_started_at);
   }
@@ -933,6 +938,10 @@ export class Phase3Controller {
       });
       if (this.existingMap.kind === "ok" && this.existingMap.units.length > 0) {
         this.depGraph = await getGraph();
+        this.oldE2e = await listOldE2eTests(this.state.project_root).catch((err) => {
+          emitChatMessage("system", `⚠️ Faz 3: E2E testleri listelenemedi, eski test listesinde yoklar (${String(err).slice(0, 160)}).`);
+          return [];
+        });
       }
       systemPrompt = substitute(tmpl, {
         INTENT_SUMMARY: this.state.intent_summary,

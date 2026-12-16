@@ -742,7 +742,7 @@ describe("kablolama (prompt 174 B)", () => {
   it("Faz 8 düzeltme kipi kapısı ve sorusu, akış sonu emniyeti, güçlendirme isteği ve gerileme hükmü kaydı", () => {
     const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
     expect(p8).toContain("if (gate.pass && this.isFixMode && this.fixSnapshot && this.fixSnapshot.method !== \"none\") {");
-    expect(p8).toContain('event: "phase-8-old-test-refused",');
+    expect(p8).toContain('? "phase-8-ac-test-refused" : "phase-8-old-test-refused",');
     expect(p8).toContain("const decision = decideRevertOrKeep({ anchor: this.anchorEvidence, deletedTestFiles, oldTestViolations: this.oldTestViolationsForRevert });");
     const idx = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
     expect(idx.indexOf("await runOldTestGuard(state).catch((err) => {")).toBeLessThan(idx.indexOf("const allEvents = await readAuditLog(state.project_root);"));
@@ -752,7 +752,7 @@ describe("kablolama (prompt 174 B)", () => {
     expect(p9).toContain("await recordRegressionOldTestApprovals(this.state, review.oldTestApproved ?? []).catch((e) =>");
     // Faz 8 düzeltme kipi: talimat ve bildirimle soru yolu
     expect(p8).toContain("if (this.isFixMode) fixModeNote += OLD_TEST_FIX_NOTE;");
-    expect(p8).toContain("if (oldViolations.length > 0 && oldViolations.every((v) => reports.has(v.file))) {");
-    expect(p8.indexOf('event: "phase-8-old-test-consent",')).toBeLessThan(p8.indexOf('event: "phase-8-old-test-refused",'));
+    expect(p8).toContain('if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {');
+    expect(p8.indexOf('event: "phase-8-old-test-consent",')).toBeLessThan(p8.indexOf(': "phase-8-old-test-refused",'));
   });
 });

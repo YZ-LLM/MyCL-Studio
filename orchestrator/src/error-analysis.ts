@@ -25,7 +25,12 @@ import { READ_ONLY_DISALLOWED_TOOLS, withReadOnlyProject } from "./tool-policy.j
 import { resolveLlmClient, isApiAccountError, isProviderUnreachable } from "./claude-api.js";
 import { backendForRole, isTurkishMode, orchestratorModelId, strongTierEffortOrMax, type MyclConfig } from "./config.js";
 import { buildProjectFacts } from "./project-facts.js";
-import { requestedChangesContextForAgent } from "./phase-3.js";
+import { REQUESTED_CHANGES_TRUNCATED, requestedChangesContextForAgent } from "./phase-3.js";
+import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
+import { readApprovedSpec } from "./phase-artifacts.js";
+import { isTestPath } from "./file-classify.js";
+import { resolveWorkBase } from "./fix/scope.js";
+import { fileExistsAtRef } from "./git.js";
 import { type AskqOption, emitAskq, emitChatMessage, emitClaudeStream, emitPhaseRunning, emitPhaseIdle, withClaudeStreamBanner } from "./ipc.js";
 import { describeTouchedForFiles } from "./foreign-write-consent.js";
 import { VERIFY_BEFORE_CLAIM, DECISION_PRINCIPLES, MAIN_AGENT_TURKISH_RULE, USER_FACING_CLARITY_RULE } from "./agent-language.js";
@@ -122,6 +127,8 @@ export interface PendingErrorAnalysis {
   /** 2026-07-30: fazın GERÇEK hata çıktısı (kısaltılmış). Kullanıcı "ertele" derse iş metnine kanıt olarak
    *  girer — eskiden analiz yapılamadığında iş "—" ile kuyruğa giriyordu ve hiç çözülemiyordu. */
   fail_detail?: string;
+  /** Prompt 275: isteğin sözleşme bölümü (düşen eski test + onaylı ölçütler); Faz 0 onarımına aynen gider. */
+  request_contract?: string;
   /** Sıralı askq seçenekleri (UI'daki sırayla — index eşlemesi için). */
   options: string[];
   /** Ajanın önerdiği çözümler (TR — kullanıcı gösterimi). "Çöz" → debug akışına bunlar bağlam olur. */
@@ -486,6 +493,60 @@ export function emitBlockingFindingAskq(
   };
 }
 
+// ───────── Prompt 275: isteğin sözleşmesi (onaylı şartname eski testten üstündür) ─────────
+// CANLI KANIT (deneme 295, otopark-289): istek plaka aramasını "içeren"den "başlayan"a çevirdi; eski E2E testi "içeren"i
+// bekliyordu, Faz 16 düştü; analiz kodu eski davranışa döndürmeyi önerdi ve onarım kullanıcının isteğini geri aldı. Faz 3'ün
+// "changes" kaydı yoktu (etki `at_risk` diye yazılmıştı), yön kuralı analize hiç ulaşmadı. Kaynak etki kaydı değil, onaylı
+// şartnamedir: düşen test istekten önce varsa ve isteğin onaylı ölçütleri varsa analiz ikisini birlikte görür.
+
+/** Bölümün üst sınırı (ölçüt metinleri uzunsa liste görünür işaretle kesilir; kural korunur). */
+export const REQUEST_CONTRACT_MAX_CHARS = 2500;
+export const REQUEST_CONTRACT_RULE =
+  "CONTRACT RULE: the approved acceptance criteria above are BINDING and outrank every test written before this request. " +
+  "If a listed pre-request test fails because it asserts behavior one of these criteria changed, that TEST is obsolete: the " +
+  "solution is to update that test's conflicting expectation to the criterion (MyCL asks the user before an old test changes). " +
+  "NEVER propose reverting the app code to the old behavior, and never edit the spec. If the failing test asserts behavior no " +
+  "criterion touches, it is a real regression: fix the app code.";
+
+/** SAF: hata çıktısında geçen test dosyası yolları (yığına bağlı biçim yok: test yolu kalıbına uyan her sözcük; satır eki atılır). */
+export function testFilesInOutput(output: string): string[] {
+  const out = new Set<string>();
+  for (const tok of output.match(/[\w@.\/\\-]+/g) ?? []) {
+    const p = tok.replace(/\\/g, "/").replace(/^\.\//, "").replace(/[.-]+$/, "");
+    if (p.includes(".") && !p.startsWith("/") && !p.startsWith("..") && isTestPath(p)) out.add(p);
+  }
+  return [...out].sort();
+}
+
+/** SAF: analiz bölümü. Ölçüt yoksa ya da düşen eski test yoksa boş (bölüm yalnız ikisi birlikteyken anlamlı). */
+export function buildRequestContract(acs: readonly AcRecord[], preRequestTests: readonly string[]): string {
+  if (acs.length === 0 || preRequestTests.length === 0) return "";
+  let body =
+    "\n\n## Request contract (the approved spec of THIS request)\n" +
+    `Failing tests that existed BEFORE this request: ${preRequestTests.join(", ")}\n` +
+    `Approved acceptance criteria of this request:\n${acs.map((a) => `- ${a.id}: ${a.statement}`).join("\n")}\n`;
+  const room = REQUEST_CONTRACT_MAX_CHARS - REQUEST_CONTRACT_RULE.length;
+  if (body.length > room) body = `${body.slice(0, room - REQUESTED_CHANGES_TRUNCATED.length - 1)}${REQUESTED_CHANGES_TRUNCATED}\n`;
+  return body + REQUEST_CONTRACT_RULE;
+}
+
+/**
+ * İmpure: düşen ve istek tabanında var olan testler + onaylı şartnamenin ölçütleri. Taban yoksa ya da şartname onaylı değilse
+ * boş (bölüm eklenmez, analiz bugünkü gibi). Taban, düzeltme checkpoint'i değil isteğin tabanıdır ("istekten önce var olan").
+ */
+export async function requestContractFor(state: State, failDetail: string): Promise<string> {
+  const files = testFilesInOutput(failDetail);
+  if (files.length === 0) return "";
+  const spec = await readApprovedSpec(state).catch(() => null);
+  const acs = spec ? parseAcRecords(spec) : [];
+  if (acs.length === 0) return "";
+  const base = resolveWorkBase({ ...state, fix_checkpoint_ref: undefined });
+  if (base.kind !== "iteration") return "";
+  const old: string[] = [];
+  for (const f of files) if ((await fileExistsAtRef(state.project_root, base.ref, f)) === true) old.push(f);
+  return buildRequestContract(acs, old);
+}
+
 /** Pure: orkestratör analiz prompt'unu kur (test edilebilir). canInvestigate=false → API tek-atış (tool yok).
  *  projectFacts: proje-gerçekleri özeti (dil JS/TS, framework...) — ajan körüne karar vermesin. */
 export function buildErrorAnalysisPrompt(
@@ -565,7 +626,7 @@ export function buildErrorAnalysisPrompt(
     ANALYSIS_TRANSLATOR_LINE_EN,
     "summary_en = the PLAIN essence for a non-technical reader (no file:line, no code). detail_en = the technical",
     "detail (file/line/code allowed — shown only on demand); if none, use \"\". Each solution is a distinct SHORT",
-    "DIRECTION (a few words — not a restatement of the error, not a full patch/step-by-step). 2-4 solutions per finding.",
+    "DIRECTION (a few words — not a restatement of the error, not a full patch/step-by-step). Up to 6 solutions per finding (see solutions_en below).",
     'Do NOT include a "queue it" / "re-analyze" option — MyCL adds those automatically.',
     "",
     "DIAGNOSE THE ACTUAL ERROR, not generic causes. If a 'Spawn output' / 'actual error'",
@@ -782,7 +843,7 @@ export async function analyzeAndAskError(
     // Proje-gerçeklerini ajana ver (YZLLM: "proje bilgisini cömertçe ver → daha iyi yanıt"; ajan JS/TS bilsin).
     const facts = await buildProjectFacts(state.project_root).catch(() => null);
     const factsSummary = facts?.summary;
-    const changesSection = requestedChangesContextForAgent(state);
+    const contract = await requestContractFor(state, errCtx.detail ?? ""), changesSection = requestedChangesContextForAgent(state) + contract;
     // CANLI BUG (YZLLM 2026-07-21 ekran: şerit "boşta" derken orkestratör analiz ediyordu): eskiden tek-atış
     // emitChatMessage'dı → API yolunda (Anthropic SDK, withClaudeStreamBanner YOK) hiç çalışan-banner yayılmıyor
     // → ActivityBar runningLabel=null görüp 1-3 dk boyunca "boşta" sanıyordu. Kurulu desen (emitPhaseRunning,
@@ -943,7 +1004,7 @@ export async function analyzeAndAskError(
       return {
         id,
         phase: errCtx.phase,
-        blocking,
+        blocking, ...(contract ? { request_contract: contract } : {}),
         options: optionLabels,
         solutions_tr: analysis.solutions_tr,
         solutions_en: analysis.findings[0]?.solutions_en,
@@ -996,7 +1057,7 @@ export async function analyzeAndAskError(
     return {
       id,
       phase: errCtx.phase,
-      blocking,
+      blocking, ...(contract ? { request_contract: contract } : {}),
       options: optionLabels,
       solutions_tr: analysis.solutions_tr,
       solutions_en: analysis.findings[0]?.solutions_en,

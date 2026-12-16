@@ -214,6 +214,16 @@ describe("kesin genişletme: dolaylı birim, ilgili eski test; grafik yok → he
     ]);
     expect(expandImpact(MAP, ["page:appointments"], g, root)).toEqual({ indirect_units: ["page:invoices"], old_tests: ["tests/fee.test.ts"] });
   });
+  it("prompt 275: istek başındaki E2E testleri (ürün kodunu içe aktarmaz) eski test listesine girer; dokunulan dosya yoksa girmez", () => {
+    const g = graph([["src/lib/fee.ts", "tests/fee.test.ts"]]);
+    const e2e = ["mycl-e2e/plate-search.e2e.ts"];
+    expect(expandImpact(MAP, ["page:appointments"], g, root, e2e)).toEqual({
+      indirect_units: [],
+      old_tests: ["mycl-e2e/plate-search.e2e.ts", "tests/fee.test.ts"],
+    });
+    expect(expandImpact(MAP, ["new:reports"], g, root, e2e)).toEqual({ indirect_units: [], old_tests: [] });
+    expect(expandImpact(MAP, ["page:appointments"], null, root, e2e)).toEqual({ indirect_units: null, old_tests: null });
+  });
   it("grafik kurulamadı ya da kullanılamaz → null (boş liste değil); yalnız yeni birim → boş", () => {
     expect(expandImpact(MAP, ["page:appointments"], null, root)).toEqual({ indirect_units: null, old_tests: null });
     expect(expandImpact(MAP, ["page:appointments"], graph([], false), root)).toEqual({ indirect_units: null, old_tests: null });
