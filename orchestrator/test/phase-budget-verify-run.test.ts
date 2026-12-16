@@ -142,6 +142,6 @@ describe("olay ve kablolama", () => {
     expect(src).toContain("const carried = carriedFixReturn(state.fix_return, next, state.iteration_count ?? 1);");
     expect(src).toContain("if (!carried || state.fix_return?.skip_phases.length !== 0) { state = { ...state, fix_return: carried };");
     expect(src).toContain("if (await failIfPhaseBudgetExceeded(n, ctrl?.lastFailReason ?? message)) return;");
-    expect(src).toContain("if (await failIfPhaseBudgetExceeded(13 as PhaseId, outcome.stderr)) return;");
+    expect(src).toContain("if (await failIfPhaseBudgetExceeded(13 as PhaseId, stderr)) return;"); // prompt 271: Faz 13 düşüşü handleSecurityGateFail içinde
   });
 });

@@ -79,7 +79,7 @@ describe("(b) failPhase kablolaması (kaynak metni)", () => {
   it("yeni tur saf karara bağlı açılır; eski koşul kalktı", () => {
     const decide = fp.indexOf(
       "const courtStep = failPhaseCourtStep({ proofBearing: PROOF_BEARING_PHASES.has(n), gateLoopRuling: ctrl?.priorGateRuling !== undefined, " +
-        "autoResolve, inspectorEnabled: runtime.config.features.inspector_enabled === true, });",
+        "autoResolve: autoResolve && otoCevap, inspectorEnabled: runtime.config.features.inspector_enabled === true, });",
     );
     const gate = fp.indexOf('if (courtStep !== "none") { try {', decide);
     const reuse = fp.indexOf(

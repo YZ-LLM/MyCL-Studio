@@ -137,9 +137,9 @@ describe("(b) karar noktaları — bütçe aşılmışken yeni düzeltme, mahkem
     expect(analysis).toBeGreaterThan(check);
   });
   it("Faz 13'ün kendi analiz yolu ve kapı yolundaki mahkeme+düzeltme de bütçeye bakar", () => {
-    const f13 = src.indexOf("if (await failIfPhaseBudgetExceeded(13 as PhaseId, outcome.stderr)) return;");
+    const f13 = src.indexOf("if (await failIfPhaseBudgetExceeded(13 as PhaseId, stderr)) return;"); // prompt 271: handleSecurityGateFail
     expect(f13).toBeGreaterThan(0);
-    expect(src.indexOf("const analysis13 = await analyzeAndAskError(", f13)).toBeGreaterThan(f13);
+    expect(src.indexOf("const pending = await analyzeAndAskError(runtime.state, runtime.config, errCtx, { autoResolve: autoApply })", f13)).toBeGreaterThan(f13);
     expect(src).toContain("phaseBudgetExceededNow() === null // prompt 146");
   });
   it("düşüş: görünür neden + son kanıt + phase-budget-exceeded + Tekrar Dene", () => {

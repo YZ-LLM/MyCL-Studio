@@ -211,9 +211,9 @@ describe("index.ts kablolaması: hükümsüz tur kabul edilip geçilmez, süre s
     expect(src).toContain("!proofGateEscalate && !providerEscalate");
   });
 
-  it("süre sınırı sağlayıcı zincirine sayılmaz ve sağlayıcı beklemesini kurmaz; ileti nedeni söyler", () => {
+  it("süre sınırı sağlayıcı zincirine sayılmaz ve sağlayıcı beklemesini kurmaz; denetim kaydı nedeni söyler (prompt 271: sohbete yazılmaz)", () => {
     expect(src).toContain("const cutMs = ruling.timedOutMs; if (cutMs === undefined) _inspectorUnavailableChain++;");
     expect(src).toContain("if (cutMs === undefined && _inspectorUnavailableChain > INSPECTOR_UNAVAILABLE_MAX) {");
-    expect(src).toContain('(${cutMs === undefined ? "müfettişe ulaşılamadı" : courtTimeoutText(cutMs)})');
+    expect(src).toContain("cutMs === undefined ? `müfettişe ulaşılamadı (${_inspectorUnavailableChain}. kez) — kabul-devam reddedildi, gerçek çözüme yönlendirildi` : `${courtTimeoutText(cutMs)} — kabul-devam reddedildi, gerçek çözüme yönlendirildi`");
   });
 });

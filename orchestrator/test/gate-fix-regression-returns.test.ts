@@ -101,7 +101,7 @@ describe("gerileme yaratan kapı onarımı geri alınır, aynı onarıma dönül
 
 describe("güvenlik kapısı kabul edilerek geçilmez (prompt 255, prompt 271)", () => {
   const src = codeText(readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8"));
-  const body = src.slice(src.indexOf("async function handleSecurityGateFail("), src.indexOf("function triedRepairApproaches("));
+  const body = src.slice(src.indexOf("async function handleSecurityGateFail("), src.indexOf("async function answerAskqAutomatically("));
   it("okunamayan çözümleme kayda yazılır; kendi projesinde soru yerine yeniden tarama, yabancıda yalnız çözen ya da durduran seçenek", () => {
     expect(body.length).toBeGreaterThan(100);
     expect(body).toContain("event: SECURITY_AUTO_ACCEPT_REFUSED_EVENT");
