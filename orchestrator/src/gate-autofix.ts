@@ -33,7 +33,7 @@ import type { AuditEvent, PhaseId, State } from "./types.js";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { planDeleteCoveredLines } from "./planned-deletion.js";
+import { PLANNED_DELETE_EVENT, planDeleteCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
 import { sealedStructurePlan } from "./structure-plan.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
@@ -2746,20 +2746,22 @@ async function approvePlanDeletionLosses(
 ): Promise<IntegrityViolation[]> {
   if (violations.length === 0) return violations;
   const root = state.project_root;
-  const planned = ((await sealedStructurePlan(state).catch(() => null))?.files ?? []).filter((f) => f.action === "delete").map((f) => f.path);
-  const deleted = new Set<string>();
-  for (const p of planned) if (await lstat(join(root, p)).then(() => false, () => true)) deleted.add(p);
+  const deleted = await structurePlanDeletionsOfRequest(state);
   if (deleted.size === 0) return violations;
   const out: IntegrityViolation[] = [];
   for (const v of violations) {
     const c = changes.find((x) => x.rel === v.file);
+    // Prompt 282 (deneme 301): planın sildiği test dosyasının kendisi içe aktarma bağı aranmadan onaylıdır (silinen E2E testi
+    // hiçbir modülü içe aktarmıyordu, eski sıra onu soruya düşürdü).
+    const wholeFile = c?.after === null && deleted.has(v.file);
     const cov = c?.before ? planDeleteCoveredLines(c.before, v.file, deleted) : null;
-    if (!c?.before || !cov || cov.modules.length === 0) {
+    const modules = wholeFile ? [v.file] : (cov?.modules ?? []);
+    if (!c?.before || !cov || modules.length === 0) {
       out.push(v);
       continue;
     }
     const keys = testTokenLines(c.before, v.file);
-    const pool = c.after === null && deleted.has(v.file) ? [...(v.lost ?? [])] : [...cov.lines].map((i) => lostItem((keys[i] ?? []).join(" ")));
+    const pool = wholeFile ? [...(v.lost ?? [])] : [...cov.lines].map((i) => lostItem((keys[i] ?? []).join(" ")));
     const take: string[] = [];
     for (const u of v.lost ?? []) {
       const k = pool.indexOf(u);
@@ -2778,7 +2780,7 @@ async function approvePlanDeletionLosses(
       sig: `plan-delete:${v.file}`,
       decision: "yes",
       scope: "old-test-change",
-      priorStatement: `structure plan deleted ${cov.modules.join(", ")}; the old test's checks of it go with it`,
+      priorStatement: `structure plan deleted ${modules.join(", ")}; the old test's checks of it go with it`,
       featureFiles: [],
       testFiles: [v.file],
       approvedLoss: take,
@@ -2789,11 +2791,13 @@ async function approvePlanDeletionLosses(
       phase: state.current_phase,
       event: OLD_TEST_PLAN_DELETE_APPROVED_EVENT,
       caller: "mycl-orchestrator",
-      detail: `${v.file} units=${take.length} silinen=${cov.modules.join(",")}`.slice(0, 300),
+      detail: `${v.file} units=${take.length} silinen=${modules.join(",")}`.slice(0, 300),
     }).catch((e) => log.warn("gate-autofix", "plan silmesi onay kaydı yazılamadı", e));
     emitChatMessage(
       "system",
-      `ℹ️ ${v.file}: planın sildiği ${cov.modules.join(", ")} modülünün ${take.length} test satırı da gitti — plan silmesiyle onaylı, soru sorulmadı.`,
+      wholeFile
+        ? `ℹ️ ${v.file}: yapı planı bu eski testi sildi — plan silmesiyle onaylı, soru sorulmadı.`
+        : `ℹ️ ${v.file}: planın sildiği ${modules.join(", ")} modülünün ${take.length} test satırı da gitti — plan silmesiyle onaylı, soru sorulmadı.`,
     );
     const rest = multisetMinus(v.lost ?? [], take);
     if (rest.length === 0) continue;
@@ -2804,6 +2808,28 @@ async function approvePlanDeletionLosses(
     );
   }
   return out;
+}
+
+/**
+ * I/O (prompt 282, deneme 301): bu isteğin yapı planlarının sildiği ve diskte artık olmayan dosyalar — bugünkü mühürlü planın
+ * silmeleri ile istek başından (istek kimliğinin damgası; sürdürülen işte ilk denemenin başı) bu yana yapı planı kaynaklı silme
+ * olayları. Sürdürülen işte önceki denemenin planı sildiği modülü (deneme 300'de `src/lib/help.js`) bugünkü plan anmaz; kayıt taşır.
+ * Onarım planı silmesi (`kaynak=fix-plan`) girmez: kapıyı geçirmek için silinen modülün testleri sorusuz gitmesin.
+ */
+async function structurePlanDeletionsOfRequest(state: State): Promise<Set<string>> {
+  const root = state.project_root;
+  const since = requestIdentityOf(state).ts;
+  const paths = new Set(((await sealedStructurePlan(state).catch(() => null))?.files ?? []).filter((f) => f.action === "delete").map((f) => f.path));
+  if (since !== undefined) {
+    for (const e of await readAuditLog(root).catch(() => [])) {
+      if (e.event !== PLANNED_DELETE_EVENT || e.ts < since) continue;
+      const p = structurePlanDeletedPath(e.detail ?? "");
+      if (p) paths.add(p);
+    }
+  }
+  const deleted = new Set<string>();
+  for (const p of paths) if (await lstat(join(root, p)).then(() => false, () => true)) deleted.add(p);
+  return deleted;
 }
 
 export async function runOldTestGuard(

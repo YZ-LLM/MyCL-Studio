@@ -19,7 +19,7 @@ describe("(a) duman testi şablonu kendi kalite kuralından geçer", () => {
   it("kural ve taradığı yollar aynen; eski smoke dosyaları yenilensin diye iskelet sürümü arttı", () => {
     const rules = readFileSync(new URL("../../assets/quality-rules/code-quality.yml", import.meta.url), "utf-8");
     expect(rules).toContain('- pattern: "$P.catch(() => {})"');
-    expect(src).toContain("const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 1];");
+    expect(src).toContain("const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 2];");
   });
 });
 

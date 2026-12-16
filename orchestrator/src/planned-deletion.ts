@@ -31,6 +31,15 @@ export const PLANNED_DELETE_EVENT = "planned-file-delete";
 /** Olay: silme reddedildi (`<yol>: <neden>`); faz düşer. */
 export const PLANNED_DELETE_REFUSED_EVENT = "planned-file-delete-refused";
 
+/**
+ * SAF (prompt 282, deneme 301): yapı planı silme olayının ayrıntısından silinen dosyanın yolu; yapı planı dışı kaynak, red ve klasör
+ * satırı için null. Sürdürülen işte önceki denemenin planı sildiği modülü bugünkü mühürlü plan artık anmaz; kayıt onu taşır.
+ */
+export function structurePlanDeletedPath(detail: string): string | null {
+  const m = /^(\S+) (?:zaten yok )?kaynak=structure-plan(?: |$)/.exec(detail);
+  return m && !m[1]!.endsWith("/") ? m[1]! : null;
+}
+
 export type DeletionSource = "structure-plan" | "fix-plan";
 export interface PlannedDeletion {
   path: string;

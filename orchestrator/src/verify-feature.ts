@@ -42,6 +42,8 @@ import {
   ensurePlaywrightScaffold,
   e2eSpecPath,
   E2E_UNIQUE_DATA_RULES,
+  E2E_VIEWPORT,
+  e2eViewportRule,
   MYCL_E2E_LAYOUT,
   MYCL_GENERATED_E2E_MARK,
   resolveE2eLayout,
@@ -57,6 +59,7 @@ import { stripAnsi } from "./strip-ansi.js";
 import { testTokenLines } from "./gate-autofix.js";
 import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
+import { testBlocks } from "./planned-deletion.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -479,6 +482,7 @@ ${E2E_UNIQUE_DATA_RULES}
 - **SUCCESS = PERSISTED END STATE, observed independently.** The test MUST do: (1) navigate to the feature's page, (2) perform the REAL user action (fill the form, click submit/create) — with UNIQUE values per the UNIQUE DATA PER RUN rule above (the text AND every date/time/slot or other unique field), (3) then NAVIGATE to where the created item should appear (e.g. the list page) and ASSERT that the new item is actually there (e.g. the unique text appears in a list card/row). A success message / toast ALONE is NOT acceptable — the frontend can show it even when nothing was really saved.
 - A trivial page-load or title-only test is FORBIDDEN.
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
+- ${e2eViewportRule()}
 ${
   authConfigured
     ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from ${smokeRel} (go to loginPath, fill username/password from auth.json, submit, wait for redirect) BEFORE testing the feature.`
@@ -912,8 +916,8 @@ export function acceptanceCriteriaSection(acs: readonly AcRecord[]): string {
     acs.map((a) => `- ${a.id}: ${a.statement}`).join("\n") +
     "\nAssert what these criteria state, and name each test after the criteria it covers (e.g. `test('AC2 …')`). Do NOT add " +
     "assertions about elements or layout the criteria do not mention (navigation controls, menus, other pages); if you must " +
-    "click such an element to reach the scenario, read its CSS and responsive rules first (an element hidden at the default " +
-    "1280x720 viewport is not clickable there). A removal criterion is proven by the removed element being absent."
+    `click such an element to reach the scenario, read its CSS and responsive rules first (an element hidden at the default ` +
+    `${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} viewport is not clickable there). A removal criterion is proven by the removed element being absent.`
   );
 }
 
@@ -938,11 +942,113 @@ export function independentRewriteNote(specRel: string): string {
   );
 }
 
+/** Prompt 282: bağımsız yazım hakkı (sıralı yaklaşım: tutmayan yazımın olgusu sonrakine girer). */
+export const VERIFY_INDEPENDENT_MAX_ATTEMPTS = 3;
+
+/** SAF (prompt 282): önceki bağımsız yazımlardan çıkan olgular (İngilizce); olgu yoksa boş. Eski testin beklentileri VERİLMEZ. */
+export function independentFactsNote(facts: readonly string[]): string {
+  if (facts.length === 0) return "";
+  return (
+    "\n\nFACTS MyCL OBSERVED IN THE RUNNING APP (an earlier test for this request failed for these reasons, which were mistakes " +
+    "of that test, not of the app; do not repeat them):\n" +
+    facts.map((f) => `- ${f}`).join("\n")
+  );
+}
+
 /**
- * İmpure (prompt 278): onarım doğrulama testinin beklentisini değiştirdiyse (koruma bunu kanıt saymaz) onarımı YAPMAYAN ayrı bir
- * ajan çağrısı (geçmiş temizlenir) yalnız onaylı ölçütlerden ve uygulamanın kodundan YENİ bir test yazar; test değiştirilmeden bir
- * kez koşar. Geçerse `pass`, düşerse `fail` (uygulama ile ölçüt uyuşmuyor: çağıran uygulamayı düzelten bugünkü yola gider). Ölçüt
- * yoksa, test yazılamadıysa ya da mock ya da boş iddiaysa null (çağıran "kanıt sayılmadı" sonucunu korur).
+ * SAF (prompt 282, deneme 301): doğrulama testindeki her `expect` bir onaylı ölçüte bağlı mı — kendisini saran test ya da `describe`
+ * başlıklarından biri onaylı bir ölçüt adı (ACn) taşımalı (istem "name each test after the criteria it covers" der; bu onun yapısal
+ * denetimi). Bağsız beklentilerin satırları döner (en çok 10); ölçüt yoksa denetim yok (boş).
+ */
+export function acBindingErrors(spec: string, acIds: ReadonlySet<string>): string[] {
+  if (acIds.size === 0) return [];
+  const lines = spec.split("\n");
+  const titleIds = (l: string): string[] => {
+    const m = /^\s*(?:describe|context|suite|it|test)(?:\.[\w$]+)*\s*\(\s*([\x27\x22\x60])((?:\\.|(?!\1).)*)\1/.exec(l);
+    return m ? (m[2]!.match(/\bAC\d+\b/g) ?? []) : [];
+  };
+  const blocks = testBlocks(lines, false).map((b) => ({ ...b, ids: titleIds(lines[b.start]!) }));
+  const out: string[] = [];
+  for (let i = 0; i < lines.length && out.length < 10; i++) {
+    const l = lines[i]!;
+    if (/^\s*\/\//.test(l) || !/\bexpect(?:\.[\w$]+)*\s*\(/.test(l)) continue;
+    const bound = blocks.some((b) => b.start <= i && i <= b.end && b.ids.some((id) => acIds.has(id)));
+    if (!bound) out.push(`line ${i + 1}: ${l.trim().slice(0, 160)}`);
+  }
+  return out;
+}
+
+/** SAF (prompt 282): bağsız beklentilerin sonraki yazıma giden olgusu (İngilizce). */
+export function unboundFact(errors: readonly string[]): string {
+  return `An earlier test had assertions outside any test named after an approved criterion (${errors.slice(0, 3).join("; ")}); MyCL rejected it before running.`;
+}
+
+/**
+ * İmpure (prompt 282): yazılan doğrulama testinin her beklentisi onaylı bir ölçüte bağlı mı (`acBindingErrors`); değilse bir kez
+ * yeniden yazdırır (eski koruma döngüleriyle aynı: geçmiş temizlenir). Dönen: hâlâ bağsız satırlar (boş = bağlı ya da ölçüt yok).
+ */
+export async function ensureAcBound(
+  root: string,
+  specAbs: string,
+  acs: readonly AcRecord[],
+  regenerate: (note: string) => Promise<unknown>,
+): Promise<string[]> {
+  const ids = new Set(acs.map((a) => a.id));
+  const errors = acBindingErrors(await safeRead(specAbs), ids);
+  if (errors.length === 0) return [];
+  await clearHistory(root, VERIFY_PHASE_ID);
+  await regenerate(
+    `\n\nYOUR PREVIOUS ATTEMPT HAD ASSERTIONS NOT TIED TO AN APPROVED CRITERION:\n${errors.map((e) => `- ${e}`).join("\n")}\n` +
+      "Put every expect(...) inside a test (or test.describe) whose title names the approved criterion id it proves " +
+      "(e.g. test('AC2 …')); delete assertions that no approved criterion states.",
+  );
+  return acBindingErrors(await safeRead(specAbs), ids);
+}
+
+/**
+ * SAF (prompt 282, deneme 297 ve 301): düşen doğrulama koşusu kimin hatası? Playwright satır raporundaki her düşüş bloğu test
+ * hatasıysa `test` (olgularla), biri bile değilse `app` (bugünkü yol: uygulama onarımı). Test hatası: düşen testin başlığı onaylı
+ * ölçüt adı taşımıyor, YA DA hata "öğe bulunamadı/gizli" türünde ve bulucunun adlarından hiçbirini (rol adı hariç tırnaklı değerler)
+ * hiçbir onaylı ölçüt anmıyor. Düşüş bloğu okunamazsa `app` (kuşkuda bugünkü yol).
+ */
+export function classifyVerifyFailure(output: string, acs: readonly AcRecord[]): { kind: "app" } | { kind: "test"; facts: string[] } {
+  const ids = new Set(acs.map((a) => a.id));
+  const texts = acs.map((a) => a.statement.toLocaleLowerCase("tr"));
+  const lines = stripAnsi(output).split("\n");
+  const heads: Array<{ at: number; title: string }> = [];
+  lines.forEach((l, at) => {
+    const m = /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+\S+:\d+:\d+\s+›\s+(.+?)\s*─*\s*$/.exec(l);
+    if (m) heads.push({ at, title: m[1]! });
+  });
+  if (heads.length === 0 || ids.size === 0) return { kind: "app" };
+  const facts = new Set<string>();
+  for (let h = 0; h < heads.length; h++) {
+    const { at, title } = heads[h]!;
+    const body = lines.slice(at + 1, heads[h + 1]?.at ?? lines.length).join("\n");
+    if (!(title.match(/\bAC\d+\b/g) ?? []).some((id) => ids.has(id))) {
+      facts.add(`The test "${title.slice(0, 120)}" named no approved criterion; every test must be named after the criterion it proves.`);
+      continue;
+    }
+    const hidden = /element\(s\) not found|Received:\s*hidden|element is not visible|Expected:\s*visible/i.test(body);
+    const locator = (/Locator:\s*(.+)/.exec(body) ?? /waiting for ((?:getBy\w+|locator)\(.+\))/.exec(body))?.[1]?.trim();
+    const names = locator ? [...locator.matchAll(/([\x27\x22])((?:(?!\1).)+)\1/g)].map((m) => m[2]!).slice(/^getByRole\(/.test(locator) ? 1 : 0) : [];
+    const mentioned = names.some((n) => n.length >= 2 && texts.some((t) => t.includes(n.toLocaleLowerCase("tr"))));
+    if (!hidden || !locator || names.length === 0 || mentioned) return { kind: "app" };
+    facts.add(
+      `At ${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} the element ${locator.slice(0, 160)} is not present or is hidden by CSS ` +
+        "(Playwright: element(s) not found / hidden), and no approved criterion names it: do not assert, click or wait for it.",
+    );
+  }
+  return { kind: "test", facts: [...facts] };
+}
+
+/**
+ * İmpure (prompt 278, 282): onarımı YAPMAYAN ayrı ajan çağrıları (her yazımda geçmiş temizlenir) yalnız onaylı ölçütlerden, uygulamanın
+ * kodundan ve önceki yazımların OLGULARINDAN yeni bir test yazar; test değiştirilmeden bir kez koşar. En çok
+ * `VERIFY_INDEPENDENT_MAX_ATTEMPTS` yazım: ölçüte bağsız beklenti (koşmadan) ya da test hatası sayılan düşüş (`classifyVerifyFailure`)
+ * olgusuyla sonraki yazıma geçilir. Geçerse `pass`; uygulama hatası sayılan düşüşte ya da hak dolunca son düşüş `fail` (çağıran
+ * uygulamayı düzelten bugünkü yola gider: sıralı onarımın sonraki yaklaşımı). Ölçüt yoksa, test yazılamadıysa ya da mock ya da boş
+ * iddiaysa null (çağıran bugünkü sonucunu korur).
  */
 export async function independentRealAppRewrite(p: {
   state: State;
@@ -952,38 +1058,59 @@ export async function independentRealAppRewrite(p: {
   snapshot: string;
   authConfigured: boolean;
   codegen: (system: string, user: string) => Promise<CodegenOutcome>;
+  /** Prompt 282: ilk yazıma giden olgular (ör. test hatası sayılan önceki düşüşten). */
+  facts?: readonly string[];
 }): Promise<RealAppGateOutcome | null> {
   const root = p.state.project_root;
   const acs = await approvedAcceptanceCriteria(p.state);
   const specRel = e2eSpecPath(p.layout, `${p.slug}-independent`);
   const specAbs = join(root, specRel);
   const audit = (result: string) =>
-    appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_INDEPENDENT_EVENT, caller: "mycl-orchestrator", detail: `${result} spec=${specRel}` });
+    appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_INDEPENDENT_EVENT, caller: "mycl-orchestrator", detail: `${result} spec=${specRel}`.slice(0, 600) });
   if (acs.length === 0) {
     await audit("no_acceptance_criteria");
     return null;
   }
-  await rm(specAbs, { force: true });
-  await clearHistory(root, VERIFY_PHASE_ID);
-  const sys =
-    buildBugGateSystemPrompt(p.intentEn, `${p.slug}-independent`, p.snapshot, p.authConfigured, { acceptanceCriteria: acs }, p.layout) +
-    independentRewriteNote(specRel);
-  const out = await p.codegen(sys, `Write a new Playwright E2E test at ${specRel} that proves the approved acceptance criteria for: ${p.intentEn}.`);
-  const content = out.kind === "done" && (await fileExists(specAbs)) ? await safeRead(specAbs) : null;
-  if (content === null || containsMocking(content) || !hasSubstantiveTest(content)) {
-    await audit(content === null ? "not_written" : "guard_tripped");
-    return null;
+  const facts = [...(p.facts ?? [])];
+  let last: RealAppGateOutcome | null = null;
+  for (let attempt = 1; attempt <= VERIFY_INDEPENDENT_MAX_ATTEMPTS; attempt++) {
+    const tag = `attempt=${attempt}/${VERIFY_INDEPENDENT_MAX_ATTEMPTS}`;
+    await rm(specAbs, { force: true }); await clearHistory(root, VERIFY_PHASE_ID);
+    const sys =
+      buildBugGateSystemPrompt(p.intentEn, `${p.slug}-independent`, p.snapshot, p.authConfigured, { acceptanceCriteria: acs }, p.layout) +
+      independentRewriteNote(specRel) +
+      independentFactsNote(facts);
+    const out = await p.codegen(sys, `Write a new Playwright E2E test at ${specRel} that proves the approved acceptance criteria for: ${p.intentEn}.`);
+    const content = out.kind === "done" && (await fileExists(specAbs)) ? await safeRead(specAbs) : null;
+    if (content === null || containsMocking(content) || !hasSubstantiveTest(content)) {
+      await audit(`${content === null ? "not_written" : "guard_tripped"} ${tag}`);
+      return last;
+    }
+    const unbound = acBindingErrors(content, new Set(acs.map((a) => a.id)));
+    if (unbound.length > 0) {
+      await audit(`unbound ${tag} ${unbound[0]}`);
+      facts.push(unboundFact(unbound));
+      continue;
+    }
+    const run = await runGeneratedTest(root, specRel);
+    if (run.ok) {
+      await audit(`pass ${tag}`);
+      return { outcome: "pass", independentRewrite: true };
+    }
+    const verdict = classifyVerifyFailure(run.output, acs);
+    await audit(`${verdict.kind === "test" ? "fail_test_error" : "fail"} ${tag}`);
+    const evidence = await writeRealAppFailEvidence({ projectRoot: root, requestTs: requestIdentityOf(p.state).ts, slug: `${p.slug}-independent`, runs: [{ label: `independent run ${attempt}`, output: run.output }] });
+    last = {
+      outcome: "fail",
+      failSnippet: extractFailSnippet(run.output),
+      waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
+      ...("path" in evidence ? { evidencePath: evidence.path } : { evidenceError: evidence.error }),
+    };
+    if (verdict.kind === "app") return last;
+    facts.push(...verdict.facts.filter((f) => !facts.includes(f)));
   }
-  const run = await runGeneratedTest(root, specRel);
-  await audit(run.ok ? "pass" : "fail");
-  if (run.ok) return { outcome: "pass", independentRewrite: true };
-  const evidence = await writeRealAppFailEvidence({ projectRoot: root, requestTs: requestIdentityOf(p.state).ts, slug: `${p.slug}-independent`, runs: [{ label: "independent run", output: run.output }] });
-  return {
-    outcome: "fail",
-    failSnippet: extractFailSnippet(run.output),
-    waitingStep: extractWaitingStep(run.output) ?? WAITING_STEP_UNKNOWN,
-    ...("path" in evidence ? { evidencePath: evidence.path } : { evidenceError: evidence.error }),
-  };
+  await audit(`exhausted attempts=${VERIFY_INDEPENDENT_MAX_ATTEMPTS}`);
+  return last;
 }
 
 /** SAF: bug-repro doğrulama sistem prompt'u — buildSystemPrompt'un MOCK-YASAK + kalıcı-durum ilkelerini
@@ -1019,6 +1146,7 @@ ${E2E_UNIQUE_DATA_RULES}
 - **REPRODUCE THE EXACT REPORTED SCENARIO**, then assert the CORRECT behavior. E.g. if the report is "the /profile search returns empty for a valid same-day date range + name", the test must: navigate to /profile, create your OWN data that should match, submit that exact filter combination, and ASSERT your matching rows appear (the result is NOT empty). Observe the real DOM/result, not a toast.
 - **If the bug is STILL present, leave the test RED — do NOT weaken assertions to make it pass. A green test that doesn't actually reproduce the reported scenario is a LIE.**
 - baseURL is set in playwright.config.ts — use relative navigation (page.goto('/...')).
+- ${e2eViewportRule()}
 ${
   authConfigured
     ? `- This app requires login. Read .mycl/auth.json and replicate the login flow from ${smokeRel} BEFORE reproducing the bug.`
@@ -1220,6 +1348,14 @@ export async function verifyIntentAgainstApp(
     }
   }
 
+  // Prompt 282: her beklenti onaylı bir ölçüte bağlı olmalı (yapıyla); bağsız test koşmadan reddedilir, bir kez yeniden yazdırılır,
+  // yine bağsızsa olgusuyla bağımsız yazıma gider. Düşüş test hatası sayılırsa (`classifyVerifyFailure`) da aynı yol.
+  const acs = deps.context?.acceptanceCriteria ?? [];
+  const gen = { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts };
+  const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts, codegen: (s, u) => runCodegen(s, u, gen) });
+  const bound = await ensureAcBound(state.project_root, specAbs, acs, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel}: every assertion in a test named after the approved criterion it proves, for: ${intentEn}.`, gen));
+  if (bound.length > 0) return { result: (aborted() ? null : await rewrite([unboundFact(bound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
+
   // Çalıştır (+ en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu, prompt 179: selector/assertion gerçek uygulamaya göre, her tur en son
   // koşunun çıktısıyla)
   if (aborted()) return { result: { outcome: "cannot_run", reason: "aborted" } };
@@ -1288,6 +1424,11 @@ export async function verifyIntentAgainstApp(
     return { result: { outcome: "pass" } };
   }
   await rounds("fail");
+  const verdict = classifyVerifyFailure(run.output, acs);
+  if (verdict.kind === "test" && !aborted()) {
+    const independent = await rewrite(verdict.facts);
+    if (independent) return { result: independent };
+  }
   // Prompt 172 (koşu 151): zaman aşımında hangi adımda beklendiği kayıtta yoktu; koşuların ham çıktısı ve Playwright'ın hata
   // bağlamı kanıt dosyasına yazılır, bekleyen adım ayrı alanda taşınır. Özet (`failSnippet`) aynen.
   const ev = await writeRealAppFailEvidence({

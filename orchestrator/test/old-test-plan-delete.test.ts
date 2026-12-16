@@ -17,7 +17,7 @@ vi.mock("../src/ipc.js", async (orig) => ({
 }));
 
 import { emitAskq } from "../src/ipc.js";
-import { readAuditLog } from "../src/audit.js";
+import { appendAudit, readAuditLog } from "../src/audit.js";
 import { appendBehaviorConsent, readBehaviorConsent } from "../src/behavior-consent.js";
 import { askOldTestChangeConsent } from "../src/behavior-consent-gate.js";
 import {
@@ -28,7 +28,14 @@ import {
 } from "../src/gate-autofix.js";
 import { recordIterationBase } from "../src/git.js";
 import { appSourceMentions } from "../src/guide-shots.js";
-import { applyPlannedDeletions, namesFromDeletedModules, planDeleteCoveredLines, PLANNED_DELETE_EVENT, testBlocks } from "../src/planned-deletion.js";
+import {
+  applyPlannedDeletions,
+  namesFromDeletedModules,
+  planDeleteCoveredLines,
+  PLANNED_DELETE_EVENT,
+  structurePlanDeletedPath,
+  testBlocks,
+} from "../src/planned-deletion.js";
 import { renderRegressionInputs, type RegressionInputs } from "../src/phase-9-tech-debt.js";
 import { deletedImporterErrors, PHASE5_OLD_TEST_RULE, sealStructurePlan, structurePlanForAgent, phase5Share, type StructurePlan } from "../src/structure-plan.js";
 import type { MyclConfig } from "../src/config.js";
@@ -129,7 +136,7 @@ describe("yapı planı: silinen dosyayı içe aktaran dosya planda olmalı", () 
 });
 
 describe("eski test ölçüsü plan silmesini onaylar; geri yükleme", () => {
-  async function project(): Promise<State> {
+  async function project(planFiles?: StructurePlan["files"]): Promise<State> {
     git(dir, "init", "-q");
     git(dir, "config", "user.email", "t@t");
     git(dir, "config", "user.name", "t");
@@ -137,12 +144,14 @@ describe("eski test ölçüsü plan silmesini onaylar; geri yükleme", () => {
     writeFileSync(join(dir, ".gitignore"), ".mycl/\n");
     writeFileSync(join(dir, "src", "lib", "help.js"), "export const sanitizeRoute = (r) => r;\nexport const shotUrl = () => '';\n");
     writeFileSync(join(dir, "src", "lib", "format.test.js"), FORMAT_TEST);
+    mkdirSync(join(dir, "e2e"), { recursive: true });
+    writeFileSync(join(dir, "e2e", "guide.e2e.ts"), 'test("kılavuz açılır", async ({ page }) => {\n  await page.goto("/kilavuz");\n});\n');
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", "base");
     const b = await recordIterationBase(dir, 1000);
     if (!b.ok) throw new Error(b.reason);
     const plan: StructurePlan = {
-      files: [
+      files: planFiles ?? [
         { path: "src/lib/help.js", action: "delete", acs: ["AC1"], purpose: "kılavuz kalkıyor", adds: [] },
         { path: "src/lib/format.test.js", action: "modify", acs: ["AC1"], purpose: "silinen modülün testleri", adds: [] },
       ],
@@ -175,6 +184,40 @@ describe("eski test ölçüsü plan silmesini onaylar; geri yükleme", () => {
     writeFileSync(join(dir, "src", "lib", "format.test.js"), FORMAT_AFTER.replace('    expect(formatFee(12)).toBe("12 TL");\n', ""));
     const m2 = await measureOldTestLosses(state);
     expect(m2.ok && m2.violations.map((v) => v.file)).toEqual(["src/lib/format.test.js"]);
+  });
+
+  it("prompt 282 (deneme 301): önceki denemenin planı sildiği modül kayıttan; planın sildiği test dosyası içe aktarma bağı aranmadan", async () => {
+    // Sürdürülen işte bugünkü plan yalnız E2E testini siliyor; help.js'i önceki denemenin planı silmişti (yalnız kayıtta).
+    const state = await project([{ path: "e2e/guide.e2e.ts", action: "delete", acs: ["AC1"], purpose: "kılavuz testi", adds: [] }]);
+    await appendAudit(dir, { ts: 1500, phase: 8, event: PLANNED_DELETE_EVENT, caller: "t", detail: "src/lib/help.js kaynak=structure-plan yedek=x" });
+    unlinkSync(join(dir, "src", "lib", "help.js"));
+    unlinkSync(join(dir, "e2e", "guide.e2e.ts"));
+    writeFileSync(join(dir, "src", "lib", "format.test.js"), FORMAT_AFTER);
+    const m = await measureOldTestLosses(state);
+    expect(m).toMatchObject({ ok: true, violations: [] });
+    const ev = (await readAuditLog(dir)).filter((e) => e.event === OLD_TEST_PLAN_DELETE_APPROVED_EVENT).map((e) => e.detail);
+    expect(ev).toEqual(
+      expect.arrayContaining([expect.stringContaining("src/lib/format.test.js units="), expect.stringMatching(/^e2e\/guide\.e2e\.ts units=\d+ silinen=e2e\/guide\.e2e\.ts$/)]),
+    );
+  });
+
+  it("onarım planının silmesi ve istekten önceki silme onaylamaz", async () => {
+    const state = await project([{ path: "e2e/guide.e2e.ts", action: "modify", acs: ["AC1"], purpose: "p", adds: [] }]);
+    await appendAudit(dir, { ts: 1500, phase: 8, event: PLANNED_DELETE_EVENT, caller: "t", detail: "src/lib/help.js kaynak=fix-plan yedek=x" });
+    await appendAudit(dir, { ts: 500, phase: 8, event: PLANNED_DELETE_EVENT, caller: "t", detail: "src/lib/help.js kaynak=structure-plan yedek=x" });
+    unlinkSync(join(dir, "src", "lib", "help.js"));
+    writeFileSync(join(dir, "src", "lib", "format.test.js"), FORMAT_AFTER);
+    const m = await measureOldTestLosses(state);
+    expect(m.ok && m.violations.map((v) => v.file)).toEqual(["src/lib/format.test.js"]);
+    expect((await readAuditLog(dir)).some((e) => e.event === OLD_TEST_PLAN_DELETE_APPROVED_EVENT)).toBe(false);
+  });
+
+  it("silme olayı ayrıntısı: yalnız yapı planı kaynaklı dosya satırı", () => {
+    expect(structurePlanDeletedPath("src/lib/help.js kaynak=structure-plan yedek=/b (alınma: x)")).toBe("src/lib/help.js");
+    expect(structurePlanDeletedPath("src/lib/help.js zaten yok kaynak=structure-plan")).toBe("src/lib/help.js");
+    expect(structurePlanDeletedPath("src/lib/help.js kaynak=fix-plan yedek=/b")).toBeNull();
+    expect(structurePlanDeletedPath("public/docs/ silmelerle boşaldı, kaldırıldı kaynak=structure-plan")).toBeNull();
+    expect(structurePlanDeletedPath("public/docs/x/ boş klasör kaldırıldı kaynak=structure-plan")).toBeNull();
   });
 
   it("modül diskte duruyorsa (silme henüz yapılmadı, ör. Faz 5) onay yok; geri yükleme tabanı yazar, geri koyma eskiyi", async () => {

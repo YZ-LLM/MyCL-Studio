@@ -439,7 +439,25 @@ export async function checkPlaywrightScaffold(
 // v16.0: E2E dosyaları `mycl-e2e/*.e2e.ts`, smoke ağın susmasını beklemiyor.
 // v16.1 (prompt 148): smoke'un giriş beklemesindeki boş catch işleyicisi gerekçe yorumlu oldu — MyCL'in kendi kalite kuralı
 // (`mycl-swallowed-error-js`) onu her projede Faz 10'da düşürüyordu; eski imzalı smoke dosyaları da yenilensin.
-const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 1];
+// v16.2 (prompt 282): görünüm boyutu proje düzeyinde açık (1280x720); üst düzeydeki 1280x800 cihaz ayarıyla eziliyordu ve
+// yapılandırmayı okuyan doğrulama ajanını yanıltıyordu.
+const MYCL_SCAFFOLD_VERSION: readonly [number, number] = [16, 2];
+
+/**
+ * Prompt 282 (deneme 301): MyCL'in Playwright iskelesinin tarayıcı penceresi; yapılandırma şablonu ve doğrulama ajanının istemi aynı
+ * sabitten okur (ikisi ayrışmasın). 1280 masaüstü genişliği Playwright'ın `Desktop Chrome` varsayılanıyla aynıdır.
+ */
+export const E2E_VIEWPORT = { width: 1280, height: 720 } as const;
+
+/** SAF: doğrulama ajanının görünüm kuralı (İngilizce). Gizli öğe iddiası deneme 297 ve 301'de doğru uygulamayı düşürdü. */
+export function e2eViewportRule(): string {
+  return (
+    `The test runs in a desktop browser window of ${E2E_VIEWPORT.width}x${E2E_VIEWPORT.height} (MyCL's Playwright config; a project's ` +
+    "own playwright.config may set another viewport — read it). Elements that CSS hides at that width (display:none, " +
+    "visibility:hidden, e.g. a mobile menu button) are not found by getByRole/getByText/getByLabel, not even by toBeAttached: " +
+    "do not assert, click or wait for them unless an approved criterion names that element."
+  );
+}
 const MYCL_SCAFFOLD_MARKER = `// MyCL scaffold v${MYCL_SCAFFOLD_VERSION[0]}.${MYCL_SCAFFOLD_VERSION[1]}`;
 const MYCL_MARKER_PREFIX = "// MyCL scaffold v";
 const MYCL_MARKER_VERSION_RE = /\/\/ MyCL scaffold v(\d+)\.(\d+)/;
@@ -554,12 +572,11 @@ export default defineConfig({
     baseURL: 'http://localhost:${defaultPort}',
     headless: false,
     trace: 'off',
-    viewport: { width: 1280, height: 800 },
   },
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], viewport: { width: ${E2E_VIEWPORT.width}, height: ${E2E_VIEWPORT.height} } },
     },
   ],
 });
