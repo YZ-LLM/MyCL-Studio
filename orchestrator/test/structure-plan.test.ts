@@ -108,7 +108,7 @@ describe("doğrulama (a–g)", () => {
   it("(d) modify diskte olmalı, create olmamalı", () => {
     expect(errs(validateStructurePlan(raw([file({ path: "src/new.js" }), testFile()]), ctx)).some((e) => e.includes('use "create"'))).toBe(true);
     expect(errs(validateStructurePlan(raw([file({ action: "create" }), testFile()]), ctx)).some((e) => e.includes('use "modify"'))).toBe(true);
-    expect(errs(validateStructurePlan(raw([file({ action: "rewrite" }), testFile()]), ctx)).some((e) => e.includes('"modify" or "create"'))).toBe(true);
+    expect(errs(validateStructurePlan(raw([file({ action: "rewrite" }), testFile()]), ctx)).some((e) => e.includes('"modify", "create" or "delete"'))).toBe(true);
   });
   it("(e) acs boş olamaz, bilinmeyen ad olamaz, her ad en az bir dosyada", () => {
     expect(errs(validateStructurePlan(raw([file({ acs: [] }), testFile()]), ctx)).some((e) => e.includes("acs must be a non-empty array"))).toBe(true);

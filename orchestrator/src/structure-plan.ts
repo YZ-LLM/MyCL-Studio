@@ -187,7 +187,7 @@ export function validateStructurePlan(
   for (const id of ctx.acIds) {
     const items = files.filter((f) => f.acs.includes(id));
     if (items.length === 0) errors.push(`acceptance criterion ${id} is not tied to any file`);
-    else if (!items.some((f) => looksLikeTestFile(f.path) && f.action !== "delete")) errors.push(`acceptance criterion ${id} is not tied to any test file that stays in the project`);
+    else if (!items.some((f) => looksLikeTestFile(f.path) && f.action !== "delete")) errors.push(`acceptance criterion ${id} is not tied to any test file`);
   }
   // (g) bağımlılıklar
   const rawDeps = obj.dependencies === undefined ? [] : obj.dependencies;
