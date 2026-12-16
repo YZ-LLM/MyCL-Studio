@@ -4,7 +4,7 @@
 
 # MyCL Studio
 
-MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. Ne istediğini kendi dilinde, düz cümlelerle yazarsın. MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
+MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. Ne istediğini yazarsın; MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
 
 Üç parçadan oluşur: Tauri masaüstü kabuğu ([src-tauri/](src-tauri/)), React arayüzü ([src/](src/)) ve fazları yöneten Node orkestratörü ([orchestrator/](orchestrator/)). Modellere Claude Code aboneliğiyle (`claude` komutu) ya da Anthropic API ile ulaşır.
 

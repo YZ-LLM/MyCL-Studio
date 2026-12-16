@@ -4,7 +4,7 @@
 
 # MyCL Studio
 
-MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. You describe what you want in your own words, in your own language. MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
+MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. You write what you want; MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
 
 It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React interface ([src/](src/)) and a Node orchestrator that runs the phases ([orchestrator/](orchestrator/)). It reaches the models through a Claude Code subscription (the `claude` command) or through the Anthropic API.
 
