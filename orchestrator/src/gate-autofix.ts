@@ -32,15 +32,17 @@ import type { MyclConfig } from "./config.js";
 import type { AuditEvent, PhaseId, State } from "./types.js";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { PLANNED_DELETE_EVENT, planDeleteCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { bracketEnd, PLANNED_DELETE_EVENT, planDeleteCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
 import { sealedStructurePlan } from "./structure-plan.js";
 import { managedAppInstruction } from "./tool-policy.js";
-import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold } from "./playwright-setup.js";
+import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold, MYCL_GENERATED_E2E_MARK } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
 import { appliedPrototypeReader, DENY_SEGMENTS } from "./prototype-cache.js";
-import { isStubGateCommand } from "./base/mechanical-runner.js";
+import { isStubGateCommand, scanFilesForSecurity } from "./base/mechanical-runner.js";
 import { requestedChangesContextForAgent } from "./phase-3.js";
 import { salientInstallError, tryInstallDeps } from "./service-provision.js";
 import { selectModelForTask } from "./model-catalog.js";
@@ -2662,7 +2664,7 @@ export async function integrityOf(
   }
   return {
     violations: [
-      ...detectIntegrityViolations(withBase, oldTests, approved),
+      ...(await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase)),
       ...(opts.requestAcTests ? await requestAcTestViolations(state, testChanges) : []),
       ...detectSuppressionViolations(suppression, suppressionApproved),
       ...configViolations,
@@ -2727,7 +2729,7 @@ export async function measureOldTestLosses(
     changes.push({ rel: c.path, before, after });
   }
   const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
-  return { ok: true, violations: await approvePlanDeletionLosses(state, violations, changes), unknown };
+  return { ok: true, violations: await approvePlanDeletionLosses(state, await approveSecurityFixLosses(state, violations, changes), changes), unknown };
 }
 
 /** Prompt 281: eski testteki kayıp bu işin yapı planının sildiği modüle bağlı; soru sorulmadan onaylandı (`<dosya> units=N silinen=<modül>`). */
@@ -2809,6 +2811,153 @@ async function approvePlanDeletionLosses(
   }
   return out;
 }
+
+/** Prompt 285: MyCL'in önceki bir istekte yazdığı doğrulama testinde yalnız güvenlik bulgusunu gideren değişiklik onaylandı (`<dosya> units=N`). */
+export const OLD_TEST_SECURITY_FIX_APPROVED_EVENT = "old-test-security-fix-approved";
+
+/**
+ * SAF (prompt 285): güvenlik düzeltmesinin değiştirebileceği eski test birimleri (`lostExpectations` biçimi) — tarayıcının tabandaki
+ * hâlde işaretlediği satırlar; işaretli bir satırın kullandığı ve yeni hâlde artık hiç anılmayan tanım (ör. kaçış işlevi; gövdesi en
+ * çok 30 satır) ve o tanımı kullanan öteki satırlar (deneme 305: tarayıcı aynı kalıbın dört yerinden ikisini işaretledi).
+ */
+export function securityFixUnits(base: string, after: string, rel: string, flagged: ReadonlyArray<{ line: number; endLine: number }>): string[] {
+  const lines = base.split("\n");
+  const keys = testTokenLines(base, rel);
+  const idx = new Set<number>();
+  for (const f of flagged) for (let i = f.line - 1; i <= f.endLine - 1; i++) idx.add(i);
+  const flaggedIdx = new Set(idx);
+  const marked = [...idx].map((i) => lines[i] ?? "");
+  lines.forEach((l, i) => {
+    const name = /^\s*(?:export\s+)?(?:async\s+)?(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/.exec(l)?.[1];
+    if (!name || flaggedIdx.has(i)) return; // işaretli satırın kendi tanımı (ör. `const opt = …RegExp…`) yardımcı değildir
+    const word = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
+    if (word.test(after) || !marked.some((m) => word.test(m))) return;
+    const end = Math.min(bracketEnd(lines, i, true), i + 30);
+    for (let j = i; j <= end; j++) idx.add(j);
+    lines.forEach((u, j) => {
+      if (word.test(u)) idx.add(j);
+    });
+  });
+  return [...idx].filter((i) => (keys[i] ?? []).length > 0).map((i) => lostItem(keys[i]!.join(" ")));
+}
+
+/**
+ * SAF (prompt 285): her `expect(…)` iddiasının konudan sonraki kuyruğu (ör. `. not . toHaveCount ( 0 )`) — `.not`, eşleştirici ve
+ * beklenen değer. Güvenlik düzeltmesi iddianın KONUSUNU (bulucuyu) değiştirebilir, kuyruğunu değiştiremez.
+ */
+export function assertionTails(content: string, rel = ""): string[] {
+  const toks = testTokenLines(content, rel).flat();
+  const out: string[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i] !== "expect" || toks[i - 1] === ".") continue;
+    let j = i + 1;
+    if (toks[j] === "." && /^(?:soft|poll)$/.test(toks[j + 1] ?? "")) j += 2;
+    if (toks[j] !== "(") continue;
+    let depth = 0;
+    for (; j < toks.length; j++) {
+      if (toks[j] === "(") depth++;
+      else if (toks[j] === ")" && --depth === 0) break;
+    }
+    const tail: string[] = [];
+    depth = 0;
+    for (j++; j < toks.length; j++) {
+      const t = toks[j]!;
+      if (depth === 0 && t !== "." && t !== "(" && tail[tail.length - 1] !== ".") break;
+      tail.push(t);
+      if (t === "(") depth++;
+      else if (t === ")") depth--;
+    }
+    out.push(tail.join(" "));
+  }
+  return out;
+}
+
+const securityFixAllowanceCache = new Map<string, string[] | null>();
+const securityFixAnnounced = new Set<string>();
+
+/** SAF (prompt 285): içerik MyCL'in yazdığı doğrulama testi mi (ilk satır işaret; BOM ve baştaki boşluk sayılmaz, öteki denetimlerle aynı). */
+function isMyclGeneratedE2e(content: string): boolean {
+  return content.replace(/^﻿/, "").trimStart().startsWith(MYCL_GENERATED_E2E_MARK);
+}
+
+/**
+ * I/O (prompt 285): eski doğrulama testinin değişikliği yalnız güvenlik düzeltmesi mi — her iddianın kuyruğu (`.not`, eşleştirici,
+ * beklenen değer; `assertionTails`) çoklu küme olarak aynı, şimdiki hâl Faz 13'ün semgrep kurallarından temiz geçiyor (hiçbir tarama
+ * atlanmadan), tabandaki hâl bulgu taşıyor (geçici klasördeki kopyası taranır). Öyleyse değişebilecek birimler (`securityFixUnits`),
+ * değilse null. Sonuç içerikle anahtarlanır; taramalardan biri koşamadıysa önbelleğe girmez (sonraki ölçüm yeniden tarar).
+ */
+async function securityFixAllowance(root: string, rel: string, base: string, after: string): Promise<string[] | null> {
+  const key = createHash("sha256").update(`${root}\0${rel}\0${base}\0${after}`).digest("hex");
+  if (securityFixAllowanceCache.has(key)) return securityFixAllowanceCache.get(key)!;
+  const sorted = (t: string) => assertionTails(t, rel).sort().join("\n");
+  if (sorted(base) !== sorted(after)) {
+    securityFixAllowanceCache.set(key, null);
+    return null;
+  }
+  let units: string[] | null = null;
+  let transient = false;
+  const now = await scanFilesForSecurity(root, [rel]);
+  if (now.kind === "skipped" || now.skipped.length > 0) transient = true;
+  else if (now.kind === "clean") {
+    const dir = await mkdtemp(join(tmpdir(), "mycl-sec-"));
+    try {
+      await mkdir(dirname(join(dir, rel)), { recursive: true });
+      await writeFile(join(dir, rel), base);
+      const was = await scanFilesForSecurity(dir, [rel]);
+      if (was.kind === "findings") units = securityFixUnits(base, after, rel, was.findings);
+      else if (was.kind === "skipped" || was.skipped.length > 0) transient = true;
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  if (!transient) securityFixAllowanceCache.set(key, units);
+  return units;
+}
+
+/**
+ * I/O (prompt 285, deneme 305): MyCL'in önceki bir istekte yazdığı doğrulama testindeki (tabandaki ilk satır `MYCL_GENERATED_E2E_MARK`)
+ * güvenlik bulgusunun düzeltmesi eski test koruması tarafından reddediliyordu ("5 yer değişti"), iş takılıyordu. Kaybın tamamı
+ * `securityFixAllowance` sınırı içindeyse ihlal bu ölçümden düşer (soru sorulmaz); içerik başına bir kez görünür satır ve kayıt.
+ * Onay kayda YAZILMAZ: her ölçüm şimdiki içerikle yeniden karar verir (sonraki bir değişiklik koşulları bozarsa ihlal döner).
+ * Kullanıcının testi (işaretsiz), silinen test ve sınırı aşan kayıp aynen ihlal kalır; güvenlik bulgusu susturulmaz (şimdiki hâl
+ * temiz taranmadıkça onay yok, Faz 13 düzeltmeden sonra yeniden koşar). Kalan ihlaller döner.
+ */
+export async function approveSecurityFixLosses(
+  state: State,
+  violations: IntegrityViolation[],
+  changes: ReadonlyArray<{ rel: string; before: string | null; after: string | null; base?: string | null }>,
+): Promise<IntegrityViolation[]> {
+  const out: IntegrityViolation[] = [];
+  for (const v of violations) {
+    const c = changes.find((x) => x.rel === v.file);
+    const base = c?.base === undefined ? c?.before : c.base;
+    const lost = v.lost ?? [];
+    const candidate =
+      v.kind === "old-test-expectation" && lost.length > 0 && !lost.includes(OLD_TEST_DELETED_MARK) &&
+      typeof base === "string" && isMyclGeneratedE2e(base) && typeof c?.after === "string";
+    const units = candidate ? await securityFixAllowance(state.project_root, v.file, base, c.after!) : null;
+    if (units === null || multisetMinus(lost, units).length > 0) {
+      out.push(v);
+      continue;
+    }
+    const seen = `${state.project_root}\0${v.file}\0${c!.after}`;
+    if (securityFixAnnounced.has(seen)) continue;
+    securityFixAnnounced.add(seen);
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: state.current_phase,
+      event: OLD_TEST_SECURITY_FIX_APPROVED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `${v.file} units=${lost.length}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "güvenlik düzeltmesi onay kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ ${v.file}: MyCL'in önceki istekte yazdığı doğrulama testinde yalnız güvenlik taramasının işaretlediği satırlar değişti, iddiaların hepsi aynı — onaylı, soru sorulmadı.`,
+    );
+  }
+  return out;
+}
+
 
 /**
  * I/O (prompt 282, deneme 301): bu isteğin yapı planlarının sildiği ve diskte artık olmayan dosyalar — bugünkü mühürlü planın

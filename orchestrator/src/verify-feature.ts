@@ -47,6 +47,7 @@ import {
   e2eViewportRule,
   MYCL_E2E_LAYOUT,
   MYCL_GENERATED_E2E_MARK,
+  PLAIN_TEXT_MATCH_RULE,
   resolveE2eLayout,
   type E2eLayout,
 } from "./playwright-setup.js";
@@ -61,6 +62,7 @@ import { testTokenLines } from "./gate-autofix.js";
 import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { bracketEnd, testBlocks } from "./planned-deletion.js";
+import { scanFilesForSecurity } from "./base/mechanical-runner.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -1142,6 +1144,66 @@ export async function ensureAcBound(
 /** Olay adı (prompt 284): ölçüte bağ denetiminin reddi ve yeniden yazımın sonucu (`reject n=<k> rewrite | …`, `rewrite bound|unbound …`). */
 export const VERIFY_AC_BINDING_EVENT = "verify-ac-binding";
 
+/** Olay adı (prompt 285): doğrulama testinin güvenlik taraması (`<aşama> <dosya> clean|skipped|findings n=<k> | <ilk>`, koşamayanlar `skipped=`). */
+export const VERIFY_SECURITY_SCAN_EVENT = "verify-security-scan";
+
+/** SAF (prompt 285): güvenlik bulgusunun sonraki yazıma giden olgusu (İngilizce). */
+export function securityFact(findings: readonly string[]): string {
+  return `An earlier test failed MyCL's security scan (${findings.slice(0, 3).join("; ")}); MyCL rejected it. ${PLAIN_TEXT_MATCH_RULE}`;
+}
+
+/**
+ * I/O (prompt 285, deneme 305): doğrulama dosyasını Faz 13'ün semgrep kurallarıyla tarar (doğrulama Faz 13'ten SONRA yazılır; eskiden
+ * kendi isteğinde hiç taranmıyordu, bulgusu sonraki isteğin Faz 13'ünü kırıyordu) ve sonucu kayda yazar. Bulgusuzsa (temiz ya da
+ * taranamadı) içerik `clean`'e girer (adım sonu süpürmesi aynı içeriği yeniden taramaz). Döner: bulgu satırları (boş = temiz ya da taranamadı: kayıtta `skipped`).
+ */
+async function securityFindingsOf(root: string, rel: string, stage: string, clean?: Map<string, string>): Promise<string[]> {
+  const scan = await scanFilesForSecurity(root, [rel]);
+  const lines = scan.kind === "findings" ? scan.findings.map((f) => `line ${f.line}: ${f.rule} — ${f.message}`) : [];
+  if (scan.kind !== "findings") clean?.set(rel, await safeRead(join(root, rel)));
+  const skipped = scan.skipped.length > 0 ? ` skipped=${scan.skipped.join("; ")}` : "";
+  const result = lines.length > 0 ? `findings n=${lines.length} | ${lines[0]}` : scan.kind;
+  await appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_SECURITY_SCAN_EVENT, caller: "mycl-orchestrator", detail: `${stage} ${rel} ${result}${skipped}`.slice(0, 600) });
+  return lines;
+}
+
+/**
+ * İmpure (prompt 285): yazılan doğrulama testi güvenlik taramasından geçiyor mu; bulgu varsa yazan yol bir kez yeniden yazar
+ * (`ensureAcBound` ile aynı: geçmiş temizlenir). Dönen: hâlâ kalan bulgular ve yeniden yazım yapıldı mı.
+ */
+export async function ensureSecureSpec(
+  root: string,
+  specRel: string,
+  regenerate: (note: string) => Promise<unknown>,
+  clean?: Map<string, string>,
+): Promise<{ findings: string[]; rewritten: boolean }> {
+  const first = await securityFindingsOf(root, specRel, "written", clean);
+  if (first.length === 0) return { findings: [], rewritten: false };
+  await clearHistory(root, VERIFY_PHASE_ID);
+  await regenerate(
+    `\n\nYOUR PREVIOUS ATTEMPT FAILED MyCL's SECURITY SCAN (the same rules as Phase 13):\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
+      `Rewrite ${specRel} without the flagged code and keep every assertion. ${PLAIN_TEXT_MATCH_RULE}`,
+  );
+  return { findings: await securityFindingsOf(root, specRel, "rewrite", clean), rewritten: true };
+}
+
+/**
+ * I/O (prompt 285): adım sonu süpürmesi — adımın doğrulama dosyalarından bu adımda DEĞİŞENLER (içerik adım başındakinden farklı;
+ * adımın dokunmadığı eski dosya silinmez) ve bulgusuz taranmış içerikten farklı olanlar (onarım turu ya da bağımsız yazım sonrası
+ * kalanlar) yeniden taranır; bulgu taşıyan dosya silinir (kanıt sayılan dosya zaten temiz taranmıştır). Sonraki isteğin Faz 13'ü
+ * MyCL'in bıraktığı bulguya çarpmaz.
+ */
+async function sweepInsecureVerifySpecs(root: string, prior: ReadonlyMap<string, string>, clean: ReadonlyMap<string, string>): Promise<void> {
+  for (const [rel, before] of prior) {
+    const abs = join(root, rel);
+    const now = (await fileExists(abs)) ? await safeRead(abs) : null;
+    if (now === null || now === before || clean.get(rel) === now) continue;
+    if ((await securityFindingsOf(root, rel, "sweep")).length === 0) continue;
+    await rm(abs, { force: true });
+    await appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_SECURITY_SCAN_EVENT, caller: "mycl-orchestrator", detail: `sweep removed ${rel}` });
+  }
+}
+
 /** SAF (prompt 283): `word` metinde tam sözcük olarak geçiyor mu (harf ya da rakamla bitişik değil; Türkçe harfler dahil). */
 export function containsWord(text: string, word: string): boolean {
   const esc = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1205,6 +1267,8 @@ export async function independentRealAppRewrite(p: {
   codegen: (system: string, user: string) => Promise<CodegenOutcome>;
   /** Prompt 282: ilk yazıma giden olgular (ör. test hatası sayılan önceki düşüşten). */
   facts?: readonly string[];
+  /** Prompt 285: temiz taranan içerikler (adım sonu süpürmesi yeniden taramasın). */
+  clean?: Map<string, string>;
 }): Promise<RealAppGateOutcome | null> {
   const root = p.state.project_root;
   const acs = await approvedAcceptanceCriteria(p.state);
@@ -1236,6 +1300,14 @@ export async function independentRealAppRewrite(p: {
     if (unbound.length > 0) {
       await audit(`unbound ${tag} ${unbound[0]}`);
       facts.push(unboundFact(unbound));
+      continue;
+    }
+    // Prompt 285: Faz 13 kurallarıyla tarama (koşmadan); bulgulu dosya kalmaz, olgusu sonraki yazıma gider.
+    const insecure = await securityFindingsOf(root, specRel, tag, p.clean);
+    if (insecure.length > 0) {
+      await audit(`insecure ${tag} ${insecure[0]}`);
+      await rm(specAbs, { force: true });
+      facts.push(securityFact(insecure));
       continue;
     }
     const run = await runGeneratedTest(root, specRel);
@@ -1412,7 +1484,10 @@ export async function runRealAppBugGate(
  * arası iptal (codegen/test öncesi kontrol). Dönüş cannot_run nedenleri: codegen_failed | not_found | error(abort).
  */
 export async function verifyIntentAgainstApp(intentEn: string, deps: VerifyIntentDeps): Promise<{ result: RealAppGateOutcome }> {
-  return verifyIntentCore(intentEn, deps, { left: VERIFY_STEP_MAX_CALLS });
+  const budget: VerifyCallBudget = { left: VERIFY_STEP_MAX_CALLS, prior: new Map(), clean: new Map() };
+  const out = await verifyIntentCore(intentEn, deps, budget);
+  await sweepInsecureVerifySpecs(deps.state.project_root, budget.prior, budget.clean);
+  return out;
 }
 
 /**
@@ -1430,6 +1505,9 @@ export const REALAPP_GATE_START_EVENT = "realapp-gate-start";
 
 interface VerifyCallBudget {
   left: number;
+  /** Prompt 285: adımın doğrulama dosyalarının adım başındaki içeriği ("" = yoktu) ve bulgusuz taranan (temiz ya da taranamayan) içerikleri; adım sonu süpürmesi. */
+  prior: Map<string, string>;
+  clean: Map<string, string>;
 }
 
 type VerifyIntentDeps = {
@@ -1459,6 +1537,7 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
   const slug = await resolveVerifySpecSlug(state.project_root, layout, deps.slugPrefix ?? "verify", intentEn, deps.requestTs);
   const specRel = e2eSpecPath(layout, slug);
   const specAbs = join(state.project_root, specRel);
+  for (const f of [specRel, e2eSpecPath(layout, `${slug}-independent`)]) budget.prior.set(f, await safeRead(join(state.project_root, f)));
   const toolCtx: ToolContext = { project_root: state.project_root };
   // Prompt 211: gerçek uygulama doğrulaması kodu DENETLER → inceleme iş türü (güçlü sınıf); kodu yazan dengeli modelden ayrı.
   const modelId = selectModelForTask("review", config.selected_models.model_tiers).modelId;
@@ -1521,9 +1600,17 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
   // yine bağsızsa olgusuyla bağımsız yazıma gider. Düşüş test hatası sayılırsa (`classifyVerifyFailure`) da aynı yol.
   const acs = deps.context?.acceptanceCriteria ?? [];
   const gen = { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget };
-  const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts, codegen: (s, u) => runCodegen(s, u, gen) });
+  const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts, clean: budget.clean, codegen: (s, u) => runCodegen(s, u, gen) });
   const bound = await ensureAcBound(state.project_root, specAbs, acs, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel}: every assertion in a test named after the approved criterion it proves, for: ${intentEn}.`, gen));
   if (bound.length > 0) return { result: (aborted() ? null : await rewrite([unboundFact(bound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
+  // Prompt 285: Faz 13 kurallarıyla tarama; bulguyu yazan yol bir kez düzeltir. Kalırsa (ya da düzeltme bağı bozduysa) dosya silinir ve
+  // olgusuyla bağımsız yazıma gidilir.
+  const sec = await ensureSecureSpec(state.project_root, specRel, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel} without the code the security scan flagged, for: ${intentEn}.`, gen), budget.clean);
+  const rebound = sec.rewritten && sec.findings.length === 0 ? acBindingErrors(await safeRead(specAbs), new Set(acs.map((a) => a.id))) : [];
+  if (sec.findings.length > 0 || rebound.length > 0) {
+    await rm(specAbs, { force: true });
+    return { result: (aborted() ? null : await rewrite([sec.findings.length > 0 ? securityFact(sec.findings) : unboundFact(rebound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
+  }
 
   // Çalıştır (+ en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu, prompt 179: selector/assertion gerçek uygulamaya göre, her tur en son
   // koşunun çıktısıyla)
@@ -1586,8 +1673,15 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
       await rounds("weakened");
       // Prompt 186: neden ayrı (hile koruması değil) — kullanıcıya "test koştu, geçti ama onarım beklentiyi değiştirdi" yazılır.
       // Prompt 278: "kanıt sayılmadı" son durum değil — onarımı yapmayan ayrı bir ajan çağrısı ölçütlerden yeni test yazar, bir kez koşar.
-      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget }) });
+      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, clean: budget.clean, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget }) });
       return { result: independent ?? { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
+    }
+    // Prompt 285: onarım turu dosyayı değiştirdiyse geçen içerik de taranır; bulguda dosya silinir, olgusuyla bağımsız yazım.
+    const late = beforeRepair !== null ? await securityFindingsOf(state.project_root, specRel, "repaired", budget.clean) : [];
+    if (late.length > 0) {
+      await rounds("pass");
+      await rm(specAbs, { force: true });
+      return { result: (aborted() ? null : await rewrite([securityFact(late)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
     }
     await rounds("pass");
     return { result: { outcome: "pass" } };

@@ -28,6 +28,7 @@ import { safeEnv } from "../safe-env.js";
 import { stripAnsi } from "../strip-ansi.js";
 import { testFailureDigest } from "../regression-diff.js";
 import { isEnvironmentError } from "../claude-api.js";
+import { getSpec } from "../phase-registry.js";
 import type {
   MechanicalCommandSpec,
   MechanicalConfig,
@@ -1491,4 +1492,91 @@ export class MechanicalRunnerBase {
       return execErrorResult(err as Parameters<typeof execErrorResult>[0], timeout_ms, cmd);
     }
   }
+}
+
+// ───────── Prompt 285: dosyaya daraltılmış Faz 13 semgrep taraması ─────────
+
+/** Prompt 285: bir semgrep bulgusu (dosya köke göreli, satırlar 1 tabanlı). */
+export interface SecurityFinding {
+  path: string;
+  rule: string;
+  line: number;
+  endLine: number;
+  message: string;
+}
+
+/** Prompt 285: dosya taraması. `skipped`: koşamayan ya da çıktısı okunamayan taramalar (adı ve nedeni). */
+export type FileSecurityScan =
+  | { kind: "clean"; skipped: string[] }
+  | { kind: "findings"; findings: SecurityFinding[]; skipped: string[] }
+  | { kind: "skipped"; skipped: string[] };
+
+/** SAF (prompt 285): semgrep `--json` çıktısındaki bulgular; JSON okunamazsa null. */
+export function parseSemgrepJson(stdout: string): SecurityFinding[] | null {
+  const at = stdout.indexOf("{");
+  if (at < 0) return null;
+  let doc: { results?: unknown };
+  try {
+    doc = JSON.parse(stdout.slice(at)) as { results?: unknown };
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(doc.results)) return null;
+  const out: SecurityFinding[] = [];
+  for (const r of doc.results as Array<{ path?: unknown; check_id?: unknown; start?: { line?: unknown }; end?: { line?: unknown }; extra?: { message?: unknown } }>) {
+    const line = typeof r.start?.line === "number" ? r.start.line : null;
+    if (line === null) continue;
+    out.push({
+      path: String(r.path ?? ""),
+      rule: String(r.check_id ?? "").split(".").pop() ?? "",
+      line,
+      endLine: typeof r.end?.line === "number" ? r.end.line : line,
+      message: String(r.extra?.message ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+    });
+  }
+  return out;
+}
+
+async function defaultScanExec(cmd: string, cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const timeout = 180_000;
+  try {
+    const { stdout, stderr } = await execp(cmd, { cwd, timeout, env: { ...safeEnv(), LC_ALL: "C" }, maxBuffer: 10 * 1024 * 1024 });
+    return { code: 0, stdout: String(stdout), stderr: String(stderr) };
+  } catch (err) {
+    return execErrorResult(err as Parameters<typeof execErrorResult>[0], timeout, cmd);
+  }
+}
+
+/**
+ * I/O (prompt 285, deneme 305): Faz 13'ün dosyaya daraltılabilen semgrep taramalarını (`scoped_cmd_template`; tek kaynak Faz 13
+ * tanımı) verilen dosyalarda `--json` ile koşar. Kapı olayı yazmaz (Faz 13'ün `-fail` olayı hükmü açar); çağıran kendi olayını yazar.
+ * Araç yok, beklenmeyen çıkış ya da okunamayan çıktı → o tarama `skipped` listesine nedeniyle girer (sessiz "temiz" yok); hiçbiri
+ * koşamadıysa sonuç `skipped`.
+ */
+export async function scanFilesForSecurity(
+  cwd: string,
+  files: readonly string[],
+  exec: (cmd: string, cwd: string) => Promise<{ code: number; stdout: string; stderr: string }> = defaultScanExec,
+): Promise<FileSecurityScan> {
+  const scans = (getSpec(13)?.mechanical_config?.extra_scans ?? []).filter(
+    (e) => e.scoped_cmd_template?.includes("{files}") && /\bsemgrep\b/.test(e.scoped_cmd_template),
+  );
+  if (scans.length === 0 || files.length === 0) return { kind: "skipped", skipped: ["Faz 13'te dosyaya daraltılabilen tarama yok"] };
+  // Faz 13 ile aynı dışlama dosyası (semgrep'in varsayılanı `tests/` klasörünü atlar; MyCL'inki atlamaz).
+  await ensureSemgrepIgnore(cwd).catch(() => "present" as const);
+  const results = await Promise.all(
+    scans.map(async (e) => ({ name: e.name, r: await exec(`${expandFilesPlaceholder(e.scoped_cmd_template!, [...files])} --json`, cwd) })),
+  );
+  const findings: SecurityFinding[] = [];
+  const skipped: string[] = [];
+  for (const { name, r } of results) {
+    const parsed = r.code === 0 || r.code === 1 ? parseSemgrepJson(r.stdout) : null;
+    if (!parsed || (r.code === 1 && parsed.length === 0)) {
+      skipped.push(`${name}: ${isMissingCommand(r) ? "araç yok" : `çıkış ${r.code}${parsed ? ", bulgu okunamadı" : ""}`}`);
+      continue;
+    }
+    for (const f of parsed) if (!findings.some((x) => x.path === f.path && x.rule === f.rule && x.line === f.line)) findings.push(f);
+  }
+  if (findings.length > 0) return { kind: "findings", findings, skipped };
+  return skipped.length === scans.length ? { kind: "skipped", skipped } : { kind: "clean", skipped };
 }

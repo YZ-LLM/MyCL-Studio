@@ -281,6 +281,13 @@ export function e2eContractSection(text: string): string {
 }
 
 /**
+ * Prompt 285 (deneme 305): doğrulama ajanı kendi tekil değerini uzun metin içinde bulmak için `new RegExp(esc(değer))` yazdı; Faz 13
+ * semgrep bunu (detect-non-literal-regexp) sonraki istekte buldu ve iş takıldı. Test yazan ve düzelten her istem bunu taşır.
+ */
+export const PLAIN_TEXT_MATCH_RULE =
+  "Write that substring match with plain text — e.g. `getByRole(role, { name: value })` without `exact`, `locator(sel, { hasText: value })` or `toContainText(value)`. NEVER build a RegExp from a variable (`new RegExp(value)`, an escape helper and the like): MyCL's security scan rejects it.";
+
+/**
  * Prompt 128 (deneme 102): MyCL'in yazdırdığı uçtan uca testlerin veri kuralı (stack bağımsız). Uygulamanın kuralı "aynı tarih
  * ve saatte ikinci randevu alınmasın" iken iki test aynı SABİT yuvayı (2027-03-15 10:30) kullandı; veritabanı sıfırlanmadan
  * ikinci ve sonraki koşularda (ve paralel çalışanlarda) kayıt reddedildi, Faz 16 üç kez düştü. Eski yönerge yalnız METNİ
@@ -300,7 +307,7 @@ export const E2E_UNIQUE_DATA_RULES = [
   "- AGGREGATE / EXTREME claims over shared data (fastest/slowest, largest/smallest, total, count, \"only\", first/last, rank) must NOT assume the database holds only the test's own records. Use ONE of: (a) put the test's records in a scope no other data uses and select that scope in the UI (e.g. a random, distant date or period derived like the unique slot above) — PREFERRED: inside that scope the list holds only the test's records, so count and order may be asserted there; or (b) only if the app offers no such scope: read the app's current data at test time, compute the expected result from it, and assert that. (b) is the ONE exception to the shared-list rule above, and its assertion must stay true if another run adds records in parallel (e.g. compare the test's own record with data read just before; never an exact shared total). Keep values realistic so the app's validation accepts them — escaping collisions with absurd extreme values is FORBIDDEN.",
   // Prompt 150 (koşu 142; 130, 138, 141'de de): ilk yinelemenin testi `getByLabel('Owner name')` kullandı; sonraki yinelemede
   // eklenen arama kutusunun etiketi de "owner name" içerdi → bulucu iki öğeyle eşleşti, eski test Faz 16'da düştü (~3,5 dk).
-  "- **EXACT LOCATORS:** Find controls and fields by their FULL fixed label, name or text, not a substring — e.g. Playwright `getByLabel(name, { exact: true })`, `getByRole(role, { name, exact: true })`, `getByText(text, { exact: true })` or the equivalent. Where possible, narrow the locator to the test's own section of the page (the form, dialog or region it works in) before finding the element. A substring match on a fixed label will later collide with a similarly named element a later feature adds, and break this test. (This is about the app's fixed labels; when checking the test's OWN generated unique value inside longer text, a substring match is fine.)",
+  "- **EXACT LOCATORS:** Find controls and fields by their FULL fixed label, name or text, not a substring — e.g. Playwright `getByLabel(name, { exact: true })`, `getByRole(role, { name, exact: true })`, `getByText(text, { exact: true })` or the equivalent. Where possible, narrow the locator to the test's own section of the page (the form, dialog or region it works in) before finding the element. A substring match on a fixed label will later collide with a similarly named element a later feature adds, and break this test. (This is about the app's fixed labels; when checking the test's OWN generated unique value inside longer text, a substring match is fine.) " + PLAIN_TEXT_MATCH_RULE,
 ].join("\n");
 export const MYCL_E2E_SUFFIX = ".e2e.ts";
 const MYCL_E2E_TEST_MATCH = "**/*.e2e.?(c|m)[jt]s?(x)";

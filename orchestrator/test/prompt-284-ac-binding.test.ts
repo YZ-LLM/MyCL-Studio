@@ -163,7 +163,7 @@ describe("adımın toplam model çağrısı sınırı", () => {
     expect(vf).toContain(
       'if (deps.budget) { if (deps.budget.left <= 0) { await appendAudit(deps.state.project_root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_CALL_CAP_EVENT, caller: "mycl-orchestrator", detail: `calls=${VERIFY_STEP_MAX_CALLS} refused` }); return { kind: "failed", reason: "verify step model call cap" }; } deps.budget.left--; }',
     );
-    expect(vf).toContain("return verifyIntentCore(intentEn, deps, { left: VERIFY_STEP_MAX_CALLS });");
+    expect(vf).toContain("const budget: VerifyCallBudget = { left: VERIFY_STEP_MAX_CALLS, prior: new Map(), clean: new Map() }; const out = await verifyIntentCore(intentEn, deps, budget);"); // prompt 285: süpürme listesi
     // Kanıtsız düşüş yok: sınır yeni bir sonuç türü üretmez (bağımsız yazımda üretilemeyen deneme bugünkü `not_written` yolu).
     expect(vf).not.toContain("VerifyCallCapError");
     expect(vf).toContain('const content = out.kind === "done" && (await fileExists(specAbs)) ? await safeRead(specAbs) : null;');
