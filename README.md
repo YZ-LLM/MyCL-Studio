@@ -1,0 +1,72 @@
+**English** (this page) · [Türkçe](README.tr.md)
+
+<img width="976" height="1096" alt="610782287-2a471953-4ec7-48c7-9f87-1dc2b893c35b" src="https://github.com/user-attachments/assets/b09afda3-5f9b-47a7-ac73-4b88946e0af0" />
+
+# MyCL Studio
+
+MyCL Studio is a desktop application that builds a software project from scratch with Claude models, or changes an existing one. Today MyCL's interface and the language it uses with you are Turkish, so you write what you want in Turkish. MyCL clarifies the request, writes a spec, has the code and tests written, and then runs the quality gates itself. It reports the result with one of three values: complete, partial or failed.
+
+It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React interface ([src/](src/)) and a Node orchestrator that runs the phases ([orchestrator/](orchestrator/)). It reaches the models through a Claude Code subscription (the `claude` command) or through the Anthropic API. The detailed documents linked below are also in Turkish.
+
+## Phases
+
+| # | Phase | What it does |
+|---|---|---|
+| 0 | Debugging | Finds the root cause of the bug you report and proposes a fix. |
+| 1 | Intent Collection | Clarifies what you want; it asks only about the ambiguity needed to do exactly what you asked, and it does not ask about or add features you did not ask for. |
+| 2 | Precision Audit | Enriches the intent along eight dimensions and determines the project type. If the result contains several separate jobs, it splits them into work pieces when the parallel work setting is on. |
+| 3 | Engineering Brief | Writes the brief and proposes the phases to run along with an estimated duration. It shows in advance which existing parts the request will break; if something will break, it asks you before any code is written. |
+| 4 | Spec Writing | Writes the engineering spec with acceptance criteria. |
+| 5 | UI Build | Writes the interface, starts the application and opens it in the browser. |
+| 6 | UI Review | Presents the interface for your review and waits for your decision; if the interface changes after approval, the review is requested once more. |
+| 7 | Database Design | Designs the database schema. |
+| 8 | BDD + TDD Implementation | Writes the tests first, then the code; when there is a structure plan, it works in a separate session per acceptance criterion, and MyCL itself checks each slice's tests and that the old tests are preserved. |
+| 9 | Risk Review | Reviews the risks and immediately fixes what needs to be fixed. |
+| 10 | Lint | Runs the project's lint tool and MyCL's code quality checks. |
+| 11 | Simplification | Measures duplication in the product code. |
+| 12 | Performance | Builds the project and measures performance. |
+| 13 | Security | Runs the security scans; a security finding cannot be passed by accepting it; it must be fixed. |
+| 14 | Unit Tests | Runs the unit tests. |
+| 15 | Integration Tests | Runs the integration tests. |
+| 16 | E2E Tests | Runs end-to-end tests in the browser. |
+| 17 | Penetration Test | Runs a quick penetration scan on the running application (it kicks in once the project is 6 months old). |
+
+The phases run in order: a phase starts only when the ones before it are closed. If a later phase whose turn has not come yet is requested (from the sidebar, a model decision or a fix), the flow continues from the first phase that is not closed and the reason is written to the chat; the request is kept and the phase runs when its turn comes. Going back to a closed phase is allowed. Phase 1 always starts through a single entry path; the end of the flow (verdict, summary) runs only when Phase 17 is closed ([details](docs/fazlar.md#nasıl-çalışır)).
+
+If a gate fails, MyCL chooses the repair without asking you in a project it built itself (not one you opened with "Proje Aç" (Open Project)) (even when "Oto-cevap" (Auto-answer) is off): it tries every legitimate approach in order of likelihood, measures the gate again after each attempt, and does not retry, for that problem, an approach that did not work. The choice and its result are written to the audit log, not to the chat. Details: [Gates and verdict](docs/kapilar-ve-hukum.md).
+
+When you choose "Revize" (Revise) on an approval question, the whole document opens: you quote the parts you want and write your opinion under them, the quotes accumulate, and "Gönder" (Send) sends them all to MyCL at once. If the document did not change at all after the revision, this is written to the chat ([details](docs/arayuz.md)).
+
+The first approval question is the Phase 4 spec: no approval is asked at the end of Phases 1, 2 and 3, the summaries they produce are written to the chat for information and the flow continues; the phases that will run are also stated in one line without asking. If there is something you want to correct, you say it with "Revize" at the Phase 4 approval.
+
+## Installation and first run
+
+Requirements: macOS or Linux, Node 22 or later, Rust (`cargo`) and Tauri's system libraries.
+
+```bash
+bash setup.sh
+```
+
+[setup.sh](setup.sh) tries to install what is missing: Node packages, Rust, Tauri dependencies, security tools (`nuclei`, `katana`, `gitleaks`, `osv-scanner`, `semgrep`) and the Playwright browser. If you want to work with a subscription, install the Claude Code tool separately and sign in:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+```bash
+claude auth login
+```
+
+Start the application:
+
+```bash
+npm run tauri dev
+```
+
+On first launch the "Ayarlar" (Settings) window opens and asks you to choose the main model on the "Modeller" (Models) tab. Entering an API key is optional; if you leave it empty, MyCL works with the subscription only. Then you pick a project folder and write what you want in the chat box. Building packages, the desktop shortcut and the other commands are in the [installation and development](docs/kurulum-ve-gelistirme.md) document.
+
+## License and contributing
+
+The repository has no license file; `package.json` and `src-tauri/Cargo.toml` carry no license field either.
+
+Before contributing, read the [development](docs/kurulum-ve-gelistirme.md#geliştirme) section: `npm run check` is run after every change (build, tests, interface type check, leak and stale claim scan); the same check also runs automatically in CI on every push.
