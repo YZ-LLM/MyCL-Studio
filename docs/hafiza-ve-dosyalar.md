@@ -1,6 +1,6 @@
 # Hafıza, öğrenme ve diskteki dosyalar
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Hafıza ve öğrenme
 

@@ -1,6 +1,6 @@
 # Kurulum, çalıştırma ve geliştirme
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Kurulum
 

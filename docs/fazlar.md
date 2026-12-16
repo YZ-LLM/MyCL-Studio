@@ -1,6 +1,6 @@
 # Akış ve fazlar
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Nasıl çalışır
 

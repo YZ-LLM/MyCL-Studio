@@ -1,6 +1,6 @@
 # Güvenlik sınırları
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Güvenlik sınırları
 

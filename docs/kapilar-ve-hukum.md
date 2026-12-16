@@ -1,6 +1,6 @@
 # Doğrulama kapıları ve hüküm
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Doğrulama kapıları
 

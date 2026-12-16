@@ -1,8 +1,10 @@
+[English](README.md) · **Türkçe** (bu sayfa)
+
 <img width="976" height="1096" alt="610782287-2a471953-4ec7-48c7-9f87-1dc2b893c35b" src="https://github.com/user-attachments/assets/b09afda3-5f9b-47a7-ac73-4b88946e0af0" />
 
 # MyCL Studio
 
-MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. Ne istediğini Türkçe yazarsın; MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
+MyCL Studio, bir yazılım projesini Claude modelleriyle baştan kuran ya da var olan bir projeyi değiştiren masaüstü uygulamasıdır. MyCL'in arayüzü ve seninle konuştuğu dil bugün Türkçedir; bu yüzden ne istediğini Türkçe yazarsın. MyCL isteği netleştirir, spec yazar, kodu ve testleri yazdırır, ardından kalite kapılarını kendisi koşturur. Sonucu üç değerden biriyle bildirir: tamamlandı, kısmî ya da başarısız.
 
 Üç parçadan oluşur: Tauri masaüstü kabuğu ([src-tauri/](src-tauri/)), React arayüzü ([src/](src/)) ve fazları yöneten Node orkestratörü ([orchestrator/](orchestrator/)). Modellere Claude Code aboneliğiyle (`claude` komutu) ya da Anthropic API ile ulaşır.
 

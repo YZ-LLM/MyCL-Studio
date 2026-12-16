@@ -1,6 +1,6 @@
 # Arka uçlar, modeller ve süre
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Arka uçlar ve modeller
 

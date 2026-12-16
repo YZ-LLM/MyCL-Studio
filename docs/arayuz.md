@@ -1,6 +1,6 @@
 # Arayüz ve elle başlatılan akışlar
 
-[← README](../README.md)
+[← README](../README.tr.md)
 
 ## Arayüz
 
