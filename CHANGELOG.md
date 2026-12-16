@@ -1,5 +1,14 @@
 ## 2026-11-28
 
+- **Faz 9 risk düzeltmesi de dosya silebilir; "3/3 oldu, ne yapalım?" sorusu kalktı; süre tablosu bu koşuyu sayar (prompt 280).**
+  - Canlı kanıt (deneme 299, otopark-289, 298'in devamı): Faz 9 öksüz `HelpButton.jsx`'i doğru buldu ama bulgu "sil" diye düzyazıyla yazıldı, `MYCL_DELETE` satırı yoktu. Risk düzeltmesi Faz 8 düzeltme kipinde koştu, silinecek bir şey bulunmadı; dört geçiş hiçbir dosyayı değiştirmeden aynı testte kaldı, dört kez geri alındı, sonra kullanıcıya çözümsüz "Faz 10'a geç / Akışı durdur" soruldu. Dosya ancak Faz 14 onarım planıyla silindi.
+  - Bulgu yazarı (tartışmalı inceleme istemi ve `phase-09-risk.md`) silme düzeltmesinde ayrıntıyı `MYCL_DELETE: <yol>` satırlarıyla başlatır (`RISK_DELETE_RULE`). Silen bulgu alanı ne olursa olsun Faz 8'e yönlenir (`fixPhaseForDeletion`); Faz 8 düzeltme kipinin prompt 279 silme yolu siler. İkinci silme uygulaması yok.
+  - `fixWithSuiteReturns` artık soru sormaz: dönüşler bitince ya da bir dönüş aynı testleri aynı biçimde kırınca (aynı yaklaşım yinelenmez) `red-stopped` döner; Faz 9 kırık testleri taşıyan nedenle düşer ve var olan hata analizi yolu (prompt 271) yaklaşımları olasılık sırasıyla dener. `FIX_SUITE_ASK_*` ve `red-continued` silindi; `dispatchRiskFixes` tavanı 270 → 269.
+  - Faz 8 şablonu ve düzeltme notu, ajanın raporunda bildirdiği silmenin o geçişte yapılacağı sözünü artık vermiyor (yapılmıyordu; 299'da ajanlar bu söze güvendi).
+  - Süre tablosu sürdürülen işte yalnız bu koşuyu sayar (`PROCESS_STARTED_AT`, `phaseDurationsOfIteration(…, sinceTs)`, `runComparisonTable`); ömür toplamı ayrı satır. "İş bitti" satırına ", bu koşu Y dk", denetim kaydına `kosu_ms`. Sürdürülmeyen koşuda tablo ve satır aynen.
+  - Kural 15: yeni modül, kapı türü ya da ajan rolü yok; var olan silme yolu, hata analizi yolu ve süre tablosu genişletildi.
+  - Testler: `planned-deletion.test.ts`, `fix-suite-returns.test.ts`, `phase-duration-estimate.test.ts`, `realapp-independent-rewrite.test.ts` sabit satırı.
+
 - **Dosya silmenin tek, denetimli yolu: planın bildirdiği dosyayı MyCL siler; silen onarım Faz 5 ince ayarına gitmez (prompt 279).**
   - Canlı kanıt (deneme 298, otopark-289, "Yardım düğmesini kaldır"): yapı planı `HelpButton.jsx` için "sil" dedi ama şemada silme yoktu (`modify` yazıldı); yazar ajanlar yedi kez `rm`, bir kez `git rm` denedi, hepsi kabuk kuralıyla reddedildi, dosya hiç silinmedi. Onarım iki kez `ui-only` seçildi (Faz 5 ince ayar yolu da silemez), değişen dosya listesi boş kaldığı için geri alma "doğrulanamadı" dedi ve iş Faz 8'de kaldı.
   - Yapı planına `"action":"delete"` eklendi: dosya diskte olmalı, ad eklemez, donmuş dosya olamaz; silinen test ölçütün test dosyası sayılmaz. Faz 5 payına girmez (Faz 8'e bırakılan listede etiketli), Faz 8 istemi "Files MyCL deletes before you start" bölümünü taşır; yerel yazar ve test eşlemesi silinecek dosyayı yazılacak dosya saymaz; ileti, olay ve kapsam ölçümü silme sayısını yalnız silme varsa yazar.

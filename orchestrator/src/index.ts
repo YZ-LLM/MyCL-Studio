@@ -268,7 +268,6 @@ import {
 import {
   adjustPhase8ForAcceptanceCriteria,
   appendSharedPhaseDurations,
-  comparePhaseDurations,
   ESTIMATE_PHASES,
   estimatePhaseDurations,
   fmtMinutes,
@@ -276,12 +275,12 @@ import {
   phaseDurationsOfIteration,
   predictPipelineCost,
   readSharedPhaseDurations,
-  renderComparisonTable,
   renderEstimateMessage,
   type PhaseEstimate,
   sharedRecordsForRun,
-  realAppVerifyRow,
   recordRealAppVerifyDuration,
+  PROCESS_STARTED_AT,
+  runComparisonTable,
 } from "./cost-forecast.js";
 import {
   AC_EVIDENCE_UNMEASURED_EVENT,
@@ -364,6 +363,7 @@ import {
 } from "./phase-3.js";
 import { Phase4Controller, settleDeferredSpecLens } from "./phase-4.js";
 import { runStructurePlanStep, STRUCTURE_PLAN_COVERAGE_EVENT, structurePlanCoverageEventDetail } from "./structure-plan.js";
+import { fixPhaseForDeletion } from "./planned-deletion.js";
 import {
   planRiskFixPasses,
   resolveRiskFixTarget,
@@ -2242,11 +2242,12 @@ async function reportPhaseEstimateAtPipelineEnd(state: State, verdict: string | 
   }
   try {
     const iteration = state.iteration_count ?? 1;
-    const actual = phaseDurationsOfIteration(await readCosts(state.project_root), iteration);
+    const costs = await readCosts(state.project_root); const actual = phaseDurationsOfIteration(costs, iteration); // prompt 280: ömür; tablo bu koşuyu sayar
     const est = currentPhaseEstimate(state);
     if (est) {
       const audit = eventsSince(await readAuditLog(state.project_root), state.iteration_started_at ?? 0);
-      emitChatMessage("system", renderComparisonTable([...comparePhaseDurations(est.items, actual, audit), ...[realAppVerifyRow(audit)].filter((r) => r !== null)]));
+      const since = Math.max(state.iteration_started_at ?? 0, PROCESS_STARTED_AT);
+      emitChatMessage("system", runComparisonTable({ estimates: est.items, lifetimeActual: actual, runActual: phaseDurationsOfIteration(costs, iteration, since), audit, since }));
     }
     const records = sharedRecordsForRun({
       verdict,
@@ -7381,7 +7382,9 @@ async function notePieceEnd(
   if (!task) return;
   const now = Date.now();
   const elapsedMs = task.started_at ? Math.max(0, (outcome === "done" ? (task.completed_at ?? now) : now) - task.started_at) : undefined;
-  const elapsed = elapsedMs !== undefined ? `süre ${fmtMinutes(elapsedMs)} dk` : "süre bilinmiyor";
+  // Prompt 280: sürdürülen işte (önceki süreç kesildi) bu koşunun süresi de yazılır; ömür süresi (`sure_ms`) aynen kalır.
+  const runMs = task.started_at ? Math.max(0, (outcome === "done" ? (task.completed_at ?? now) : now) - Math.max(task.started_at, PROCESS_STARTED_AT)) : undefined;
+  const elapsed = elapsedMs !== undefined ? `süre ${fmtMinutes(elapsedMs)} dk${runMs !== undefined && runMs < elapsedMs ? `, bu koşu ${fmtMinutes(runMs)} dk` : ""}` : "süre bilinmiyor";
   const est = task.estimate_ms !== undefined ? `tahmin ~${fmtMinutes(task.estimate_ms)} dk` : "tahmin yok";
   const label = pieceLabel(task);
   const line =
@@ -7403,7 +7406,7 @@ async function notePieceEnd(
     caller: "mycl-orchestrator",
     detail:
       `piece=${task.id} parent=${task.parent_id ?? task.id} sira=${task.piece_index ?? 1}/${task.piece_count ?? 1} sonuc=${outcome}` +
-      ` sure_ms=${elapsedMs ?? "?"} tahmin_ms=${task.estimate_ms ?? "?"}` +
+      ` sure_ms=${elapsedMs ?? "?"} kosu_ms=${runMs ?? "?"} tahmin_ms=${task.estimate_ms ?? "?"}` +
       (reason ? ` neden=${reason.replace(/\s+/g, " ").slice(0, 160)}` : ""),
   }).catch((e) => log.warn("orchestrator", "work-piece-end denetim kaydı yazılamadı", e));
 }
@@ -9729,7 +9732,7 @@ async function dispatchRiskFixes(
   const routed: RoutedRiskFix[] = [];
   fixes.forEach((f, i) => {
     const detail = (f.detail?.trim() || f.risk).slice(0, 2000);
-    const route = resolveRiskFixTarget(f.fix_phase, {
+    const route = resolveRiskFixTarget(fixPhaseForDeletion(f.fix_phase, f.detail), { // prompt 280: silen bulgu Faz 8
       skipUi: !!state.skip_ui_phases,
       noDb: state.has_database === false,
     });
@@ -9954,7 +9957,6 @@ async function dispatchRiskFixes(
       baseline: fs9.baseline,
       runFix: runOnce,
       runSuite: () => runFixSuite(state),
-      ask: askConsentChoice,
     });
     const stop = await recordFixSuiteOutcome(state, suiteLabel, outcome);
     if (stop) return { state, stop };
@@ -10119,7 +10121,7 @@ async function runPostReviewCheck(stateIn: State, cfg: MyclConfig): Promise<"con
   state = dispatched.state;
   runtime.state = state;
   if (dispatched.stop) {
-    // Prompt 251: düzeltme üç geri dönüşten sonra da testleri kırıyor ve kullanıcı durdurdu.
+    // Prompt 251/280: düzeltme testleri kırmaya devam ediyor; Faz 9 düşer, hata analizi sıradaki yaklaşımı dener.
     await failPhase(9, { lastFailReason: dispatched.stop, lastFailEscalatable: false });
     return "stopped";
   }
@@ -11333,7 +11335,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         state = dispatched.state;
         runtime.state = state;
         if (dispatched.stop) {
-          // Prompt 251: düzeltme üç geri dönüşten sonra da testleri kırıyor ve kullanıcı durdurdu → kırmızı takımla Faz 10'a geçilmez.
+          // Prompt 251/280: düzeltme testleri kırmaya devam ediyor → kırmızı takımla Faz 10'a geçilmez; Faz 9 düşer, hata analizi sıradaki yaklaşımı dener.
           await failPhase(9, { lastFailReason: dispatched.stop, lastFailEscalatable: false });
           return;
         }

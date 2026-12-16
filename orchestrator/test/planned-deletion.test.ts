@@ -15,6 +15,8 @@ import {
   applyPlannedDeletions,
   deletionRefusal,
   fixDeleteNote,
+  fixPhaseForDeletion,
+  RISK_DELETE_RULE,
   kindForPlanWithDeletion,
   parseDeleteMarkers,
   PLANNED_DELETE_EVENT,
@@ -201,5 +203,35 @@ describe("Faz 8 kablolaması", () => {
     expect(fn).toContain("check: { writable: (rel) => isWriteAllowedRel(rel, toolCtx), frozen: frozenFilesOfIteration() }");
     expect(fn).toContain("backup: this.isFixMode ? this.fixSnapshot : this.phaseStartSnap,");
     expect(fn).toContain("this.lastFailReason = `planned file deletion refused:");
+  });
+});
+
+// Prompt 280 (deneme 299): Faz 9 bulgusu "HelpButton.jsx'i sil" diyordu ama işaret satırı yoktu; risk düzeltmesi Faz 8 düzeltme
+// kipinde dört kez boşa döndü. Bulgu yazarı satırı yazar; silen bulgu Faz 8'e yönlenir; Faz 8'in var olan silme yolu siler.
+describe("Faz 9 risk düzeltmesi silme bildirir", () => {
+  it("silen bulgu kod düzeltmesine (Faz 8) gider; öteki bulgular aynen", () => {
+    expect(fixPhaseForDeletion("ui", "MYCL_DELETE: src/components/HelpButton.jsx\nOrphaned component")).toBe("code");
+    expect(fixPhaseForDeletion(undefined, "MYCL_DELETE: src/a.jsx")).toBe("code");
+    expect(fixPhaseForDeletion("ui", "Fix by deleting the orphaned src/components/HelpButton.jsx")).toBe("ui");
+    expect(fixPhaseForDeletion("db", undefined)).toBe("db");
+  });
+  it("kural bulgu yazarının iki yolunda da var (tartışmalı inceleme istemi, tek ajan şablonu)", () => {
+    expect(RISK_DELETE_RULE).toContain("START detail with one line per file: `MYCL_DELETE: <path relative to the project root>`");
+    const debate = src("phase-9-debate-review.ts");
+    expect(debate).toContain("`- ${RISK_DELETE_RULE}\\n` +");
+    const tpl = readFileSync(new URL("../../assets/templates/phase-09-risk.md", import.meta.url), "utf-8");
+    expect(tpl).toContain("START the decision's detail with one line per file: `MYCL_DELETE: <path relative to the project root>`");
+  });
+  it("kablolama: yönlendirme bulgunun ayrıntısına bakar; metin Faz 8 düzeltme kipine `pending_backend_fix` olarak gider", () => {
+    const idx = src("index.ts");
+    expect(idx).toContain("const route = resolveRiskFixTarget(fixPhaseForDeletion(f.fix_phase, f.detail), {");
+    expect(idx).toContain("pending_backend_fix: passText");
+    expect(src("phase-8.ts")).toContain('this.fixDeletePaths = parseDeleteMarkers(this.state.pending_backend_fix ?? "");');
+  });
+  it("Faz 8 ajanına tutulmayan söz verilmez: raporda bildirilen silme bu geçişte yapılmaz", () => {
+    const tpl = readFileSync(new URL("../../assets/templates/phase-08-tdd.md", import.meta.url), "utf-8");
+    expect(tpl).toContain("MyCL does not delete it during your pass");
+    expect(tpl).not.toContain("repair plan deletes it with a `MYCL_DELETE: <path>` line");
+    expect(fixDeleteNote(["a.js"])).toContain("MyCL o dosyayı bu geçişte silmez");
   });
 });

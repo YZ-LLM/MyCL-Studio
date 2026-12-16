@@ -22,6 +22,7 @@ import { emitAgentEvent, emitChatMessage } from "./ipc.js";
 import { withAgentRun } from "./agent-cost-context.js";
 import { extractFilePaths } from "./fix/evidence.js";
 import { inNonSourceDir } from "./file-classify.js";
+import { RISK_DELETE_RULE } from "./planned-deletion.js";
 
 /** Bir bulucunun ürettiği (doğrulama öncesi) ya da doğrulanmış risk bulgusu. */
 export interface DebateFinding {
@@ -790,6 +791,7 @@ export function finderSystemPrompt(axis: DebateAxis): string {
     "- decision: 'fix' (must be addressed before shipping) or 'rule' (systemic — encode a convention so it's caught earlier).\n" +
     "- fix_phase: where the fix applies — 'ui' (Phase 5: component/page/styling), 'db' (Phase 7: schema/migration/index), " +
     "'code' (Phase 8: backend/logic/validation — the general case). Use 'none' only for 'rule'. When unsure, 'code'.\n" +
+    `- ${RISK_DELETE_RULE}\n` + // prompt 280
     "- severity: 'high' | 'medium' | 'low'.\n\n" +
     "## OUTPUT — CLI mode (no custom tool)\n" +
     "Your ENTIRE final reply must be exactly ONE JSON block and nothing else:\n" +

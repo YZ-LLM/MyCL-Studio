@@ -146,7 +146,7 @@ export function fixDeleteNote(paths: readonly string[]): string {
   return (
     `- Plandaki silinecek dosyaları (${paths.join(", ")}) MyCL sen başlamadan yedekli siler; sen başladığında yoklar. Sen dosya ` +
     "silemezsin (kabukta `rm` kapalı) ve başka yolla da deneme. Bu dosyaların içe aktarmalarını ve kullanımlarını kaldır. Başka " +
-    "bir dosyanın da silinmesi gerekiyorsa son raporunda yolunu ve nedenini yaz; onarım planı onu `MYCL_DELETE: <yol>` satırıyla sildirir."
+    "bir dosyanın da silinmesi gerekiyorsa son raporunda yolunu ve nedenini yaz ve işin kalanını bitir; MyCL o dosyayı bu geçişte silmez, onu dolanmaya çalışma."
   );
 }
 
@@ -157,4 +157,19 @@ export function fixDeleteNote(paths: readonly string[]): string {
  */
 export function kindForPlanWithDeletion<K extends string>(kind: K, plan: string): K | "backend-only" {
   return kind === "ui-only" && parseDeleteMarkers(plan).length > 0 ? "backend-only" : kind;
+}
+
+/**
+ * Prompt 280 (deneme 299): Faz 9 bulgu yazarına silme kuralı. Bulgu "dosyayı sil" diyordu ama işaret satırı yoktu; risk düzeltmesi
+ * Faz 8 düzeltme kipinde koştu, silinecek bir şey bulunmadı, aynı düzeltme dört kez boşa döndü. Satır ilk satırlarda olmalı
+ * (düzeltme metni 2000 karakterde kesilir).
+ */
+export const RISK_DELETE_RULE =
+  "When the fix is deleting a file (e.g. a component left with no user), START detail with one line per file: " +
+  "`MYCL_DELETE: <path relative to the project root>` and use fix_phase 'code'. Code-writing agents can not delete files; " +
+  "MyCL deletes the file with a backup before the Phase 8 fix agent starts. Prose such as \"delete the file\" without that line is not applied.";
+
+/** SAF (prompt 280): silme bildiren risk bulgusu Faz 8 düzeltme kipine gider (silmeyi yalnız orası yapar); öteki bulgular aynen. */
+export function fixPhaseForDeletion(fixPhase: string | undefined, detail: string | undefined): string | undefined {
+  return parseDeleteMarkers(detail ?? "").length > 0 ? "code" : fixPhase;
 }

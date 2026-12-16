@@ -66,7 +66,10 @@ If you cannot point to the concrete guard or test that makes something safe, it 
    - **`db`** → the fix is a database schema / migration / index change (Phase 7).
    - **`code`** → the fix is backend / logic / validation / anything else — this is the general case (Phase 8).
    - **`none`** → for `skip` and `rule` decisions (no auto-fix).
-   When unsure between code and ui/db, choose **`code`**. Every `fix` is auto-applied — so be precise:
+   When unsure between code and ui/db, choose **`code`**. When the fix is deleting a file (e.g. a component left
+   with no user), START the decision's detail with one line per file: `MYCL_DELETE: <path relative to the project root>`
+   and use `code`. Code-writing agents can not delete files; MyCL deletes the file with a backup before the Phase 8
+   fix agent starts. Prose such as "delete the file" without that line is not applied. Every `fix` is auto-applied — so be precise:
    `fix` means "this WILL be changed automatically", not "someone should look at this later".
 
 ## Review across seven axes (code-review-and-quality discipline)

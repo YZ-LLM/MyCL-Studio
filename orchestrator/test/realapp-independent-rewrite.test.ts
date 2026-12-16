@@ -114,6 +114,6 @@ describe("süre tablosunda gerçek uygulama doğrulaması satırı", () => {
   });
   it("kablolama: kapı süreyi yazar, akış sonu tablosu satırı ekler", () => {
     expect(idx).toContain("const nowTs = await recordRealAppVerifyDuration(state.project_root, verifyWindowStart);");
-    expect(idx).toContain("renderComparisonTable([...comparePhaseDurations(est.items, actual, audit), ...[realAppVerifyRow(audit)].filter((r) => r !== null)])");
+    expect(idx).toContain("emitChatMessage(\"system\", runComparisonTable({ estimates: est.items, lifetimeActual: actual, runActual: phaseDurationsOfIteration(costs, iteration, since), audit, since }));");
   });
 });

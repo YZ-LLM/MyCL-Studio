@@ -18,6 +18,7 @@ import {
   readSharedPhaseDurations,
   renderComparisonTable,
   renderEstimateMessage,
+  runComparisonTable,
   sharedRecordsForRun,
   type SharedPhaseDuration,
 } from "../src/cost-forecast.js";
@@ -171,5 +172,45 @@ describe("davranış regresyonu ve kablolama", () => {
     expect(report.indexOf("state.phase_durations_recorded === recordKey")).toBeGreaterThan(0);
     expect(report.indexOf("state.phase_durations_recorded === recordKey")).toBeLessThan(report.indexOf("appendSharedPhaseDurations("));
     expect(src).toContain("Faz 8 tahmini güncellenemedi");
+  });
+});
+
+// Prompt 280 (deneme 299): sürdürülen işte tablo işin bütün ömrünü topluyordu (tablo 28 dk, koşunun duvar saati 14 dk).
+describe("süre tablosu yalnız bu koşuyu sayar; ömür ayrı satır", () => {
+  const at = (phase: number, ts: number, duration_ms: number): CostRecord => ({ ...cost(phase, 9, duration_ms), ts });
+  const estimates = [1, 8, 9].map((phase) => ({ phase, ms: 5 * MIN, source: "project" as const }));
+  const costs = [at(1, 100, 4 * MIN), at(8, 200, 10 * MIN), at(8, 1_000, 6 * MIN), at(9, 1_100, 3 * MIN)];
+  it("pencere: yalnız o andan sonra yazılan kayıtlar; varsayılan bütün yineleme", () => {
+    expect(phaseDurationsOfIteration(costs, 9).get(8)).toBe(16 * MIN);
+    expect(phaseDurationsOfIteration(costs, 9, 500).get(8)).toBe(6 * MIN);
+    expect(phaseDurationsOfIteration(costs, 9, 500).has(1)).toBe(false);
+  });
+  it("sürdürülen iş: bu koşunun satırları, önceden biten fazın tahmini düşer, ömür ayrı satır", () => {
+    const audit = [
+      { ts: 300, phase: 16, event: "realapp-verify-timing", detail: `ms=${2 * MIN}` },
+      { ts: 1_200, phase: 16, event: "realapp-verify-timing", detail: `ms=${1 * MIN}` },
+    ];
+    const t = runComparisonTable({
+      estimates,
+      lifetimeActual: phaseDurationsOfIteration(costs, 9),
+      runActual: phaseDurationsOfIteration(costs, 9, 500),
+      audit,
+      since: 500,
+    });
+    expect(t).not.toMatch(/^\| 1 \|/m);
+    expect(t).toContain("| Toplam (bu koşu) | 10 | 10 |");
+    expect(t).toContain("| İşin tamamı (önceki koşular dahil) | | 26 | |");
+  });
+  it("sürdürülmeyen koşu: tablo bugünküyle aynı, ömür satırı yok", () => {
+    const life = phaseDurationsOfIteration(costs, 9);
+    const t = runComparisonTable({ estimates, lifetimeActual: life, runActual: life, audit: [], since: 0 });
+    expect(t).toBe(renderComparisonTable(comparePhaseDurations(estimates, life, [])));
+    expect(t).not.toContain("İşin tamamı");
+  });
+  it("kablolama: iş bitti satırı bu koşuyu da yazar; ömür süresi aynen", () => {
+    const idx = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
+    expect(idx).toContain("Math.max(task.started_at, PROCESS_STARTED_AT)");
+    expect(idx).toContain("`, bu koşu ${fmtMinutes(runMs)} dk`");
+    expect(idx).toContain("` sure_ms=${elapsedMs ?? \"?\"} kosu_ms=${runMs ?? \"?\"} tahmin_ms=${task.estimate_ms ?? \"?\"}`");
   });
 });

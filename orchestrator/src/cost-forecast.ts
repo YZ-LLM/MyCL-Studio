@@ -132,11 +132,14 @@ export interface PhaseEstimate {
 /** Tahmine giren fazlar: 1-17, Faz 6 hariç (kullanıcının incelemesini bekler). */
 export const ESTIMATE_PHASES: readonly number[] = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
-/** SAF: bir yinelemedeki faz süreleri (aynı fazın birden çok girişi toplanır). */
-export function phaseDurationsOfIteration(costs: readonly CostRecord[], iteration: number): Map<number, number> {
+/** Prompt 280: bu MyCL sürecinin başlangıcı. Sürdürülen işte (önceki süreç kesildi) süre tablosu yalnız bu koşuyu sayar. */
+export const PROCESS_STARTED_AT = Date.now();
+
+/** SAF: bir yinelemedeki faz süreleri (aynı fazın birden çok girişi toplanır); prompt 280: `sinceTs` verilirse yalnız o andan sonra yazılan kayıtlar. */
+export function phaseDurationsOfIteration(costs: readonly CostRecord[], iteration: number, sinceTs = 0): Map<number, number> {
   const out = new Map<number, number>();
   for (const c of costs) {
-    if (c.iteration !== iteration || typeof c.duration_ms !== "number") continue;
+    if (c.iteration !== iteration || typeof c.duration_ms !== "number" || c.ts < sinceTs) continue;
     out.set(c.phase, (out.get(c.phase) ?? 0) + c.duration_ms);
   }
   return out;
@@ -302,11 +305,38 @@ export function comparePhaseDurations(
   return rows;
 }
 
-/** SAF: Faz 17 sonu karşılaştırma tablosu (sohbet). */
-export function renderComparisonTable(rows: readonly PhaseComparisonRow[]): string {
+/**
+ * SAF (prompt 280, deneme 299): sürdürülen işte tablo işin bütün ömrünü topluyordu (tablo 28 dk, koşunun duvar saati 14 dk). Satırlar
+ * yalnız `since` sonrasını (bu süreç ya da yineleme başı, hangisi geçse) sayar; sürdürülmeden önce biten fazın tahmini de düşer.
+ * Ömür toplamı (bütün yineleme) daha büyükse ayrı satır olur. Sürdürülmeyen koşuda iki pencere aynıdır, tablo bugünküyle aynı.
+ */
+export function runComparisonTable(input: {
+  estimates: readonly PhaseEstimate[];
+  lifetimeActual: ReadonlyMap<number, number>;
+  runActual: ReadonlyMap<number, number>;
+  /** Bu yinelemenin olayları (yineleme başından). */
+  audit: readonly { ts: number; phase: number; event: string; detail?: string }[];
+  since: number;
+}): string {
+  const runAudit = input.audit.filter((a) => a.ts >= input.since);
+  const est = input.estimates.filter((e) => input.runActual.has(e.phase) || !input.lifetimeActual.has(e.phase));
+  const verifyLife = realAppVerifyRow(input.audit)?.actual_ms ?? 0;
+  const verifyRun = realAppVerifyRow(runAudit);
+  // Ömür satırı yalnız pencere bir şeyi dışarıda bıraktıysa (sürdürülen iş); öteki koşuda tablo bugünküyle aynı.
+  const cut = [...input.lifetimeActual].some(([p, ms]) => input.runActual.get(p) !== ms) || verifyLife !== (verifyRun?.actual_ms ?? 0);
+  const lifetime = ESTIMATE_PHASES.reduce((a, p) => a + (input.lifetimeActual.get(p) ?? 0), 0) + verifyLife;
+  return renderComparisonTable(
+    [...comparePhaseDurations(est, input.runActual, runAudit), ...[verifyRun].filter((r) => r !== null)],
+    cut ? lifetime : undefined,
+  );
+}
+
+/** SAF: Faz 17 sonu karşılaştırma tablosu (sohbet). Prompt 280: `lifetimeMs` satır toplamından büyükse ayrı "işin tamamı" satırı. */
+export function renderComparisonTable(rows: readonly PhaseComparisonRow[], lifetimeMs?: number): string {
   const sign = (ms: number): string => `${ms >= 0 ? "+" : "−"}${fmtMinutes(Math.abs(ms))}`;
   const totalEst = rows.reduce((a, r) => a + r.estimate_ms, 0);
   const totalAct = rows.reduce((a, r) => a + r.actual_ms, 0);
+  const resumed = lifetimeMs !== undefined && lifetimeMs > totalAct;
   return [
     "⏱️ Süre: tahmin ve gerçek (dk; soru bekleme hariç)",
     "| Faz | Tahmin | Gerçek | Fark |",
@@ -315,7 +345,8 @@ export function renderComparisonTable(rows: readonly PhaseComparisonRow[]): stri
       (r) =>
         `| ${r.phase} | ${fmtMinutes(r.estimate_ms)} | ${fmtMinutes(r.actual_ms)} | ${sign(r.diff_ms)}${r.reason ? ` — ${r.reason}` : ""} |`,
     ),
-    `| Toplam | ${fmtMinutes(totalEst)} | ${fmtMinutes(totalAct)} | ${sign(totalAct - totalEst)} |`,
+    `| Toplam${resumed ? " (bu koşu)" : ""} | ${fmtMinutes(totalEst)} | ${fmtMinutes(totalAct)} | ${sign(totalAct - totalEst)} |`,
+    ...(resumed ? [`| İşin tamamı (önceki koşular dahil) | | ${fmtMinutes(lifetimeMs)} | |`] : []),
   ].join("\n");
 }
 

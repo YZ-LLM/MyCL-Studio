@@ -210,8 +210,6 @@ export async function runRegressionGuard(
 
 /** Bir düzeltmeye en çok kaç kez geri dönülür (prompt 246'daki dilim döngüsüyle aynı sınır). */
 export const FIX_SUITE_MAX_RETURNS = 3;
-export const FIX_SUITE_ASK_NEXT = "Faz 10'a geç (kırık testler Faz 14'te yeniden ölçülür)";
-export const FIX_SUITE_ASK_STOP = "Akışı durdur";
 
 /** Takım koşusu: koştu (komut, çıkış kodu, çıktı) ya da koşulamadı (görünür neden). */
 export type FixSuiteRun = { cmd: string; code: number; out: string } | { unavailable: string };
@@ -241,23 +239,34 @@ export function fixSuiteReturnNote(failureText: string, returnNo: number): strin
   );
 }
 
-export type FixSuiteStatus = "green" | "unchanged" | "unverified" | "red-continued" | "red-stopped";
+export type FixSuiteStatus = "green" | "unchanged" | "unverified" | "red-stopped";
+
+/** SAF (prompt 280): koşunun kırık test kümesi, sıralı ve tek dizi (ayrıştırılamazsa null → karşılaştırılmaz). */
+export function failureSetKey(code: number, out: string): string | null {
+  const base = baselineFromRun(code, out);
+  return base && !base.green ? [...base.failures].sort().join("\n") : null;
+}
 
 /**
  * Prompt 251 (deneme 273): Faz 9 düzeltmesinden sonra MyCL tam takımı koşar; düzeltmeden önceki temele göre yeni kırılma varsa aynı
- * düzeltmeye kesilmiş hata çıktısıyla geri döner (en çok `FIX_SUITE_MAX_RETURNS`), sonra kullanıcıya sorar. `runFix` düzeltme
- * geçişini koşar ("unchanged": kanıtla kapandı, kod değişmedi → takım koşulmaz). Takım koşulamazsa "unverified" (çağıran görünür
- * yazar, akış bugünkü gibi sürer). Kayıt ve ileti çağıranın.
+ * düzeltmeye kesilmiş hata çıktısıyla geri döner (en çok `FIX_SUITE_MAX_RETURNS`). `runFix` düzeltme geçişini koşar ("unchanged":
+ * kanıtla kapandı, kod değişmedi → takım koşulmaz). Takım koşulamazsa "unverified" (çağıran görünür yazar, akış bugünkü gibi sürer).
+ * Kayıt ve ileti çağıranın.
+ *
+ * Prompt 280 (deneme 299): dönüşler bitince kullanıcıya "Faz 10'a geç / durdur" SORULMAZ — çözümsüz bir soruydu. Sonuç "red-stopped"
+ * olur; çağıran Faz 9'u düşürür ve var olan hata analizi yolu (prompt 271: yaklaşımlar olasılık sırasıyla, tutmayan yinelenmez)
+ * sıradaki yaklaşımı dener. Aynı yaklaşım aynı sonucu verirse de yinelenmez: bir dönüşün kırık test kümesi bir öncekiyle aynıysa
+ * (299'da dört geçiş hiçbir dosyayı değiştirmeden aynı testte kaldı) dönüşler orada biter.
  */
 export async function fixWithSuiteReturns(p: {
   label: string;
   baseline: RegressionBaseline | null;
   runFix: (returnNote: string) => Promise<"changed" | "unchanged">;
   runSuite: () => Promise<FixSuiteRun>;
-  ask: (question: string, options: string[]) => Promise<string>;
-}): Promise<{ status: FixSuiteStatus; tries: number; run?: { cmd: string; code: number; out: string }; unavailable?: string; failureText?: string }> {
+}): Promise<{ status: FixSuiteStatus; tries: number; run?: { cmd: string; code: number; out: string }; unavailable?: string; failureText?: string; repeated?: true }> {
   let note = "";
   let tries = 0;
+  let prevKey: string | null = null;
   for (;;) {
     tries++;
     if ((await p.runFix(note)) === "unchanged") return { status: "unchanged", tries };
@@ -266,14 +275,15 @@ export async function fixWithSuiteReturns(p: {
     const v = regressionVerdict(p.baseline, run.code, run.out);
     if (v.kind === "green" || v.kind === "no-new") return { status: "green", tries, run };
     const failureText = regressionFailureText(v, p.baseline !== null, run.out, p.baseline?.brokenInRequest);
-    if (tries > FIX_SUITE_MAX_RETURNS) {
-      emitChatMessage("system", `🛑 ${p.label}: ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da düzeltme testleri kırıyor.`);
-      const pick = await p.ask(
-        `${p.label}, ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da önceden geçen testleri kırıyor (\`${run.cmd}\`). ` +
-          `Kırık testler ve çıktının sonu:\n\n${failureText.slice(0, 900)}\n\nNe yapalım?`,
-        [FIX_SUITE_ASK_NEXT, FIX_SUITE_ASK_STOP],
+    const key = failureSetKey(run.code, run.out);
+    const repeated = key !== null && key === prevKey;
+    prevKey = key;
+    if (repeated || tries > FIX_SUITE_MAX_RETURNS) {
+      emitChatMessage(
+        "system",
+        `🛑 ${p.label}: ${repeated ? "geri dönüş aynı testleri aynı biçimde kırdı (aynı yaklaşım yinelenmez)" : `${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da düzeltme testleri kırıyor`} — MyCL hata analizine geçiyor, sıradaki yaklaşım denenecek.`,
       );
-      return { status: pick === FIX_SUITE_ASK_NEXT ? "red-continued" : "red-stopped", tries, run, failureText };
+      return { status: "red-stopped", tries, run, failureText, ...(repeated ? { repeated: true as const } : {}) };
     }
     note = fixSuiteReturnNote(failureText, tries);
     emitChatMessage("system", `↩️ ${p.label}: düzeltme önceden geçen testleri kırdı, aynı düzeltmeye geri dönülüyor (${tries}/${FIX_SUITE_MAX_RETURNS}).`);
@@ -340,13 +350,15 @@ export async function recordFixSuiteOutcome(
   }
   if (!o.run) return undefined;
   if (o.status === "red-stopped") {
-    await audit("risk-fix-suite-red-stopped", `${label} tries=${o.tries}`.slice(0, 200));
-    return `Faz 9 düzeltmesi (${label}) ${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da testleri kırıyor; kullanıcı durdurdu`;
+    // Prompt 280: soru yok; neden kırık testleri taşır ki Faz 9'un hata analizi (prompt 271) onları görsün.
+    await audit("risk-fix-suite-red-stopped", `${label} tries=${o.tries}${o.repeated ? " repeated=true" : ""}`.slice(0, 200));
+    return (
+      `Faz 9 düzeltmesi (${label}) ${o.repeated ? `${o.tries}. geçişte aynı testleri aynı biçimde kırdı (aynı yaklaşım yinelenmez)` : `${FIX_SUITE_MAX_RETURNS} geri dönüşten sonra da testleri kırıyor`}; ` +
+      `düzeltme geri alındı, sıradaki yaklaşım gerekiyor.\n${(o.failureText ?? "").slice(0, 800)}`
+    );
   }
   await audit(FIX_SUITE_EVENT, fixSuiteDetail(o.run, o.tries, o.status));
-  if (o.status === "red-continued") {
-    emitChatMessage("system", `⚠️ ${label}: kırık testlerle devam ediliyor (senin kararın) — Faz 14 takımı yeniden ölçecek.`);
-  } else if (o.tries > 1) {
+  if (o.tries > 1) {
     emitChatMessage("system", `✅ ${label}: ${o.tries - 1} geri dönüşten sonra düzeltme önceden geçen hiçbir testi kırmıyor.`);
   }
   return undefined;

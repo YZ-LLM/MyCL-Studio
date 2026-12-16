@@ -637,8 +637,8 @@ only; if it is unavailable you'll be told to proceed with your best judgment.)
 - **You can not delete files** (shell deletion is closed; do not try `rm`, `git rm`, `unlink`, `mv` or any
   other way). MyCL deletes files itself, with a backup, BEFORE you start: the structure plan's files to delete
   and the fix plan's `MYCL_DELETE: <path>` lines are already gone when you begin. Remove every import and use
-  of them. If the work needs another file deleted, say so in your final report with its path and why; the
-  repair plan deletes it with a `MYCL_DELETE: <path>` line.
+  of them. If the work needs another file deleted, say so in your final report with its path and why, and finish the rest
+  of the work: MyCL does not delete it during your pass, and the file staying is not yours to work around.
 - One file per Write call. Use Edit for incremental changes.
 - Bash commands must be idempotent or have clear effects. Avoid long-running
   servers (no `npm start` / `node server.js`); use tests as the verification

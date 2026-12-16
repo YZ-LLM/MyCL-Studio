@@ -1,6 +1,6 @@
 // Prompt 251 (deneme 273): Faz 9'un arayüz düzeltmesi on testi kırdı; "tweak verified" birim testlerini koşmuyordu, Faz 10'un
 // gerileme koruması kırıkları "önceden var olan" saydı, akış kırmızı takımla Faz 14'e kadar yürüdü. Artık Faz 9'un her düzeltme
-// geçişinden sonra MyCL takımı koşar, yeni kırılmada aynı düzeltmeye en çok 3 kez döner, sonra sorar; gerileme temeli isteğin
+// geçişinden sonra MyCL takımı koşar, yeni kırılmada aynı düzeltmeye en çok 3 kez döner (prompt 280: sormaz, Faz 9 düşer); gerileme temeli isteğin
 // çapasına göre. Sahte düzeltme ve sahte test koşusu; gerçek model yok.
 
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -21,11 +21,10 @@ vi.mock("../src/base/mechanical-runner.js", async (orig) => ({
 import { appendAudit } from "../src/audit.js";
 import { regressionFailureText, regressionVerdict } from "../src/regression-diff.js";
 import {
-  FIX_SUITE_ASK_NEXT,
-  FIX_SUITE_ASK_STOP,
   FIX_SUITE_EVENT,
   captureFixSuiteBase,
   captureRegressionBaseline,
+  failureSetKey,
   fixWithSuiteReturns,
   recordFixSuiteOutcome,
   requestSuiteAnchor,
@@ -88,51 +87,52 @@ describe("Faz 9 düzeltmesi sonrası takım ve geri dönüş (sahte düzeltme, s
   it("düzeltme takımı kırar, hata çıktısıyla aynı düzeltmeye dönülür ve düzelir", async () => {
     const notes: string[] = [];
     const runs = [red("A", "B"), red("A")];
-    const ask = vi.fn();
     const o = await fixWithSuiteReturns({
       label: "Risk 1/2 (Faz 5 (UI))",
       baseline: base,
       runFix: async (n) => (notes.push(n), "changed"),
       runSuite: async () => runs.shift()!,
-      ask,
     });
     expect(o.status).toBe("green");
     expect(o.tries).toBe(2);
     expect(notes[0]).toBe("");
     expect(notes[1]).toContain("it broke tests (return 1/3)");
     expect(notes[1]).toContain("B");
-    expect(ask).not.toHaveBeenCalled();
     expect(h.chat).toContain("↩️ Risk 1/2 (Faz 5 (UI)): düzeltme önceden geçen testleri kırdı, aynı düzeltmeye geri dönülüyor (1/3).");
     const root = tmp();
     expect(await recordFixSuiteOutcome({ project_root: root } as never, "Risk 1/2", o)).toBeUndefined();
     const ev = events(root).find((e) => e.event === FIX_SUITE_EVENT);
     expect(JSON.parse(ev!.detail!)).toMatchObject({ cmd: CMD, failures: ["A"], tries: 2, status: "green" });
   });
-  it("üç geri dönüşte düzelmez: durur, sorar; durdur seçilirse durma nedeni döner ve çapa yazılmaz", async () => {
+  it("prompt 280: aynı testler aynı biçimde kırılırsa yaklaşım yinelenmez; soru yok, durma nedeni kırık testleri taşır, çapa yazılmaz", async () => {
     let fixes = 0;
-    const ask = vi.fn(async () => FIX_SUITE_ASK_STOP);
-    const o = await fixWithSuiteReturns({
-      label: "Risk 1/2",
-      baseline: base,
-      runFix: async () => (fixes++, "changed"),
-      runSuite: async () => red("A", "B"),
-      ask,
-    });
-    expect(fixes).toBe(4); // ilk geçiş + 3 geri dönüş
-    expect(ask).toHaveBeenCalledTimes(1);
-    expect(ask.mock.calls[0][1]).toEqual([FIX_SUITE_ASK_NEXT, FIX_SUITE_ASK_STOP]);
-    expect(o.status).toBe("red-stopped");
+    const o = await fixWithSuiteReturns({ label: "Risk 1, 3/3", baseline: base, runFix: async () => (fixes++, "changed"), runSuite: async () => red("A", "B") });
+    expect(fixes).toBe(2); // ilk geçiş + bir geri dönüş; ikinci geçiş aynı kümeyi verdi (299'da dört geçiş boşa döndü)
+    expect(o).toMatchObject({ status: "red-stopped", tries: 2, repeated: true });
+    expect(h.chat.some((t) => t.includes("aynı yaklaşım yinelenmez") && t.includes("sıradaki yaklaşım denenecek"))).toBe(true);
+    expect(h.chat.some((t) => t.includes("Ne yapalım"))).toBe(false);
     const root = tmp();
-    const stop = await recordFixSuiteOutcome({ project_root: root } as never, "Risk 1/2", o);
-    expect(stop).toContain("kullanıcı durdurdu");
-    expect(events(root).map((e) => e.event)).toEqual(["risk-fix-suite-red-stopped"]);
+    const stop = await recordFixSuiteOutcome({ project_root: root } as never, "Risk 1, 3/3", o);
+    expect(stop).toContain("aynı yaklaşım yinelenmez");
+    expect(stop).toContain("sıradaki yaklaşım gerekiyor");
+    expect(stop).toContain("B");
+    expect(stop).not.toContain("kullanıcı durdurdu");
+    expect(events(root).map((e) => [e.event, e.detail])).toEqual([["risk-fix-suite-red-stopped", "Risk 1, 3/3 tries=2 repeated=true"]]);
   });
-  it("kullanıcı devam derse kırmızı kabul edilir, çapa yazılır (Faz 14 yeniden ölçer)", async () => {
-    const o = await fixWithSuiteReturns({ label: "R", baseline: base, runFix: async () => "changed", runSuite: async () => red("A", "B"), ask: async () => FIX_SUITE_ASK_NEXT });
-    expect(o.status).toBe("red-continued");
-    const root = tmp();
-    expect(await recordFixSuiteOutcome({ project_root: root } as never, "R", o)).toBeUndefined();
-    expect(events(root).map((e) => e.event)).toEqual([FIX_SUITE_EVENT]);
+  it("prompt 280: her geçişte farklı kırılırsa üç geri dönüş sürer, sonra soru olmadan durur", async () => {
+    const runs = [red("A", "B"), red("A", "C"), red("A", "D"), red("A", "E")];
+    let fixes = 0;
+    const o = await fixWithSuiteReturns({ label: "R", baseline: base, runFix: async () => (fixes++, "changed"), runSuite: async () => runs.shift()! });
+    expect(fixes).toBe(4); // ilk geçiş + 3 geri dönüş
+    expect(o.status).toBe("red-stopped");
+    expect(o.repeated).toBeUndefined();
+    const stop = await recordFixSuiteOutcome({ project_root: tmp() } as never, "R", o);
+    expect(stop).toContain("3 geri dönüşten sonra da testleri kırıyor");
+  });
+  it("prompt 280: kırık küme okunamıyorsa (ayrıştırılamayan çıktı) aynı sonuç sayılmaz", () => {
+    expect(failureSetKey(1, " × B\n × A")).toBe(failureSetKey(1, " × A\n × B"));
+    expect(failureSetKey(1, "segfault")).toBeNull();
+    expect(failureSetKey(0, "ok")).toBeNull();
   });
   it("takım koşulamazsa (komut yok) görünür satır, akış sürer; kanıtla kapanan geçişte takım koşulmaz", async () => {
     const root = tmp();
@@ -141,7 +141,7 @@ describe("Faz 9 düzeltmesi sonrası takım ve geri dönüş (sahte düzeltme, s
     expect(h.chat).toContain("⚠️ Faz 9 düzeltmeleri test takımıyla doğrulanamıyor: stack profilinde test komutu yok — düzeltmeler bugünkü gibi sürüyor, takımı Faz 14 koşacak.");
     expect(events(root).map((e) => e.event)).toEqual(["risk-fix-suite-unverified"]);
     const runSuite = vi.fn();
-    const o = await fixWithSuiteReturns({ label: "R", baseline: null, runFix: async () => "unchanged", runSuite, ask: vi.fn() });
+    const o = await fixWithSuiteReturns({ label: "R", baseline: null, runFix: async () => "unchanged", runSuite });
     expect(o.status).toBe("unchanged");
     expect(runSuite).not.toHaveBeenCalled();
   });
@@ -153,10 +153,11 @@ describe("kablolama (index.ts)", () => {
   it("her düzeltme geçişi döngüye sarılır; temel ilk geçişten önce; takım yoksa geçiş bugünkü gibi tek kez", () => {
     expect(fn).toContain("fixSuite ??= await captureFixSuiteBase(state);");
     expect(fn).toContain('if ("unavailable" in fs9) { await runOnce(""); continue; }');
-    expect(fn).toContain("const outcome = await fixWithSuiteReturns({ label: suiteLabel, baseline: fs9.baseline, runFix: runOnce, runSuite: () => runFixSuite(state), ask: askConsentChoice, });");
+    expect(fn).toContain("const outcome = await fixWithSuiteReturns({ label: suiteLabel, baseline: fs9.baseline, runFix: runOnce, runSuite: () => runFixSuite(state), });");
+    expect(fn).not.toContain("askConsentChoice"); // prompt 280: 3/3 sorusu yok
     expect(fn).toContain("const stop = await recordFixSuiteOutcome(state, suiteLabel, outcome); if (stop) return { state, stop };");
   });
-  it("kullanıcı durdurursa Faz 9 düşer, Faz 10'a geçilmez (iki çağıran)", () => {
+  it("düzeltme testleri kırmaya devam ederse Faz 9 düşer (hata analizi), Faz 10'a geçilmez (iki çağıran)", () => {
     const main = idx.indexOf(
       "const dispatched = await dispatchRiskFixes(state, cfg, p9.riskDecisions); state = dispatched.state; runtime.state = state; if (dispatched.stop) {",
       idx.indexOf("if (next === 9) {"),
