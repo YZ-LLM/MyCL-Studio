@@ -72,7 +72,7 @@ describe("onarım beklentiyi değiştirince bağımsız yeniden yazım", () => {
     expect(body).toContain("const run = await runGeneratedTest(root, specRel);");
     expect(body).not.toContain("runRepairRounds");
     expect(body).toContain("containsMocking(content) || !hasSubstantiveTest(content)");
-    expect(body).toContain('if (run.ok) return { outcome: "pass", independentRewrite: true };');
+    expect(body).toContain("if (run.ok) { await audit(`pass ${tag}`); return { outcome: \"pass\", independentRewrite: true }; }");
     expect(body).toContain('outcome: "fail",');
   });
   it("geçiş kaydı bağımsız yazımı ayırt eder; olay adları", () => {

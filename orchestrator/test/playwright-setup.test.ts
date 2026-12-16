@@ -282,7 +282,7 @@ describe("playwright-setup · ensurePlaywrightScaffold", () => {
     const userCfg = "export default { testDir: './tests' };\n";
     await fs.writeFile(join(projectRoot, "playwright.config.ts"), userCfg, "utf-8");
     await fs.mkdir(join(projectRoot, "tests"), { recursive: true });
-    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.1 — x\nimport { test } from '@playwright/test';\n", "utf-8");
+    await fs.writeFile(join(projectRoot, "tests", "smoke.spec.ts"), "// MyCL scaffold v16.2 — x\nimport { test } from '@playwright/test';\n", "utf-8");
     const r = await ensurePlaywrightScaffold(projectRoot, 5173);
     expect(r.action).toBe("already");
     expect(await fs.readFile(join(projectRoot, "playwright.config.ts"), "utf-8")).toBe(userCfg);
