@@ -15,10 +15,11 @@ import { pathToFileURL } from "node:url";
 
 const projectRoot = process.argv[2] ?? process.cwd();
 const BUDGET_REL = join(".mycl", "perf-budget.json");
-// Yaygın build çıktı klasörleri — VAR OLAN + en son değişen seçilir (stack tahmin edilmez).
-const CANDIDATES = [
-  "dist", "build", "out", ".next/static", ".output/public", "public/build", "_site", ".svelte-kit/output/client",
-];
+// Yaygın build çıktı klasörleri — VAR OLAN + en son değişen seçilir (stack tahmin edilmez). Prompt 293: liste tek yerde
+// (perf-budget.ts `BUILD_OUTPUT_CANDIDATES`); sayfa skoru ölçümü de üretim derlemesini aynı listeden bulur.
+const { BUILD_OUTPUT_CANDIDATES: CANDIDATES } = await import(
+  pathToFileURL(join(import.meta.dirname, "dist", "perf-budget.js")).href
+);
 const ASSET_EXT = [".js", ".mjs", ".cjs", ".css", ".wasm"];
 
 async function dirStat(rel) {

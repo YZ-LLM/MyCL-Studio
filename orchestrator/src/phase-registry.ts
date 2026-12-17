@@ -393,9 +393,10 @@ export const PHASE_SPECS: Partial<Record<PhaseId, PhaseSpec>> = {
           tool_error_codes: [3],
         },
         {
-          // Sayfa performans skoru (Lighthouse): orkestratörün KENDİ tarayıcısı ve bağımlılığıyla
-          // çalışan uygulamaya vurur — hedef projeye hiçbir şey kurulmaz (stack bağımsız).
-          // Çalışan uygulama yoksa ölçemez → atlama (görünür sarı), asla "geçti".
+          // Sayfa performans skoru (Lighthouse): orkestratörün KENDİ tarayıcısı ve bağımlılığıyla ölçer — hedef projeye hiçbir
+          // şey kurulmaz (stack bağımsız). Prompt 293: önce yukarıdaki derlemenin çıktısını (index.html varsa) kendi küçük
+          // sunucusuyla açıp üretim skorunu ölçer, alt sınır PROD_SCORE_FLOOR (90). Sayfa olarak sunulamıyorsa geliştirme
+          // sunucusunu yalnız gerileme için ölçer ve alt sınır uygulanamadığı için atlama bildirir; hiç ölçemezse atlama.
           name: "perf-web",
           cmd: `node "${securityToolPath("perf-web-check.mjs")}" .`,
           tool_error_codes: [3],

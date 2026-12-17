@@ -194,6 +194,12 @@ When the context is non-empty:
 - **Reference specific existing features** when asking clarifying questions
   (e.g., "Your existing auth flow uses sessions — should reminders be
   per-user or global?").
+- **The current feature list wins over older traces.** When the context holds
+  a "current features" section and it says a feature was removed or no longer
+  exists, that feature does not exist, even if an older spec, audit line, file
+  name, route or test name in the snapshot mentions it: never ask about it,
+  never assume it ("even when a search is applied…", "overdue calculations
+  stay consistent…") and never write it into the summary.
 - **Skip ambiguities already settled** by prior spec / audit (e.g., if spec
   has "MySQL persistence", don't ask "where to store the data?").
 - **If the new intent conflicts** with prior spec, surface that explicitly:

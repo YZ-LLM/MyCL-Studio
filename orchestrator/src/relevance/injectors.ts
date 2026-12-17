@@ -8,12 +8,50 @@
 // Boş sonuç durumunda "(no relevant ... found)" sentinel'i — fail-safe pattern;
 // faz çökmez, Claude context'siz devam eder.
 
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import type { MyclConfig } from "../config.js";
 import { isExistingProject } from "../phase-1-codebase-probe.js";
 import type { State } from "../types.js";
 import { extractSpecChunks } from "./chunk-store.js";
 import { getRelevantChunks } from "./relevance-engine.js";
 import type { ScoredChunk } from "./types.js";
+
+/**
+ * Prompt 293 (deneme 316, kitaplik-303): kaldırılmış özellik (üye araması, gecikme gösterimi) sonraki isteklerin netleştirme
+ * sorusuna ve şartnamesine "var olan davranış" olarak giriyordu. İki kanal: (1) güncel durumu yazan `.mycl/features.md`
+ * bölümleri ilgililik seçimine bırakılıp 500 karakterde kesiliyordu ("No overdue marker (removed)" satırı bölümün 4408.
+ * karakterindeydi; iş 1'de bölüm hiç seçilmedi); (2) Faz 1 bağlamına geçmiş isteklerin ham metni giriyordu (kaldırılmadan
+ * önceki "Üyeler sayfasına arama kutusu ekle"). Güncel durumun tek kaynağı features.md'dir (her istek sonunda yenilenir):
+ * Faz 1 ve Faz 2 onu seçimsiz ve kesmeden görür. Dosya yoksa null (yeni proje; eski davranış).
+ */
+export async function readCurrentFeatures(projectRoot: string): Promise<string | null> {
+  try {
+    const raw = (await fs.readFile(join(projectRoot, ".mycl", "features.md"), "utf-8")).trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Geçmiş isteğin metnini taşıyan kayıt olayları: o istek sonradan geri alınmış ya da değiştirilmiş olabilir. */
+const PAST_REQUEST_EVENT =
+  /^(iteration-\d+-start|phase-1-intent-approve|phase-2-precision-complete|phase-4-spec-approve|work-piece-start|spec-block|chat-converted-to-new-work|ui-tweak-request)$/;
+
+/** SAF (prompt 293): parça geçmiş bir isteğin metni mi (güncel durum değil)? */
+export function isPastRequestChunk(c: Pick<ScoredChunk, "source" | "metadata">): boolean {
+  return c.source === "audit" && PAST_REQUEST_EVENT.test(c.metadata?.event ?? "");
+}
+
+/** SAF (prompt 293): Faz 1 ve 2'ye giden güncel özellik listesi bölümü. */
+export function renderCurrentFeatures(features: string): string {
+  return (
+    "### current features (.mycl/features.md — the AUTHORITATIVE current state of the app)\n" +
+    "A past request, audit line, file name or test name may describe a feature that was later removed or changed. " +
+    "When this list says a feature was removed or no longer exists, that feature does not exist, even if an older spec, a file name, a route or a test name mentions it.\n\n" +
+    features
+  );
+}
 
 /**
  * spec.md'nin section'larından mevcut intent'e en alakalı olanları
@@ -41,25 +79,17 @@ export async function buildRelevantSpecDigest(
 }
 
 /**
- * v15.11: features.md'den mevcut intent'e en alakalı özellikleri markdown digest
- * olarak döndür. Faz 2 `{{EXISTING_FEATURES_DIGEST}}` placeholder'ı için — ajan
- * mevcut özellikleri görüp gereksiz/kapsam-dışı clarifying sormaz.
+ * v15.11: Faz 2 `{{EXISTING_FEATURES_DIGEST}}` placeholder'ı için — ajan mevcut özellikleri görüp gereksiz/kapsam dışı
+ * clarifying sormaz. Prompt 293: ilgililik seçimi ve 500 karakter kesmesi kaldırıldı; güncel özellik listesinin tamamı
+ * verilir (kaldırılan özelliği yazan satır bölümün sonunda kalıp kesiliyordu). Parametreler çağıran uyumu için durur.
  */
 export async function buildRelevantFeatureDigest(
-  config: MyclConfig,
+  _config: MyclConfig,
   state: State,
-  intent: string,
+  _intent: string,
 ): Promise<string> {
-  const chunks = await getRelevantChunks(config, state, {
-    sources: ["features"],
-    intent,
-    max_chunks: 6,
-    min_score: 5,
-  });
-  if (chunks.length === 0) {
-    return "(no documented features yet)";
-  }
-  return chunks.map(formatSpecChunk).join("\n\n");
+  const features = await readCurrentFeatures(state.project_root);
+  return features ? renderCurrentFeatures(features) : "(no documented features yet)";
 }
 
 /**
@@ -237,11 +267,16 @@ export async function buildRelevantProjectContext(
   config: MyclConfig,
   state: State,
   intent: string,
+  /** Prompt 293: Faz 1 güncel özellik listesini seçimsiz ve kesmeden alır; o varken geçmiş istek metinleri çıkar. Faz 0 vermez. */
+  opts: { currentState?: boolean } = {},
 ): Promise<string> {
-  const chunks = await getRelevantChunks(config, state, {
+  const features = opts.currentState ? await readCurrentFeatures(state.project_root) : null;
+  const found = await getRelevantChunks(config, state, {
     // v15.11: "features" — yaşayan özellik dökümantasyonu (en grounded kaynak;
-    // ajan "X özelliği var mı?" diye sormak yerine features.md'den görür).
-    sources: ["features", "spec", "abandoned", "audit", "patterns", "brief", "git"],
+    // ajan "X özelliği var mı?" diye sormak yerine features.md'den görür). Tam liste ayrıca verildiyse seçime girmez.
+    sources: features
+      ? ["spec", "abandoned", "audit", "patterns", "git"] // önceki isteğin brifi (brief.md) geçmiş istek metnidir
+      : ["features", "spec", "abandoned", "audit", "patterns", "brief", "git"],
     intent,
     // Phase 1 için zengin context — diğer fazlardan (max=5) yüksek.
     max_chunks: 8,
@@ -249,6 +284,11 @@ export async function buildRelevantProjectContext(
     // olabilir ama yine de değerli (örn. genel audit özetleri).
     min_score: 5,
   });
+  const chunks = features ? found.filter((c) => !isPastRequestChunk(c)) : found;
+  if (features) {
+    const current = renderCurrentFeatures(features);
+    return chunks.length > 0 ? `${current}\n\n${formatProjectContextGroups(chunks)}` : current;
+  }
 
   if (chunks.length === 0) {
     // Relevance boş ≠ proje boş. Deterministik dosya sistemiyle ayırt et.

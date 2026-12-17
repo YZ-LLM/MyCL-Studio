@@ -128,6 +128,7 @@ export class Phase1Controller {
       this.config,
       this.state,
       intent_en,
+      { currentState: true }, // prompt 293: güncel özellik listesi tam, geçmiş istek metinleri yok
     );
 
     // v15.7 (2026-05-26): Konuşma bağlamı — son 3 user mesajı + opsiyonel

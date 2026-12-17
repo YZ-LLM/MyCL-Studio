@@ -417,7 +417,8 @@ describe("kablolama (kaynak metni)", () => {
     );
   });
   it("Faz 3: harita şablona, şema haritaya göre, oluşturucu geçersiz girdiyi reddeder, onaydan önce sohbette, onayda kayıt", () => {
-    expect(p3).toContain("EXISTING_PROJECT_MAP: renderExistingMapForAgent(this.existingMap),");
+    // Prompt 293: harita güncel özellik listesiyle birlikte gider (renderMapWithCurrentFeatures haritayı aynen içerir).
+    expect(p3).toContain("EXISTING_PROJECT_MAP: renderMapWithCurrentFeatures(this.existingMap, await readCurrentFeatures(this.state.project_root)),");
     expect(p3).toContain("tools: [writeBriefTool(this.existingMap), TOOL_APPROVAL],");
     expect(p3).toContain("if (!r.ok) throw new Error(r.error);");
     expect(p3).toContain("preApprovalHook: async (input) => { await this.showImpact(this.impactOf(input)); },");

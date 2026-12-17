@@ -52,6 +52,40 @@ export const DEFAULT_PERF_BUDGET: PerfBudget = {
   bundle_hard_ceiling_bytes: null,
 };
 
+/**
+ * Prompt 293 (Ümit'in kararı 2026-12-17: "Alt sınır konsun"; deneme 316'da geliştirme sunucusunda 49/100 "bütçe içinde"
+ * geçiyordu): ÜRETİM derlemesinin sayfa performans skoru için mutlak alt sınır — Lighthouse'un "iyi" bandı (90).
+ * Kodda sabit, proje bütçe dosyasından okunmaz: onarım ölçüyü gevşeterek geçemez. Yalnız `env: "prod"` ölçümüne uygulanır
+ * (geliştirme sunucusu üretimden yavaştır, onun skoru bu sınırla kıyaslanmaz). Temele göre gerileme denetimi ayrıca sürer.
+ */
+export const PROD_SCORE_FLOOR = 90;
+
+/**
+ * Yaygın derleme çıktı klasörleri (paket boyutu ve sayfa skoru ölçümü ortak kullanır): VAR OLAN ve en son değişen seçilir,
+ * stack tahmin edilmez.
+ */
+export const BUILD_OUTPUT_CANDIDATES: readonly string[] = [
+  "dist", "build", "out", ".next/static", ".output/public", "public/build", "_site", ".svelte-kit/output/client",
+];
+
+/**
+ * SAF (prompt 293 inceleme bulgusu): derleme çıktısı bu Faz 12 koşusunda mı derlendi? Faz 12 ölçümlerden hemen önce tam bir
+ * derleme olayı yazar (`build-pass` / `build-skipped` / `build-fail`). Son olay `build-pass` değilse (derleme komutu yok,
+ * aracı yok) ya da sayfa dosyası o derlemeden eskiyse (derleme başka klasöre yazdı, eski klasör kaldı), çıktı eski üründür:
+ * üretim skoru onunla ölçülmez (onarım eski çıktıyı değiştiremez, döngüye girerdi).
+ */
+export function prodBuildIsFresh(
+  events: ReadonlyArray<{ ts?: number; phase?: number; event?: string }>,
+  indexMtimeMs: number,
+  slackMs: number = BUILD_FRESH_SLACK_MS,
+): boolean {
+  const last = [...events].reverse().find((e) => e.phase === 12 && /^build-(pass|skipped|fail)$/.test(e.event ?? ""));
+  return last?.event === "build-pass" && typeof last.ts === "number" && indexMtimeMs >= last.ts - slackMs;
+}
+
+/** Derleme süresi üst sınırı (mechanical-runner BUILD_TIMEOUT_MS = 5 dk) artı pay: sayfa dosyası bu aralıkta yazılmış olmalı. */
+export const BUILD_FRESH_SLACK_MS = 360_000;
+
 export type PerfOutcome =
   | { kind: "pass"; note: string }
   | { kind: "baseline_recorded"; note: string }
@@ -72,8 +106,14 @@ export function decidePerf(m: PerfMeasurement, b: PerfBudget): PerfOutcome {
 
   const reasons: string[] = [];
   // (a) Mutlak dip — temel olmasa bile geçerli.
-  if (m.score !== undefined && m.score < b.hard_floor_score) {
-    reasons.push(`sayfa performans skoru ${m.score} — mutlak alt sınır ${b.hard_floor_score}`);
+  // Prompt 293: üretim ölçümünde sınır en az PROD_SCORE_FLOOR (bütçe dosyasındaki daha düşük değer onu gevşetemez).
+  const floor = m.env === "prod" ? Math.max(PROD_SCORE_FLOOR, b.hard_floor_score) : b.hard_floor_score;
+  if (m.score !== undefined && m.score < floor) {
+    reasons.push(
+      m.env === "prod"
+        ? `sayfa performans skoru ${m.score} — üretim derlemesi için alt sınır ${floor} (Lighthouse "iyi" bandı)`
+        : `sayfa performans skoru ${m.score} — mutlak alt sınır ${floor}`,
+    );
   }
   if (b.bundle_hard_ceiling_bytes !== null && m.bundleBytes !== undefined && m.bundleBytes > b.bundle_hard_ceiling_bytes) {
     reasons.push(

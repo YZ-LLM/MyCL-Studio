@@ -154,6 +154,9 @@ chose the continue option at step 8c (or COMPLIANCE was `covered` outright), cal
 The app's existing capabilities are documented below. Do NOT raise compliance
 concerns or clarifying needs about whether something already exists — read this.
 Only flag what the CURRENT request genuinely leaves ambiguous.
+The list is the AUTHORITATIVE current state: a feature it says was removed
+does not exist, even if an older spec or file name mentions it —
+never carry such a feature into the enriched summary.
 
 ---
 {{EXISTING_FEATURES_DIGEST}}

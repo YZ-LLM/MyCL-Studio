@@ -1,5 +1,25 @@
 ## 2026-11-28
 
+- **Faz 12 sayfa skoru üretim derlemesinde, alt sınır 90; kaldırılan özellik sonraki isteğe girmez; eski değeri sabitleyen ölçüt etki sorusu çıkarmaz (prompt 293).**
+  - Canlı kanıt (deneme 316, kitaplik-303, 8043b71):
+    - İki işte `perf-web-pass … sayfa performans skoru 49/100 (http://localhost:5173/)`: skor geliştirme sunucusundan, sınır 25.
+    - İş 2'de (5 → 3 gün) `phase-3-impact … unrequested=1 escalated=evet`: önceki isteğin "eski testler 5 güne göre güncellenir" ölçütü istenmemiş sayıldı.
+    - İş 1 netleştirme sorusu ve şartnamesi kaldırılan üye aramasını, iş 2 şartnamesi kaldırılan gecikme gösterimini var saydı.
+  - Düzeltme:
+    - `perf-web-check.mjs`: derleme çıktısında `index.html` varsa ve bu fazda derlendiyse (`prodBuildIsFresh`) onu kendi sunucusuyla açıp `env: "prod"` ölçer; dosya olmayan istekler (ör. `/api/…`) çalışan uygulamaya aktarılır. `PROD_SCORE_FLOOR` = 90 kodda sabit (Ümit'in kararı 2026-12-17). Düşüşte ölçüler ve fırsatlar onarıma gider. Bu fazda derlenmiş sayfa yoksa geliştirme sunucusu eskisi gibi ölçülür (gerileme ve düşük alt sınır 25); düşürmezse çıkış 3 (atlama) verilir.
+    - Derleme çıktısı aday listesi tek yerde (`BUILD_OUTPUT_CANDIDATES`); paket boyutu aracı da onu kullanır.
+    - Faz 1 ve Faz 2 güncel özellik listesinin tamamını alır; liste varken Faz 1 bağlamından geçmiş istek metni taşıyan kayıt satırları ve önceki isteğin brifi çıkar. Faz 3 haritasının yanına da aynı liste gider; listenin açıkça kaldırıldı dediği özelliğin ölçütü eskimiş sayılır, listede geçmeyen ölçüt sayılmaz.
+    - Faz 3 `requested` tanımı: eski hâli sabitleyen ölçüt istenmiş sayılır. Şablondaki eskimiş "breaks olursa sorulur" cümlesi koda uyduruldu.
+  - Kural 15: yeni modül, kapı ya da rol yok. Var olan ölçüm aracı, karar işlevi, bağlam işlevleri ve şablonlar sıkılaştırıldı. Statik sunucu ayrı bir modül değil, ölçüm aracının içinde.
+  - Davranış regresyonu kontrolü:
+    - Geliştirme ölçümüne üretim sınırı uygulanmaz.
+    - Sunucu tarafında çizilen projede gerileme denetimi aynı. Gerileme yoksa sonuç artık "geçti" değil "atlandı" (bilerek: alt sınır uygulanamadı).
+    - `report_only` aynı (geliştirme yolunda da eskisi gibi geçer). Paket boyutu ölçümü aynı liste ve karar.
+    - Faz 0 bağlamı aynı. `features.md` olmayan projede Faz 1, 2 ve 3 metni aynı.
+    - Süre: üretim ölçümü geliştirme ölçümünün yerine geçer (ek koşu yok). Sınırın altında onarım ve yeniden ölçüm süresi eklenir.
+  - `docs/fazlar.md` Faz 12 satırı da güncellendi.
+  - Bırakılan açık: kaldırılmış özelliğin Faz 3 haritasında eskimiş sayılması ve `requested` kuralı modelin okumasına dayanır. Kesin kısım: Faz 1 ve 2'ye güncel listenin tamamı gider; Faz 1'e geçmiş istek kayıt satırları ve önceki brif gitmez. Şartname bölümleri ve vazgeçilen istekler (etiketiyle) Faz 1 bağlamında kalır. Çalışan uygulama yoksa üretim sayfasının veri istekleri yanıtsız kalır (yalnız durağan uygulamada sorun değil).
+
 - **Faz 11 ve 12 "atlandı" görünmez; ölçülen değer kayda ve sohbete gider; README düzeltmeleri (prompt 292).**
   - Canlı kanıt (kitaplik-303, 33 iş): her işte `phase-11-skipped ts_tool_js_project` ve `phase-12-skipped missing_command cmd="npm run perf"` yazıldı. Aynı işlerde `simplify-agnostic-pass`, `build-pass`, `bundle-budget-pass`, `db-schema-perf-pass`, `perf-web-pass` ve `phase-N-covered-by-extras` da vardı: fazlar ölçüyordu, atlanan yalnız profilin ana komutuydu. Geçti olaylarında ölçülen değer yoktu.
   - Kök (koddan): ana komutun atlama olayı ve sohbet satırı ek taramalardan önce, sonucu bilinmeden yazılıyordu (`runMainScan`). Hüküm prompt 117'den beri `covered-by-extras` boyutu ölçülmüş sayıyordu; yanlış olan yalnız görünürlüktü.

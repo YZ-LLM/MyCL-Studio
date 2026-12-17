@@ -47,12 +47,17 @@ brief that Phase 4 (Spec Writing) can consume mechanically.
    - `changes`: the behavior becomes different on purpose.
    - `at_risk`: code it relies on is touched, but it should still hold.
    - `requested: true` only if the user EXPLICITLY asked for that change in
-     the request; otherwise `false`.
+     the request; otherwise `false`. Also `true` for an existing criterion
+     that pins the old state of something the request explicitly changes or
+     removes (e.g. it states the old value the request replaces, such as
+     "5 days" when the request says 5 → 3 days), including a criterion that
+     only says existing tests or MyCL verification files follow an earlier
+     state of that feature: updating them is part of the requested change.
    - Criteria this request does not affect are left out. An empty
      `affected_existing` list is valid, but the `impact` field is required.
    - `touched_units`: unit names from the map this request will touch, or
      `new:<name>` for a unit that does not exist yet.
-   MyCL expands this with the dependency graph. If anything `breaks`, or
+   MyCL expands this with the dependency graph. If anything `breaks` or
    `changes` without being requested, the user is asked before Phase 4
    whether the request should go ahead at all.
 6. Output via **write_brief** tool. Call exactly ONCE. If MyCL returns an

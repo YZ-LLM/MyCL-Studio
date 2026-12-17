@@ -31,6 +31,7 @@ import {
   renderConversationSection,
 } from "./conversation-context.js";
 import type { PhaseDeps } from "./phase-deps.js";
+import { readCurrentFeatures, renderCurrentFeatures } from "./relevance/injectors.js";
 import type { Phase3Impact, Phase3ImpactItem, PhaseSpec, State, WorkPacket } from "./types.js";
 
 const TOOL_WRITE_BRIEF: ToolDef = {
@@ -549,6 +550,22 @@ export function renderExistingMapForAgent(map: ExistingMap): string {
   );
 }
 
+/**
+ * SAF (prompt 293): haritanın yanına güncel özellik listesi. Prompt 287'den önceki kaldırmaların kesin kaydı yok (deneme 316:
+ * üye araması, kitap araması haritada "var" kaldı); güncel durumun tek kaynağı features.md olduğu için ajan onu görür ve
+ * listenin açıkça kaldırıldı dediği özelliği anlatan eski ölçütü eskimiş sayar (listede geçmeyen ölçüt eskimiş sayılmaz). Kesin süzgeç değil (modelin okumasına
+ * dayanır); prompt 289'dan sonraki kaldırmalar `supersedes` ile zaten kesin düşer.
+ */
+export function renderMapWithCurrentFeatures(map: ExistingMap, features: string | null): string {
+  const base = renderExistingMapForAgent(map);
+  if (map.kind === "none" || !features) return base;
+  return (
+    `${base}\n${renderCurrentFeatures(features)}\n\n` +
+    "An existing criterion above that describes a feature this list EXPLICITLY says was removed or no longer exists is OBSOLETE: " +
+    "leave it out of `affected_existing` and never carry it into the brief or treat it as behavior to keep. A criterion this list simply does not mention is NOT obsolete (the list is a feature summary; technical criteria are often absent from it).\n"
+  );
+}
+
 /** SAF: harita boş değilken `write_brief` şemasına zorunlu `impact` alanı eklenir (kimlikler yalnız haritadakiler). */
 export function writeBriefTool(map: ExistingMap): ToolDef {
   if (map.kind === "none") return TOOL_WRITE_BRIEF;
@@ -587,7 +604,7 @@ export function writeBriefTool(map: ExistingMap): ToolDef {
                     description:
                       "breaks = after this request the criterion no longer holds; changes = the behavior becomes different on purpose; at_risk = code it depends on is touched but it should still hold.",
                   },
-                  requested: { type: "boolean", description: "true only if the user EXPLICITLY asked for this change in the request." },
+                  requested: { type: "boolean", description: "true only if the user EXPLICITLY asked for this change in the request. Also true for an existing criterion that pins the old state of something the request explicitly changes or removes (e.g. it states the old value the request replaces), including a criterion that only says existing tests or MyCL verification files follow an earlier state of that feature: updating them is part of the requested change." },
                   why: { type: "string", description: "One sentence." },
                 },
               },
@@ -1053,7 +1070,7 @@ export class Phase3Controller {
       systemPrompt = substitute(tmpl, {
         INTENT_SUMMARY: this.state.intent_summary,
         CONVERSATION_CONTEXT: convSection,
-        EXISTING_PROJECT_MAP: renderExistingMapForAgent(this.existingMap),
+        EXISTING_PROJECT_MAP: renderMapWithCurrentFeatures(this.existingMap, await readCurrentFeatures(this.state.project_root)),
       });
     } catch (err) {
       log.error("phase-3", "template load failed", err);
