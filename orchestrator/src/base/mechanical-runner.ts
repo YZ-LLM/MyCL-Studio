@@ -1547,6 +1547,9 @@ async function defaultScanExec(cmd: string, cwd: string): Promise<{ code: number
   }
 }
 
+/** Prompt 289: MyCL'in yazdığı yeni test ve doğrulama dosyalarının yazıldığı adımda geçtiği taramalar — Faz 10 kalite ve Faz 13 güvenlik. */
+export const NEW_TEST_SCAN_PHASES: readonly PhaseId[] = [10, 13];
+
 /**
  * I/O (prompt 285, deneme 305): Faz 13'ün dosyaya daraltılabilen semgrep taramalarını (`scoped_cmd_template`; tek kaynak Faz 13
  * tanımı) verilen dosyalarda `--json` ile koşar. Kapı olayı yazmaz (Faz 13'ün `-fail` olayı hükmü açar); çağıran kendi olayını yazar.
@@ -1557,11 +1560,14 @@ export async function scanFilesForSecurity(
   cwd: string,
   files: readonly string[],
   exec: (cmd: string, cwd: string) => Promise<{ code: number; stdout: string; stderr: string }> = defaultScanExec,
+  // Prompt 289 (deneme 312): MyCL'in yazdığı yeni testler Faz 10'un engelleyici kalite kuralından da (`code-quality`) geçsin diye
+  // çağıran fazları seçer; varsayılan bugünkü gibi yalnız Faz 13.
+  phases: readonly PhaseId[] = [13],
 ): Promise<FileSecurityScan> {
-  const scans = (getSpec(13)?.mechanical_config?.extra_scans ?? []).filter(
+  const scans = phases.flatMap((p) => getSpec(p)?.mechanical_config?.extra_scans ?? []).filter(
     (e) => e.scoped_cmd_template?.includes("{files}") && /\bsemgrep\b/.test(e.scoped_cmd_template),
   );
-  if (scans.length === 0 || files.length === 0) return { kind: "skipped", skipped: ["Faz 13'te dosyaya daraltılabilen tarama yok"] };
+  if (scans.length === 0 || files.length === 0) return { kind: "skipped", skipped: [`Faz ${phases.join(", ")}'te dosyaya daraltılabilen tarama yok`] };
   // Faz 13 ile aynı dışlama dosyası (semgrep'in varsayılanı `tests/` klasörünü atlar; MyCL'inki atlamaz).
   await ensureSemgrepIgnore(cwd).catch(() => "present" as const);
   const results = await Promise.all(

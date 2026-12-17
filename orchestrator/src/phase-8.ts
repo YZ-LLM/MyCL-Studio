@@ -35,7 +35,7 @@ import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { readSpecForGate, verifyApprovedSpec } from "./phase-artifacts.js";
-import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd, scanFilesForSecurity } from "./base/mechanical-runner.js";
+import { NEW_TEST_SCAN_PHASES, isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd, scanFilesForSecurity } from "./base/mechanical-runner.js";
 import {
   mutationAttemptDetail,
   mutationFixRequest,
@@ -4645,7 +4645,7 @@ export class Phase8Controller {
     }
     if (files.length === 0) return;
     const scan = async (stage: string): Promise<string[]> => {
-      const r = await scanFilesForSecurity(root, files);
+      const r = await scanFilesForSecurity(root, files, undefined, NEW_TEST_SCAN_PHASES);
       const lines = r.kind === "findings" ? r.findings.map((f) => `${f.path} line ${f.line}: ${f.rule} — ${f.message}`) : [];
       const skipped = r.skipped.length > 0 ? ` skipped=${r.skipped.join("; ")}` : "";
       await this.recordProbeTrace(VERIFY_SECURITY_SCAN_EVENT, `new-test ${stage} n=${files.length} ${lines.length > 0 ? `findings n=${lines.length} | ${lines[0]}` : r.kind}${skipped}`);
@@ -4654,11 +4654,11 @@ export class Phase8Controller {
     };
     const first = await scan("written");
     if (first.length === 0) return;
-    emitChatMessage("system", `🛡️ Bu istekte yazılan ${files.length} test dosyasında güvenlik taraması ${first.length} bulgu verdi; test dosyası burada onarılıyor (Faz 13'e kalmadan).`);
+    emitChatMessage("system", `🛡️ Bu istekte yazılan ${files.length} test dosyasında güvenlik ve kalite taraması ${first.length} bulgu verdi; test dosyası burada onarılıyor (Faz 10 ve 13'e kalmadan).`);
     const t = await this.testOnlyTurn({
       gateLabel: "Faz 8 security scan of this request's new test files",
       request:
-        `MyCL's security scan (the same semgrep rules as Phase 13) flagged test files written in this request:\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
+        `MyCL's security and code-quality scan (the same semgrep rules as Phase 10 and 13) flagged test files written in this request:\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
         `Rewrite ONLY the flagged code in those test files and keep every assertion. ${PLAIN_TEXT_MATCH_RULE} Do not touch production code.`,
       testCmd,
       auditName: "new-test security repair turn",
@@ -4674,7 +4674,7 @@ export class Phase8Controller {
     });
     const left = t.held ? await scan("rewrite") : first;
     if (left.length > 0) {
-      emitChatMessage("system", `⚠️ Bu istekte yazılan test dosyasında ${left.length} güvenlik bulgusu Faz 8'de giderilemedi (ilk: ${left[0]!.slice(0, 160)}); Faz 13 bunu yine yakalayacak.`);
+      emitChatMessage("system", `⚠️ Bu istekte yazılan test dosyasında ${left.length} güvenlik ya da kalite bulgusu Faz 8'de giderilemedi (ilk: ${left[0]!.slice(0, 160)}); Faz 10 ya da 13 bunu yine yakalayacak.`);
     }
   }
 

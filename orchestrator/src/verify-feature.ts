@@ -62,7 +62,7 @@ import { testTokenLines } from "./gate-autofix.js";
 import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { bracketEnd, testBlocks } from "./planned-deletion.js";
-import { scanFilesForSecurity } from "./base/mechanical-runner.js";
+import { NEW_TEST_SCAN_PHASES, scanFilesForSecurity } from "./base/mechanical-runner.js";
 import { requestChangedFiles } from "./fix/scope.js";
 
 const execAsync = promisify(exec);
@@ -1173,7 +1173,7 @@ export function securityFact(findings: readonly string[]): string {
  * taranamadı) içerik `clean`'e girer (adım sonu süpürmesi aynı içeriği yeniden taramaz). Döner: bulgu satırları (boş = temiz ya da taranamadı: kayıtta `skipped`).
  */
 async function securityFindingsOf(root: string, rel: string, stage: string, clean?: Map<string, string>): Promise<string[]> {
-  const scan = await scanFilesForSecurity(root, [rel]);
+  const scan = await scanFilesForSecurity(root, [rel], undefined, NEW_TEST_SCAN_PHASES);
   const lines = scan.kind === "findings" ? scan.findings.map((f) => `line ${f.line}: ${f.rule} — ${f.message}`) : [];
   if (scan.kind !== "findings") clean?.set(rel, await safeRead(join(root, rel)));
   const skipped = scan.skipped.length > 0 ? ` skipped=${scan.skipped.join("; ")}` : "";
@@ -1196,7 +1196,7 @@ export async function ensureSecureSpec(
   if (first.length === 0) return { findings: [], rewritten: false };
   await clearHistory(root, VERIFY_PHASE_ID);
   await regenerate(
-    `\n\nYOUR PREVIOUS ATTEMPT FAILED MyCL's SECURITY SCAN (the same rules as Phase 13):\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
+    `\n\nYOUR PREVIOUS ATTEMPT FAILED MyCL's SECURITY AND CODE-QUALITY SCAN (the same rules as Phase 10 and 13):\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
       `Rewrite ${specRel} without the flagged code and keep every assertion. ${PLAIN_TEXT_MATCH_RULE}`,
   );
   return { findings: await securityFindingsOf(root, specRel, "rewrite", clean), rewritten: true };

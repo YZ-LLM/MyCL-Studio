@@ -218,7 +218,7 @@ describe("D — yeni test dosyası yazıldığı Faz 8'de taranır", () => {
     const p8 = oneLine(src("phase-8.ts"));
     expect(p8).toContain("await this.runIndependentAdversarialTest(cmd); await this.scanNewTestFiles(cmd);");
     expect(p8).toContain('if (c.status !== "A" || !isTestPath(c.path)) continue;');
-    expect(p8).toContain("const r = await scanFilesForSecurity(root, files);");
+    expect(p8).toContain("const r = await scanFilesForSecurity(root, files, undefined, NEW_TEST_SCAN_PHASES);");
     expect(p8).toContain('gateLabel: "Faz 8 security scan of this request\'s new test files"');
   });
   it("hata analizi iletisi dosyanın bu istekte yazılıp yazılmadığını istek tabanından söyler", () => {

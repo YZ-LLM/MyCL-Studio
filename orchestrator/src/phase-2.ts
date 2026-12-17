@@ -48,6 +48,8 @@ const TOOL_ASK_CLARIFYING: ToolDef = {
         items: { type: "string" },
         minItems: 2,
         maxItems: 4,
+        // Prompt 289 (deneme 312): Türkçe soru İngilizce "Continue"/"Abandon" seçenekleriyle geldi.
+        description: "Answer labels in the SAME language as the question (Turkish question → Turkish labels).",
       },
       suggested_answer: {
         type: "string",

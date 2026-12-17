@@ -163,11 +163,12 @@ export function parseHelpPages(
 export function parseHelpPagesDetailed(
   raw: unknown,
   knownRoutes: string[],
-): { pages: Array<Omit<HelpPage, "updated_at">>; enFellBack: string[] } {
-  if (!Array.isArray(raw)) return { pages: [], enFellBack: [] };
+): { pages: Array<Omit<HelpPage, "updated_at">>; enFellBack: string[]; dropped: string[] } {
+  if (!Array.isArray(raw)) return { pages: [], enFellBack: [], dropped: [] };
   const known = new Set(knownRoutes);
   const out: Array<Omit<HelpPage, "updated_at">> = [];
   const enFellBack: string[] = [];
+  const dropped: string[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const o = item as Record<string, unknown>;
@@ -180,12 +181,16 @@ export function parseHelpPagesDetailed(
     const body_en = str(o.body_en) || body_tr;
     if (!title_tr || !body_tr) continue; // en az TR içerik şart
     const route = o.route.replace(/\/+$/, "") || "/";
-    if (known.size > 0 && !known.has(route)) continue; // features'ta yok → uydurma route, ele
+    // Prompt 289: kök sayfa ("/") arayüzlü her uygulamada vardır; özellik listesi onu yazmasa da atılmaz. Atılan rota görünür.
+    if (known.size > 0 && route !== "/" && !known.has(route)) {
+      dropped.push(route);
+      continue;
+    }
     // İngilizce alan ÜRETİLMEDİ ve Türkçeye düşüldü mü?
     if ((!str(o.title_en) && title_tr) || (!str(o.body_en) && body_tr)) enFellBack.push(route);
     out.push({ route, title_tr, title_en, body_tr, body_en });
   }
-  return { pages: out, enFellBack };
+  return { pages: out, enFellBack, dropped };
 }
 
 /** Pure: ajan çıktısından docs bloğunu parse + doğrula (features_md zorunlu; tech_doc_md/help_pages opsiyonel — fail-soft). */
@@ -197,6 +202,8 @@ export function parseLivingDocsBlock(text: string): {
   help_pages: Array<Omit<HelpPage, "updated_at">>;
   /** 2026-08-03: İngilizce metni üretilmeyip Türkçeye düşülen route'lar (görünür uyarı için). */
   help_en_fell_back: string[];
+  /** Prompt 289: özellik listesinde bulunmadığı için atılan yardım sayfası rotaları (görünür uyarı için). */
+  help_dropped: string[];
   adr_decisions: AdrDecision[];
 } | null {
   const block = extractKindBlock(text, ["docs"]);
@@ -216,6 +223,7 @@ export function parseLivingDocsBlock(text: string): {
     tech_doc_md: str(b.tech_doc_md),
     help_pages: helpDetailed.pages,
     help_en_fell_back: helpDetailed.enFellBack,
+    help_dropped: helpDetailed.dropped,
     adr_decisions: parseAdrDecisions(b.adr_decisions),
   };
 }
@@ -577,7 +585,8 @@ export function applyLivingDocsDelta(
     guideChanged = gt.changed + ge.changed;
   }
   const routes = extractRoutesFromFeatures(f.text);
-  const fresh = includeUserGuide ? parseHelpPagesDetailed(delta.helpPagesRaw, routes) : { pages: [], enFellBack: [] };
+  const fresh = includeUserGuide ? parseHelpPagesDetailed(delta.helpPagesRaw, routes) : { pages: [], enFellBack: [], dropped: [] };
+  const dropped = [...fresh.dropped];
   const known = new Set(existing.helpPages.map((p) => p.route));
   for (const r of delta.helpRemoved) {
     if (!known.has(r)) return { ok: false, error: `bilinmeyen yardım sayfası silinmek istendi (${r})` };
@@ -591,7 +600,10 @@ export function applyLivingDocsDelta(
       if (removed.has(p.route)) continue;
       const next = freshBy.get(p.route) ?? { route: p.route, title_tr: p.title_tr, title_en: p.title_en, body_tr: p.body_tr, body_en: p.body_en };
       freshBy.delete(p.route);
-      if (routeSet.size > 0 && !routeSet.has(next.route)) continue;
+      if (routeSet.size > 0 && next.route !== "/" && !routeSet.has(next.route)) {
+        dropped.push(next.route);
+        continue;
+      }
       pages.push(next);
     }
     pages.push(...freshBy.values());
@@ -605,6 +617,7 @@ export function applyLivingDocsDelta(
       tech_doc_md: t.text,
       help_pages: pages,
       help_en_fell_back: fresh.enFellBack,
+      help_dropped: dropped,
       adr_decisions: delta.adr,
     },
     changed: f.changed + t.changed + guideChanged + fresh.pages.length + removed.size + delta.adr.length,
@@ -640,6 +653,40 @@ export function deltaReadiness(existing: ExistingLivingDocs, changedFiles: strin
   return null;
 }
 
+/** SAF (prompt 289): özellik listesinde bulunmadığı için atılan yardım sayfaları için sohbet satırı. */
+export function helpDroppedMessage(routes: readonly string[]): string {
+  const n = routes.length;
+  return (
+    `ℹ️ ${n} yardım sayfası özellik listesinde bulunmayan rotaya bağlı olduğu için yazılmadı ` +
+    `(${routes.slice(0, 5).join(", ")}${n > 5 ? "…" : ""}). O sayfalarda uygulama içi Yardım düğmesi görünmez.`
+  );
+}
+
+/** I/O (prompt 289, işlev boyu): yardım sayfası eksiklerini sohbete yazar — İngilizcesi Türkçeye düşülenler ve atılan rotalar. */
+function reportHelpPageGaps(parsed: Pick<LivingDocsParsed, "help_en_fell_back" | "help_dropped">): void {
+  const fb = parsed.help_en_fell_back;
+  if (fb.length > 0) {
+    emitChatMessage(
+      "system",
+      `⚠️ Kullanım kılavuzunun İngilizce metni ${fb.length} sayfada üretilemedi (${fb.slice(0, 3).join(", ")}${fb.length > 3 ? "…" : ""}) — ` +
+        "o sayfalarda İngilizce alan şimdilik Türkçe içerikle dolduruldu. Sonraki tazelemede yeniden denenecek.",
+    );
+  }
+  if (parsed.help_dropped.length > 0) {
+    emitChatMessage("system", helpDroppedMessage(parsed.help_dropped));
+    log.warn("living-docs", "yardım sayfası rotası özellik listesinde yok, atıldı", { routes: parsed.help_dropped });
+  }
+}
+
+/**
+ * SAF (prompt 289): kök sayfanın ("/") yardımı eksik mi. Eski sürüm "/" rotasını özellik listesinden çıkaramadığı için kök sayfanın
+ * yardımını sessizce atıyordu (deneme 309: Kitaplar sayfasında Yardım düğmesi hiç olmadı). Yardım sayfası olan arayüzlü projede
+ * kök sayfa yoksa fark kipi onu bu işte tamamlar (MyCL'in kendi eksiği; istenmeyen özellik değil, belgedir).
+ */
+export function rootHelpMissing(existing: Pick<ExistingLivingDocs, "helpPages">, includeUserGuide: boolean): boolean {
+  return includeUserGuide && existing.helpPages.length > 0 && !existing.helpPages.some((p) => p.route === "/");
+}
+
 /** SAF: fark kipinin ajana verilen ek talimatı (tam kipin çıktı bölümünü geçersiz kılar). */
 export function buildDeltaInstruction(existing: ExistingLivingDocs, changedFiles: string[], includeUserGuide: boolean): string {
   const heads = (md: string): string =>
@@ -671,8 +718,9 @@ Inspect the changed files (and what they directly touch) and return ONLY the sec
 Rules:
 - To replace a section, copy its \`heading\` EXACTLY from the lists above. A brand-new section: add \`"new":true\`. A section whose code was genuinely deleted: \`{"heading":"## X","remove":true}\`.
 - Sections this change does not affect: do NOT emit them; MyCL keeps them byte for byte. Use [] for a document the change does not affect.
+- If this request removed or changed a feature, every section, user-guide task and help page that mentions that feature IS affected: rewrite it to the current behavior (or remove it), so no document describes a feature that no longer exists.
 - The user guide TR and EN mirror each other: when you change a task in one language, change the same task in the other (the two lists have the same length).
-- \`help_pages\`: only new or changed pages, as full objects; \`help_pages_removed\`: routes whose page must go. \`adr_decisions\`: only new or changed decisions.
+- \`help_pages\`: only new or changed pages, as full objects; \`help_pages_removed\`: routes whose page must go. \`adr_decisions\`: only new or changed decisions.${rootHelpMissing(existing, includeUserGuide) ? '\n- The root page (route "/") has no help page yet (an earlier MyCL version could not record it). ALSO add its help page to `help_pages` with route "/" in both languages, describing what that page does now.' : ""}
 - Language rules above still hold (features.md English, tech doc Turkish, guide and help pages both languages).
 - If you CANNOT read the project files, emit exactly {"kind":"docs","features_md":"MYCL_NO_ACCESS"} and stop.`;
 }
@@ -936,15 +984,7 @@ export async function updateLivingDocs(
       // içerik değişen sayfada yenilenir (assignHelpPageDates). help_pages boşsa [] yazılır (stale temizliği).
       // DÜRÜSTLÜK (KATI #4): İngilizce metin üretilemeyip Türkçeye düşüldüyse kullanıcı bunu BİLMELİ —
       // aksi halde "İngilizce kılavuz var" sanır ama içerik Türkçedir (şart: TR + EN iki dosya).
-      if (parsed.help_en_fell_back.length > 0) {
-        const n = parsed.help_en_fell_back.length;
-        emitChatMessage(
-          "system",
-          `⚠️ Kullanım kılavuzunun İngilizce metni ${n} sayfada üretilemedi ` +
-            `(${parsed.help_en_fell_back.slice(0, 3).join(", ")}${n > 3 ? "…" : ""}) — o sayfalarda İngilizce ` +
-            `alan şimdilik Türkçe içerikle dolduruldu. Sonraki tazelemede yeniden denenecek.`,
-        );
-      }
+      reportHelpPageGaps(parsed); // prompt 289: İngilizceye düşülen ve atılan yardım sayfaları görünür
       const dated = assignHelpPageDates(
         parsed.help_pages,
         await readExistingHelpPages(state.project_root),

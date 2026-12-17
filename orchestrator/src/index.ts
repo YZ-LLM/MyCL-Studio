@@ -57,7 +57,7 @@ import {
   describeTouchedForFiles,
 } from "./foreign-write-consent.js";
 import { extractFilePaths, extractSourceLocations } from "./fix/evidence.js";
-import { finalizeDevsArtifacts } from "./devs-finalize.js";
+import { finalizeDevsArtifacts, recordPendingSupersedes } from "./devs-finalize.js";
 import { refreshDevsSpecs } from "./devs-spec-refresh.js";
 import { clearHistory } from "./history.js";
 import { appendAbandonedIntent } from "./abandoned-intents.js";
@@ -10431,6 +10431,8 @@ async function runImpactCheckpoint(cfg: MyclConfig): Promise<boolean> {
     ...cur,
     phase3_impact: { ...imp, awaiting_decision: undefined, decision, ...(packet?.kind === "ok" ? { work_packet: packet.packet } : {}) },
   };
+  // Prompt 289: kaldırılan ölçütler karar kaydedilmeden ÖNCE yazılır; arada kapanırsa açılışta bu nokta yeniden koşar ve yazar.
+  if (decision === "continue") await recordPendingSupersedes(runtime.state);
   await saveState(runtime.state);
   await appendAuditModule(root, {
     ts: Date.now(),

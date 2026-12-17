@@ -15,6 +15,7 @@ import { emitChatMessage } from "./ipc.js";
 import { deriveDevsPaths, pendingSpecPath } from "./devs-paths.js";
 import { resolveUnits, type ResolvedUnit, type UnitType } from "./fix/route-resolver.js";
 import { computeChangedScope } from "./fix/scope.js";
+import { specRemovedAcsByLabel } from "./gate-autofix.js";
 
 /** Birim tipi → devs/ alt-dizini. shared → _shared (sayfaya bağlanamayan). */
 const TYPE_DIR: Record<UnitType, string> = {
@@ -31,6 +32,11 @@ interface UnitMeta {
   files: string[];
   /** Bu iterasyonda dokunulan TÜM birimler (kardeş erişimi için). */
   all_units: { type: UnitType; key: string }[];
+  /**
+   * Prompt 289 (deneme 312): bu isteğin kaldırdığı ya da değiştirdiği önceki ölçütler (iter-spec etiketi ve AC kimliği; Faz 3 etki
+   * kaydında istenen ya da kabul edilen). Sonraki isteklerin var olan davranış haritası onları artık var saymaz.
+   */
+  supersedes?: Array<{ label: string; ac: string }>;
   /** Çoklu-birimde iter-spec birincil birimde; ikincil birimler buradan referans verir. */
   spec_ref?: string;
 }
@@ -49,6 +55,34 @@ export interface FinalizeOutcome {
 
 async function writeJson(path: string, data: unknown): Promise<void> {
   await fs.writeFile(path, JSON.stringify(data, null, 2), "utf-8");
+}
+
+/** SAF (prompt 289): bu isteğin kaldırdığı ya da değiştirdiği önceki ölçütler (Faz 3 etki kaydı), `meta.json` biçiminde. */
+export function supersedesOf(state: Pick<State, "phase3_impact" | "iteration_started_at">): Array<{ label: string; ac: string }> {
+  return [...specRemovedAcsByLabel(state)].flatMap(([label, acs]) => [...acs].map((ac) => ({ label, ac })));
+}
+
+/**
+ * I/O (prompt 289, inceleme bulgusu): kaldırılan ölçütler etki kararı verilince `_pending/<ts>/meta.json`'a da yazılır. İstek akış
+ * sonuna varmadan kalırsa şartnamesi `_pending`'den sayılır (prompt 287); etki kaydı sonraki istekte temizlendiği için kaldırma
+ * başka hiçbir yerde kalmazdı. Finalize `_pending`'den yalnız şartnameyi okur ve klasörü siler; kendi `meta.json`'una aynısını yazar.
+ */
+export async function recordPendingSupersedes(state: State): Promise<void> {
+  const ts = state.iteration_started_at;
+  const supersedes = supersedesOf(state);
+  if (!ts || supersedes.length === 0) return;
+  const { pendingDir } = deriveDevsPaths(state.project_root, ts);
+  try {
+    await fs.mkdir(pendingDir, { recursive: true });
+    await writeJson(join(pendingDir, "meta.json"), { supersedes });
+  } catch (e) {
+    // Kural 4: sessiz değil. Akış sonuna varılırsa birim meta.json yine yazar; varılmazsa sonraki istek kaldırılanı var sayabilir.
+    log.warn("devs-finalize", "kaldırılan ölçütler _pending kaydına yazılamadı (akış sonunda yine yazılır)", { error: String(e) });
+    emitChatMessage(
+      "system",
+      `⚠️ Bu isteğin kaldırdığı ${supersedes.length} ölçüt kayda yazılamadı (${String(e).slice(0, 120)}); istek akış sonuna varmazsa sonraki istek onları var sayabilir.`,
+    );
+  }
 }
 
 /**
@@ -95,6 +129,8 @@ export async function finalizeDevsArtifacts(state: State): Promise<FinalizeOutco
   }
 
   const intent = (state.intent_summary ?? "").slice(0, 600);
+  const supersedes = supersedesOf(state);
+  const sup = supersedes.length > 0 ? { supersedes } : {};
   const realUnits = units.filter((u) => u.type !== "shared");
   const sharedUnit = units.find((u) => u.type === "shared");
   const allUnitsRef = units.map((u) => ({ type: u.type, key: u.key }));
@@ -112,6 +148,7 @@ export async function finalizeDevsArtifacts(state: State): Promise<FinalizeOutco
         unit: { type: "shared", key: "_root" },
         files: sharedUnit?.files ?? changed,
         all_units: allUnitsRef,
+        ...sup,
       };
       await writeJson(join(dir, "meta.json"), meta);
       outcome = { tsLabel, units: [], directDir: dir, iterSpecPath: join(dir, "iter-spec.md") };
@@ -136,6 +173,7 @@ export async function finalizeDevsArtifacts(state: State): Promise<FinalizeOutco
           unit: { type: unit.type, key: unit.key },
           files: unit.files,
           all_units: allUnitsRef,
+          ...sup,
           // İkincil birim: iter-spec birincil birimde — buraya referans (kopya YOK).
           ...(isPrimary ? {} : { spec_ref: primaryRef }),
         };

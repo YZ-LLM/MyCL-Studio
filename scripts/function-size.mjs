@@ -49,7 +49,7 @@ const FROZEN = [
   [396, "orchestrator/src/gate-autofix.ts", "runGateAutofix"],
   [301, "orchestrator/src/phase-9.ts", "Phase9Controller.run"],
   [279, "orchestrator/src/base/qa-askq-controller.ts", "QaAskqBaseController.run"],
-  [264, "orchestrator/src/living-docs.ts", "updateLivingDocs"],
+  [256, "orchestrator/src/living-docs.ts", "updateLivingDocs"],
   [256, "orchestrator/src/error-analysis.ts", "analyzeAndAskError"],
   [242, "orchestrator/src/base/mechanical-runner.ts", "MechanicalRunnerBase.runMainScan"],
   [221, "orchestrator/src/verify-feature.ts", "verifyFeatureHandler"],

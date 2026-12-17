@@ -220,10 +220,24 @@ export interface ExistingMapInput {
   units: ExistingUnit[];
   /** Bu istekten önceki iter-spec'ler: etiket (YYYY-MM-DD-HH-MM-SS), içerik, ait olduğu birimler. */
   specs: Array<{ label: string; md: string; units: string[] }>;
+  /** Prompt 289: sonraki bir isteğin kaldırdığı ya da değiştirdiği ölçütler ("<etiket>\u0000<AC>"); haritaya girmez. */
+  superseded?: ReadonlySet<string>;
   /** Yabancı projenin davranış zemini (EDD): dosya başına değişmezler. */
   edd: Array<{ file: string; invariants: string[] }>;
   intent: string;
   foreign: boolean;
+}
+
+/** SAF (prompt 289): bir isteğin `meta.json`'undaki `supersedes` kaydı → "<etiket>\u0000<AC>" anahtarları (bozuk giriş atlanır). */
+export function supersededOf(meta: Record<string, unknown> | null): string[] {
+  const raw = meta?.supersedes;
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const x of raw as unknown[]) {
+    const o = x as { label?: unknown; ac?: unknown } | null;
+    if (o && typeof o.label === "string" && typeof o.ac === "string") out.push(`${o.label}\u0000${o.ac}`);
+  }
+  return out;
 }
 
 /**
@@ -235,6 +249,7 @@ export function buildExistingMap(i: ExistingMapInput): ExistingMap {
   const bySig = new Map<string, Omit<ExistingCriterion, "id">>();
   for (const s of [...i.specs].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))) {
     for (const ac of parseAcRecords(s.md)) {
+      if (i.superseded?.has(`${s.label}\u0000${ac.id}`)) continue; // prompt 289: kaldırılan özellik var sayılmaz
       const sig = normalizeBehaviorSig(ac);
       if (!sig) continue;
       const sources = [...(bySig.get(sig)?.sources ?? []), { label: s.label, ac: ac.id }]; // prompt 287: bütün kaynaklar
@@ -430,6 +445,7 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
     }
   }
   const reqTs = requestIdentityOf(state).ts;
+  const superseded = new Set<string>();
   const counted = countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current);
   for (const s of all) {
     if (s.pending && !counted.has(s.label)) continue;
@@ -440,6 +456,7 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
       continue;
     }
     const meta = await readJsonSafe(join(dirname(s.path), "meta.json"));
+    for (const x of supersededOf(meta)) superseded.add(x);
     const all = Array.isArray(meta?.all_units) ? (meta!.all_units as Array<{ type?: string; key?: string }>) : [];
     const own = meta?.unit as { type?: string; key?: string } | undefined;
     const unitNames = (all.length > 0 ? all : own ? [own] : [])
@@ -458,6 +475,7 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
   return buildExistingMap({
     units: [...units.entries()].map(([name, files]) => ({ name, files: [...files].sort() })),
     specs,
+    superseded,
     edd,
     intent: state.intent_summary ?? "",
     foreign: state.origin === "foreign",

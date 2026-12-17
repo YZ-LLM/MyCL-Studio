@@ -83,6 +83,14 @@ would introduce — for example:
 - contract / public API breakage
 - duplicates a previously abandoned intent
 
+NOT a handicap (never ask about it, never mark it "out of scope" or "left with a known
+contradiction"): when the request removes or changes a feature, everything that describes or tests
+THAT feature — in-app help and user-guide texts, living docs, pre-existing tests, MyCL verification
+files (`tests/e2e/bug-*.spec.ts`) — is part of THIS request's scope and is updated or removed together
+with the feature, without asking (living docs and help pages are refreshed by MyCL itself at the end of the
+flow). Record it in `enriched_summary` as in scope. Only a break of ANOTHER
+behavior the request does not mention is a concern.
+
 If no concerns at all, COMPLIANCE is `covered` — proceed to step 9.
 
 Step 8b. If concerns exist, call **ask_clarifying** once with:
@@ -91,13 +99,14 @@ Step 8b. If concerns exist, call **ask_clarifying** once with:
   schema has no theme column; (2) Phase 9 will need a migration; (3) prior
   iteration abandoned a similar dark-mode request. Continue with this intent,
   or abandon?")
-- `options`: exactly two — `["Continue", "Abandon"]`.
+- `options`: exactly two, in the SAME language as the question — continue and
+  abandon (Turkish: `["Devam et", "Vazgeç"]`; English: `["Continue", "Abandon"]`).
 
 Step 8c. Based on user's choice:
 
-- User picks **Continue** → COMPLIANCE is `asked` (or `defaulted` if you
+- User picks the **continue** option → COMPLIANCE is `asked` (or `defaulted` if you
   surfaced concerns but the user accepted the trade-offs). Proceed to step 9.
-- User picks **Abandon** → call **abandon_iteration** with the listed
+- User picks the **abandon** option → call **abandon_iteration** with the listed
   concerns + a one-sentence `reason` (e.g., "user not ready for the schema
   migration required"). After this tool call, just stop — MyCL will reset
   state to Phase 1 and persist the abandonment.
@@ -107,7 +116,7 @@ You may ask up to **22 questions total** across all dimensions.
 ## Step 9 — finalize
 
 When all 8 dimensions are resolved (covered, defaulted, asked) AND the user
-chose Continue at step 8c (or COMPLIANCE was `covered` outright), call
+chose the continue option at step 8c (or COMPLIANCE was `covered` outright), call
 **complete_precision_audit** with:
 
 - `enriched_summary`: 4-6 sentences combining the original intent + all

@@ -35,6 +35,12 @@ Your job:
        binary check where Given/When/Then would be noise.
      - Numbered for reference in later phases.
    - **Out of scope**: 1-5 bullets — features, integrations, polish DEFERRED.
+     When the request REMOVES or CHANGES a feature, everything that describes or tests that
+     feature (in-app help and user-guide texts, living docs, pre-existing tests, MyCL verification
+     files `tests/e2e/bug-*.spec.ts`) is IN scope, never out of scope. Add an AC that the pre-existing
+     tests and verification files of that feature are updated or removed together with it; the help
+     and user-guide texts are rewritten by MyCL's living-docs step at the end of this request. Never
+     write "left with a known contradiction".
    - **Technical risks**: 1-4 bullets — known unknowns, integration friction,
      data shape uncertainty. Each ≤ 2 sentences.
    - **Assumptions (visibility — be honest)**: List anything you INFERRED that

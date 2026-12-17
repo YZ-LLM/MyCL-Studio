@@ -1,5 +1,28 @@
 ## 2026-11-28
 
+- **Kaldırma isteği bağlı metinleri ve testleri sorusuz birlikte günceller; kaldırılan özellik proje bilgisinden düşer; kök sayfanın yardımı atılmaz; yeni testler yazıldıkları adımda Faz 10 kalite kuralından da geçer (prompt 289).**
+  - Canlı kanıt (deneme 312, derleme e43d446, kitaplik-303):
+    - A: "gecikmiş satır işaretini kaldır" isteğinde İngilizce seçenekli ("Continue", "Abandon") bir soru çıktı. Şartname yardım metinleri ve testleri "kapsam dışı, bilinen çelişkiyle bırakılır" diye yazdı. Faz 16'da önceki isteğin doğrulama dosyası düştü.
+    - B: sonraki istek şartnamesi kaldırılmış özelliği "aynen korunur" diye var saydı.
+    - C: kök sayfada ("/") Yardım düğmesi yoktu.
+    - D: dördüncü istekte Faz 10, üçüncü isteğin yazdığı doğrulama dosyasındaki boş `catch` bloğunda düştü.
+  - Kök (koddan ve kayıttan):
+    - A: soru Faz 3 etki analizinden değil (`decision=sorulmadı`), Faz 2'nin uyum boyutundan geldi. Ajan bağlı yardım metinlerini ve testleri engel saydı. Seçenekler şablonda sabit İngilizceydi.
+    - B: var olan davranış haritası bütün önceki şartnamelerin ölçütlerini toplar; kaldırma hiçbir ölçütü düşürmüyordu.
+    - C: özellik listesinden rota çıkaran düzenli ifade çıplak "/" yakalayamıyor. Listede olmayan rotanın yardım sayfası da sessizce atılıyordu.
+    - D: 287'nin yeni test taraması yalnız Faz 13 güvenlik kurallarını koşuyordu.
+  - Düzeltme:
+    - Faz 2 ve Faz 4 şablonları: kaldırılan ya da değişen özelliği anlatan ya da sınayan her şey bu isteğin kapsamındadır, sorulmaz, "bilinen çelişkiyle bırakılır" yazılmaz. Faz 2 seçenekleri sorunun dilindedir. Yaşayan belge fark talimatı da bu özelliğe değinen bölümleri etkilenmiş sayar.
+    - Etki kararı "devam" olunca `_pending/<ts>/meta.json`, istek sonunda da birim `meta.json` kaldırılan ölçütleri yazar (`supersedes`, `recordPendingSupersedes`). İnceleme bulgusu: istek akış sonuna varmadan kalırsa şartnamesi `_pending`'den sayılır ve kaldırma başka yerde kalmazdı. Var olan davranış haritası onları atlar (`supersededOf`, `buildExistingMap`).
+    - Kök sayfa her zaman kabul edilir. Atılan rotalar sohbete bir satırla yazılır (`helpDroppedMessage`, `reportHelpPageGaps`). Yardım sayfası olan arayüzlü projede kök sayfa yardımı yoksa fark kipi onu bir sonraki işte tamamlatır (`rootHelpMissing`).
+    - Yeni test ve doğrulama dosyası taraması Faz 10 ve 13'ün dosyaya daraltılabilen semgrep taramalarını koşar (`NEW_TEST_SCAN_PHASES`); onarım yolu aynıdır.
+  - Kural 15: yeni modül yok. Yeni mekanizma da yok: var olan yeni test taramasına Faz 10'un var olan kuralı verildi. Var olan `meta.json` kaydına Faz 3 etki kaydından okunan bir alan eklendi. Yaşayan belge ayrıştırıcısının var olan sessiz atma dalı görünür yapıldı.
+  - Davranış regresyonu kontrolü:
+    - İsteğin anmadığı başka davranışın bozulması için uyum sorusu aynı.
+    - `supersedes` kaydı olmayan eski istekler haritada bugünkü gibi.
+    - Faz 13 kapısı ve öteki tarama çağıranları yalnız güvenlik taramasını koşar.
+    - Özellik listesinde bulunmayan öteki rotalar bugünkü gibi atılır; artık görünür.
+
 - **Şartname onaylı eski test güncellemeleri artık Faz 17'den sonra geri yüklenmez; yarım kalan iş kendiliğinden toparlanır (prompt 288).**
   - Canlı kanıt (deneme 311, derleme 8f90f94, kitaplik-303, "iade süresi 14 gün yerine 10 gün"): Faz 8 on üç eski test dosyasının güncellemesini Faz 9'a bıraktı (`phase-8-old-test-deferred`). Faz 9 `regression-old-test-approved` yazmadı. Faz 17'den sonra `old-test-restored` on üç dosyayı istek öncesi hâline döndürdü ve takım kırmızıya düştü.
   - Kök (koddan ve kayıttan): Faz 9 gerileme merceği koştu, düşüncesinde tek bulgu ve on üç "spec_asks: true" hükmü hazırladı, ama çıktısında okunabilir `findings` bloğu yoktu. `runFinderWave` ekseni yine "koştu" saydı. Sonuçta merceğin bulgusu çürütücüye gitmedi ve hükümler okunmadı. Kanıt şu: on üç eski test için "lens gave no verdict" bulgusu üretildi ve çürütüldü, merceğin bulgusu için de çürütücü yok. Onay kaydı yazılmayınca akış sonu emniyeti aynı kaydı okuyup onaysız saydı. Ertelemenin kendisi kayda onay yazmaz; ayrışma yoktu, kayıt hiç yazılmadı. Faz 16'daki kırık doğrulama dosyası da aynı kayıp bulgudur. Merceğin blok vermeme nedeni izde görülemedi, çünkü çıktı metni kayda yazılmıyordu.
