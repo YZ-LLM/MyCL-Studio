@@ -203,7 +203,7 @@ describe("C — şartnamenin kaldırdığı ölçütün doğrulama testi yapısa
   });
   it("onay havuzu yalnız gerçekten giden kapsanan satırlardan", () => {
     const g = oneLine(src("gate-autofix.ts"));
-    expect(g).toContain("const gone = cov ? unmatchedBaseLines(base as string, c!.after, v.file) : null;");
+    expect(g).toContain("const gone = acs && typeof base === \"string\" ? unmatchedBaseLines(base, c!.after, v.file) : null;"); // prompt 291: kapsamadan önce
     expect(g).toContain("[...cov.lines].filter((i) => gone.has(i))");
     // inceleme bulgusu: silme işareti yalnız öteki bütün kayıplar onaylandıysa (AC'siz blok kalan kayıptır)
     expect(g).toContain("(v.lost ?? []).includes(OLD_TEST_DELETED_MARK) && take.length === others.length) take.push(OLD_TEST_DELETED_MARK);");
