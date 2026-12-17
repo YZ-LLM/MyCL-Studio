@@ -153,6 +153,31 @@ export function extrasCoverMainDimension(phase: number): boolean {
   return phase !== 10;
 }
 
+/**
+ * SAF (prompt 292): ana komutun atlaması, ek ölçümlerden biri koştuysa atlama değil bilgi mi. Ek ölçümleri ana boyutu kapsayan
+ * fazlar (`extrasCoverMainDimension`); Faz 13 hariç: orada eksik güvenlik aracı ek taramalar koşsa da gerçek boşluktur (hüküm
+ * `isSecuritySkip` ile KISMİ). Pratikte Faz 11 (kopya kod) ve Faz 12 (paket boyutu, veritabanı indeksi, sayfa skoru).
+ */
+export function mainSkipIsInfoWhenCovered(phase: number): boolean {
+  return extrasCoverMainDimension(phase) && phase !== 13;
+}
+
+/**
+ * Prompt 292 inceleme bulgusu: bu nedenler ek ölçümler koşsa da bilgiye çevrilmez, bugünkü atlama olarak yazılır. İşletim
+ * sisteminin engellediği araç hükümde KISMİ'ye sayılır (`killedAtStartTool` yalnız `-skipped` okur); MyCL'in bozuk aracı
+ * MyCL'in kendi hatasıdır ve görünür kalmalı.
+ */
+export const MAIN_SKIP_STAYS_VISIBLE: ReadonlySet<string> = new Set(["killed_at_start", "mycl_tool_broken"]);
+
+/**
+ * SAF (prompt 292): ölçüm aracının tek satırlık sonucu (ör. "perf-web: bütçe içinde — sayfa performans skoru 92/100").
+ * Girintisiz son dolu satır; girintili ayrıntı ve "uyarı" satırları atlanır. Yoksa "".
+ */
+export function measuredResultLine(stdout: string): string {
+  const lines = stdout.split("\n").filter((l) => l.trim() && !/^\s/.test(l) && !/: uyarı(\s|$)/.test(l));
+  return (lines[lines.length - 1] ?? "").trim().slice(0, 200);
+}
+
 /** SAF (YZLLM 2026-07-24 "aracı eklemeye karar vermesi ve çalıştırması gerekiyordu"): bir gate-skip'i
  *  ARAÇ KURULUMUYLA oto-çözülebilir mi? missing_command (araç/komut sistemde yok) + stub_script (echo-stub,
  *  gerçek kontrol yok) → EVET (kuyruğa "aracı kur + gate'i koştur" işi açılır). mycl_tool_broken (MyCL'in
@@ -786,8 +811,61 @@ export class MechanicalRunnerBase {
   /** YZLLM 2026-06-14: fail eden extra-scan'ların TAM çıktısı — outcome.stderr'e katılır ki error-analysis,
    *  main-scan'in (örn. eslint E2BIG) ardındaki GERÇEK bulguları (semgrep "N Code Findings") görüp maskelemesin. */
   private extraFailOutputs: string[] = [];
+  /** Prompt 292: ek ölçümler sonucu belli olana kadar bekletilen ana komut atlaması (`recordMainSkip`). */
+  private pendingMainSkip: { detail: string; write: () => Promise<void> } | null = null;
+  /** Prompt 292: geçen ek ölçümlerin tek satırlık sonucu (ad → satır); bilgi satırında gösterilir. */
+  private measuredLines = new Map<string, string>();
 
   constructor(private readonly opts: MechanicalRunOpts) {}
+
+  /**
+   * Prompt 292 (Faz 11 ve 12 her işte "atlandı" görünüyordu, oysa ek ölçümler her işte koşuyordu): ana komutun atlama olayı
+   * (`phase-N-skipped`) ve sohbet satırı. Ek ölçümleri ana boyutu kapsayan fazda (`mainSkipIsInfoWhenCovered`) yazım ek ölçümler
+   * bitene kadar bekletilir (`flushMainSkip`); öteki fazlarda bugünkü gibi hemen yazılır.
+   */
+  private async recordMainSkip(detail: string, reason: string, message: string): Promise<void> {
+    const { opts } = this;
+    const skipKey = `${opts.state.project_root}|${opts.phaseId}|main`;
+    const write = async (): Promise<void> => {
+      await appendAudit(opts.state.project_root, {
+        ts: Date.now(),
+        phase: opts.phaseId,
+        event: `phase-${opts.phaseId}-skipped`,
+        caller: "mycl-orchestrator",
+        detail,
+      });
+      if (shouldAnnounceSkip(skipKey, reason)) emitChatMessage("system", message);
+    };
+    const deferred = opts.mechanical.run_extras_when_main_skipped && (opts.mechanical.extra_scans?.length ?? 0) > 0;
+    if (deferred && mainSkipIsInfoWhenCovered(opts.phaseId) && !MAIN_SKIP_STAYS_VISIBLE.has(reason)) this.pendingMainSkip = { detail, write };
+    else await write();
+  }
+
+  /**
+   * Prompt 292: bekletilen ana komut atlaması. Ek ölçümlerden en az biri gerçekten koştuysa boyut ölçülmüştür: atlama değil bilgi
+   * (`phase-N-main-not-run`, ayrıntı: ana komutun nedeni ve ölçen taramalar) ve ölçülen değerlerle tek sohbet satırı. Hiçbiri
+   * koşmadıysa bugünkü atlama olayı ve iletisi.
+   */
+  private async flushMainSkip(ranExtras: readonly string[]): Promise<void> {
+    const p = this.pendingMainSkip;
+    this.pendingMainSkip = null;
+    if (!p) return;
+    if (ranExtras.length === 0) return p.write();
+    const { opts } = this;
+    await appendAudit(opts.state.project_root, {
+      ts: Date.now(),
+      phase: opts.phaseId,
+      event: `phase-${opts.phaseId}-main-not-run`,
+      caller: "mycl-orchestrator",
+      detail: `${p.detail} measured_by=${ranExtras.join(",")}`.slice(0, 400),
+    });
+    const values = ranExtras.map((n) => this.measuredLines.get(n)).filter((v): v is string => Boolean(v));
+    emitChatMessage(
+      "system",
+      `ℹ️ ${this.label}: projenin kendi ölçüm komutu yok ya da bu projeye uymuyor; ölçümü MyCL yaptı (${ranExtras.join(", ")}).` +
+        (values.length > 0 ? `\n${values.map((v) => `• ${v}`).join("\n")}` : ""),
+    );
+  }
 
   /** Sohbete yazılacak Türkçe faz etiketi (iç "phase-N" sızmaz). */
   private get label(): string {
@@ -864,6 +942,7 @@ export class MechanicalRunnerBase {
       // GERÇEKTEN koşan (atlanmayan) ek taramaların adları — ana boyut atlandıysa kapsama kanıtı.
       ranExtras = extras.filter((_, i) => extraResults[i] !== "skipped").map((e) => e.name);
     }
+    await this.flushMainSkip(ranExtras); // prompt 292: bekletilen ana komut atlaması (bilgi ya da bugünkü atlama)
 
     // 2026-08-03 (mahkeme bulgusu): ana tarama atlandı AMA ek taramalar gerçekten koştuysa, bu boyut
     // ÖLÇÜLDÜ demektir. Bunu görünür kıl — yoksa doğrulama özeti her turda "DOĞRULANMADI" deyip gereksiz
@@ -1142,17 +1221,22 @@ export class MechanicalRunnerBase {
     clearAnnouncedSkip(skipKey);
 
     if (result.code === 0) {
+      // Prompt 292: ölçülen değer kayda ve sohbete (ör. sayfa skoru, paket boyutu, kopya satır sayısı); yoksa bugünkü satır.
+      const measured = measuredResultLine(result.stdout);
+      if (measured) this.measuredLines.set(extra.name, measured);
       await appendAudit(opts.state.project_root, {
         ts: Date.now(),
         phase: opts.phaseId,
         event: `${extra.name}-pass`,
         caller: "mycl-orchestrator",
-        detail: `cmd="${extra.cmd}"`,
+        detail: `cmd="${extra.cmd}"` + (measured ? ` result="${measured.replace(/"/g, "'")}"` : ""),
       });
       const passOut = extra.show_output_on_pass ? result.stdout.trim() : "";
       emitChatMessage(
         "system",
-        passOut ? `✅ ${extra.name} — geçti.\n${passOut.slice(0, 2000)}` : `✅ ${extra.name} — geçti.`,
+        passOut
+          ? `✅ ${extra.name} — geçti.\n${passOut.slice(0, 2000)}`
+          : `✅ ${extra.name} — geçti${measured ? `: ${measured}` : "."}`,
       );
       return "pass";
     }
@@ -1215,15 +1299,7 @@ export class MechanicalRunnerBase {
           ? `➖ ${this.label}: bu proje türünde ayrı bir araç yok — bu boyut ${gap.covered_by!.join(", ")} tarafından kapsanıyor.`
           : `⏭ ${this.label} atlandı — bu proje türü için tanımlı komut yok. Bu boyut DOĞRULANMADI.`
         : `⏭ ${this.label} atlandı — projenin teknoloji türü tespit edilemedi.`;
-      await appendAudit(opts.state.project_root, {
-        ts: Date.now(),
-        phase: opts.phaseId,
-        event: `phase-${opts.phaseId}-skipped`,
-        caller: "mycl-orchestrator",
-        detail: auditDetail,
-      });
-      if (shouldAnnounceSkip(skipKey, stackDetected ? "profile_resolve_null" : "stack_not_detected"))
-        emitChatMessage("system", userMsg);
+      await this.recordMainSkip(auditDetail, stackDetected ? "profile_resolve_null" : "stack_not_detected", userMsg);
       return { kind: "skipped", reason: "profile_resolve_null" };
     }
     // 2026-08-03: ANLAMSIZ EŞİTLİK — bu kapının komutu başka bir boyutun komutuyla aynıysa (canlı örnek:
@@ -1233,37 +1309,23 @@ export class MechanicalRunnerBase {
       const redundant = await checkRedundantAgainstSiblings(opts.state, opts.mechanical.scan_cmd.key, scanCmd);
       if (redundant.redundant) {
         const detail = `redundant_gate_command sameAs=${redundant.sameAs} cmd="${scanCmd}"`;
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
+        await this.recordMainSkip(
           detail,
-        });
-        if (shouldAnnounceSkip(skipKey, "redundant_gate_command"))
-          emitChatMessage(
-            "system",
-            `⚠️ ${this.label} atlandı — komutu "${redundant.sameAs}" boyutunun komutuyla AYNI (${scanCmd}). ` +
-              `Bu, o boyutu tekrar çalıştırmaktır; bu boyut DOĞRULANMADI. Gerçekten ölçen bir komut gerekiyor.`,
-          );
+          "redundant_gate_command",
+          `⚠️ ${this.label} atlandı — komutu "${redundant.sameAs}" boyutunun komutuyla AYNI (${scanCmd}). ` +
+            `Bu, o boyutu tekrar çalıştırmaktır; bu boyut DOĞRULANMADI. Gerçekten ölçen bir komut gerekiyor.`,
+        );
         return { kind: "skipped", reason: detail };
       }
     }
     // 2026-06-11 (YZLLM "1 saniyede geçti — normal mi?"): echo-stub script (gerçek kontrol değil) → bu boyut
     // DOĞRULANMAZ; sahte-yeşil yerine görünür skip.
     if (isStubGateCommand(scanCmd)) {
-      await appendAudit(opts.state.project_root, {
-        ts: Date.now(),
-        phase: opts.phaseId,
-        event: `phase-${opts.phaseId}-skipped`,
-        caller: "mycl-orchestrator",
-        detail: `stub_script cmd="${scanCmd}"`,
-      });
-      if (shouldAnnounceSkip(skipKey, "stub_script"))
-        emitChatMessage(
-          "system",
-          `⚠️ ${this.label} atlandı — script gerçek bir kontrol içermiyor (echo-stub: "${scanCmd.slice(0, 80)}"). Bu boyut DOĞRULANMADI; gerçek bir kontrol komutu ekleyin.`,
-        );
+      await this.recordMainSkip(
+        `stub_script cmd="${scanCmd}"`,
+        "stub_script",
+        `⚠️ ${this.label} atlandı — script gerçek bir kontrol içermiyor (echo-stub: "${scanCmd.slice(0, 80)}"). Bu boyut DOĞRULANMADI; gerçek bir kontrol komutu ekleyin.`,
+      );
       return { kind: "skipped", reason: "stub_script" };
     }
     // TS-only araç (ts-prune/tsc) + JS projesi (tsconfig kalıntısı olsa bile .ts kaynağı yok) → koşmak anlamsız
@@ -1271,18 +1333,11 @@ export class MechanicalRunnerBase {
     if (/ts-prune|\btsc\b/.test(scanCmd)) {
       const facts = await buildProjectFacts(opts.state.project_root).catch(() => null);
       if (facts?.language === "javascript") {
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
-          detail: `ts_tool_js_project cmd="${scanCmd}"`,
-        });
-        if (shouldAnnounceSkip(skipKey, "ts_tool_js_project"))
-          emitChatMessage(
-            "system",
-            `⏭ ${this.label} atlandı — TypeScript aracı ama proje JavaScript (kaynakta .ts yok${facts.hasTsconfig ? "; tsconfig.json kalıntı görünüyor" : ""}). Boş tarama "geçti" sayılmaz.`,
-          );
+        await this.recordMainSkip(
+          `ts_tool_js_project cmd="${scanCmd}"`,
+          "ts_tool_js_project",
+          `⏭ ${this.label} atlandı — TypeScript aracı ama proje JavaScript (kaynakta .ts yok${facts.hasTsconfig ? "; tsconfig.json kalıntı görünüyor" : ""}). Boş tarama "geçti" sayılmaz.`,
+        );
         return { kind: "skipped", reason: "ts_tool_js_project" };
       }
     }
@@ -1336,50 +1391,28 @@ export class MechanicalRunnerBase {
       // hard fail etmesi pipeline'ı keserdi. Bu yolla pipeline devam eder.
       if (isMissingCommand(scanResult)) {
         log.info(opts.tag, "scan cmd missing — skipping phase", { cmd: scanCmd });
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
-          detail: `missing_command cmd="${scanCmd}"`,
-        });
-        if (shouldAnnounceSkip(skipKey, "missing_command"))
-          emitChatMessage("system", missingCommandSkipMessage(this.label, scanResult));
+        await this.recordMainSkip(`missing_command cmd="${scanCmd}"`, "missing_command", missingCommandSkipMessage(this.label, scanResult));
         return { kind: "skipped", reason: "missing_command" };
       }
       // MyCL'in kendi aracı bozuk (bundle module-not-found) → proje hatası DEĞİL → skip.
       if (isMyclToolBroken(scanResult, scanCmd)) {
         log.warn(opts.tag, "mycl tool broken — skipping (own packaging bug)", { cmd: scanCmd });
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
-          detail: `mycl_tool_broken cmd="${scanCmd}"`,
-        });
-        if (shouldAnnounceSkip(skipKey, "mycl_tool_broken"))
-          emitChatMessage(
-            "system",
-            `⏭ ${this.label} atlandı — MyCL'in kendi aracı çalışmadı (paketleme bug'ım, proje sorunu DEĞİL).`,
-          );
+        await this.recordMainSkip(
+          `mycl_tool_broken cmd="${scanCmd}"`,
+          "mycl_tool_broken",
+          `⏭ ${this.label} atlandı — MyCL'in kendi aracı çalışmadı (paketleme bug'ım, proje sorunu DEĞİL).`,
+        );
         return { kind: "skipped", reason: "mycl_tool_broken" };
       }
       // TS-only araç (ts-prune/ts-morph/tsc) JS projesinde (tsconfig yok) → uygulanamaz → skip.
       // YZLLM vakası: Faz 11 ts-prune JS projesinde çöküp "tsconfig oluştur + yeni iterasyon" saçmalığına yol açtı.
       if (isTsToolNotApplicable(scanResult, scanCmd)) {
         log.warn(opts.tag, "TS tool not applicable (no tsconfig / JS project) — skipping", { cmd: scanCmd });
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
-          detail: `ts_tool_not_applicable cmd="${scanCmd}"`,
-        });
-        if (shouldAnnounceSkip(skipKey, "ts_tool_not_applicable"))
-          emitChatMessage(
-            "system",
-            `⏭ ${this.label} atlandı — bu TypeScript aracı JS projesine (tsconfig yok) uygulanamaz. Proje hatası DEĞİL; tsconfig oluşturmuyorum.`,
-          );
+        await this.recordMainSkip(
+          `ts_tool_not_applicable cmd="${scanCmd}"`,
+          "ts_tool_not_applicable",
+          `⏭ ${this.label} atlandı — bu TypeScript aracı JS projesine (tsconfig yok) uygulanamaz. Proje hatası DEĞİL; tsconfig oluşturmuyorum.`,
+        );
         return { kind: "skipped", reason: "ts_tool_not_applicable" };
       }
       // Prompt 108 (koşu 81): araç başlar başlamaz işletim sistemince öldürüldü (yoklama da öldü) → eksik araç gibi
@@ -1388,14 +1421,7 @@ export class MechanicalRunnerBase {
       if (blocked) {
         const skip = killedAtStartSkip(this.label, blocked.tool, blocked.signal, scanCmd);
         log.warn(opts.tag, "tool killed at start by the OS — skipping", { cmd: scanCmd, tool: blocked.tool });
-        await appendAudit(opts.state.project_root, {
-          ts: Date.now(),
-          phase: opts.phaseId,
-          event: `phase-${opts.phaseId}-skipped`,
-          caller: "mycl-orchestrator",
-          detail: skip.detail,
-        });
-        if (shouldAnnounceSkip(skipKey, "killed_at_start")) emitChatMessage("system", skip.message);
+        await this.recordMainSkip(skip.detail, "killed_at_start", skip.message);
         return { kind: "skipped", reason: "killed_at_start" };
       }
       // Tarama GERÇEKTEN koştu (skip sınıfına girmedi) → skip kaydını sil; sonraki skip yeniden duyurulur.

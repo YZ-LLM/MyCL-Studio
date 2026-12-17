@@ -51,7 +51,6 @@ const FROZEN = [
   [279, "orchestrator/src/base/qa-askq-controller.ts", "QaAskqBaseController.run"],
   [255, "orchestrator/src/living-docs.ts", "updateLivingDocs"],
   [256, "orchestrator/src/error-analysis.ts", "analyzeAndAskError"],
-  [230, "orchestrator/src/base/mechanical-runner.ts", "MechanicalRunnerBase.runMainScan"],
   [221, "orchestrator/src/verify-feature.ts", "verifyFeatureHandler"],
   [219, "orchestrator/src/phase-4.ts", "Phase4Controller.run"],
   [213, "orchestrator/src/cli-run.ts", "runClaudeCli"],

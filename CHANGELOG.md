@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **Faz 11 ve 12 "atlandı" görünmez; ölçülen değer kayda ve sohbete gider; README düzeltmeleri (prompt 292).**
+  - Canlı kanıt (kitaplik-303, 33 iş): her işte `phase-11-skipped ts_tool_js_project` ve `phase-12-skipped missing_command cmd="npm run perf"` yazıldı. Aynı işlerde `simplify-agnostic-pass`, `build-pass`, `bundle-budget-pass`, `db-schema-perf-pass`, `perf-web-pass` ve `phase-N-covered-by-extras` da vardı: fazlar ölçüyordu, atlanan yalnız profilin ana komutuydu. Geçti olaylarında ölçülen değer yoktu.
+  - Kök (koddan): ana komutun atlama olayı ve sohbet satırı ek taramalardan önce, sonucu bilinmeden yazılıyordu (`runMainScan`). Hüküm prompt 117'den beri `covered-by-extras` boyutu ölçülmüş sayıyordu; yanlış olan yalnız görünürlüktü.
+  - Düzeltme:
+    - Ana komut atlaması tek yerden yazılır (`recordMainSkip`). Faz 11 ve 12'de (`mainSkipIsInfoWhenCovered`) ek taramalar bitene kadar bekletilir (`flushMainSkip`). Ek tarama koştuysa `phase-N-main-not-run` bilgi olayı ve ölçülen değerlerle tek sohbet satırı yazılır; koşmadıysa bugünkü atlama.
+    - Geçen ek taramanın olayı ve sohbet satırı aracın tek satırlık sonucunu taşır (`measuredResultLine`).
+    - Hüküm (`lastOutcomeByPhase`) ve doğrulama özeti bilgi olayını atlama gibi okur.
+    - README: "hiçbiri atlanmaz" gerçek davranışa göre; Faz 11 ve 12 satırları gerçek ölçümlere göre; eski test sorusu kuralı; Faz 16'da kaçanın sormadan onarılması; netleştirme sorusu ile onay sorusunun ayrımı; süre bütçesi sınırı; ölçülen süreler.
+  - Kural 15: yeni modül, kapı ya da rol yok. Var olan sekiz atlama yeri tek yardımcıda birleşti; var olan olay okuyucuları genişletildi. Yeni olay adı (`phase-N-main-not-run`) "atlandı" sözünü kaldırmak için gerekli; `-skipped` sonekiyle bitmediği için araç eksikliği sayımı (`collectToolGaps`) ve güvenlik atlaması kuralı onu görmez (doğru: ölçüm yapıldı).
+  - Davranış regresyonu kontrolü: Faz 10, 13, 14, 15, 16 atlamaları aynen ve hemen yazılır. Faz 11 ve 12'de işletim sisteminin engellediği araç (`killed_at_start`) ve MyCL'in bozuk aracı (`mycl_tool_broken`) da bekletilmeden atlama olarak yazılır (`MAIN_SKIP_STAYS_VISIBLE`); böylece engellenen araç hükümde KISMİ kalır (inceleme bulgusu: `killedAtStartTool` yalnız `-skipped` okur). Ek tarama yoksa ya da hepsi ölçemediyse Faz 11 ve 12 atlaması aynen (yalnız sırası ek taramaların sonrasına kaydı). Hüküm aynı (testte eski ve yeni sırayla karşılaştırıldı). Süre değişmez: yeni komut koşmaz.
+  - Bilerek değişen tek okuma: iş parçası faz kaydı (`is-parcasi-fazlari.csv`, `phaseRowOutcome`) bilgi olayını atlama saymaz; ek ölçümle ölçülen Faz 11 ve 12 satırı artık "atlandı" değil "geçti" yazar (fazın ölçtüğü gerçeği). Bu kayıttan sayım yapan araçlar eski koşularla karşılaştırırken bunu hesaba katmalı.
+  - Açılış sürdürmesi: mekanik faz yalnız `phase-N-complete` ile "ele alındı" sayılır (prompt 143); atlama olayı bu kurala girmez, sıra değişikliği etkilemez.
+
 - **PASS biten iş belgeleri de yeşil bırakır; eski değer belgede kalmaz; kaldırılan özelliğin yardımcısı soru çıkarmaz; önceki doğrulama testleri Faz 8 ve 9'a açık (prompt 291).**
   - Canlı kanıt (deneme 314, derleme 681cf88, kitaplik-303):
     - A: her iş PASS bitti, ama son adım `living-docs-update` yardım balonunu ve kılavuzu "10 gün" yaptı (kod ve testler 7). Sonraki işin Faz 8'i kırmızı başladı, aynı düzeltmeyi tekrarladı.

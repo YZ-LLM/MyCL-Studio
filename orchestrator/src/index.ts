@@ -1371,7 +1371,8 @@ async function emitVerificationSummary(state: State): Promise<void> {
   const openGatePhases = new Set([...openGates, ...userAccepted].map((f) => f.phase));
   for (const [nStr, dim] of Object.entries(GATE_DIMS)) {
     const n = Number(nStr);
-    const skip = thisIter.find((e) => e.event === `phase-${n}-skipped`);
+    // Prompt 292: Faz 11 ve Faz 12'de ek ölçümler koşunca ana komutun atlaması `phase-N-main-not-run` bilgi olayıdır.
+    const skip = thisIter.find((e) => e.event === `phase-${n}-skipped` || e.event === `phase-${n}-main-not-run`);
     // Prompt 255: hükmün açık saydığı kapı (ör. otomatik kabulle geçilen güvenlik) "✅ Doğrulandı" listesine girmez; aşağıda ❌ satırı.
     const done = thisIter.some((e) => e.event === `phase-${n}-complete`) && !openGatePhases.has(n);
     // 2026-08-03 (mahkeme bulgusu): ana komut yoktu AMA stack bağımsız alt taramalar gerçekten koştuysa

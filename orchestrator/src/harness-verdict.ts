@@ -417,7 +417,8 @@ export function lastOutcomeByPhase(events: AuditEvent[]): {
     }
     // Atlama olayı: `phase-N-skipped` ve türevleri (`-skipped-by-scope`, `-skipped-integrate`): ardından ayrıntısız
     // bir tamamlanma yazılır; o tamamlanma kapının geçtiğini kanıtlamaz (inceleme bulgusu).
-    if (e.event.startsWith(`phase-${e.phase}-skipped`)) {
+    // Prompt 292: ek ölçümler koşunca ana komutun koşmaması bilgi olayıdır (`phase-N-main-not-run`); hükümde atlama gibi okunur.
+    if (e.event.startsWith(`phase-${e.phase}-skipped`) || e.event === `phase-${e.phase}-main-not-run`) {
       if (open.has(e.phase)) skippedSince.add(e.phase);
       continue;
     }
