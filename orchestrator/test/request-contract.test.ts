@@ -108,7 +108,7 @@ describe("onarım bu isteğin ölçüt testini değiştiremez (requestAcTestLoss
 
   it("kablolama: yalnız Faz 8'in kapı düşüşü onarımında ölçülür; onay yolu yok; ret kaydı ve geri alma", () => {
     const p8 = codeText(readFileSync(new URL("../src/phase-8.ts", import.meta.url), "utf-8"));
-    expect(p8.split("integrityOf(this.state, [], this.fixSnapshot, { requestAcTests: this.gateFixFailedPhase !== null })").length - 1).toBe(2);
+    expect(p8.split("integrityOf(this.state, [], snap, { requestAcTests: this.gateFixFailedPhase !== null })").length - 1).toBe(2);
     expect(p8).toContain('oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))');
     expect(p8).toContain('? "phase-8-ac-test-refused" : "phase-8-old-test-refused",');
     const ga = codeText(readFileSync(new URL("../src/gate-autofix.ts", import.meta.url), "utf-8"));
