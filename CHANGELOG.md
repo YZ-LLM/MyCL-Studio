@@ -1,5 +1,18 @@
 ## 2026-11-28
 
+- **Faz 16 düşünce düşen test kayda ve hata analizine gider; genel kalite denetiminin gerçek kusuru üründe düzeltilir; değeri değişen ölçüt proje bilgisinden düşer (prompt 290).**
+  - Canlı kanıt (deneme 313, derleme df849d6, kitaplik-303, "Ödünçte N kitap var satırını kaldır"): Faz 16 79 testte düştü. `e2e-fail` kaydı ve hata analizinin girdisi yalnız geçen testlerin satırlarıydı. Analiz "eldeki kayıtta yalnızca geçen testler görünüyor" dedi, `confidence=uncertain` döndü ve kullanıcıya MyCL'in iç seçeneklerini sordu. Gerçek düşüş `smoke.spec.ts:76`'daki erişilebilirlik ihlaliydi (`scrollable-region-focusable`, `.table-wrap`). Şartname "10 günlük iade tarihi" (güncel değer 7 gün) ve kaldırılmış "gecikmiş satır gösterimi (E58)" dedi.
+  - Kök (koddan):
+    - Faz 16'nın e2e komutu (`project_type`) test koşucusu sayılmıyordu (`isTestScanSpec`). Bu yüzden düşüş metni çıktının başıydı: kayıtta 200, hata analizinde 1500 karakter, ikisi de geçen testlerle dolu. Playwright'ın `✘` satırı ayrıştırıcıda yoktu.
+    - Değer değişikliği haritadan hiç düşmüyordu. 289'dan önceki kaldırmaların da kaydı yoktu.
+  - Düzeltme:
+    - e2e komutu özet yoluna girer. Playwright düşüş satırı ve blok başlığı sabit kimlikle ayrıştırılır (satır:sütun, süre, yeniden deneme eki soyulur; yeniden denemede geçen düşmüş sayılmaz). Ayrıntı ad taşıyan akıştan; ortam imzası taramasına girmez, Faz 16 stdout sonundan ortam imzalı satır atılır (eski gateFailureText gibi). Özete geçen satırları atılmış çıktının başı eklenir (`failureDetail`). Kayıt ad satırını taşır (`failureRecordSnippet`).
+    - `FAULT_RULE`'a genel kalite denetimi maddesi eklendi.
+    - `valueChangedKeys` ve onaylı kaldırma kayıtlarından okunan `specRemovalKeys` var olan davranış haritasında; değer kuralı aynı ölçüt kimliği ve tek rakam konumu ister, kaldırma kaydı yalnız sayılan isteğinki kullanılır. Kaldırma cümlesi yazan ve okuyan için tek kaynak (`specRemovalPriorStatement`).
+  - Kapsam dışı (Danışman kararı): emin olmayan teşhis sorusu (prompt 265) ve faz süre bütçesi (prompt 146) değişmedi.
+  - Kural 15: yeni modül, kapı ya da rol yok. Var olan özet ve ayrıştırıcı, var olan hata analizi kuralı, var olan harita ve var olan onay kaydı kullanıldı.
+  - Davranış regresyonu kontrolü: Faz 14 ve 15 özeti aynı yolda, yalnız ayrıntı bölümü eklendi. Bilerek değişen: Playwright düşüşleri gerileme temeline de girer (eskiden hiç ayrışmıyordu). Öteki kapıların kaydı bugünkü gibi. Rakamı olmayan ölçüt haritada bugünkü gibi. Onay kaydı okunamazsa harita bugünkü gibi kurulur.
+
 - **Kaldırma isteği bağlı metinleri ve testleri sorusuz birlikte günceller; kaldırılan özellik proje bilgisinden düşer; kök sayfanın yardımı atılmaz; yeni testler yazıldıkları adımda Faz 10 kalite kuralından da geçer (prompt 289).**
   - Canlı kanıt (deneme 312, derleme e43d446, kitaplik-303):
     - A: "gecikmiş satır işaretini kaldır" isteğinde İngilizce seçenekli ("Continue", "Abandon") bir soru çıktı. Şartname yardım metinleri ve testleri "kapsam dışı, bilinen çelişkiyle bırakılır" diye yazdı. Faz 16'da önceki isteğin doğrulama dosyası düştü.

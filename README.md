@@ -25,7 +25,7 @@ It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React in
 | 1 | Intent Collection | Clarifies what you want; it asks only about the ambiguity needed to do exactly what you asked, and it does not ask about or add features you did not ask for. |
 | 2 | Precision Audit | Enriches the intent along eight dimensions and determines the project type. If the result contains several separate jobs, it splits them into work pieces when the parallel work setting is on. |
 | 3 | Engineering Brief | Writes the brief and proposes the phases to run along with an estimated duration. It shows in advance which existing parts the request will break; if something you did not ask for will break or change, it asks you before any code is written (a change or removal the request itself asks for is not asked again). |
-| 4 | Spec Writing | Writes the engineering spec with acceptance criteria. When the request removes or changes a feature, the help and guide texts, old tests and verification files describing it are in the same job's scope; no question is asked for them and nothing is "left with a known contradiction". A removed feature is no longer in later requests' list of existing behavior. |
+| 4 | Spec Writing | Writes the engineering spec with acceptance criteria. When the request removes or changes a feature, the help and guide texts, old tests and verification files describing it are in the same job's scope; no question is asked for them and nothing is "left with a known contradiction". A removed feature, or a value a later request changed (e.g. 10 days → 7 days), is no longer in later requests' list of existing behavior. |
 | 5 | UI Build | Writes the interface, starts the application and opens it in the browser. |
 | 6 | UI Review | Presents the interface for your review and waits for your decision; if the interface changes after approval, the review is requested once more. |
 | 7 | Database Design | Designs the database schema. |
@@ -37,7 +37,7 @@ It has three parts: a Tauri desktop shell ([src-tauri/](src-tauri/)), a React in
 | 13 | Security | Runs the security scans; a security finding cannot be passed by accepting it; it must be fixed. |
 | 14 | Unit Tests | Runs the unit tests. |
 | 15 | Integration Tests | Runs the integration tests. |
-| 16 | E2E Tests | Runs end-to-end tests in the browser. |
+| 16 | E2E Tests | Runs end-to-end tests in the browser. When it fails, the record names the failing tests and the error analysis gets their names and error messages (not the passing tests); a general quality check (e.g. accessibility) that fails on a real defect is fixed in the product, not loosened in the test. |
 | 17 | Penetration Test | Runs a quick penetration scan on the running application (it kicks in once the project is 6 months old). If the scan is cut off from outside MyCL, it is retried, first with the same settings, then with a lighter load; it never counts as passed. |
 
 The phases run in order: a phase starts only when the ones before it are closed. If a later phase whose turn has not come yet is requested (from the sidebar, a model decision or a fix), the flow continues from the first phase that is not closed and the reason is written to the chat; the request is kept and the phase runs when its turn comes. Going back to a closed phase is allowed. Phase 1 always starts through a single entry path; the end of the flow (verdict, summary) runs only when Phase 17 is closed ([details](docs/fazlar.md#nasıl-çalışır)).

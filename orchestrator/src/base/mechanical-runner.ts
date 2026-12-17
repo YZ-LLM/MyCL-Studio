@@ -26,7 +26,7 @@ import {
 } from "../profile-loader.js";
 import { safeEnv } from "../safe-env.js";
 import { stripAnsi } from "../strip-ansi.js";
-import { testFailureDigest } from "../regression-diff.js";
+import { failureRecordSnippet, testFailureDigest } from "../regression-diff.js";
 import { isEnvironmentError } from "../claude-api.js";
 import { getSpec } from "../phase-registry.js";
 import type {
@@ -746,9 +746,39 @@ export function envSignatureExcerpt(line: string, matches: (s: string) => boolea
   return l.slice(0, width);
 }
 
-/** SAF: tarama komutu bir test anahtarından mı (profilin `test` / `integration` anahtarı; stack'e bağlı değil). */
+/** SAF (prompt 290): tarama komutu proje türüne göre e2e komutu mu (Faz 16). */
+export function isE2eSpec(spec: MechanicalCommandSpec): boolean {
+  return typeof spec === "object" && spec.type === "project_type" && spec.which === "e2e";
+}
+
+/**
+ * SAF: tarama komutu bir test koşucusu mu (profilin `test` / `integration` anahtarı ya da proje türüne göre e2e komutu; stack'e
+ * bağlı değil). Prompt 290 (deneme 313): Faz 16'nın e2e komutu bu kümede değildi; düşüş metni çıktının başından kesiliyordu ve
+ * hata analizine yalnız geçen testler gidiyordu.
+ */
 export function isTestScanSpec(spec: MechanicalCommandSpec): boolean {
-  return typeof spec === "object" && spec.type === "profile_key" && (spec.key === "test" || spec.key === "integration");
+  if (typeof spec !== "object") return false;
+  if (spec.type === "project_type") return isE2eSpec(spec);
+  return spec.type === "profile_key" && (spec.key === "test" || spec.key === "integration");
+}
+
+/**
+ * SAF: kapı düşüş metni. Test fazında (profilin `test` / `integration` anahtarı, prompt 290'dan beri Faz 16'nın e2e komutu da)
+ * kırık testlerle başlayan özet; öbür fazlarda iki akış birlikte (prompt 111). Ortam durdurmasının eski 1500 karakter penceresindeki
+ * imza satırları özete taşınır. Prompt 290: Faz 16 önce `gateFailureText`'ten geçiyordu; iki akış doluyken stdout'un ortam imzalı
+ * satırı (E2E raporundaki "ECONNREFUSED") durdurma yapmasın diye özetin stdout sonundan da atılır.
+ */
+export function scanFailureText(spec: MechanicalCommandSpec, r: { stdout: string; stderr: string }): string {
+  if (!isTestScanSpec(spec)) return gateFailureText(r.stderr, r.stdout);
+  const legacy = r.stderr.trim() || r.stdout.trim();
+  const envLines = legacy
+    .slice(0, 1500)
+    .split(/\r?\n/)
+    .filter((l) => isEnvironmentError(l))
+    .slice(0, 2)
+    .map((l) => envSignatureExcerpt(l, isEnvironmentError));
+  const dropEnv = isE2eSpec(spec) && r.stderr.trim() ? isEnvironmentError : undefined;
+  return testFailureDigest(r.stdout, r.stderr, envLines, undefined, dropEnv);
 }
 
 export class MechanicalRunnerBase {
@@ -1412,20 +1442,8 @@ export class MechanicalRunnerBase {
         // Ortam durdurması (index.ts isEnvironmentError) eskiden bu metnin ilk 1500 karakterine bakıyordu; o pencerede
         // imza taşıyan satırlar özete taşınır → baştaki errno yine durdurur. (Bilinen sınır: özetin taşıdığı sonda bir imza
         // varsa bu yeni bir durdurma olabilir; eskiden o kısım 1500 penceresinin dışında kalıyordu.)
-        const legacy = scanResult.stderr.trim() || scanResult.stdout.trim();
-        const tail = isTestScanSpec(opts.mechanical.scan_cmd)
-          ? testFailureDigest(
-              scanResult.stdout,
-              scanResult.stderr,
-              legacy
-                .slice(0, 1500)
-                .split(/\r?\n/)
-                .filter((l) => isEnvironmentError(l))
-                .slice(0, 2)
-                .map((l) => envSignatureExcerpt(l, isEnvironmentError)),
-            )
-          : gateFailureText(scanResult.stderr, scanResult.stdout); // prompt 111: iki akış birlikte (test özeti aynen)
-        const snippet = tail.slice(0, 200);
+        const tail = scanFailureText(opts.mechanical.scan_cmd, scanResult);
+        const snippet = failureRecordSnippet(tail); // prompt 290: kayıt düşen test adlarını taşır
         // Fail audit'i fail_event opsiyoneline bağlama (sessiz-fallback denetimi): fail_event tanımsız bir
         // faz başarısız olursa müfettiş trajectory'si audit.jsonl'den HİÇ fail kaydı görmez (gözle görünür
         // ❌ var ama makine-izi yok → boşluk). Her zaman bir fail event yaz (yoksa jenerik phase-N-fail).

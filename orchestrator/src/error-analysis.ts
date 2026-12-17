@@ -688,6 +688,12 @@ export const FAULT_RULE: readonly string[] = [
   "hides at the test's viewport). Decide from the approved criteria and the code, NOT from which side is easier to change.",
   'When fault is "test": put the wrong test file in test_file, and every solution changes ONLY that test (rewritten from',
   "the approved criteria; every criterion it checks stays checked) — never the product code, never deleting or skipping it.",
+  // Prompt 290 (deneme 313): Faz 16'da genel bir kalite denetimi (erişilebilirlik, WCAG `scrollable-region-focusable`) isteğin
+  // değiştirmediği bir tabloda düştü; analiz düşen testi görmeden "test" dedi. Genel kalite denetimi ölçüt dışı sayılmaz.
+  "A test that checks a general product quality rule (accessibility/WCAG such as an axe scan, console errors, broken links,",
+  'security headers) and fails on a real defect is fault "app", even where this request changed nothing: fix the product',
+  "so the check passes. Never loosen the rule, exclude the element, raise a threshold or skip the test. If it passed in",
+  "earlier runs, say what differs now (data accumulated by earlier tests, a view that only renders with enough data, viewport).",
 ];
 
 const SECURITY_APPROACHES_RULE = [

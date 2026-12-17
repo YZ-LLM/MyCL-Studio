@@ -396,6 +396,60 @@ export async function appendBehaviorConsent(
   }
 }
 
+/**
+ * SAF (prompt 290): şartname kaldırma onayının (`spec-removal:`) cümlesi — yazan (`gate-autofix`) ve okuyan (`phase-3` var olan
+ * davranış haritası) tek kaynaktan. `what` = "<etiket> AC1,AC2".
+ */
+export function specRemovalPriorStatement(what: string): string {
+  return `the approved spec of this request removes or changes ${what}; its verification blocks go with it`;
+}
+
+/**
+ * SAF (prompt 290, deneme 313): onaylı `spec-removal:` kaydının kaldırdığı ya da değiştirdiği ölçütler ("<etiket>\u0000<AC>").
+ * 289'dan önceki istekler `meta.json`'a `supersedes` yazmıyordu; bu kayıtlar o isteklerin kaldırmasının kalıcı tek izidir.
+ */
+export function specRemovalKeys(rec: Pick<BehaviorConsentRecord, "sig" | "decision" | "priorStatement">): string[] {
+  if (!rec.sig.startsWith("spec-removal:") || rec.decision !== "yes") return [];
+  const m = /removes or changes (\d{4}(?:-\d{2}){5}) (AC\d+(?:,AC\d+)*);/.exec(rec.priorStatement ?? "");
+  return m ? m[2]!.split(",").map((ac) => `${m[1]}\u0000${ac}`) : [];
+}
+
+/**
+ * SAF (prompt 290, deneme 313): sonraki bir şartnamede rakamları dışında aynı cümleyle yeniden yazılmış ölçüt (ör. "iade tarihi
+ * tam 10 takvim günü sonrasıdır" → "… 7 …") değer değişikliğidir; eskisi artık var olan davranış değildir. Döner: eskiyen
+ * ölçütlerin anahtarları ("<etiket>\u0000<AC>"). Cümleler normalize edilir, rakam dizileri "#" olur; rakamı olmayan ya da rakamları
+ * aynı kalan ölçüt eşleşmez. Eşleşme aynı ölçüt kimliğinde ve tek rakam konumunda aranır (yalnız gerçek değer değişikliği).
+ */
+export function valueChangedKeys(specs: ReadonlyArray<{ label: string; acs: ReadonlyArray<Pick<AcRecord, "id" | "statement">> }>): Set<string> {
+  // Kalıp ("ölçüt kimliği + rakamları maskelenmiş cümle") → o kalıbı taşıyan en yeni şartname ve oradaki bütün rakam dizileri.
+  const latest = new Map<string, { label: string; values: Set<string> }>();
+  const out = new Set<string>();
+  const sorted = [...specs].sort((a, b) => (a.label < b.label ? 1 : a.label > b.label ? -1 : 0)); // yeniden eskiye
+  for (const s of sorted) {
+    for (const ac of s.acs) {
+      const norm = normalizeText(ac.statement);
+      const digits = norm.match(/\d+/g) ?? [];
+      if (digits.length === 0) continue;
+      const key = `${ac.id}\u0000${norm.replace(/\d+/g, "#")}`;
+      const newer = latest.get(key);
+      if (!newer || newer.label === s.label) {
+        latest.set(key, { label: s.label, values: new Set([...(newer?.values ?? []), digits.join(",")]) });
+        continue;
+      }
+      // İnceleme bulgusu: "Adım 1 …" ile "Adım 2 …" gibi yan yana yaşayan iki ölçüt değişiklik değildir. Değişiklik sayılan: aynı
+      // ölçüt kimliği, yenide eski değer hiç yok ve yeni değerlerden biriyle tam bir rakam konumunda ayrışıyor.
+      const mine = digits.join(",");
+      if (newer.values.has(mine)) continue;
+      if ([...newer.values].some((v) => oneDigitRunDiffers(v.split(","), digits))) out.add(`${s.label}\u0000${ac.id}`);
+    }
+  }
+  return out;
+}
+
+function oneDigitRunDiffers(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.filter((x, i) => x !== b[i]).length === 1;
+}
+
 /** behavior-consent.jsonl'i okur (bozuk satır atlanır). Dosya yoksa []. */
 export async function readBehaviorConsent(
   projectRoot: string,

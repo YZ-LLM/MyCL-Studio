@@ -7,7 +7,7 @@ import { escalatedModelEffort } from "./escalation.js";
 import { phaseOutOfScope, requestIdentityOf } from "./resume-decision.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase } from "./behavior-consent.js";
+import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase, readBehaviorConsent, specRemovalKeys, valueChangedKeys } from "./behavior-consent.js";
 import { formatIterationTs } from "./devs-paths.js";
 import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
 import { isTestPath } from "./file-classify.js";
@@ -247,9 +247,12 @@ export function supersededOf(meta: Record<string, unknown> | null): string[] {
  */
 export function buildExistingMap(i: ExistingMapInput): ExistingMap {
   const bySig = new Map<string, Omit<ExistingCriterion, "id">>();
+  // Prompt 290: sonraki şartnamede yalnız değeri değişmiş ölçüt (10 gün → 7 gün) eskir; değişiklik de kaldırma gibi düşer.
+  const changed = valueChangedKeys(i.specs.map((s) => ({ label: s.label, acs: parseAcRecords(s.md) })));
   for (const s of [...i.specs].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))) {
     for (const ac of parseAcRecords(s.md)) {
-      if (i.superseded?.has(`${s.label}\u0000${ac.id}`)) continue; // prompt 289: kaldırılan özellik var sayılmaz
+      const key = `${s.label}\u0000${ac.id}`;
+      if (i.superseded?.has(key) || changed.has(key)) continue; // prompt 289 ve 290: kaldırılan ya da değeri değişen var sayılmaz
       const sig = normalizeBehaviorSig(ac);
       if (!sig) continue;
       const sources = [...(bySig.get(sig)?.sources ?? []), { label: s.label, ac: ac.id }]; // prompt 287: bütün kaynaklar
@@ -463,6 +466,16 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
       .filter((u) => u.type && u.key && u.type !== "shared")
       .map((u) => `${u.type}:${u.key}`);
     specs.push({ label: s.label, md, units: moved.size > 0 ? repairSpecUnits(unitNames, moved, new Set(units.keys())) : unitNames });
+  }
+  // Prompt 290 (deneme 313): 289'dan önceki isteklerin kaldırması `meta.json`'da yok; onaylı şartname kaldırma kayıtları o
+  // isteklerin kalıcı izidir. İnceleme bulgusu: kaydı yazan istek (kayıttan önce yazılmış en yeni şartname) sayılmıyorsa (kuyrukta
+  // bırakılmış ya da belirsiz) kayıt kullanılmaz; `meta.json` yolu da öyle. Okunamazsa harita bugünkü gibi.
+  const sortedLabels = all.map((s) => ({ label: s.label, live: !s.pending || counted.has(s.label) })).sort((a, b) => (a.label < b.label ? -1 : 1));
+  for (const rec of await readBehaviorConsent(root).catch(() => [])) {
+    const at = formatIterationTs(rec.ts);
+    if (current !== null && at >= current) continue; // bu isteğin (ya da sonrakinin) kaydı
+    const writer = sortedLabels.filter((s) => s.label <= at).pop();
+    if (writer?.live) for (const k of specRemovalKeys(rec)) superseded.add(k);
   }
   const edd: ExistingMapInput["edd"] = [];
   if (state.origin === "foreign") {

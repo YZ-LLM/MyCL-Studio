@@ -47,11 +47,42 @@ export function withoutPytestMessage(id: string): string {
   return PYTEST_NODE_WITH_MSG.exec(id)?.[1] ?? id;
 }
 
+/**
+ * Prompt 290 (deneme 313): Playwright liste raporu. Düşüş "✘  7 [chromium] › tests/e2e/x.spec.ts:76:1 › başlık (2.1s)", düşüş
+ * bloğu başlığı "  1) [chromium] › tests/e2e/x.spec.ts:76:1 › başlık ─────" (satır ve nokta raporlarında ✘ yok), geçiş "✓ …".
+ */
+const PW_FAIL = /^\s*✘\s+(?:\d+\s+)?(.+?)\s*$/;
+const PW_BLOCK = /^\s*\d+\)\s+(.+?)\s*─{3,}\s*$/;
+const PW_PASS = /^\s*✓\s+(?:\d+\s+)?(.+?)\s*$/;
+
+/**
+ * SAF (prompt 290, inceleme bulgusu): koşular arası sabit Playwright test kimliği. Süre ("(2.1s)", "(1m 30.2s)"), yeniden deneme
+ * ("(retry #1)") ve satır:sütun (dosya düzenlenince kayar) soyulur; kalan proje, dosya ve başlıktır. Yoksa aynı kırık test her
+ * koşuda başka kimlikle "yeni kırılma" sayılırdı (pytest iletisinde prompt 115'teki sorunun eşi).
+ */
+export function playwrightTestId(cap: string): string {
+  return cap
+    .replace(/\s*\((?:\d+m\s*)?\d+(?:\.\d+)?m?s\)\s*$/, "")
+    .replace(/\s*\(retry #\d+\)/g, "")
+    .replace(/(\.[cm]?[jt]sx?):\d+:\d+/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** Çıktıdan fail-eden test kimliklerini çıkar (ANSI soy → normalize: trim + boşluk daralt). */
 export function parseFailures(output: string): Set<string> {
   const out = new Set<string>();
+  const pwFailed = new Set<string>();
+  const pwPassed = new Set<string>();
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, "");
+    const pw = PW_FAIL.exec(line) ?? PW_BLOCK.exec(line);
+    if (pw) {
+      pwFailed.add(playwrightTestId(pw[1]!));
+      continue;
+    }
+    const pass = PW_PASS.exec(line);
+    if (pass) pwPassed.add(playwrightTestId(pass[1]!));
     const u = UNITTEST_FAIL.exec(line);
     if (u) {
       const [, name, dotted] = u as unknown as [string, string, string];
@@ -69,6 +100,8 @@ export function parseFailures(output: string): Set<string> {
       }
     }
   }
+  // Yeniden denemede geçen (flaky) test düşmüş sayılmaz: Playwright onu da düşüş bloğuyla yazar.
+  for (const id of pwFailed) if (id && !pwPassed.has(id)) out.add(id);
   return out;
 }
 
@@ -154,7 +187,14 @@ export function regressionVerdict(baseline: RegressionBaseline | null, code: num
  *
  * Bütçe: toplam ~1400 karakter — en dar çağıran (hata analizi) 1500'den keser; stderr sonu da sığmalı.
  */
-export function testFailureDigest(stdout: string, stderr: string, envLines: readonly string[] = []): string {
+export function testFailureDigest(
+  stdout: string,
+  stderr: string,
+  envLines: readonly string[] = [],
+  maxLen: number = DIGEST_MAX,
+  /** Prompt 290: stdout sonundan atılacak satırlar (Faz 16: eski `gateFailureText` gibi ortam imzalı stdout satırı durdurma tetiklemez). */
+  tailDrop?: (line: string) => boolean,
+): string {
   const out = stripAnsi(stdout).trim();
   const err = stripAnsi(stderr).trim();
   const names = [...parseFailures(`${out}\n${err}`)];
@@ -174,9 +214,44 @@ export function testFailureDigest(stdout: string, stderr: string, envLines: read
     if (out.length > 400) parts.push(`[stdout başı]\n${head(out, 150)}`);
     if (err.length > 400) parts.push(`[stderr başı]\n${head(err, 150)}`);
   }
-  if (out) parts.push(`[stdout sonu]\n${tail(out, 380)}`);
-  if (err) parts.push(`[stderr sonu]\n${tail(err, 380)}`);
-  return parts.join("\n\n");
+  const tails: string[] = [];
+  const outTail = tailDrop ? out.split("\n").filter((l) => !tailDrop(l)).join("\n").trim() : out;
+  if (outTail) tails.push(`[stdout sonu]\n${tail(outTail, 380)}`);
+  if (err) tails.push(`[stderr sonu]\n${tail(err, 380)}`);
+  // Prompt 290 (deneme 313): düşen testin hata iletisi (Playwright düşüş bloğu, vitest "Failed Tests" bölümü) çıktının ortasında
+  // kalıyordu; baş geçen testlerle, son özetle doluydu. Geçen test satırları atılmış çıktının başı kalan yere sığdırılır —
+  // geçenler kırpılır, düşenler değil. Toplam tavan aynı (en dar çağıran 1500'den keser).
+  const room = maxLen - [...parts, ...tails].join("\n\n").length - 40;
+  const detail = names.length > 0 ? detailSource(failureDetail(out), failureDetail(err), names) : "";
+  if (detail && room > 120) parts.push(`${DETAIL_HEADER}\n${head(detail, room)}`);
+  return [...parts, ...tails].join("\n\n");
+}
+
+/** Özetin toplam tavanı (prompt 290): hata analizi 1500'den keser, stderr sonu da sığmalı. */
+const DIGEST_MAX = 1400;
+
+/** Geçen test satırı (koşucudan bağımsız işaretler): ✓ ✔ √, "ok", PASS/PASSED, go "--- PASS:". */
+const PASS_LINE = /^\s*(?:[✓✔√]|ok\b|PASS(?:ED)?\b|---\s*PASS:)/;
+
+/**
+ * SAF (prompt 290, inceleme bulgusu): ayrıntı hangi akıştan. Kırık test adını taşıyan akış seçilir (Playwright stdout'a, Jest
+ * stderr'e yazar; npm başlığı stdout'u hiç boş bırakmaz); ikisi de taşımıyorsa uzun olanı.
+ */
+function detailSource(dOut: string, dErr: string, names: readonly string[]): string {
+  const has = (d: string) => names.some((n) => d.includes(n.split(" › ").pop() ?? n));
+  if (has(dOut)) return dOut;
+  if (has(dErr)) return dErr;
+  return dOut.length >= dErr.length ? dOut : dErr;
+}
+
+/** SAF (prompt 290): geçen test satırları atılmış, ardışık boş satırları teke inmiş çıktı. */
+export function failureDetail(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter((l) => !PASS_LINE.test(l))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /**
@@ -235,20 +310,42 @@ export function regressionFailureText(
         : "Tests are red after the fix; no baseline was taken before the fix — counted as a regression.",
     );
   }
-  return `${lines.join("\n")}\n\n${testFailureDigest(output, "")}`.slice(0, REGRESSION_FAILURE_TEXT_MAX);
+  // Prompt 290 (inceleme bulgusu): özetin ayrıntı bölümü önek satırlarıyla birlikte tavana sığar; yoksa kesim çıktının sonunu atardı.
+  const head = lines.join("\n");
+  return `${head}\n\n${testFailureDigest(output, "", [], REGRESSION_FAILURE_TEXT_MAX - head.length - 2)}`.slice(0, REGRESSION_FAILURE_TEXT_MAX);
 }
 
 /** `testFailureDigest`'in ad satırı öneki — `withoutTestNamesLine` ile AYNI sabit (ikisi ayrışmasın). */
 const TEST_NAMES_PREFIX = "Kırık testler (";
 
 /**
+ * SAF (prompt 290, deneme 313): kapı düşüş kaydının (`<ad>-fail`) ayrıntısı. Özet kırık test adlarıyla başlıyorsa ad satırının
+ * tamamı (en çok 400 karakter; `testNamesLine` adları zaten 300 karakterde keser) — eskiden ilk 200 karakter alınıyordu ve
+ * Faz 16'da kayıt yalnız geçen testleri taşıyordu. Öteki metin bugünkü gibi ilk 200 karakter.
+ */
+export function failureRecordSnippet(text: string): string {
+  if (!text.startsWith(TEST_NAMES_PREFIX)) return text.slice(0, 200);
+  return text.split("\n", 1)[0]!.slice(0, 400);
+}
+
+/**
  * SAF (2026-11-28): hesap/ortam imzası denetiminden önce özetin ad satırını çıkar. Test ADLARI (`billing > …`,
  * `returns 503 on ECONNREFUSED`) hesap ya da ortam hatası değildir; yanlış durdurmaya yol açmasın.
  */
 export function withoutTestNamesLine(text: string): string {
-  return text
-    .split("\n")
-    .filter((l) => !l.startsWith(TEST_NAMES_PREFIX))
-    .join("\n");
+  // Prompt 290 (inceleme bulgusu): özetin ayrıntı bölümü (düşen testin hata iletisi, ör. Playwright'ın "connect ECONNREFUSED")
+  // de imza taramasına girmez: o bölüm eklenmeden önce bu ileti ya çıktının ortasında kalıyordu ya da (Faz 16) ortam imzalı
+  // stdout satırı süzülüyordu. Bölüm, sonraki "[stdout sonu]" / "[stderr sonu]" başlığına kadardır.
+  const out: string[] = [];
+  let inDetail = false;
+  for (const l of text.split("\n")) {
+    if (l === DETAIL_HEADER) inDetail = true;
+    else if (inDetail && /^\[(?:stdout|stderr) sonu\]$/.test(l)) inDetail = false;
+    if (!inDetail && !l.startsWith(TEST_NAMES_PREFIX)) out.push(l);
+  }
+  return out.join("\n");
 }
+
+/** Özetin düşen test ayrıntısı bölümünün başlığı (prompt 290). */
+const DETAIL_HEADER = "[düşenlerin ayrıntısı]";
 

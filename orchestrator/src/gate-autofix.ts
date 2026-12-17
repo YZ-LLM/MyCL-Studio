@@ -23,7 +23,7 @@ import {
   askRuleSuppressionConsent,
   recordRuleSuppressionApproval,
 } from "./behavior-consent-gate.js";
-import { appendBehaviorConsent, parseAcRecords } from "./behavior-consent.js";
+import { appendBehaviorConsent, parseAcRecords, specRemovalPriorStatement } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
 import { hasSourceExt, inNonSourceDir, isBuildConfigFile, isTestPath, MYCL_E2E_DIR } from "./file-classify.js";
@@ -2915,7 +2915,7 @@ async function approveSpecRemovalLosses(
       sig: `spec-removal:${v.file}`,
       decision: "yes",
       scope: "old-test-change",
-      priorStatement: `the approved spec of this request removes or changes ${what}; its verification blocks go with it`,
+      priorStatement: specRemovalPriorStatement(what),
       featureFiles: [],
       testFiles: [v.file],
       approvedLoss: take,

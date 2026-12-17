@@ -25,7 +25,7 @@ Yapay zekâ modelleri kod yazabiliyor ama adım atlıyor, unutuyor, sınamadan "
 | 1 | Niyet Toplama | Ne istediğini netleştirir; yalnız istediğin şeyi yapmak için gereken belirsizliği sorar, istemediğin özelliği sormaz ve eklemez. |
 | 2 | Hassasiyet Denetimi | Niyeti sekiz boyutta zenginleştirir, proje türünü belirler. Sonuçta birden çok ayrı iş varsa, paralel çalışma ayarı açıkken onları iş parçalarına böler. |
 | 3 | Mühendislik Brifingi | Brif yazar, çalışacak fazları ve süre tahminini önerir. İsteğin var olan neleri bozacağını önceden gösterir; istemediğin bir şey bozulacak ya da değişecekse kod yazılmadan sana sorar (isteğin kendisinin istediği değişiklik ya da kaldırma yeniden sorulmaz). |
-| 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. İstek bir özelliği kaldırıyor ya da değiştiriyorsa onu anlatan yardım ve kılavuz metinleri, eski testler ve doğrulama dosyaları aynı işin kapsamındadır; bunlar için soru sorulmaz, "bilinen çelişkiyle bırakılır" denmez. Kaldırılan özellik sonraki isteklerin var olan davranış listesinde yer almaz. |
+| 4 | Spec Yazımı | Kabul ölçütleriyle mühendislik spec'ini yazar. İstek bir özelliği kaldırıyor ya da değiştiriyorsa onu anlatan yardım ve kılavuz metinleri, eski testler ve doğrulama dosyaları aynı işin kapsamındadır; bunlar için soru sorulmaz, "bilinen çelişkiyle bırakılır" denmez. Kaldırılan özellik ya da sonraki bir istekte değeri değişen ölçüt (ör. 10 gün → 7 gün) sonraki isteklerin var olan davranış listesinde yer almaz. |
 | 5 | UI Yapımı | Arayüzü yazar, uygulamayı başlatır ve tarayıcıda açar. |
 | 6 | UI İnceleme | Arayüzü senin incelemene sunar ve kararını bekler; arayüz onayından sonra değişirse inceleme bir kez daha istenir. |
 | 7 | Veritabanı Tasarımı | Veritabanı şemasını tasarlar. |
@@ -37,7 +37,7 @@ Yapay zekâ modelleri kod yazabiliyor ama adım atlıyor, unutuyor, sınamadan "
 | 13 | Güvenlik | Güvenlik taramalarını koşturur; güvenlik bulgusu kabul edilerek geçilmez, çözülür. |
 | 14 | Birim Testler | Birim testlerini koşturur. |
 | 15 | Entegrasyon Testleri | Entegrasyon testlerini koşturur. |
-| 16 | E2E Testler | Tarayıcıda uçtan uca testleri koşturur. |
+| 16 | E2E Testler | Tarayıcıda uçtan uca testleri koşturur. Düşünce kayıt düşen testlerin adlarını taşır, hata analizine geçen testler değil düşen testlerin adları ve hata iletileri gider; genel bir kalite denetimi (ör. erişilebilirlik) gerçek bir kusurda düşerse test gevşetilmez, ürün düzeltilir. |
 | 17 | Sızma Testi | Çalışan uygulamada hızlı sızma taraması yapar (proje 6 aylık olunca devreye girer). Tarama MyCL dışından kesilirse önce aynı ayarla, sonra düşük yükle yeniden denenir; hiçbir zaman geçti sayılmaz. |
 
 Fazlar sırayla yürür: bir faz ancak öncekiler kapandıysa başlar. Sırası gelmemiş ileri bir faz istenirse (kenar çubuğu, model kararı, düzeltme) akış kapanmamış ilk fazdan sürer ve nedeni sohbete yazılır; istek saklanır ve faz sırası gelince koşar. Kapanmış bir faza geri dönmek serbesttir. Faz 1 her zaman tek yoldan başlar; akış sonu (hüküm, özet) yalnız Faz 17 kapanınca koşar ([ayrıntı](docs/fazlar.md#nasıl-çalışır)).
