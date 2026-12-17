@@ -1,5 +1,26 @@
 ## 2026-11-28
 
+- **PASS biten iş belgeleri de yeşil bırakır; eski değer belgede kalmaz; kaldırılan özelliğin yardımcısı soru çıkarmaz; önceki doğrulama testleri Faz 8 ve 9'a açık (prompt 291).**
+  - Canlı kanıt (deneme 314, derleme 681cf88, kitaplik-303):
+    - A: her iş PASS bitti, ama son adım `living-docs-update` yardım balonunu ve kılavuzu "10 gün" yaptı (kod ve testler 7). Sonraki işin Faz 8'i kırmızı başladı, aynı düzeltmeyi tekrarladı.
+    - B: 20. yinelemede şartname Kategori sütununu açıkça kaldırdığı hâlde eski test onayı sorusu çıktı.
+    - C: önceki doğrulama dosyası `bug-1797484438585.spec.ts` (AC5, Kategori sütununu bekliyor) Faz 8/9'da bulunmadı, Faz 16'da düştü.
+  - Kök (koddan ve kayıttan):
+    - A1: 7 günlük istek (16. yineleme) Faz 17'den sonra kesildi, açılışta `finishCompletedTaskAtBoot` yalnız gerçek uygulama kapısını ve tamamlanma kuyruğunu koştu; belge adımı ve `devs/` kayıtları yazılmadı. `.mycl/features.md`, `tech-doc.md`, `.mycl/spec.md` ve birim şartnamesi 10'da kaldı, 7 günlük şartname `_pending`'de.
+    - A2: fark kipi temeli `.mycl` kopyalarıydı ve şablon "dokunulmayan bölüme güven" diyordu; Faz 8'in proje kopyasına yaptığı 7 düzeltmesi bayat temelle 10'a döndü.
+    - A3: belge adımı hükümden ve bütün kapılardan sonraydı; yazdığını hiçbir kapı sınamadı.
+    - B: `specRemovalCoveredLines` blok dışında yalnız tanım satırını kapsıyordu; yardımcının gövdesi (`return rowFor(…)`) ve kalan AC bloklarındaki `expect(categoryCell(…))` satırları soruya gitti (Faz 9 risk düzeltmesinden Faz 8'e dönüşte).
+    - C: Faz 8'in son takımı birim komutudur; Faz 3 eski E2E dosyalarını adsız toplu listeler, Faz 9 girdisi yalnız içe aktaranlar ve bu istekte değişen eski testlerdir. Şartnamenin kaldırdığı ölçütün doğrulama bloğu hiçbir yerde açıkça adlandırılmıyordu.
+  - Düzeltme:
+    - Belge adımı ve kılavuz görüntüleri Faz 9 → 10 geçişinde (`refreshDocsBeforeGates`); temel proje kopyası (`liveDocSources`); onaylı değer değişiklikleri belge ajanına (`approvedSpecChanges`, `valueChanges`, `approvedChangesSection`).
+    - `devs/` kesinleştirme ve şartname tazeleme akış sonunda eski yerinde (hükümden sonra, prototip görüntüsünden önce; `recordsThenPrototype`); açılış yolu tamamlanma kuyruğunda yazar (`runTaskCompletionSteps(…, { devsRecords: true })`).
+    - İnceleme bulguları: belge kapılardan sonra yeniden yazılmaz (yazılsa denetimsiz kalırdı). Kılavuz görüntüleri belge taze kaldıysa yeniden çekilmez. Bu isteğin şartnamesi de onaylı değişiklik listesine girer. Yardım verisinin proje kopyası yalnız yazıcısı onu hâlâ yazıyorsa temeldir. Yardımcı gövdesi ilk test bloğunda durur; kalan blok silindi ya da yeniden adlandırıldıysa çağrı sorulur.
+    - B: `specRemovalCoveredLines` isteğe bağlı giden satırları alır; silinen yardımcının gövdesi ve kalan bloktaki salt çağrısı kapsanır (yeni beklenti yazan blok ve yeniden adlandırma hariç). `async function` tanımı da tanınır.
+    - C: `supersededVerifyBlocks` ve `supersededVerifyContext` kaldırılan ya da değişen ölçütün doğrulama bloklarını Faz 8 ilk iletisine (her kipte) ve Faz 9 gerileme girdisine yazar; liste yoksa metin bayt bayt aynı, kurulamazsa görünür satır.
+  - Kural 15: yeni modül, kapı ya da rol yok. Var olan belge adımı yer değiştirdi; var olan değer kuralı (290) çift döndürecek biçimde genişletildi; var olan kapsama işlevi ve var olan istem alanları kullanıldı.
+  - Davranış regresyonu kontrolü: belge, kılavuz görüntüleri ve `devs/` kayıtları kaldırılmadı, yer değiştirdi; hepsi hâlâ fail-soft. Akış sonu sırası (inceleme, gerçek uygulama kapısı, hüküm, raporlar, tamamlanma kuyruğu) aynı. Proje kopyası yoksa temel bugünkü `.mycl` kopyası. Giden satırlar verilmeyen çağıranlarda kapsama bugünkü gibi. Kaldırılan ölçüt yoksa Faz 8 ve Faz 9 istemi bayt bayt aynı.
+  - Kalan açıklar: Faz 10 kapı içi düzeltmesi ve yalnız test dosyası değişikliği 9 → 10 geçişinden yeniden geçmez; belge bir sonraki tetiğe kadar geride kalabilir; sonraki isteğin fark kipi yalnız o isteğin dosyalarını adlandırır. Kaldırılan ve kalan ölçütün ortak kullandığı genel bir yardımcı silinirse kalan bloktaki salt çağrı da sorusuz bağlanır (Faz 9 merceği sonra koşuyorsa görür). Düzeltme dönüşü 9 → 10'dan yeniden geçerse kaynak değiştiği için belge adımı fark kipinde yeniden koşar (ek ajan çağrısı). Gerçek uygulama kapısı doğrulama dosyasını kapılardan sonra yazar. `full-test` ve kılavuz görüntüleri yardım sayfalarını hâlâ `.mycl` kopyasından okur.
+
 - **Faz 16 düşünce düşen test kayda ve hata analizine gider; genel kalite denetiminin gerçek kusuru üründe düzeltilir; değeri değişen ölçüt proje bilgisinden düşer (prompt 290).**
   - Canlı kanıt (deneme 313, derleme df849d6, kitaplik-303, "Ödünçte N kitap var satırını kaldır"): Faz 16 79 testte düştü. `e2e-fail` kaydı ve hata analizinin girdisi yalnız geçen testlerin satırlarıydı. Analiz "eldeki kayıtta yalnızca geçen testler görünüyor" dedi, `confidence=uncertain` döndü ve kullanıcıya MyCL'in iç seçeneklerini sordu. Gerçek düşüş `smoke.spec.ts:76`'daki erişilebilirlik ihlaliydi (`scrollable-region-focusable`, `.table-wrap`). Şartname "10 günlük iade tarihi" (güncel değer 7 gün) ve kaldırılmış "gecikmiş satır gösterimi (E58)" dedi.
   - Kök (koddan):

@@ -36,7 +36,7 @@ const EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"
 // Her giriş: [tavan, dosya, ad]. Eşleşme dosya yolu ve adla yapılır, satır numarasıyla değil.
 // İlk tavanlar bu betiğin `0ad9813` sürümündeki ölçümüdür.
 const FROZEN = [
-  [1251, "orchestrator/src/index.ts", "advanceToNextPhaseInner"],
+  [1237, "orchestrator/src/index.ts", "advanceToNextPhaseInner"],
   [935, "orchestrator/src/index.ts", "handleAskqAnswer"],
   [515, "orchestrator/src/index.ts", "failPhase"],
   [402, "orchestrator/src/index.ts", "executeAgentDecision"],
@@ -49,7 +49,7 @@ const FROZEN = [
   [396, "orchestrator/src/gate-autofix.ts", "runGateAutofix"],
   [301, "orchestrator/src/phase-9.ts", "Phase9Controller.run"],
   [279, "orchestrator/src/base/qa-askq-controller.ts", "QaAskqBaseController.run"],
-  [256, "orchestrator/src/living-docs.ts", "updateLivingDocs"],
+  [255, "orchestrator/src/living-docs.ts", "updateLivingDocs"],
   [256, "orchestrator/src/error-analysis.ts", "analyzeAndAskError"],
   [230, "orchestrator/src/base/mechanical-runner.ts", "MechanicalRunnerBase.runMainScan"],
   [221, "orchestrator/src/verify-feature.ts", "verifyFeatureHandler"],

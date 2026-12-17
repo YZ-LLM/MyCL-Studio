@@ -174,7 +174,7 @@ describe("C — şartnamenin kaldırdığı ölçütün doğrulama testi yapısa
   });
   it("Faz 3 haritası: bitmemiş spec countedPendingLabels kuralıyla sayılır", () => {
     const p3 = oneLine(src("phase-3.ts"));
-    expect(p3).toContain("const counted = countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current);");
+    expect(p3).toContain("counted: countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current) };"); // prompt 291: countedIterSpecs
     expect(p3).toContain("if (s.pending && !counted.has(s.label)) continue;");
   });
   it("countedPendingLabels: doğrulama dosyası var ve sıradaki spec de doğrulamalı ya da yok → sayılır", () => {

@@ -421,9 +421,23 @@ export function specRemovalKeys(rec: Pick<BehaviorConsentRecord, "sig" | "decisi
  * aynı kalan ölçüt eşleşmez. Eşleşme aynı ölçüt kimliğinde ve tek rakam konumunda aranır (yalnız gerçek değer değişikliği).
  */
 export function valueChangedKeys(specs: ReadonlyArray<{ label: string; acs: ReadonlyArray<Pick<AcRecord, "id" | "statement">> }>): Set<string> {
-  // Kalıp ("ölçüt kimliği + rakamları maskelenmiş cümle") → o kalıbı taşıyan en yeni şartname ve oradaki bütün rakam dizileri.
-  const latest = new Map<string, { label: string; values: Set<string> }>();
-  const out = new Set<string>();
+  return new Set(valueChanges(specs).map((c) => `${c.oldLabel}\u0000${c.ac}`));
+}
+
+/** Değer değişikliği: eski ölçüt ve onu değiştiren en yeni ölçüt (prompt 291: yaşayan belgeye "eski → yeni" olarak verilir). */
+export interface ValueChange {
+  oldLabel: string;
+  newLabel: string;
+  ac: string;
+  oldStatement: string;
+  newStatement: string;
+}
+
+/** SAF (prompt 290, 291): `valueChangedKeys`'in kuralıyla eşleşen değişiklikler, en yeni şartname önce. */
+export function valueChanges(specs: ReadonlyArray<{ label: string; acs: ReadonlyArray<Pick<AcRecord, "id" | "statement">> }>): ValueChange[] {
+  // Kalıp ("ölçüt kimliği + rakamları maskelenmiş cümle") → o kalıbı taşıyan en yeni şartname ve oradaki cümleler (rakam dizisine göre).
+  const latest = new Map<string, { label: string; values: Map<string, string> }>();
+  const out: ValueChange[] = [];
   const sorted = [...specs].sort((a, b) => (a.label < b.label ? 1 : a.label > b.label ? -1 : 0)); // yeniden eskiye
   for (const s of sorted) {
     for (const ac of s.acs) {
@@ -431,16 +445,17 @@ export function valueChangedKeys(specs: ReadonlyArray<{ label: string; acs: Read
       const digits = norm.match(/\d+/g) ?? [];
       if (digits.length === 0) continue;
       const key = `${ac.id}\u0000${norm.replace(/\d+/g, "#")}`;
+      const mine = digits.join(",");
       const newer = latest.get(key);
       if (!newer || newer.label === s.label) {
-        latest.set(key, { label: s.label, values: new Set([...(newer?.values ?? []), digits.join(",")]) });
+        latest.set(key, { label: s.label, values: new Map([...(newer?.values ?? []), [mine, ac.statement]]) });
         continue;
       }
-      // İnceleme bulgusu: "Adım 1 …" ile "Adım 2 …" gibi yan yana yaşayan iki ölçüt değişiklik değildir. Değişiklik sayılan: aynı
-      // ölçüt kimliği, yenide eski değer hiç yok ve yeni değerlerden biriyle tam bir rakam konumunda ayrışıyor.
-      const mine = digits.join(",");
+      // İnceleme bulgusu (290): "Adım 1 …" ile "Adım 2 …" gibi yan yana yaşayan iki ölçüt değişiklik değildir. Değişiklik sayılan:
+      // aynı ölçüt kimliği, yenide eski değer hiç yok ve yeni değerlerden biriyle tam bir rakam konumunda ayrışıyor.
       if (newer.values.has(mine)) continue;
-      if ([...newer.values].some((v) => oneDigitRunDiffers(v.split(","), digits))) out.add(`${s.label}\u0000${ac.id}`);
+      const hit = [...newer.values].find(([v]) => oneDigitRunDiffers(v.split(","), digits));
+      if (hit) out.push({ oldLabel: s.label, newLabel: newer.label, ac: ac.id, oldStatement: ac.statement, newStatement: hit[1] });
     }
   }
   return out;

@@ -196,7 +196,9 @@ describe("kod yazan ajan spec dosyasına yazamaz (prompt 176 A)", () => {
     expect(v).toBeLessThan(idx.indexOf("await runOldTestGuard(state).catch((err) => {"));
     expect(v).toBeGreaterThan(idx.indexOf("async function emitPipelineEndSummary(state: State)"));
     // hüküm (ve içindeki denetim) akış sonu belge adımlarından önce
-    expect(idx.indexOf("const endVerdict = await emitPipelineEndSummary(state)")).toBeLessThan(idx.indexOf("await finalizeDevsArtifacts(state)"));
+    // Prompt 291: MyCL kayıtları (finalizeDevsArtifacts) tamamlanma kuyruğunun başında; o da hükümden sonra çağrılır.
+    expect(idx.indexOf("const endVerdict = await emitPipelineEndSummary(state)")).toBeLessThan(idx.indexOf("await runTaskCompletionSteps(state);"));
+    expect(idx.slice(idx.indexOf("async function refreshDevsRecords("), idx.indexOf("async function refreshDevsRecords(") + 900)).toContain("await finalizeDevsArtifacts(state)");
     // hükümden önce bir, sürdürme ve elle faz çalıştırma yollarında birer (spec yok denmeden önce geri yazma); hükümden sonra yok
     expect(idx.match(/verifyApprovedSpec\(/g)).toHaveLength(3);
     expect(oneLine(idx)).toContain("await verifyApprovedSpec(runtime.state, resolvedPhase).catch((e: unknown) => log.warn(\"orchestrator\", \"onaylı spec denetimi koşamadı\", e)); const specPath = currentSpecPath(runtime.state);");

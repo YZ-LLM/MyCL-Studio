@@ -7,7 +7,7 @@ import { escalatedModelEffort } from "./escalation.js";
 import { phaseOutOfScope, requestIdentityOf } from "./resume-decision.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase, readBehaviorConsent, specRemovalKeys, valueChangedKeys } from "./behavior-consent.js";
+import { type AcRecord, findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase, readBehaviorConsent, specRemovalKeys, valueChangedKeys, valueChanges } from "./behavior-consent.js";
 import { formatIterationTs } from "./devs-paths.js";
 import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
 import { isTestPath } from "./file-classify.js";
@@ -375,6 +375,53 @@ export function countedPendingLabels(
 }
 
 /**
+ * I/O: bu istekten önceki şartnameler ve sayılanlar. Prompt 287 (deneme 309: ilk dört isteğin spec'i `_pending`'de kaldı,
+ * "Kitaplar araması ekle" ölçütleri haritada yoktu): bitmemiş (`_pending`) spec yalnız `countedPendingLabels` kuralıyla sayılır
+ * (o isteğin doğrulama testi var ve deneme belirsiz değil). Prompt 291: var olan davranış haritası ve onaylı değişiklik listesi
+ * (`approvedSpecChanges`) aynı kümeyi okur.
+ */
+async function countedIterSpecs(state: State): Promise<{
+  current: string | null;
+  all: Array<{ label: string; path: string; pending: boolean }>;
+  counted: Set<string>;
+}> {
+  const root = state.project_root;
+  const current = state.iteration_started_at !== undefined ? formatIterationTs(state.iteration_started_at) : null;
+  const all = (await findAllIterSpecs(root))
+    .filter((s) => current === null || s.label < current)
+    .map((s) => ({ ...s, pending: s.path.split(/[\\/]/).includes("_pending") }));
+  const verifyLabels = new Set<string>();
+  if (all.some((s) => s.pending)) {
+    for (const rel of await listOldE2eTests(root).catch(() => [] as string[])) {
+      const l = verifySpecLabel(rel, await readFile(join(root, rel), "utf-8").catch(() => ""));
+      if (l !== null) verifyLabels.add(l);
+    }
+  }
+  const reqTs = requestIdentityOf(state).ts;
+  return { current, all, counted: countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current) };
+}
+
+/**
+ * I/O (prompt 291, deneme 314): onaylı şartnamelerin değiştirdiği değerler, "eski cümle → yeni cümle" (en yeni önce, en çok
+ * `max`). Kaynak 290'ın değer kuralı (`valueChanges`), sayılan şartnameler ve bu isteğin şartnamesi. Yaşayan belge adımı bunu alır: belgelerde eski
+ * değeri ("10 gün") söyleyen her metin eskimiştir. Okunamazsa boş (belge bugünkü gibi).
+ */
+export async function approvedSpecChanges(state: State, max = 15): Promise<string[]> {
+  const { current, all, counted } = await countedIterSpecs(state);
+  // İnceleme bulgusu: bu isteğin onaylı şartnamesi de girer (belge adımı bu isteğin Faz 9 → 10 geçişinde koşar; 7 → 5 aynı istekte).
+  const mine = current !== null ? (await findAllIterSpecs(state.project_root)).filter((s) => s.label === current).map((s) => ({ ...s, pending: false })) : [];
+  const specs: Array<{ label: string; acs: AcRecord[] }> = [];
+  for (const s of [...all, ...mine]) {
+    if (s.pending && !counted.has(s.label)) continue;
+    const md = await readFile(s.path, "utf-8").catch(() => "");
+    if (md) specs.push({ label: s.label, acs: parseAcRecords(md) });
+  }
+  return valueChanges(specs)
+    .slice(0, max)
+    .map((c) => `"${c.oldStatement}" → "${c.newStatement}" (${c.newLabel} ${c.ac})`);
+}
+
+/**
  * I/O: harita girdisini okur — birim kayıtları (`devs/<pages|endpoints|tables>/<ad>/<zaman>/meta.json`, dosyalar birleşir),
  * bu istekten önceki iter-spec'ler (`_pending` hariç: bitmemiş isteğin ölçütü var olan davranış değildir) ve yabancı projede
  * davranış zemini. Okunamayan tekil dosya atlanır; `devs/` yoksa boş. Prompt 162: kayıtlar düzeltilmiş çözücüyle onarılır
@@ -433,23 +480,9 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
       log.warn("phase-3", "birim kayıtları onarılamadı (kayıtlar olduğu gibi)", err);
     }
   }
-  const current = state.iteration_started_at !== undefined ? formatIterationTs(state.iteration_started_at) : null;
+  const { current, all, counted } = await countedIterSpecs(state);
   const specs: ExistingMapInput["specs"] = [];
-  // Prompt 287 (deneme 309: ilk dört isteğin spec'i `_pending`'de kaldı, "Kitaplar araması ekle" ölçütleri haritada yoktu): bitmemiş
-  // (`_pending`) spec yalnız `countedPendingLabels` kuralıyla sayılır (o isteğin doğrulama testi var ve deneme belirsiz değil).
-  const all = (await findAllIterSpecs(root))
-    .filter((s) => current === null || s.label < current)
-    .map((s) => ({ ...s, pending: s.path.split(/[\\/]/).includes("_pending") }));
-  const verifyLabels = new Set<string>();
-  if (all.some((s) => s.pending)) {
-    for (const rel of await listOldE2eTests(root).catch(() => [] as string[])) {
-      const l = verifySpecLabel(rel, await readFile(join(root, rel), "utf-8").catch(() => ""));
-      if (l !== null) verifyLabels.add(l);
-    }
-  }
-  const reqTs = requestIdentityOf(state).ts;
   const superseded = new Set<string>();
-  const counted = countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current);
   for (const s of all) {
     if (s.pending && !counted.has(s.label)) continue;
     let md: string;

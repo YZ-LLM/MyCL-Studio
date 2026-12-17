@@ -357,6 +357,7 @@ import { detachActiveWatcher, realAppRuntimeNote, runtimeLinesSince, setPentestA
 import { Phase1Controller } from "./phase-1.js";
 import { Phase2Controller } from "./phase-2.js";
 import {
+  approvedSpecChanges,
   escalatedItems,
   impactEscalation,
   Phase3Controller,
@@ -4442,7 +4443,8 @@ async function dropStaleUiTweak(atPhase: PhaseId): Promise<void> {
  * Prompt 135 (deneme 111): yetim işin akışı bitmişti (Faz 17 bu iterasyonda ele alındı), yalnız akış sonunun tamamlanma
  * adımı ("done" damgası) yarıda kalmıştı — kullanıcı sonucu görüp o aralıkta uygulamayı kapatmış. Eskiden iş "pending"e
  * çevrilip Faz 1'den BAŞTAN koşuyordu. Artık iş bağlanır ve normal akış sonunun tamamlanma kuyruğu AYNEN koşar
- * (`runTaskCompletionSteps`). Yaşayan belge, devs tazeleme, prototip ve raporlar açılışta yeniden koşmaz (fail-soft ekler;
+ * (`runTaskCompletionSteps`; prompt 291: MyCL kayıtları da onun içinde, `refreshDevsRecords`). Yaşayan belge
+ * kesin kapılardan önce yazıldığı için burada koşmaz. Prototip ve raporlar açılışta yeniden koşmaz (fail-soft ekler;
  * bir sonraki akış sonu tazeler).
  *
  * GERÇEK UYGULAMA KAPISI (inceleme bulgusu): bu kapı `phase-17-complete`'ten SONRA koşar ve "done"u ENGELLEYEBİLİR; kapanış
@@ -4502,7 +4504,7 @@ async function finishCompletedTaskAtBoot(taskId: string): Promise<boolean> {
         "📍 Önceki işin akışı bitmişti, yalnız tamamlanma adımı yarıda kalmıştı — işi yeniden koşmuyorum, tamamlanma adımını bitiriyorum.",
       );
       if (gateStep === "run") await runRealAppGateFailClosed(runtime.state);
-      await runTaskCompletionSteps(runtime.state);
+      await runTaskCompletionSteps(runtime.state, { devsRecords: true }); // prompt 291: kesilen işin MyCL kayıtları da
     }
   } catch (err) {
     if (!bound) {
@@ -8662,7 +8664,9 @@ async function runRealAppGateFailClosed(
  * 'done' damgası atılmadan kapanmış iş" yolu (`finishCompletedTaskAtBoot`) bu tek işlevi çağırır. Sıra ve davranış
  * değişmedi: iterasyon gate overlay kapısı (fail-closed) → doğrulama özeti → iş "done" damgası → paralel küme → overlay arşivi.
  */
-async function runTaskCompletionSteps(state: State): Promise<void> {
+async function runTaskCompletionSteps(state: State, opts: { devsRecords?: boolean } = {}): Promise<void> {
+  // Prompt 291: açılıştaki "akışı bitmiş iş" yolu MyCL kayıtlarını (devs taşıma, kök şartname) burada yazar; akış sonu prototipten önce yazar.
+  if (opts.devsRecords && runtime.config) await refreshDevsRecords(state, runtime.config);
   // İTERASYON GATE OVERLAY KAPISI (Faz C) — gerçek-app kapısının KARDEŞİ; aynı yerde, aynı
   // fail-closed sarmalayıcıyla. Kapı gövdesindeki çıplak await'ler (audit/task-queue) pipeline'ı
   // çökertmesin AMA sessizce "tamamlandı"ya da düşmesin: istisna → done ENGELLENİR + görünür uyarı.
@@ -10574,6 +10578,50 @@ async function refuseFlowEnd(state: State, cur: PhaseId): Promise<void> {
 }
 
 /**
+ * I/O (prompt 291, deneme 314): yaşayan belge ve uygulama içi kılavuz görüntüleri. Eskiden akış sonunda, kesin kapılardan ve
+ * PASS hükmünden SONRA koşuyordu: projeye yazdığı kılavuz metni (`docs/*.md`, `<statik>/docs/help-pages.json`) hiçbir denetimden
+ * geçmiyordu ve Faz 8'in düzelttiği metni eski kopyadan geri yazıyordu; sonraki iş kırmızıyla başlıyordu. Artık Faz 9 → 10
+ * geçişinde (her geçişte; bayatlık denetimi kaynak değişmediyse çağrı yapmaz) koşar: Faz 10–17 yazılanları da sınar, ek koşu
+ * yok. Faz 10 sonrası kodu değiştiren düzeltme dönüşleri yine bu geçişten geçer. Fail-soft (bugünkü gibi görünür uyarı).
+ */
+async function refreshDocsBeforeGates(state: State, cfg: MyclConfig): Promise<void> {
+  const approvedChanges = () => approvedSpecChanges(state); // prompt 291: eski değeri söyleyen belge metni de düzelsin
+  const docs = await refreshDocsIfStale(state, cfg, { origin: "pipeline-end", approvedChanges }).catch((e: unknown) => {
+    log.warn("orchestrator", "living-docs update failed (non-fatal)", e);
+    return "failed" as const;
+  });
+  // Kılavuz görüntüleri belge sonrası (rota listesi oradan); uygulama ayakta değilse görünür atlama (bugünkü gibi). İnceleme
+  // bulgusu: kaynak bu geçişten beri değişmediyse ("fresh") yeniden çekilmez (düzeltme dönüşünde tarayıcı boşuna açılmasın).
+  if (docs === "fresh") return;
+  await generateGuideShots(state).catch((e: unknown) => log.warn("orchestrator", "guide-shots generation failed (non-fatal)", e));
+}
+
+/**
+ * I/O (prompt 291, deneme 314): istek sonunda MyCL'in kendi kayıtları — `devs/_pending/<ts>/` iş birimi klasörlerine taşınır,
+ * kök şartname (`.mycl/spec.md`) ve birim şartnameleri tazelenir. Projenin uygulama dosyası değildir; kapıların okuduğu bir şey
+ * yazmaz. Tamamlanma kuyruğunun (`runTaskCompletionSteps`) başında koşar; akış sonu ve açılış yolu ikisi de oradan geçer: deneme 314'te 7 günlük iş tamamlanma adımında
+ * kesilmiş, açılış yolu bu adımları koşmadığı için şartname `_pending`de, kök şartname "10 gün"de kalmıştı. Fail-soft.
+ */
+async function refreshDevsRecords(state: State, cfg: MyclConfig): Promise<void> {
+  const devsOutcome = await finalizeDevsArtifacts(state).catch((e: unknown) => {
+    log.warn("orchestrator", "devs finalize failed (non-fatal)", e);
+    return null;
+  });
+  if (devsOutcome) {
+    await refreshDevsSpecs(state, cfg, devsOutcome).catch((e: unknown) => log.warn("orchestrator", "devs spec refresh failed (non-fatal)", e));
+  }
+}
+
+/**
+ * I/O (prompt 291): hükümden sonra, prototip görüntüsünden önce MyCL kayıtları (`refreshDevsRecords`), sonra prototip görüntüsü:
+ * prototip parmak izi kök şartnameyi okur, bu yüzden eski sırada önce yazılır. Belge kapılardan sonra yeniden yazılmaz.
+ */
+async function recordsThenPrototype(state: State, cfg: MyclConfig, endVerdict: HarnessVerdict | null): Promise<void> {
+  await refreshDevsRecords(state, cfg);
+  await snapshotPrototype(state, endVerdict ? { verdict: endVerdict.verdict } : undefined);
+}
+
+/**
  * I/O (prompt 288, deneme 311): düzeltme dönüşünün faz adımı (`fixReturnStep`). Faz 8 bu istekte eski test kararını Faz 9'a
  * bıraktıysa ve ondan sonra Faz 9 tamamlanmadıysa Faz 9 atlanmaz ("keep": işaret durur, sonraki atlamalar bugünkü gibi) — karar
  * onsuz kayda geçmez ve akış sonu emniyeti şartnamenin istediği güncellemeyi geri yükler.
@@ -10667,29 +10715,10 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       await reportPhaseEstimateAtPipelineEnd(state, endVerdict?.verdict);
       // Prompt 90: kapı düşüşü yoksa bu projenin senaryoları bütün kapıları geçen sürümle tazelenir (fail-soft, ASLA throw).
       await refreshCodeMapAtPipelineEnd(state, endVerdict);
-      // v15.11: Yaşayan dökümantasyon + UI kılavuzu güncelle (projeye dokunuldu).
-      // Non-blocking — fail görünür uyarı, pipeline'ı bloklamaz.
-      // 2026-08-03: bayatlık kontrolünden geçer — kaynak değişmediyse LLM çağrısı YOK (ucuz).
-      await refreshDocsIfStale(state, cfg, { origin: "pipeline-end" }).catch((e: unknown) =>
-        log.warn("orchestrator", "living-docs update failed (non-fatal)", e),
-      );
-      // Faz 4 (devs/ yapısı, YZLLM 2026-06-16): iterasyon-sonu — _pending/<ts>/ artefaktlarını
-      // resolver ile iş-birimi klasörlerine (pages/endpoints/tables/<key>/<ts>/) taşı/böl. Fail-soft.
-      const devsOutcome = await finalizeDevsArtifacts(state).catch((e: unknown) => {
-        log.warn("orchestrator", "devs finalize failed (non-fatal)", e);
-        return null;
-      });
-      // Faz 4b: dokunulan birimler + iter-spec'ten kök GENEL spec (.mycl/spec.md) + per-birim
-      // page-spec.md'yi tazele (orkestratör rolü, salt-okunur, CLI modu). Fail-soft.
-      if (devsOutcome) {
-        await refreshDevsSpecs(state, cfg, devsOutcome).catch((e: unknown) =>
-          log.warn("orchestrator", "devs spec refresh failed (non-fatal)", e),
-        );
-      }
       // Prototip-cache (item 4): koşu YEŞİL (gate-fail yok) + stack biliniyorsa baseline
       // dosyalarını golden prototip olarak kaydet (bu stack'te sonraki proje hızlı başlasın).
       // Non-blocking — snapshotPrototype kendi içinde yeşil/stack kontrolü yapar + throw etmez.
-      await snapshotPrototype(state, endVerdict ? { verdict: endVerdict.verdict } : undefined);
+      await recordsThenPrototype(state, cfg, endVerdict); // prompt 291: belge bayatlık notu, MyCL kayıtları, sonra prototip (eski sıra)
       // Faz-Katkı Mahkemesi (YZLLM 2026-06-22): her fazın bu koşuya katkı yüzdesini mahkeme değerlendirip
       // Türkçe rapor chat'e basar → kullanıcı gereksiz fazı görüp KENDİ budar. Flag-gated + fail-soft.
       await runPhaseContributionReport(state, cfg).catch((e: unknown) =>
@@ -10700,12 +10729,6 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
       // görüp KENDİ budar (oto-budama YOK). Flag-gated + fail-soft.
       await runLayerCostReport(state, cfg).catch((e: unknown) =>
         log.warn("orchestrator", "layer-cost report failed (non-fatal)", e),
-      );
-      // YZLLM 2026-06-14: app-içi kılavuzun ekran görüntüleri — .mycl/help-pages.json route'larının ss'leri
-      // hedef-app public/docs/guide-shots/'a (dev server ayaktaysa; bayat-temizlikli). updateLivingDocs SONRASI,
-      // PDF ÖNCESİ. Non-blocking, fail-soft (dev server kapalıysa görünür skip).
-      await generateGuideShots(state).catch((e: unknown) =>
-        log.warn("orchestrator", "guide-shots generation failed (non-fatal)", e),
       );
       // NOT (YZLLM 2026-06-19): PDF kullanım kılavuzu ÜRETİMİ KALDIRILDI — yalnız app-içi
       // kılavuz (yukarıdaki guide-shots + her sayfada "?" popup) yeterli.
@@ -10783,6 +10806,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
         cur = 5 as PhaseId; // PHASE_TRANSITIONS[5] = 6 → Faz 6'nın var olan yolu (uygulama açılır, rapor, park)
         continue;
       }
+      await refreshDocsBeforeGates(state, cfg); // prompt 291: kesin kapılar belge adımının yazdıklarını da sınar
     }
 
     state = { ...state, current_phase: next };

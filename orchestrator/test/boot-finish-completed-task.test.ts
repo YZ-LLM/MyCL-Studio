@@ -107,7 +107,8 @@ describe("kablolama (index.ts)", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     const end = src.indexOf("await runTaskCompletionSteps(state);");
     expect(src.lastIndexOf("await runLayerCostReport(state, cfg)", end)).toBeGreaterThan(0);
-    expect(src.indexOf("await generateGuideShots(state)")).toBeLessThan(end);
+    // Prompt 291: kılavuz görüntüleri akış sonunda değil, kesin kapılardan önce (refreshDocsBeforeGates).
+    expect(src.slice(src.indexOf("async function refreshDocsBeforeGates("), src.indexOf("async function refreshDevsRecords("))).toContain("await generateGuideShots(state)");
   });
   it("açılış finish dalı: iş bağlanır, ileti, kilit tutulur, önce bekletilen mesaj sonra kuyruk", () => {
     const fn = src.slice(src.indexOf("async function finishCompletedTaskAtBoot("), src.indexOf("async function emitInitialTaskQueue("));
@@ -117,7 +118,7 @@ describe("kablolama (index.ts)", () => {
     expect(fn).toContain("_drainTaskId = taskId;");
     expect(fn).toContain("işi yeniden koşmuyorum, tamamlanma adımını bitiriyorum.");
     const lock = fn.indexOf("_handlingUserMessage = true;");
-    const run = fn.indexOf("await runTaskCompletionSteps(runtime.state);");
+    const run = fn.indexOf("await runTaskCompletionSteps(runtime.state, { devsRecords: true });"); // prompt 291
     const release = fn.indexOf("_handlingUserMessage = false;");
     const redirect = fn.indexOf("await handleUserMessage(r);");
     const kick = fn.indexOf("await kickWorkQueue();");
@@ -143,7 +144,7 @@ describe("inceleme bulguları", () => {
     expect(fn).toContain("gateStep = bootRealAppGateStep(iterEvents, runtime.state.pending_realapp_verify != null);");
     const gate = fn.indexOf('if (gateStep === "run") await runRealAppGateFailClosed(runtime.state);');
     expect(gate).toBeGreaterThan(0);
-    expect(fn.indexOf("await runTaskCompletionSteps(runtime.state);")).toBeGreaterThan(gate);
+    expect(fn.indexOf("await runTaskCompletionSteps(runtime.state, { devsRecords: true });")).toBeGreaterThan(gate);
     // normal akış sonunda sıra aynen: kapı → özet (hüküm) → ... → tamamlanma kuyruğu
     // Prompt 207: ana döngü çağrısı Faz 16 dönüşüne izin verir; açılış çağrısı vermez (yukarıda `runtime.state` ile, seçeneksiz).
     const g = src.indexOf("await runRealAppGateFailClosed(state, { allowPhase16Return: true });");

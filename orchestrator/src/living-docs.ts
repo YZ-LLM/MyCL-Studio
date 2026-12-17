@@ -111,6 +111,8 @@ export function buildLivingDocsPrompt(opts: {
   existingUserGuide: string;
   existingDecisions: string;
   includeUserGuide: boolean;
+  /** Prompt 291: onaylı şartnamelerin değiştirdiği değerler (`approvedSpecChanges`, "eski → yeni"). */
+  approvedChanges?: readonly string[];
 }): string {
   // YZLLM 2026-06-20: kullanım kılavuzu ÇİFT DİLLİ — TR + EN ikisi de üretilir.
   const guideInstruction = opts.includeUserGuide
@@ -130,7 +132,7 @@ export function buildLivingDocsPrompt(opts: {
   // geçerli kuralı söyler, eskisi en çok bağlamda ya da seçeneklerde geçmiş olarak geçer.
   const adrInstruction =
     "Also produce **adr_decisions** — a JSON array of the project's REAL architecture decisions (auth strategy, data store choice, state management, API style, key security trade-offs, framework/library picks with lasting impact). Each: {slug (stable kebab-case id), title, status (accepted|proposed|superseded|deprecated), context (why the decision was needed), options (alternatives considered), decision (what was chosen), consequences (trade-offs)}. ONLY record decisions actually evidenced in the code/spec — do NOT invent or pad. If THIS iteration changed a recorded decision (e.g. a rule, limit or format), re-emit it with the SAME slug and status accepted, rewritten to the CURRENT code: its decision states ONLY the current rule; the replaced rule may appear only as history in context or options (e.g. \"Previously: …\"). Use status superseded only for a decision that is no longer in force at all. If there are no genuine architecture decisions, set adr_decisions to []. Prose in English (agent-facing, like features.md). The EXISTING decisions are provided below — keep them consistent, do NOT contradict silently.";
-  return substitute(opts.tmpl, {
+  const prompt = substitute(opts.tmpl, {
     INTENT_SUMMARY: opts.intentSummary || "(no intent recorded)",
     EXISTING_FEATURES: opts.existingFeatures,
     EXISTING_USER_GUIDE: opts.existingUserGuide,
@@ -142,6 +144,22 @@ export function buildLivingDocsPrompt(opts: {
       "Always produce **tech_doc_md** — a TURKISH technical document for THIS iteration: what was built/changed and WHY (architecture, key design decisions, modules/routes/endpoints/stores). **YZLLM 2026-06-15: her konuyu KISA ve ÖZ anlat** — her başlık altında 1-3 cümle/birkaç madde, gereksiz tekrar/dolgu YOK; okuyan hızlıca kavrasın. Tek `## <konu>` başlığı per topic, altında özet. In bootstrap/first-open mode, deeply walk the folder + subfolders (Glob/Grep/Read) so NO module/route/endpoint/store is missed — but still describe each CONCISELY (kapsam tam, anlatım kısa). No invention. File paths and code identifiers stay verbatim (English); prose in Turkish.",
     HELP_PAGES_INSTRUCTION: helpPagesInstruction,
   });
+  return prompt + approvedChangesSection(opts.approvedChanges ?? []); // değişken metin yer tutucu çözümünden sonra
+}
+
+/**
+ * SAF (prompt 291, deneme 314): onaylı şartnamelerin değiştirdiği değerler belge ajanına. Deneme 314'te özellik kataloğu ve teknik
+ * belge (`.mycl/features.md`, `.mycl/tech-doc.md`) değeri 10 günde bırakmıştı (7 günlük işin belge adımı kesildi); ajan
+ * değişmeyen bölümlere "güven" dediği için eski değer her işte yeniden yazıldı. Liste boşsa metin eklenmez (bugünkü istem).
+ */
+export function approvedChangesSection(changes: readonly string[]): string {
+  if (changes.length === 0) return "";
+  return `
+
+## Values changed by approved specs (newest first) — these OVERRIDE the existing documents
+${changes.map((c) => `- ${c}`).join("\n")}
+Any document text (features.md, tech doc, user guides, help pages) that still states an OLD value above is stale, even in a
+section this request did not touch: Grep the documents for it and rewrite that text to the NEW value (check the code if unsure).`;
 }
 
 /** Pure: ajan help_pages'ini doğrula + features'ta OLMAYAN route'a eşlenenleri ELE (yanlış "?" hedefini önle).
@@ -264,10 +282,33 @@ async function fileExists(p: string): Promise<boolean> {
     .catch(() => false);
 }
 
-/** Mevcut help-pages.json'u oku (yoksa boş) — tarih karşılaştırması için. */
-async function readExistingHelpPages(projectRoot: string): Promise<HelpPage[]> {
+
+/**
+ * I/O (prompt 291, deneme 314): kılavuz metninin canlı kaynağı. Uygulamanın gösterdiği ve testlerin okuduğu proje kopyası
+ * (`docs/kullanim-kilavuzu.md`, `docs/user-guide.md`, `<statik>/docs/help-pages.json`) varsa o okunur; `.mycl` kopyası yalnız
+ * proje kopyası yoksa. Eskiden fark kipi `.mycl` kopyasını temel alıyordu: Faz 8'in düzelttiği proje metni ("7 gün") akış
+ * sonunda eski kopyadan ("10 gün") yeniden yazılıyordu. `.mycl` kopyaları yine aynı içerikle yazılır (öteki okuyucular için).
+ */
+export async function liveDocSources(state: State): Promise<{ guideTr: string; guideEn: string; help: string }> {
+  const pick = async (project: string | null, mycl: string): Promise<string> =>
+    project !== null && (await fileExists(join(state.project_root, project))) ? project : mycl;
+  let projectHelp: string | null = null;
   try {
-    const arr = JSON.parse(await fs.readFile(join(projectRoot, HELP_PAGES_REL), "utf-8"));
+    // İnceleme bulgusu: proje kopyası yalnız yazıcısı onu hâlâ yazıyorsa temel (`writeProjectHelpPages` ile aynı koşul); donmuş kopya temel olmaz.
+    if (await appSourceMentions(state.project_root, "help-pages.json")) projectHelp = join((await resolvePublicDir(state)).rel, PROJECT_HELP_PAGES_SUBPATH);
+  } catch {
+    projectHelp = null; // statik klasör çözülemedi → MyCL kopyası
+  }
+  return {
+    guideTr: await pick(PROJECT_GUIDE_TR_REL, USER_GUIDE_REL),
+    guideEn: await pick(PROJECT_GUIDE_EN_REL, USER_GUIDE_EN_REL),
+    help: await pick(projectHelp, HELP_PAGES_REL),
+  };
+}
+/** Mevcut help-pages.json'u oku (yoksa boş) — tarih karşılaştırması için. */
+async function readExistingHelpPages(projectRoot: string, rel: string = HELP_PAGES_REL): Promise<HelpPage[]> {
+  try {
+    const arr = JSON.parse(await fs.readFile(join(projectRoot, rel), "utf-8"));
     return Array.isArray(arr) ? arr.filter((p) => p && typeof p.route === "string" && typeof p.updated_at === "string") : [];
   } catch (e) {
     // errno-AYRIMI: ENOENT = help-pages.json yok (meşru boş). Parse-hatası/EACCES = bozuk/erişilemez → görünür
@@ -688,14 +729,20 @@ export function rootHelpMissing(existing: Pick<ExistingLivingDocs, "helpPages">,
 }
 
 /** SAF: fark kipinin ajana verilen ek talimatı (tam kipin çıktı bölümünü geçersiz kılar). */
-export function buildDeltaInstruction(existing: ExistingLivingDocs, changedFiles: string[], includeUserGuide: boolean): string {
+export function buildDeltaInstruction(
+  existing: ExistingLivingDocs,
+  changedFiles: string[],
+  includeUserGuide: boolean,
+  /** Prompt 291: ajanın okuyacağı canlı kopyaların yolları (`liveDocSources`); verilmezse `.mycl` kopyaları. */
+  live: { guideTr: string; guideEn: string; help: string } = { guideTr: USER_GUIDE_REL, guideEn: USER_GUIDE_EN_REL, help: HELP_PAGES_REL },
+): string {
   const heads = (md: string): string =>
     splitDocSections(md)
       .sections.map((s) => `  - ${s.heading}`)
       .join("\n");
   const files = changedFiles.slice(0, 200).map((f) => `  - ${f}`).join("\n") + (changedFiles.length > 200 ? `\n  - … (+${changedFiles.length - 200} more)` : "");
   const guide = includeUserGuide
-    ? `- user guide TR (.mycl/user-guide.md):\n${heads(existing.guideTr)}\n- user guide EN (.mycl/user-guide.en.md — Read it before changing it):\n${heads(existing.guideEn)}\n- help page routes (.mycl/help-pages.json): ${existing.helpPages.map((p) => p.route).join(", ")}\n`
+    ? `- user guide TR (${live.guideTr}):\n${heads(existing.guideTr)}\n- user guide EN (${live.guideEn} — Read it before changing it):\n${heads(existing.guideEn)}\n- help page routes (${live.help}): ${existing.helpPages.map((p) => p.route).join(", ")}\n`
     : "";
   return `
 
@@ -728,7 +775,7 @@ Rules:
 export async function updateLivingDocs(
   state: State,
   config: MyclConfig,
-  opts?: { attempts?: number; onboarding?: boolean; delta?: boolean },
+  opts?: { attempts?: number; onboarding?: boolean; delta?: boolean; approvedChanges?: readonly string[] },
 ): Promise<"written" | "failed" | "no-access"> {
   // emitPhaseRunning gerçekten çağrıldıysa true → finally emitPhaseIdle'ı YALNIZ o zaman çalıştırır.
   // Provider-skip / erken-template-hatası dalında emitPhaseRunning'siz emitPhaseIdle, bekleyen bir AskQ'nun
@@ -762,16 +809,15 @@ export async function updateLivingDocs(
     if (knownDocs.note) emitChatMessage("system", `ℹ️ ${knownDocs.note}`);
     const docsModel = knownDocs.model;
 
-    const tmpl = await fs.readFile(templatePath("living-docs.md"), "utf-8");
+    const [tmpl, live] = await Promise.all([fs.readFile(templatePath("living-docs.md"), "utf-8"), liveDocSources(state)]); // prompt 291: temel proje kopyası
     const prompt = buildLivingDocsPrompt({
       tmpl,
       intentSummary: state.intent_summary ?? "",
       existingFeatures: await readDocSafe(state.project_root, FEATURES_REL),
-      existingUserGuide: includeUserGuide
-        ? await readDocSafe(state.project_root, USER_GUIDE_REL)
-        : SENTINEL_EMPTY,
+      existingUserGuide: includeUserGuide ? await readDocSafe(state.project_root, live.guideTr) : SENTINEL_EMPTY,
       existingDecisions: await readDecisionsDigest(state.project_root),
       includeUserGuide,
+      approvedChanges: opts?.approvedChanges, // prompt 291
     });
 
     // Prompt 250: istek sonu tazelemede (çağıran `delta` ister) önceki döküman ve bu istekte değişen dosyalar biliniyorsa ajan
@@ -780,10 +826,10 @@ export async function updateLivingDocs(
     if (opts?.delta) {
       const existing: ExistingLivingDocs = {
         features: await readDocSafe(state.project_root, FEATURES_REL),
-        guideTr: includeUserGuide ? await readDocSafe(state.project_root, USER_GUIDE_REL) : "",
-        guideEn: includeUserGuide ? await readDocSafe(state.project_root, USER_GUIDE_EN_REL) : "",
+        guideTr: includeUserGuide ? await readDocSafe(state.project_root, live.guideTr) : "",
+        guideEn: includeUserGuide ? await readDocSafe(state.project_root, live.guideEn) : "",
         techDoc: stripTechDocStamp(await readDocSafe(state.project_root, TECH_DOC_REL)),
-        helpPages: includeUserGuide ? await readExistingHelpPages(state.project_root) : [],
+        helpPages: includeUserGuide ? await readExistingHelpPages(state.project_root, live.help) : [],
       };
       const changedFiles = await requestChangedFiles(state);
       const notReady = deltaReadiness(existing, changedFiles, includeUserGuide);
@@ -816,7 +862,7 @@ export async function updateLivingDocs(
     // Prompt 249: adımın süresi, araç çağrısı sayıları ve (CLI yolunda) üretilen çıktı jetonu `living-docs-update` satırına.
     const started = Date.now();
     const systemFor = (m: "delta" | "full"): string =>
-      m === "delta" && deltaCtx ? prompt + buildDeltaInstruction(deltaCtx.existing, deltaCtx.changedFiles, includeUserGuide) : prompt;
+      m === "delta" && deltaCtx ? prompt + buildDeltaInstruction(deltaCtx.existing, deltaCtx.changedFiles, includeUserGuide, live) : prompt;
     const toolCounts: Record<string, number> = {};
     let outTokens = 0;
     let parsed: ReturnType<typeof parseLivingDocsBlock> = null;
@@ -987,7 +1033,7 @@ export async function updateLivingDocs(
       reportHelpPageGaps(parsed); // prompt 289: İngilizceye düşülen ve atılan yardım sayfaları görünür
       const dated = assignHelpPageDates(
         parsed.help_pages,
-        await readExistingHelpPages(state.project_root),
+        await readExistingHelpPages(state.project_root, live.help),
         stampDate(),
       );
       const helpJson = JSON.stringify(dated, null, 2) + "\n";
@@ -1136,7 +1182,12 @@ async function writeDocsStamp(state: State): Promise<void> {
 export async function refreshDocsIfStale(
   state: State,
   config: MyclConfig,
-  opts: { origin: "pipeline-end" | "open" | "full-test" | "maintenance" | "dast"; force?: boolean },
+  opts: {
+    origin: "pipeline-end" | "open" | "full-test" | "maintenance" | "dast";
+    force?: boolean;
+    /** Prompt 291: onaylı şartnamelerin değiştirdiği değerler; yalnız belge bayatsa okunur. */
+    approvedChanges?: () => Promise<string[]>;
+  },
 ): Promise<"refreshed" | "fresh" | "failed" | "deferred"> {
   let verdict = { stale: true, reason: "no_stamp" as StaleReason, detail: "zorunlu tazeleme" };
   if (!opts.force) {
@@ -1165,7 +1216,8 @@ export async function refreshDocsIfStale(
     emitChatMessage("system", `📚 Kullanım kılavuzu güncelleniyor (${verdict.detail})…`);
   }
   // Prompt 250: istek sonunda yalnız değişen bölümler (bu istekte değişen dosyalar bilinir); öteki tetiklerde bugünkü tam üretim.
-  const r = await updateLivingDocs(state, config, { delta: opts.origin === "pipeline-end" });
+  const approvedChanges = opts.approvedChanges ? await opts.approvedChanges().catch(() => [] as string[]) : [];
+  const r = await updateLivingDocs(state, config, { delta: opts.origin === "pipeline-end", approvedChanges });
   if (r !== "written") return "failed"; // damga YAZILMAZ → bir sonraki tetikte tekrar denenir
   await writeDocsStamp(state);
   return "refreshed";

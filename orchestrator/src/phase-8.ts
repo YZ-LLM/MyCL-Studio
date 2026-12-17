@@ -139,6 +139,7 @@ import {
   reportIntegrityGaps,
   reportIntegrityMeasureGaps,
   runGateAutofix,
+  supersededVerifyContext,
   testTokenLines,
   type GateAutofixResult,
   type PostFixInstall,
@@ -3618,7 +3619,8 @@ export class Phase8Controller {
     const slicing = this.isFixMode ? null : await this.sliceDecision(local !== null);
     // Prompt 162 / 180: mühürlü yapı planı varsa plan bölümü, yoksa Faz 3'ün iş paketi (önce okunacak var olan dosyalar) —
     // düzeltme kipi dışında; ikisi de yoksa "" → ileti birebir.
-    if (!this.isFixMode) initialMessage += await agentFileListSection(this.state);
+    initialMessage += (this.isFixMode ? "" : await agentFileListSection(this.state)) + (await supersededVerifyContext(this.state));
+    // Prompt 291 (deneme 314): kaldırılan ya da değişen ölçütün önceki doğrulama testleri her kipte açıkça (yoksa "").
     // Kod haritası (2026-11-27): ajan iş sonunda kod haritası bildirimini yapar (her kipte; kayıt kapı değerlendirmesinden sonra, geçse de geçmese de). Düzeltme
     // kipi DIŞINDA kod yazmadan ÖNCE haritaya bakılır: isabet yoksa ek "" → bugünkü akış birebir.
     systemPrompt += CODE_MAP_REPORT_INSTRUCTION;

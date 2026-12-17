@@ -52,7 +52,7 @@ import {
   type ScopeAsk,
   type ScopeQuestionRecord,
 } from "./phase-9-debate-review.js";
-import { recordRegressionOldTestApprovals } from "./gate-autofix.js";
+import { recordRegressionOldTestApprovals, supersededVerifyContext } from "./gate-autofix.js";
 import { removeRefutedAdversarialTests } from "./regression-guard.js";
 import { eddGroundingForState } from "./edd/grounding.js";
 import { clearActiveAskq, emitAskq, emitAskqResolved, emitChatMessage, emitError } from "./ipc.js";
@@ -532,7 +532,8 @@ export class Phase9Controller {
           eddGrounding, // EDD (foreign): mevcut davranış zemini — bulucular değişikliği mevcut davranışa karşı tartar
           externalFindings,
           // Prompt 178: "Faz 3'ün öngördüğü etkiler" gerileme merceğinin bağlamına (var olan alana metin).
-          regressionInputs: renderRegressionInputs(regression) + impactContextForAgent(this.state),
+          // Prompt 291: kaldırılan ya da değişen ölçütün önceki doğrulama testleri (yoksa "").
+          regressionInputs: renderRegressionInputs(regression) + impactContextForAgent(this.state) + (await supersededVerifyContext(this.state)),
           oldTestChanges: regression.oldTests,
           e2eContract: e2eContractFor(this.config.features), // prompt 183: uçtan uca sözleşmesi (özellik kapalıyken "")
         },

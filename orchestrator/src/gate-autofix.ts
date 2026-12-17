@@ -35,7 +35,15 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { bracketEnd, PLANNED_DELETE_EVENT, planDeleteCoveredLines, specRemovalCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
+import {
+  bracketEnd,
+  PLANNED_DELETE_EVENT,
+  planDeleteCoveredLines,
+  specRemovalCoveredLines,
+  structurePlanDeletedPath,
+  supersededVerifyBlocks,
+  supersededVerifySection,
+} from "./planned-deletion.js";
 import { sealedStructurePlan } from "./structure-plan.js";
 import { managedAppInstruction } from "./tool-policy.js";
 import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold, MYCL_GENERATED_E2E_MARK, verifySpecLabel } from "./playwright-setup.js";
@@ -2867,6 +2875,22 @@ export function specRemovedAcsByLabel(state: Pick<State, "phase3_impact" | "iter
 }
 
 /**
+ * I/O (prompt 291, deneme 314): Faz 8 yazarına ve Faz 9 gerileme merceğine giden "kaldırılan ya da değişen ölçütün önceki
+ * doğrulama testleri" bölümü (`supersededVerifyBlocks`). Kaldırılan ölçüt yoksa "" (istem bayt bayt aynı). Liste kurulamazsa
+ * sessiz boş yok: uyarı ve ajana görünür satır.
+ */
+export async function supersededVerifyContext(state: State): Promise<string> {
+  const removed = specRemovedAcsByLabel(state);
+  if (removed.size === 0) return "";
+  try {
+    return supersededVerifySection(await supersededVerifyBlocks(state.project_root, removed));
+  } catch (err) {
+    log.warn("gate-autofix", "önceki doğrulama testleri listelenemedi", err);
+    return `\n\n## Earlier verification tests of criteria this request removes or changes\nMyCL could not list them (${String(err).slice(0, 160)}). Search the E2E tests for blocks of these criteria yourself: ${[...removed].map(([l, a]) => `${l} ${[...a].join(",")}`).join("; ")}\n`;
+  }
+}
+
+/**
  * I/O (prompt 287, deneme 309): onaysız kayıplardan, bu isteğin şartnamesinin kaldırdığı ya da değiştirdiği önceki ölçütün (Faz 3
  * etki kaydı) MyCL imzalı doğrulama testindeki AC bloklarına ait olanlar şartname onayıyla onaylanır — soru sorulmaz, onay kaydı
  * (`spec-removal:` imzası) ve sohbet satırı bir kez yazılır. Bağ yapısaldır: dosya adının damgası ölçütün yazıldığı isteğin etiketine,
@@ -2886,11 +2910,12 @@ async function approveSpecRemovalLosses(
     const base = c?.base === undefined ? c?.before : c.base;
     const label = v.kind === "old-test-expectation" && typeof base === "string" ? verifySpecLabel(v.file, base) : null;
     const acs = label !== null ? removed.get(label) : undefined;
-    const cov = acs && typeof base === "string" ? specRemovalCoveredLines(base, v.file, acs, c!.after) : null;
+    // Prompt 291: giden satırlar önce; silinen yardımcının gövdesi ve çağrıları kapsama onunla bağlanır.
+    const gone = acs && typeof base === "string" ? unmatchedBaseLines(base, c!.after, v.file) : null;
+    const cov = acs && typeof base === "string" ? specRemovalCoveredLines(base, v.file, acs, c!.after, gone) : null;
     const keys = typeof base === "string" ? testTokenLines(base, v.file) : [];
     // İnceleme bulgusu: havuz yalnız GERÇEKTEN gitmiş kapsanan satırlardan kurulur (konumla); kaldırılan blok yerinde duruyorken
     // başka bloktaki aynı metinli satırın kaybı onaylanmaz.
-    const gone = cov ? unmatchedBaseLines(base as string, c!.after, v.file) : null;
     const pool = cov && gone ? [...cov.lines].filter((i) => gone.has(i)).map((i) => lostItem((keys[i] ?? []).join(" "))) : [];
     const take: string[] = [];
     for (const u of v.lost ?? []) {

@@ -16,11 +16,12 @@
 // Kural 15: yeni bir kapı türü ya da ajan rolü değil; MyCL'de dosya silen başka modül yoktu (yazma araçları silemez, kabuk silmesi
 // kapalı). Bildirim var olan iki planın içindedir (yapı planı, onarım planı).
 
-import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, rmdir, unlink } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { appendAudit } from "./audit.js";
 import { describeSnapshot, readSnapshotFile, type FixSnapshot } from "./fix-snapshot.js";
 import { emitChatMessage } from "./ipc.js";
+import { listOldE2eTests, verifySpecLabel } from "./playwright-setup.js";
 import { planPathError } from "./structure-plan.js";
 import type { PhaseId } from "./types.js";
 
@@ -416,6 +417,8 @@ export function specRemovalCoveredLines(
   rel: string,
   acs: ReadonlySet<string>,
   after: string | null,
+  /** Prompt 291: tabanın `after`da eşi olmayan satırları (`unmatchedBaseLines`); verilirse silinen yardımcının gövdesi ve çağrıları da bağlıdır. */
+  gone?: ReadonlySet<number> | null,
 ): { lines: Set<number>; all: boolean } {
   const lines = base.split("\n");
   const blocks = testBlocks(lines, rel.endsWith(".py"));
@@ -446,9 +449,111 @@ export function specRemovalCoveredLines(
       if (all) covered.add(l);
       continue;
     }
-    const name = /^\s*(?:(?:export\s+)?(?:const|let|var|function)\s+)?([A-Za-z_$][\w$]*)\s*[:=(]/.exec(lines[l]!)?.[1];
-    const usedAfter = name !== undefined && new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(after);
+    const name = DECLARED_NAME.exec(lines[l]!)?.[1]; // prompt 291: `async function` da
+    const usedAfter = name !== undefined && nameRe(name).test(after);
     if (name !== undefined && !usedAfter && !/\b(?:expect|assert)\b/.test(lines[l]!)) covered.add(l);
   }
+  if (after !== null && gone) coverRemovedHelpers(lines, blocks, related, after, rel, gone, covered);
   return { lines: covered, all };
+}
+
+/** Blok dışı satırın tanımladığı ad (`const x =`, `function x(`, `async function x(`, `x:`); yoksa undefined. */
+const DECLARED_NAME = /^\s*(?:(?:export\s+)?(?:async\s+)?(?:const|let|var|function)\s+)?([A-Za-z_$][\w$]*)\s*[:=(]/;
+const nameRe = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
+
+/**
+ * SAF (prompt 291, deneme 314: "Kategori sütununu kaldır" isteğinde eski test onayı sorusu yine çıktı). Kaldırılan ölçütün bloğunun
+ * kullandığı ve yeni hâlde adı hiç geçmeyen (silinmiş) blok dışı yardımcı, kaldırılan özelliğin parçasıdır:
+ * - gövdesinin giden satırları bağlıdır (eskiden yalnız tanım satırı; `return rowFor(…).locator(…)` soruya gidiyordu);
+ * - başka (kalan) bir ölçütün bloğunda yalnız o yardımcının sonucunu bekleyen giden satır (`expect(categoryCell(…))…`) bağlıdır,
+ *   ancak o blok yeni hâlde yerine yeni bir beklenti eklemediyse (değiştirilen ya da zayıflatılan beklenti yine sorulur).
+ * Yardımcı yeniden adlandırıldıysa ya da taşındıysa gövdesi giden satır değildir, bağlanmaz. Gövde aralığı ilk test bloğunda durur.
+ * Kalan risk (inceleme bulgusu): kaldırılan ve kalan ölçütün ortak kullandığı genel bir yardımcı (`cellFor(page, satır, sütun)`)
+ * silinirse kalan bloktaki salt silinen çağrı da bağlanır; yapısal olarak ayırt edilemez. Var olan önlem: Faz 9 gerileme
+ * merceği, sonra koşuyorsa, bu istekte değişen her eski testi (onaylı olsa da) görür; Faz 9 risk düzeltmesinden dönüşte görmez.
+ */
+function coverRemovedHelpers(
+  lines: readonly string[],
+  blocks: ReadonlyArray<{ start: number; end: number }>,
+  related: (k: number) => boolean,
+  after: string,
+  rel: string,
+  gone: ReadonlySet<number>,
+  covered: Set<number>,
+): void {
+  const innerOf = (l: number): number => {
+    let inner = -1;
+    blocks.forEach((b, k) => {
+      if (b.start <= l && l <= b.end && (inner < 0 || b.start > blocks[inner]!.start)) inner = k;
+    });
+    return inner;
+  };
+  const afterLines = after.split("\n");
+  const afterBlocks = testBlocks(afterLines, rel.endsWith(".py"));
+  for (let l = 0; l < lines.length; l++) {
+    if (innerOf(l) >= 0) continue;
+    const name = DECLARED_NAME.exec(lines[l]!)?.[1];
+    if (name === undefined || nameRe(name).test(after)) continue;
+    const uses = lines.map((_, i) => i).filter((i) => i !== l && nameRe(name).test(lines[i]!));
+    if (!uses.some((i) => innerOf(i) >= 0 && related(innerOf(i)))) continue; // kaldırılan ölçütün bloğu kullanmıyorsa bağ yok
+    const end = Math.min(bracketEnd(lines, l, true), l + 30);
+    // İnceleme bulgusu: gövde aralığı yalnız blok dışı satırlar; ilk test bloğunda durur (noktalı virgülsüz tanım taşmasın).
+    for (let i = l; i <= end && innerOf(i) < 0; i++) if (gone.has(i)) covered.add(i);
+    const subject = new RegExp(`^\\s*(?:await\\s+)?expect\\s*\\(\\s*${name.replace(/\$/g, "\\$")}\\s*\\(`);
+    for (const i of uses) {
+      const k = innerOf(i);
+      if (k < 0 || related(k) || !gone.has(i) || !subject.test(lines[i]!) || (lines[i]!.match(/\bexpect\s*\(/g) ?? []).length !== 1) continue;
+      if (!blockAddsAssertion(lines, blocks[k]!, afterLines, afterBlocks)) covered.add(i);
+    }
+  }
+}
+
+/** Taban bloğunun yeni hâli (aynı başlık satırı) tabanda olmayan bir beklenti satırı ekliyor mu; eşi yoksa evet sayılır (sorulur). */
+function blockAddsAssertion(
+  lines: readonly string[],
+  b: { start: number; end: number },
+  afterLines: readonly string[],
+  afterBlocks: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  const title = lines[b.start]!.trim();
+  const nb = afterBlocks.find((x) => afterLines[x.start]!.trim() === title);
+  if (!nb) return true; // inceleme bulgusu: kalan blok silindi ya da yeniden adlandırıldı → bağ kurulamaz, soru sorulur
+  const had = new Set(lines.slice(b.start, b.end + 1).map((s) => s.trim()));
+  return afterLines.slice(nb.start, nb.end + 1).some((s) => !had.has(s.trim()) && /\b(?:expect|assert)\b/.test(s));
+}
+
+/**
+ * I/O (prompt 291, deneme 314): bu isteğin şartnamesinin kaldırdığı ya da değiştirdiği önceki ölçütlerin (`removed`: etiket → AC
+ * kimlikleri, `specRemovedAcsByLabel`) MyCL doğrulama testlerinde HÂLÂ duran blokları: `<dosya> :: <etiket> <AC> — <başlık>`. Bağ
+ * yapısaldır (prompt 287): dosya damgası → etiket (`verifySpecLabel`), test başlığındaki AC kimliği → ölçüt. Deneme 314'te Faz 9
+ * yalnız birini (konusu sütunun kendisi olanı) şans eseri buldu; öteki ("tablo sütunları korunur") Faz 16'da düştü. Liste Faz 8
+ * yazarına ve Faz 9 gerileme merceğine verilir. Okunamazsa görünür hata fırlatır (çağıran görünür kılar; sessiz boş yok).
+ */
+export async function supersededVerifyBlocks(projectRoot: string, removed: ReadonlyMap<string, ReadonlySet<string>>): Promise<string[]> {
+  if (removed.size === 0) return [];
+  const out: string[] = [];
+  for (const rel of await listOldE2eTests(projectRoot)) {
+    const text = await readFile(join(projectRoot, rel), "utf-8").catch(() => "");
+    const label = verifySpecLabel(rel, text);
+    const acs = label !== null ? removed.get(label) : undefined;
+    if (!acs) continue;
+    const lines = text.split("\n");
+    for (const b of testBlocks(lines, rel.endsWith(".py"))) {
+      const ids = [...lines[b.start]!.matchAll(/\bAC\d+\b/g)].map((m) => m[0]).filter((a) => acs.has(a));
+      if (ids.length > 0) out.push(`${rel} :: ${label} ${[...new Set(ids)].join(",")} — ${lines[b.start]!.trim().slice(0, 160)}`);
+    }
+  }
+  return out;
+}
+
+/** SAF (prompt 291): Faz 8 yazarına ve Faz 9 merceğine giden bölüm; liste boşsa boş metin (bugünkü istem bayt bayt aynı). */
+export function supersededVerifySection(blocks: readonly string[]): string {
+  if (blocks.length === 0) return "";
+  return (
+    "\n\n## Earlier verification tests of criteria this request removes or changes (MyCL structural link)\n" +
+    blocks.slice(0, 40).map((b) => `- ${b}`).join("\n") +
+    (blocks.length > 40 ? `\n- … (+${blocks.length - 40} more)` : "") +
+    "\nEach listed test block asserts a criterion this request's approved spec removes or changes. Update the block to the new " +
+    "behavior or delete it, in this request — do not leave it for the E2E phase to fail. MyCL approves these edits without asking.\n"
+  );
 }
