@@ -41,7 +41,7 @@ const TOOL_ASK_CLARIFYING: ToolDef = {
         type: "array",
         items: { type: "string" },
         description:
-          "2-4 short option labels. The user picks one (or 'Other' freeform).",
+          "2-4 short option labels, in the SAME language as the question (Turkish question → Turkish labels; prompt 289). The user picks one (or 'Other' freeform).",
         minItems: 2,
         maxItems: 4,
       },

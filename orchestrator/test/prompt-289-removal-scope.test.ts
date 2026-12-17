@@ -40,6 +40,7 @@ describe("A — kaldırılan ya da değişen özelliğin metinleri ve testleri s
     expect(p2).toContain('`["Devam et", "Vazgeç"]`');
     expect(p2).not.toContain('exactly two — `["Continue", "Abandon"]`.');
     expect(oneLine(src("phase-2.ts"))).toContain("Answer labels in the SAME language as the question (Turkish question → Turkish labels).");
+    expect(oneLine(src("phase-1.ts"))).toContain("2-4 short option labels, in the SAME language as the question (Turkish question → Turkish labels; prompt 289).");
   });
   it("Faz 4 şartnamesi: bağlı metin ve testler kapsam içi, bilinen çelişkiyle bırakmak yasak", () => {
     const p4 = tpl("phase-04-spec.md");
