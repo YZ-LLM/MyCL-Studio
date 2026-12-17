@@ -62,7 +62,7 @@ import { testTokenLines } from "./gate-autofix.js";
 import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { bracketEnd, testBlocks } from "./planned-deletion.js";
-import { NEW_TEST_SCAN_PHASES, scanFilesForSecurity } from "./base/mechanical-runner.js";
+import { NEW_TEST_SCAN_PHASES, scanFilesForSecurity, scanRulesForFile, type ScanRule } from "./base/mechanical-runner.js";
 import { requestChangedFiles } from "./fix/scope.js";
 
 const execAsync = promisify(exec);
@@ -1162,23 +1162,80 @@ export const VERIFY_AC_BINDING_EVENT = "verify-ac-binding";
 /** Olay adı (prompt 285): doğrulama testinin güvenlik taraması (`<aşama> <dosya> clean|skipped|findings n=<k> | <ilk>`, koşamayanlar `skipped=`). */
 export const VERIFY_SECURITY_SCAN_EVENT = "verify-security-scan";
 
+/** Olay adı (prompt 294): aynı tarama kuralı aynı doğrulama adımında ikinci kez düştü (`<aşama> <dosya> rule=<kural> line=<n>`). */
+export const VERIFY_SECURITY_RULE_REPEAT_EVENT = "verify-security-rule-repeat";
+
+/** SAF (prompt 294): tarama bulgusu satırından kural adı ve ileti (`line <n>: <kural> — <ileti>`); okunamazsa null. */
+export function findingRule(line: string): { rule: string; message: string } | null {
+  const m = /line \d+: ([\w.-]+) — (.+?)(?: skipped=.*)?$/.exec(line);
+  return m ? { rule: m[1]!, message: m[2]!.trim() } : null;
+}
+
+/**
+ * SAF (prompt 294, deneme 317): yazara yazmadan ÖNCE verilen tarama kuralları (İngilizce çerçeve). `rules` taramanın kendi kural
+ * dosyalarından (`scanRulesForFile`), `fired` kayıt deposu paketlerinin bu projede daha önce bir testi düşürmüş kuralları (kayıttan).
+ */
+export function scanRulesNote(rules: readonly ScanRule[], registryPacks: readonly string[], fired: ReadonlyMap<string, string>): string {
+  if (rules.length === 0 && fired.size === 0) return "";
+  const item = (id: string, message: string) => `- ${id}: ${message.slice(0, 400)}`;
+  return (
+    "\n\nMyCL SCANS THIS FILE THE MOMENT YOU WRITE IT (the same security and code-quality rules as Phase 10 and 13); any finding " +
+    "throws the file away and costs a full rewrite. Write it so none of these rules fires:\n" +
+    rules.map((r) => item(r.id, r.message)).join("\n") +
+    (fired.size > 0
+      ? `\nThe scan also runs semgrep registry packs (${registryPacks.join(", ")}); rules from them that already flagged a test in this project:\n` +
+        [...fired].map(([id, m]) => item(id, m)).join("\n")
+      : "")
+  );
+}
+
+/** I/O (prompt 294): `scanRulesNote` girdileri — kural dosyaları ve bu projenin kaydındaki kayıt deposu bulguları. */
+export async function writerScanNote(root: string, specRel: string): Promise<string> {
+  const { rules, registryPacks, localIds } = await scanRulesForFile(specRel, NEW_TEST_SCAN_PHASES);
+  const fired = new Map<string, string>();
+  for (const e of await readAuditLog(root).catch(() => [])) {
+    if (e.event !== VERIFY_SECURITY_SCAN_EVENT) continue;
+    const f = findingRule(e.detail ?? "");
+    if (f && !localIds.includes(f.rule) && !fired.has(f.rule)) fired.set(f.rule, f.message);
+  }
+  return scanRulesNote(rules, registryPacks, new Map([...fired].slice(-10)));
+}
+
 /** SAF (prompt 285): güvenlik bulgusunun sonraki yazıma giden olgusu (İngilizce). */
 export function securityFact(findings: readonly string[]): string {
-  return `An earlier test failed MyCL's security scan (${findings.slice(0, 3).join("; ")}); MyCL rejected it. ${PLAIN_TEXT_MATCH_RULE}`;
+  return `An earlier test failed MyCL's security scan (${findings.slice(0, 5).join("; ")}); MyCL rejected it. Every rule listed here must not fire again. ${PLAIN_TEXT_MATCH_RULE}`;
 }
 
 /**
  * I/O (prompt 285, deneme 305): doğrulama dosyasını Faz 13'ün semgrep kurallarıyla tarar (doğrulama Faz 13'ten SONRA yazılır; eskiden
  * kendi isteğinde hiç taranmıyordu, bulgusu sonraki isteğin Faz 13'ünü kırıyordu) ve sonucu kayda yazar. Bulgusuzsa (temiz ya da
  * taranamadı) içerik `clean`'e girer (adım sonu süpürmesi aynı içeriği yeniden taramaz). Döner: bulgu satırları (boş = temiz ya da taranamadı: kayıtta `skipped`).
+ *
+ * `hits` (prompt 294): adımda daha önce düşen kural adları; aynı kural ikinci kez düşerse `VERIFY_SECURITY_RULE_REPEAT_EVENT` yazılır.
+ * `seen`: adımın bütün bulgu satırları (sonraki yazıma hepsi gider, yalnız sonuncusu değil).
  */
-async function securityFindingsOf(root: string, rel: string, stage: string, clean?: Map<string, string>): Promise<string[]> {
+async function securityFindingsOf(
+  root: string,
+  rel: string,
+  stage: string,
+  clean?: Map<string, string>,
+  track?: { hits: Set<string>; seen: string[] },
+): Promise<string[]> {
   const scan = await scanFilesForSecurity(root, [rel], undefined, NEW_TEST_SCAN_PHASES);
   const lines = scan.kind === "findings" ? scan.findings.map((f) => `line ${f.line}: ${f.rule} — ${f.message}`) : [];
   if (scan.kind !== "findings") clean?.set(rel, await safeRead(join(root, rel)));
   const skipped = scan.skipped.length > 0 ? ` skipped=${scan.skipped.join("; ")}` : "";
   const result = lines.length > 0 ? `findings n=${lines.length} | ${lines[0]}` : scan.kind;
   await appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_SECURITY_SCAN_EVENT, caller: "mycl-orchestrator", detail: `${stage} ${rel} ${result}${skipped}`.slice(0, 600) });
+  if (track && scan.kind === "findings") {
+    for (const f of scan.findings.filter((x, i, all) => all.findIndex((y) => y.rule === x.rule) === i)) {
+      if (track.hits.has(f.rule)) {
+        await appendAudit(root, { ts: Date.now(), phase: VERIFY_PHASE_ID, event: VERIFY_SECURITY_RULE_REPEAT_EVENT, caller: "mycl-orchestrator", detail: `${stage} ${rel} rule=${f.rule} line=${f.line}`.slice(0, 300) });
+      }
+    }
+    for (const f of scan.findings) track.hits.add(f.rule);
+    for (const l of lines) if (!track.seen.some((s) => findingRule(s)?.rule === findingRule(l)?.rule)) track.seen.push(l);
+  }
   return lines;
 }
 
@@ -1191,15 +1248,17 @@ export async function ensureSecureSpec(
   specRel: string,
   regenerate: (note: string) => Promise<unknown>,
   clean?: Map<string, string>,
-): Promise<{ findings: string[]; rewritten: boolean }> {
-  const first = await securityFindingsOf(root, specRel, "written", clean);
-  if (first.length === 0) return { findings: [], rewritten: false };
+  track: { hits: Set<string>; seen: string[] } = { hits: new Set(), seen: [] },
+): Promise<{ findings: string[]; rewritten: boolean; seen: string[] }> {
+  const first = await securityFindingsOf(root, specRel, "written", clean, track);
+  if (first.length === 0) return { findings: [], rewritten: false, seen: track.seen };
   await clearHistory(root, VERIFY_PHASE_ID);
   await regenerate(
     `\n\nYOUR PREVIOUS ATTEMPT FAILED MyCL's SECURITY AND CODE-QUALITY SCAN (the same rules as Phase 10 and 13):\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
+      "Each finding names the rule, the line and what the rule asks for: change that line the way the rule asks, and do not trip any other rule MyCL listed for this file. " +
       `Rewrite ${specRel} without the flagged code and keep every assertion. ${PLAIN_TEXT_MATCH_RULE}`,
   );
-  return { findings: await securityFindingsOf(root, specRel, "rewrite", clean), rewritten: true };
+  return { findings: await securityFindingsOf(root, specRel, "rewrite", clean, track), rewritten: true, seen: track.seen };
 }
 
 /**
@@ -1284,6 +1343,8 @@ export async function independentRealAppRewrite(p: {
   facts?: readonly string[];
   /** Prompt 285: temiz taranan içerikler (adım sonu süpürmesi yeniden taramasın). */
   clean?: Map<string, string>;
+  /** Prompt 294: adımın tarama kuralı izi (tekrar olayı). */
+  track?: { hits: Set<string>; seen: string[] };
 }): Promise<RealAppGateOutcome | null> {
   const root = p.state.project_root;
   const acs = await approvedAcceptanceCriteria(p.state);
@@ -1296,6 +1357,7 @@ export async function independentRealAppRewrite(p: {
     return null;
   }
   const facts = [...(p.facts ?? [])];
+  const scanNote = await writerScanNote(root, specRel); // prompt 294: kurallar her bağımsız yazımdan önce
   let last: RealAppGateOutcome | null = null;
   for (let attempt = 1; attempt <= VERIFY_INDEPENDENT_MAX_ATTEMPTS; attempt++) {
     const tag = `attempt=${attempt}/${VERIFY_INDEPENDENT_MAX_ATTEMPTS}`;
@@ -1304,7 +1366,8 @@ export async function independentRealAppRewrite(p: {
     const sys =
       buildBugGateSystemPrompt(p.intentEn, `${p.slug}-independent`, p.snapshot, p.authConfigured, { acceptanceCriteria: acs }, p.layout) +
       independentRewriteNote(specRel) +
-      independentFactsNote(facts);
+      independentFactsNote(facts) +
+      scanNote;
     const out = await p.codegen(sys, `Write a new Playwright E2E test at ${specRel} that proves the approved acceptance criteria for: ${p.intentEn}.`);
     const content = out.kind === "done" && (await fileExists(specAbs)) ? await safeRead(specAbs) : null;
     if (content === null || containsMocking(content) || !hasSubstantiveTest(content)) {
@@ -1318,7 +1381,7 @@ export async function independentRealAppRewrite(p: {
       continue;
     }
     // Prompt 285: Faz 13 kurallarıyla tarama (koşmadan); bulgulu dosya kalmaz, olgusu sonraki yazıma gider.
-    const insecure = await securityFindingsOf(root, specRel, tag, p.clean);
+    const insecure = await securityFindingsOf(root, specRel, tag, p.clean, p.track);
     if (insecure.length > 0) {
       await audit(`insecure ${tag} ${insecure[0]}`);
       await rm(specAbs, { force: true });
@@ -1499,7 +1562,7 @@ export async function runRealAppBugGate(
  * arası iptal (codegen/test öncesi kontrol). Dönüş cannot_run nedenleri: codegen_failed | not_found | error(abort).
  */
 export async function verifyIntentAgainstApp(intentEn: string, deps: VerifyIntentDeps): Promise<{ result: RealAppGateOutcome }> {
-  const budget: VerifyCallBudget = { left: VERIFY_STEP_MAX_CALLS, prior: new Map(), clean: new Map() };
+  const budget: VerifyCallBudget = { left: VERIFY_STEP_MAX_CALLS, prior: new Map(), clean: new Map(), track: { hits: new Set(), seen: [] } };
   const out = await verifyIntentCore(intentEn, deps, budget);
   await sweepInsecureVerifySpecs(deps.state.project_root, budget.prior, budget.clean);
   return out;
@@ -1523,6 +1586,8 @@ interface VerifyCallBudget {
   /** Prompt 285: adımın doğrulama dosyalarının adım başındaki içeriği ("" = yoktu) ve bulgusuz taranan (temiz ya da taranamayan) içerikleri; adım sonu süpürmesi. */
   prior: Map<string, string>;
   clean: Map<string, string>;
+  /** Prompt 294: adımda düşen tarama kuralları ve bütün bulgu satırları (tekrar olayı, sonraki yazımın olgusu). */
+  track: { hits: Set<string>; seen: string[] };
 }
 
 type VerifyIntentDeps = {
@@ -1557,7 +1622,8 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
   // Prompt 211: gerçek uygulama doğrulaması kodu DENETLER → inceleme iş türü (güçlü sınıf); kodu yazan dengeli modelden ayrı.
   const modelId = selectModelForTask("review", config.selected_models.model_tiers).modelId;
   const apiKey = config.api_keys.main;
-  const sysPrompt = buildBugGateSystemPrompt(intentEn, slug, snapshot, authConfigured, deps.context ?? {}, layout);
+  // Prompt 294: yazar tarama kurallarını yazmadan önce bilir (ilk yazım ve bu istemi kullanan bütün yeniden yazımlar).
+  const sysPrompt = buildBugGateSystemPrompt(intentEn, slug, snapshot, authConfigured, deps.context ?? {}, layout) + (await writerScanNote(state.project_root, specRel));
 
   // Test üretimi
   await clearHistory(state.project_root, VERIFY_PHASE_ID);
@@ -1615,16 +1681,18 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
   // yine bağsızsa olgusuyla bağımsız yazıma gider. Düşüş test hatası sayılırsa (`classifyVerifyFailure`) da aynı yol.
   const acs = deps.context?.acceptanceCriteria ?? [];
   const gen = { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget };
-  const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts, clean: budget.clean, codegen: (s, u) => runCodegen(s, u, gen) });
+  // Prompt 294: her bağımsız yazım yolu adımın bütün tarama bulgularını da alır (yalnız sonuncusu değil).
+  const withSeen = (facts: string[]) => (budget.track.seen.length > 0 ? [...new Set([...facts, securityFact(budget.track.seen)])] : facts);
+  const rewrite = (facts: string[]) => independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts: withSeen(facts), clean: budget.clean, track: budget.track, codegen: (s, u) => runCodegen(s, u, gen) });
   const bound = await ensureAcBound(state.project_root, specAbs, acs, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel}: every assertion in a test named after the approved criterion it proves, for: ${intentEn}.`, gen));
   if (bound.length > 0) return { result: (aborted() ? null : await rewrite([unboundFact(bound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
   // Prompt 285: Faz 13 kurallarıyla tarama; bulguyu yazan yol bir kez düzeltir. Kalırsa (ya da düzeltme bağı bozduysa) dosya silinir ve
   // olgusuyla bağımsız yazıma gidilir.
-  const sec = await ensureSecureSpec(state.project_root, specRel, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel} without the code the security scan flagged, for: ${intentEn}.`, gen), budget.clean);
+  const sec = await ensureSecureSpec(state.project_root, specRel, (note) => runCodegen(sysPrompt + note, `Rewrite ${specRel} without the code the security scan flagged, for: ${intentEn}.`, gen), budget.clean, budget.track);
   const rebound = sec.rewritten && sec.findings.length === 0 ? acBindingErrors(await safeRead(specAbs), new Set(acs.map((a) => a.id))) : [];
   if (sec.findings.length > 0 || rebound.length > 0) {
     await rm(specAbs, { force: true });
-    return { result: (aborted() ? null : await rewrite([sec.findings.length > 0 ? securityFact(sec.findings) : unboundFact(rebound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
+    return { result: (aborted() ? null : await rewrite([sec.findings.length > 0 ? securityFact(sec.seen) : unboundFact(rebound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
   }
 
   // Çalıştır (+ en çok VERIFY_REPAIR_MAX_ROUNDS onarım turu, prompt 179: selector/assertion gerçek uygulamaya göre, her tur en son
@@ -1688,15 +1756,15 @@ async function verifyIntentCore(intentEn: string, deps: VerifyIntentDeps, budget
       await rounds("weakened");
       // Prompt 186: neden ayrı (hile koruması değil) — kullanıcıya "test koştu, geçti ama onarım beklentiyi değiştirdi" yazılır.
       // Prompt 278: "kanıt sayılmadı" son durum değil — onarımı yapmayan ayrı bir ajan çağrısı ölçütlerden yeni test yazar, bir kez koşar.
-      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, clean: budget.clean, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget }) });
+      const independent = aborted() ? null : await independentRealAppRewrite({ state, intentEn, slug, layout, snapshot, authConfigured, facts: withSeen([]), clean: budget.clean, track: budget.track, codegen: (s, u) => runCodegen(s, u, { state, config, modelId, apiKey, toolCtx, toolCounts: deps.toolCounts, budget }) });
       return { result: independent ?? { outcome: "cannot_run", reason: "repair_changed_expectation", repairLoss: lost } };
     }
     // Prompt 285: onarım turu dosyayı değiştirdiyse geçen içerik de taranır; bulguda dosya silinir, olgusuyla bağımsız yazım.
-    const late = beforeRepair !== null ? await securityFindingsOf(state.project_root, specRel, "repaired", budget.clean) : [];
+    const late = beforeRepair !== null ? await securityFindingsOf(state.project_root, specRel, "repaired", budget.clean, budget.track) : [];
     if (late.length > 0) {
       await rounds("pass");
       await rm(specAbs, { force: true });
-      return { result: (aborted() ? null : await rewrite([securityFact(late)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
+      return { result: (aborted() ? null : await rewrite([securityFact(budget.track.seen)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } };
     }
     await rounds("pass");
     return { result: { outcome: "pass" } };

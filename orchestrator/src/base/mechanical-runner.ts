@@ -9,8 +9,8 @@
 
 import { ensureSecurityToolOnce, securityToolForCommand } from "../tool-ensure.js";
 import { exec } from "node:child_process";
-import { access } from "node:fs/promises";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { access, readFile } from "node:fs/promises";
+import { dirname, extname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { appendAudit } from "../audit.js";
@@ -1594,6 +1594,88 @@ async function defaultScanExec(cmd: string, cwd: string): Promise<{ code: number
 /** Prompt 289: MyCL'in yazdığı yeni test ve doğrulama dosyalarının yazıldığı adımda geçtiği taramalar — Faz 10 kalite ve Faz 13 güvenlik. */
 export const NEW_TEST_SCAN_PHASES: readonly PhaseId[] = [10, 13];
 
+/** Prompt 294: taramanın bir kuralı (kural dosyasından: ad, diller, ileti). */
+export interface ScanRule {
+  id: string;
+  languages: string[];
+  message: string;
+}
+
+/** SAF (prompt 294): verilen fazların dosyaya daraltılabilen semgrep taramaları (`scanFilesForSecurity` ile aynı seçim). */
+function fileScopedSemgrepScans(phases: readonly PhaseId[]): Array<{ name: string; scoped_cmd_template?: string }> {
+  return phases
+    .flatMap((p) => getSpec(p)?.mechanical_config?.extra_scans ?? [])
+    .filter((e) => e.scoped_cmd_template?.includes("{files}") && /\bsemgrep\b/.test(e.scoped_cmd_template));
+}
+
+/**
+ * SAF (prompt 294): semgrep kural dosyasındaki kurallar. MyCL'in kural dosyaları tek biçimde yazılır (`- id:`, `languages: [...]`,
+ * `message:` satır içi ya da `>`/`|` blok); okunamayan alan boş kalır.
+ */
+export function parseSemgrepRules(yml: string): ScanRule[] {
+  const lines = yml.split("\n");
+  const rules: ScanRule[] = [];
+  lines.forEach((line, i) => {
+    const id = /^\s*- id:\s*([\w.-]+)\s*$/.exec(line)?.[1];
+    if (!id) return;
+    const rule: ScanRule = { id, languages: [], message: "" };
+    for (let j = i + 1; j < lines.length && !/^\s*- id:/.test(lines[j]!); j++) {
+      const lang = /^\s*languages:\s*\[([^\]]*)\]/.exec(lines[j]!);
+      if (lang) rule.languages = lang[1]!.split(",").map((s) => s.trim()).filter(Boolean);
+      const msg = /^(\s*)message:\s*(.*)$/.exec(lines[j]!);
+      if (!msg) continue;
+      const inline = msg[2]!.trim();
+      if (inline && !/^[>|][-+]?$/.test(inline)) rule.message = inline.replace(/^["']|["']$/g, "");
+      else {
+        const body: string[] = [];
+        for (let k = j + 1; k < lines.length && (lines[k]!.trim() === "" || lines[k]!.search(/\S/) > msg[1]!.length); k++) body.push(lines[k]!.trim());
+        rule.message = body.join(" ").replace(/\s+/g, " ").trim();
+      }
+    }
+    rules.push(rule);
+  });
+  return rules;
+}
+
+/** Semgrep dil adı (dosya uzantısından); bilinmeyen uzantıda dil süzülmez (kuşkuda bütün kurallar). */
+const SEMGREP_LANGUAGE_BY_EXT: Readonly<Record<string, string>> = {
+  ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+  ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
+  ".py": "python", ".go": "go", ".rb": "ruby", ".java": "java", ".kt": "kotlin", ".php": "php",
+  ".rs": "rust", ".cs": "csharp", ".swift": "swift", ".scala": "scala",
+};
+
+/**
+ * I/O (prompt 294, deneme 317): yazılacak dosyaya uygulanacak tarama kuralları — tek kaynak taramanın kendisi: `scanFilesForSecurity`'nin
+ * koştuğu semgrep komutlarındaki MyCL kural dosyaları okunur (kural eklenince yazar da görür), dosyanın diline uymayanlar düşer.
+ * Kayıt deposundan (`auto`, `p/…`) koşan paketler adıyla döner: kuralları önceden listelenemez (semgrep onları tarama anında indirir).
+ */
+export async function scanRulesForFile(
+  rel: string,
+  phases: readonly PhaseId[] = NEW_TEST_SCAN_PHASES,
+): Promise<{ rules: ScanRule[]; registryPacks: string[]; localIds: string[] }> {
+  const lang = SEMGREP_LANGUAGE_BY_EXT[extname(rel).toLowerCase()];
+  const rules: ScanRule[] = [];
+  const registryPacks: string[] = [];
+  const localIds: string[] = []; // bütün MyCL kural adları (dil süzgecinden önce): kayıttaki bulgunun kaynağını ayırmak için
+  for (const scan of fileScopedSemgrepScans(phases)) {
+    const config = /--config\s+("([^"]+)"|(\S+))/.exec(scan.scoped_cmd_template ?? "");
+    const target = config?.[2] ?? config?.[3];
+    if (!target) continue;
+    if (!/\.ya?ml$/i.test(target)) {
+      if (!registryPacks.includes(target)) registryPacks.push(target);
+      continue;
+    }
+    const yml = await readFile(target, "utf-8").catch(() => null);
+    for (const r of yml === null ? [] : parseSemgrepRules(yml)) {
+      if (!localIds.includes(r.id)) localIds.push(r.id);
+      const fits = !lang || r.languages.length === 0 || r.languages.some((l) => l === lang || l === "generic" || l === "regex");
+      if (fits && !rules.some((x) => x.id === r.id)) rules.push(r);
+    }
+  }
+  return { rules, registryPacks, localIds };
+}
+
 /**
  * I/O (prompt 285, deneme 305): Faz 13'ün dosyaya daraltılabilen semgrep taramalarını (`scoped_cmd_template`; tek kaynak Faz 13
  * tanımı) verilen dosyalarda `--json` ile koşar. Kapı olayı yazmaz (Faz 13'ün `-fail` olayı hükmü açar); çağıran kendi olayını yazar.
@@ -1608,9 +1690,7 @@ export async function scanFilesForSecurity(
   // çağıran fazları seçer; varsayılan bugünkü gibi yalnız Faz 13.
   phases: readonly PhaseId[] = [13],
 ): Promise<FileSecurityScan> {
-  const scans = phases.flatMap((p) => getSpec(p)?.mechanical_config?.extra_scans ?? []).filter(
-    (e) => e.scoped_cmd_template?.includes("{files}") && /\bsemgrep\b/.test(e.scoped_cmd_template),
-  );
+  const scans = fileScopedSemgrepScans(phases);
   if (scans.length === 0 || files.length === 0) return { kind: "skipped", skipped: [`Faz ${phases.join(", ")}'te dosyaya daraltılabilen tarama yok`] };
   // Faz 13 ile aynı dışlama dosyası (semgrep'in varsayılanı `tests/` klasörünü atlar; MyCL'inki atlamaz).
   await ensureSemgrepIgnore(cwd).catch(() => "present" as const);

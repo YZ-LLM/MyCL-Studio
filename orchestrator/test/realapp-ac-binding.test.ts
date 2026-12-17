@@ -132,7 +132,7 @@ describe("bağımsız yazım: birden çok hak, olgular sonrakine girer, eski bek
   it("kablolama: döngü, bağ denetimi koşudan önce, sınıflandırma, hak dolunca son düşüş (uygulama onarımı yolu)", () => {
     const body = vf.slice(vf.indexOf("export async function independentRealAppRewrite("), vf.indexOf("export function buildBugGateSystemPrompt("));
     expect(body).toContain("for (let attempt = 1; attempt <= VERIFY_INDEPENDENT_MAX_ATTEMPTS; attempt++) {");
-    expect(body).toContain("independentRewriteNote(specRel) + independentFactsNote(facts);");
+    expect(body).toContain("independentRewriteNote(specRel) + independentFactsNote(facts) + scanNote;");
     expect(body.indexOf("const unbound = acBindingErrors(content, new Set(acs.map((a) => a.id)));")).toBeLessThan(
       body.indexOf("const run = await runGeneratedTest(root, specRel);"),
     );

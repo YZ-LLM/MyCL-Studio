@@ -109,18 +109,18 @@ describe("doğrulama dosyası yazıldığı adımda taranır (kaynağında önle
     expect(at("const sec = await ensureSecureSpec(state.project_root, specRel,")).toBeLessThan(at("const firstRun = await runGeneratedTest(state.project_root, specRel);"));
     expect(core).toContain("const rebound = sec.rewritten && sec.findings.length === 0 ? acBindingErrors(await safeRead(specAbs), new Set(acs.map((a) => a.id))) : [];");
     expect(core).toContain(
-      'if (sec.findings.length > 0 || rebound.length > 0) { await rm(specAbs, { force: true }); return { result: (aborted() ? null : await rewrite([sec.findings.length > 0 ? securityFact(sec.findings) : unboundFact(rebound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } }; }',
+      'if (sec.findings.length > 0 || rebound.length > 0) { await rm(specAbs, { force: true }); return { result: (aborted() ? null : await rewrite([sec.findings.length > 0 ? securityFact(sec.seen) : unboundFact(rebound)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } }; }',
     );
     expect(vf).toContain("await regenerate(");
     expect(vf).toContain("Rewrite ${specRel} without the flagged code and keep every assertion. ${PLAIN_TEXT_MATCH_RULE}");
   });
   it("onarım turundan sonra geçen içerik de taranır; bağımsız yazımın her denemesi koşmadan taranır", () => {
     expect(vf).toContain(
-      'const late = beforeRepair !== null ? await securityFindingsOf(state.project_root, specRel, "repaired", budget.clean) : []; if (late.length > 0) { await rounds("pass"); await rm(specAbs, { force: true }); return { result: (aborted() ? null : await rewrite([securityFact(late)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } }; } await rounds("pass"); return { result: { outcome: "pass" } };',
+      'const late = beforeRepair !== null ? await securityFindingsOf(state.project_root, specRel, "repaired", budget.clean, budget.track) : []; if (late.length > 0) { await rounds("pass"); await rm(specAbs, { force: true }); return { result: (aborted() ? null : await rewrite([securityFact(budget.track.seen)])) ?? { outcome: "cannot_run", reason: "guard_tripped" } }; } await rounds("pass"); return { result: { outcome: "pass" } };',
     );
     const body = vf.slice(vf.indexOf("export async function independentRealAppRewrite("), vf.indexOf("export function buildBugGateSystemPrompt("));
-    expect(body.indexOf("const insecure = await securityFindingsOf(root, specRel, tag, p.clean);")).toBeGreaterThan(body.indexOf("const unbound = acBindingErrors("));
-    expect(body.indexOf("const insecure = await securityFindingsOf(root, specRel, tag, p.clean);")).toBeLessThan(body.indexOf("const run = await runGeneratedTest(root, specRel);"));
+    expect(body.indexOf("const insecure = await securityFindingsOf(root, specRel, tag, p.clean, p.track);")).toBeGreaterThan(body.indexOf("const unbound = acBindingErrors("));
+    expect(body.indexOf("const insecure = await securityFindingsOf(root, specRel, tag, p.clean, p.track);")).toBeLessThan(body.indexOf("const run = await runGeneratedTest(root, specRel);"));
     expect(body).toContain("await audit(`insecure ${tag} ${insecure[0]}`); await rm(specAbs, { force: true }); facts.push(securityFact(insecure)); continue;");
   });
   it("adım sonu süpürmesi: adımın değiştirdiği ve bulgusuz taranmamış doğrulama dosyası taranır, bulgu taşıyan silinir", () => {

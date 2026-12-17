@@ -1,5 +1,24 @@
 ## 2026-11-28
 
+- **Doğrulama testinin yazarı tarama kurallarını yazmadan önce bilir; bulgunun hepsi sonraki yazıma gider; aynı kural iki kez düşerse kayıtta ayrı olay (prompt 294).**
+  - Canlı kanıt (deneme 317, kitaplik-303, 82260a1, iş 2 "iade süresi 3→4"): `verify-security-scan written … mycl-swallowed-error-js`, `rewrite … unsafe-formatstring`, `attempt=1/3 … mycl-swallowed-error-js`, `attempt=2/3 … clean`; `realapp-verify-timing ms=1080933` (iş 1'de 132892).
+  - Kök (koddan):
+    - Yazar istemi (`buildBugGateSystemPrompt`) taramanın kurallarını taşımıyordu; tarama prompt 285 ve 289'da yalnız kapı olarak geldi.
+    - Yeniden yazım başka bir kurala takılınca (`ensureSecureSpec` tek yeniden yazım) dosya silinip bağımsız yazıma gidiliyordu. Oraya yalnız son bulgu gidiyordu, ilk bulgu (boş catch) unutuldu ve tekrarlandı.
+    - Süre: ilk yazım 6 dk, yeniden yazım 39 sn, iki bağımsız yazım 6 dk 10 sn ve 5 dk 6 sn. 18 dakikanın yaklaşık 11 dakikası bağımsız yazım yolu.
+  - Düzeltme:
+    - `scanRulesForFile` (tarama modülünde): `scanFilesForSecurity`'nin koştuğu semgrep komutlarındaki MyCL kural dosyalarını okur, dosyanın diline uymayanları düşürür; kayıt deposu paketlerini adıyla döndürür. Tarama seçimi tek işlevde (`fileScopedSemgrepScans`).
+    - `writerScanNote`: bu kurallar ve kayıt deposu paketlerinden bu projede bir testi daha önce düşürmüş kurallar (kayıttaki `verify-security-scan` satırlarından) ilk yazım istemine ve her bağımsız yazıma eklenir.
+    - Yeniden yazım istemi bulgunun kuralını, satırını ve kuralın istediğini açıkça ister. Her bağımsız yazım yolu adımın bulgularını alır (kural başına ilk satır, en çok beş).
+    - Aynı kural aynı adımda ikinci kez düşerse `verify-security-rule-repeat` olayı.
+  - Kural 15: yeni modül, kapı ya da rol yok. Kural listesi taramanın kendi tanımından okunur (ikinci kopya yok). Yeni olay yalnız kayıt satırı.
+  - Davranış regresyonu kontrolü:
+    - Tarama, yeniden yazım sayısı, bağımsız yazım hakları ve süpürme aynı.
+    - Kural dosyası okunamazsa not o dosyanın kuralları olmadan gider; tarama yine çalışır.
+    - Faz 8'in yeni test taraması değişmedi (denemelerdeki 22 taramanın hepsi temiz).
+    - İstem büyür: JS ve TS dosyası için 11 MyCL kuralı, yaklaşık 3 KB.
+  - Bırakılan açık: kayıt deposu paketlerinin (`auto`, `p/…`) kuralları önceden listelenemez. Bir kural projede ilk kez düşerse yine yazma anı taraması yakalar; sonraki işlerde yazar onu, taramanın ilk bulgusuysa bilir (kayıt satırı her taramanın yalnız ilk bulgusunu taşır).
+
 - **Faz 12 sayfa skoru üretim derlemesinde, alt sınır 90; kaldırılan özellik sonraki isteğe girmez; eski değeri sabitleyen ölçüt etki sorusu çıkarmaz (prompt 293).**
   - Canlı kanıt (deneme 316, kitaplik-303, 8043b71):
     - İki işte `perf-web-pass … sayfa performans skoru 49/100 (http://localhost:5173/)`: skor geliştirme sunucusundan, sınır 25.
