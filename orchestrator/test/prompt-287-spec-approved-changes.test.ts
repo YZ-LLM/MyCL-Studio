@@ -28,10 +28,10 @@ describe("A — dilim sonu eski test sorusu Faz 9 incelemesine bırakılır", ()
   it("dilim döngüsü kararı sliceOldTestOwner'dan alır; ertelemede soru yerine kayıt ve sohbet satırı", () => {
     const p8 = oneLine(src("phase-8.ts"));
     expect(p8).toContain('sliceOldTestOwner({ files, reported: new Set(reports.keys()), phase9Reviews: this.phase9WillReview() }) === "phase-9"');
-    // inceleme bulgusu: deneme anahtarı ya da düzeltme dönüşü Faz 9'u atlıyorsa soru bugünkü gibi
-    expect(p8).toContain("return this.cliMode && !trialSkipsPhase9(process.env) && !(this.state.fix_return?.skip_phases ?? []).includes(9);");
+    // prompt 288: deneme anahtarı Faz 9'u atlıyorsa ya da Faz 9 içindeki risk düzeltmesiyse soru bugünkü gibi; düzeltme dönüşünün atlaması engel değil
+    expect(p8).toContain("return this.cliMode && !trialSkipsPhase9(process.env) && this.state.current_phase === 8;");
     expect(p8).toContain("const files = allFiles.filter((f) => !this.deferredOldTests.has(key(f))); if (files.length === 0) return;");
-    expect(p8).toContain("await this.deferSliceOldTests(files, reports, slice.index, total, label); } else await this.settleSliceOldTests(lost, files, reports, label);");
+    expect(p8).toContain("await this.deferSliceOldTests(files, reports, `${slice.index}/${total}`, label); } else await this.settleSliceOldTests(lost, files, reports, label);");
   });
 });
 

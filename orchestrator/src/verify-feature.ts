@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { appendAudit } from "./audit.js";
+import { appendAudit, readAuditLog } from "./audit.js";
 import { createCodegenBackend } from "./codegen/backend.js";
 import type { CodegenOutcome } from "./base/codegen-controller.js";
 import type { ToolDef } from "./claude-api.js";
@@ -967,6 +967,16 @@ export function isRequestVerifySpec(rel: string, content: string, requestTs: num
 }
 
 /**
+ * SAF (prompt 288): hata analizinin yanlış bulduğu testin bu istekteki durumu, kullanıcıya giden cümle. Deneme 311'de istekte
+ * güncellenip akış sonu emniyetiyle geri yüklenen dosya için "MyCL'in bu istekte yazdığı bir test değil" deniyordu.
+ */
+export function wrongTestStatusText(s: { written: boolean; restored: boolean; unreadable: boolean }): string {
+  if (s.written) return "bu test MyCL'in bu istekte yazdığı ya da değiştirdiği bir test ama gerçek uygulama doğrulama testi değil (kaldırma yolu yalnız onun için)";
+  if (s.restored) return "bu, bu istekten önce var olan bir test; MyCL bu istekte onu güncelledi ama eski test emniyeti onu istek öncesi hâline geri yükledi";
+  return `bu, bu istekten önce var olan bir test; MyCL bu istekte onu yazmadı ya da değiştirmedi${s.unreadable ? " (dosya okunamadı)" : ""}`;
+}
+
+/**
  * Prompt 283 (denemeler 297, 301, 302): hata analizi yapıda "test yanlış" (`fault: "test"`) dedi ve yanlış test MyCL'in bu
  * istekte yazdığı doğrulama testiyse uygulamaya dokunulmaz; test kaldırılır. Gerçek uygulama doğrulaması akış sonunda onu
  * yalnız onaylı ölçütlerden, eski testin beklentileri girdi olmadan yeniden yazar (var olan bağımsız yazım yolu: bağ denetimi,
@@ -989,14 +999,12 @@ export async function retireWrongVerifySpec(
     // ileti MyCL'in bu istekte yazdığı düşman testi için "bu istekte yazdığı test değil" dedi): ileti dosyanın bu istekte yazılıp
     // yazılmadığını istek tabanına göre söyler; kaldırma yolu yalnız gerçek uygulama doğrulama testi içindir.
     const written = safe && content !== null ? ((await requestChangedFiles(state).catch(() => null)) ?? []).includes(rel) : false;
-    emitChatMessage(
-      "system",
-      `ℹ️ Hata analizi düşen testi yanlış buldu (${given.slice(0, 160)}); ` +
-        (written
-          ? "bu test MyCL'in bu istekte yazdığı ya da değiştirdiği bir test ama gerçek uygulama doğrulama testi değil (kaldırma yolu yalnız onun için)"
-          : `bu, MyCL'in bu istekte yazdığı bir test değil${content === null ? " (dosya okunamadı)" : ""}`) +
-        " — bugünkü onarım yolu sürüyor.",
-    );
+    // Prompt 288 (deneme 311): bu istekte güncellenip eski test emniyetiyle istek öncesi hâline geri yüklenen dosya "yazılmadı" sayılmaz.
+    const restored =
+      !written && requestTs !== undefined
+        ? (await readAuditLog(root).catch(() => [])).some((e) => (e.ts ?? 0) >= requestTs && /(?:^|-)old-test-restored$/.test(e.event) && (e.detail ?? "").includes(rel) && !(e.detail ?? "").includes("geri-alindi"))
+        : false;
+    emitChatMessage("system", `ℹ️ Hata analizi düşen testi yanlış buldu (${given.slice(0, 160)}); ${wrongTestStatusText({ written, restored, unreadable: content === null })} — bugünkü onarım yolu sürüyor.`);
     return null;
   }
   await rm(join(root, rel), { force: true });

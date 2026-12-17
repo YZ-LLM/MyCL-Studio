@@ -842,6 +842,24 @@ export function validatorSystemPrompt(f: DebateFinding, scopeText = ""): string 
   );
 }
 
+/** SAF (prompt 288): bulucu metninde okunabilir `findings` bloğu (dizisiyle) var mı. Boş dizi geçerli bir "bulgu yok" cevabıdır. */
+export function hasFindingsBlock(text: string): boolean {
+  return Array.isArray(extractKindBlock(text, ["findings"])?.findings);
+}
+
+/**
+ * SAF (prompt 288, deneme 311): bu istekte değişen ya da silinen eski test varken gerileme merceği okunabilir hüküm vermediyse
+ * Faz 9 geçmez. Onsuz ertelenen eski test kararı ("şartname istiyor") kayda geçmez; akış sonu emniyeti şartnamenin istediği
+ * güncellemeyi geri yükler ve iş kırmızıda döner. Dönüş: düşüş nedeni ya da null.
+ */
+export function regressionVerdictMissing(regressionRan: boolean, oldTestChanges: readonly unknown[] | null | undefined): string | null {
+  if (regressionRan || (oldTestChanges?.length ?? 0) === 0) return null;
+  return (
+    `Faz 9 gerileme merceği bu istekte değişen ${oldTestChanges!.length} eski test için okunabilir hüküm vermedi (bulucu düştüyse ya da blok vermediyse bir kez yeniden denendi) — ` +
+    "eski test kararı kayda geçmeden akış sürmez (sessiz düşüş yok)"
+  );
+}
+
 // export: Faz 9 son-savunma parser'ı — şekil-uyuşmazlığında bulguları düşürür; birim-testli (YZLLM 2026-07-14 denetim).
 export function parseFindings(text: string, axis: string): DebateFinding[] {
   const block = extractKindBlock(text, ["findings"]);
@@ -1176,17 +1194,26 @@ async function runFinderWave(
       withAgentRun({ label: a.label, group: "Faz 9 İnceleme — Bulucular", phase: 9 }, async () => {
         emitAgentEvent({ sub: "started", agent_label: a.label, agent_group: "Faz 9 İnceleme — Bulucular", phase: 9 });
         try {
-          const res = await runClaudeCli({
-            systemPrompt: withReadOnlyProject(finderSystemPrompt(a)),
-            userMessage,
-            modelId,
-            extraEnv,
-            cwd: projectRoot,
-            allowedTools: ["Read", "Grep", "Glob", "Bash"],
-            disallowedTools: READ_ONLY_DISALLOWED_TOOLS,
-            effort,
-            timeoutMs: FINDER_TIMEOUT_MS,
-          });
+          const call = () =>
+            runClaudeCli({
+              systemPrompt: withReadOnlyProject(finderSystemPrompt(a)),
+              userMessage,
+              modelId,
+              extraEnv,
+              cwd: projectRoot,
+              allowedTools: ["Read", "Grep", "Glob", "Bash"],
+              disallowedTools: READ_ONLY_DISALLOWED_TOOLS,
+              effort,
+              timeoutMs: FINDER_TIMEOUT_MS,
+            });
+          let res = await call();
+          // Prompt 288 (deneme 311): bulucu koştu ama okunabilir `findings` bloğu yok → bulguları ve eski test hükümleri sessizce
+          // düşerdi (gerileme merceğinin bulgusu kayboldu, şartname onaylı eski testler akış sonunda geri yüklendi). Metnin sonu
+          // izde görünür ve bulucu bir kez yeniden koşar; yine yoksa eksen başarısız sayılır (aşağıda).
+          if (!res.ok || !hasFindingsBlock(res.text)) {
+            log.warn("phase-9-debate", "bulucu düştü ya da okunabilir findings bloğu yok → bir kez yeniden", { axis: a.key, error: res.error, tail: res.text.slice(-1500) });
+            res = await call();
+          }
           // Prompt 190: bulucunun koşturduğu Bash komutları iz kaydına (yalnız gözlem; sonuç ve akış aynı).
           log.info("phase-9-debate", "bash komutları", {
             role: "bulucu",
@@ -1211,6 +1238,10 @@ async function runFinderWave(
     }
     if (!r.value.ok) {
       log.warn("phase-9-debate", "bulucu başarısız", { axis, error: r.value.error });
+      return;
+    }
+    if (!hasFindingsBlock(r.value.text)) {
+      log.warn("phase-9-debate", "bulucu iki denemede de okunabilir findings bloğu vermedi → eksen başarısız", { axis, tail: r.value.text.slice(-1500) });
       return;
     }
     axisOk++;
@@ -1275,18 +1306,13 @@ export async function runDebateReview(
   // FAIL-CLOSED (mahkeme, sahte-yeşil yasağı): Dalga 1 (temel eksenler) TÜMÜ patladıysa — ya da hiçbir eksen
   // koşmadıysa — "risk yok" SAYMA, Faz 9 fail etmeli. Dalga 1 essential (correctness/security temeli); onsuz
   // "temiz" iddiası anlamsız. (Eski "axisOk===0" 2-dalgada Dalga-2'nin tek blip'te sıfırlanmasını kaçırıyordu.)
-  if (wave1.axisOk === 0) {
-    return {
-      ok: false,
-      findings: [],
-      axisCount: DEBATE_AXES.length,
-      axisOk,
-      rawCount: 0,
-      confirmedCount: 0,
-      scopeBlockedCount: 0,
-      duplicateInventory: inv.summary,
-      reason: "Dalga-1 (temel) bulucular başarısız (CLI hatası?) — boş sonuç 'risk yok' sayılmaz (sahte-yeşil yasağı)",
-    };
+  // Prompt 288: değişen eski test varken gerileme merceğinin okunabilir hükmü yoksa da Faz 9 geçmez (`regressionVerdictMissing`).
+  const failReason =
+    wave1.axisOk === 0
+      ? "Dalga-1 (temel) bulucular başarısız (CLI hatası?) — boş sonuç 'risk yok' sayılmaz (sahte-yeşil yasağı)"
+      : regressionVerdictMissing(regressionText !== undefined, ctx.oldTestChanges);
+  if (failReason) {
+    return { ok: false, findings: [], axisCount: DEBATE_AXES.length, axisOk, rawCount: 0, confirmedCount: 0, scopeBlockedCount: 0, duplicateInventory: inv.summary, reason: failReason };
   }
   // GÖRÜNÜR kısmi-kapsam uyarısı (mahkeme, sessiz-atlama yasağı): bir eksen koşmadıysa "temiz" YANILTICI olabilir.
   if (axisOk < DEBATE_AXES.length) {

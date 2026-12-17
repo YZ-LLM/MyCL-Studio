@@ -157,6 +157,8 @@ import {
   fixRouteKind,
   fixReturnSkips,
   fixReturnStep,
+  oldTestsAwaitPhase9,
+  requestIdentityOf,
   queuedBehindParkedMessage,
   MATCHED_TASK_NOT_STARTED,
   envBlockParkedNotice,
@@ -10569,6 +10571,20 @@ async function refuseFlowEnd(state: State, cur: PhaseId): Promise<void> {
   }).catch((e: unknown) => log.warn("orchestrator", "flow-end-refused yazılamadı", e));
 }
 
+/**
+ * I/O (prompt 288, deneme 311): düzeltme dönüşünün faz adımı (`fixReturnStep`). Faz 8 bu istekte eski test kararını Faz 9'a
+ * bıraktıysa ve ondan sonra Faz 9 tamamlanmadıysa Faz 9 atlanmaz ("keep": işaret durur, sonraki atlamalar bugünkü gibi) — karar
+ * onsuz kayda geçmez ve akış sonu emniyeti şartnamenin istediği güncellemeyi geri yükler.
+ */
+async function fixReturnStepWithOldTests(state: State, next: PhaseId): Promise<ReturnType<typeof fixReturnStep>> {
+  const step = fixReturnStep(state.fix_return, next, state.iteration_count ?? 1);
+  if (step !== "skip" || next !== 9) return step;
+  const since = requestIdentityOf(state).ts ?? state.iteration_started_at ?? 0;
+  if (!oldTestsAwaitPhase9(await readAuditLog(state.project_root).catch(() => []), since)) return step;
+  emitChatMessage("system", "ℹ️ Düzeltme dönüşü: Faz 8 eski test kararını Faz 9'a bıraktı; Faz 9 gerileme incelemesi bu yüzden yeniden koşuyor.");
+  return "keep";
+}
+
 async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
   if (!runtime.state || !runtime.config) return;
   // Narrowing — döngü içinde runtime.state assignments TS'in null-check'ini bozar.
@@ -10831,7 +10847,7 @@ async function advanceToNextPhaseInner(from: PhaseId): Promise<void> {
     // akış kesin kapılara (10-16) döner. Karar saf işlevde (fixReturnStep); bayat ya da tüketilmiş işaret faz atlatmaz.
     // Olay adı bilerek `phase-N-…` değil: hüküm bu fazın son sonucunu ana geçişteki tamamlanmadan okur.
     {
-      const step = fixReturnStep(state.fix_return, next, state.iteration_count ?? 1);
+      const step = await fixReturnStepWithOldTests(state, next);
       if (step === "consume") {
         // Prompt 181: hedef kesin kapı fazına girene kadar işaret (faz atlatmadan) taşınır — o girişte bütçe istisnası okur.
         const carried = carriedFixReturn(state.fix_return, next, state.iteration_count ?? 1);

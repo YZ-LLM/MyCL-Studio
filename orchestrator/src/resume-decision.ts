@@ -336,6 +336,26 @@ export function fixReturnStep(
   return flag.skip_phases.includes(next) ? "skip" : "keep";
 }
 
+/** Prompt 288: Faz 8'in eski test kararını Faz 9'a bıraktığı olay (adı `phase-8.ts`'teki `PHASE8_OLD_TEST_DEFERRED_EVENT` ile aynı; test bağlar). */
+export const OLD_TEST_DEFERRED_EVENT_NAME = "phase-8-old-test-deferred";
+
+/**
+ * SAF (prompt 288, deneme 311): bu istekte Faz 8'in Faz 9'a bıraktığı eski test kararı, ondan sonra tamamlanan bir Faz 9 olmadan
+ * duruyor mu. Duruyorsa düzeltme dönüşü Faz 9'u atlamaz: gerileme merceği kararı kayda geçirir; atlanırsa akış sonu emniyeti
+ * şartnamenin istediği güncellemeyi geri yükler. `since`: istek başı (sürdürülen işte ilk denemenin başı).
+ */
+export function oldTestsAwaitPhase9(events: ReadonlyArray<{ event: string; ts?: number }>, since: number): boolean {
+  let deferred = 0;
+  let reviewed = 0;
+  for (const e of events) {
+    const ts = e.ts ?? 0;
+    if (ts < since) continue;
+    if (e.event === OLD_TEST_DEFERRED_EVENT_NAME) deferred = Math.max(deferred, ts);
+    else if (e.event === "phase-9-complete") reviewed = Math.max(reviewed, ts);
+  }
+  return deferred > reviewed;
+}
+
 /**
  * SAF (prompt 114): işletim sistemi engelinden sonra kullanıcının adımı. Akış park eder; ▶ Çalıştır düğmesi uygulamayı
  * başlatır, işi sürdürmez — işi sürdüren `devam`dır.

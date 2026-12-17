@@ -2750,7 +2750,7 @@ export class Phase8Controller {
           // Prompt 287 (denemeler 309/310: bu sorular Faz 9 gerileme merceğinin sorusuz "şartname istiyor" hükmüyle aynıydı):
           // ajan her dosyayı "şartname istiyor" diye bildirdiyse karar Faz 9'un bağımsız merceğine kalır, şimdi sorulmaz.
           if (sliceOldTestOwner({ files, reported: new Set(reports.keys()), phase9Reviews: this.phase9WillReview() }) === "phase-9") {
-            await this.deferSliceOldTests(files, reports, slice.index, total, label);
+            await this.deferSliceOldTests(files, reports, `${slice.index}/${total}`, label);
           } else await this.settleSliceOldTests(lost, files, reports, label);
         }
         const cmd = await this.sliceTestCmd();
@@ -2836,10 +2836,52 @@ export class Phase8Controller {
 
   /**
    * Prompt 287 (inceleme bulgusu): Faz 9'un gerileme merceği bu istekte koşacak mı — ana model CLI ile koşuyor, deneme anahtarı
-   * Faz 9'u atlamıyor ve düzeltme dönüşü Faz 9'u atlanacaklara koymamış. Koşmayacaksa dilim sonu sorusu bugünkü gibi sorulur.
+   * Faz 9'u atlamıyor. Prompt 288: düzeltme dönüşünün Faz 9 atlaması artık engel değil — Faz 8 kararı bıraktıysa ana döngü Faz 9'u
+   * atlamaz (`oldTestsAwaitPhase9`). Faz 9 içindeki risk düzeltmesinde (`current_phase` 9) arkadan mercek gelmez: erteleme yok.
+   * Koşmayacaksa soru bugünkü gibi sorulur.
    */
   private phase9WillReview(): boolean {
-    return this.cliMode && !trialSkipsPhase9(process.env) && !(this.state.fix_return?.skip_phases ?? []).includes(9);
+    return this.cliMode && !trialSkipsPhase9(process.env) && this.state.current_phase === 8;
+  }
+
+  /**
+   * Prompt 288 (işlev boyu): düzeltme kipinin eski test ölçüsü — düzeltme yedeğine göre ihlaller; ajan her dosyayı "eski beklenti
+   * geçersiz" diye bildirdiyse karar Faz 9'a kalır (ana Faz 8 geçişi) ya da tek soruyla sorulur. Dönüş: kalan ihlaller.
+   */
+  private async fixOldTestViolations(): Promise<IntegrityViolation[]> {
+    const snap = this.fixSnapshot!;
+    let integ = await integrityOf(this.state, [], snap, { requestAcTests: this.gateFixFailedPhase !== null });
+    // Hesaplanamayan karşılaştırmalar görünür yazılır (kapı düzeltmesiyle aynı satır ve denetim olayı; kural 4).
+    await reportIntegrityGaps(this.state.project_root, 8, integ);
+    let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
+    // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur. Hepsi "evet" → onay
+    // kaydı yazılır, ölçü yeniden yapılır.
+    const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
+    if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {
+      const files = [...new Set(oldViolations.map((v) => v.file))];
+      // Prompt 288 (deneme 311): ana Faz 8 geçişindeki düzeltmede (hata analizinin "eski testleri onaylı değere güncelle" dönüşü)
+      // karar dilim sonundaki gibi Faz 9'un bağımsız merceğine kalır; ana döngü bunun için Faz 9'u atlamaz (`oldTestsAwaitPhase9`).
+      if (this.phase9WillReview()) {
+        await this.deferSliceOldTests(files, reports, "fix", "Faz 8 düzeltmesi");
+        oldViolations = [];
+      } else {
+        // Prompt 286: bütün dosyalar için tek soru.
+        const ds = await askOldTestChangesConsent(this.state, this.config, files.map((f) => ({ file: f, oldExpectation: reports.get(f)!.oldExpectation, newBehavior: reports.get(f)!.newBehavior, approvedLoss: oldViolations.filter((v) => v.file === f).flatMap((v) => v.lost ?? []) })));
+        const allYes = files.every((f) => ds.get(f) === "yes");
+        await appendAudit(this.state.project_root, {
+          ts: Date.now(),
+          phase: 8,
+          event: "phase-8-old-test-consent",
+          caller: "mycl-orchestrator",
+          detail: `${allYes ? "yes" : "no"} ${files.join(", ")}`.slice(0, 300),
+        });
+        if (allYes) {
+          integ = await integrityOf(this.state, [], snap, { requestAcTests: this.gateFixFailedPhase !== null });
+          oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
+        }
+      }
+    }
+    return oldViolations;
   }
 
   /** Prompt 287: dilim sonunda Faz 9'a bırakılan dosya ve bildirim (aynı karar için kayıt ve ileti bir kez). */
@@ -2849,8 +2891,7 @@ export class Phase8Controller {
   private async deferSliceOldTests(
     allFiles: readonly string[],
     reports: ReadonlyMap<string, { oldExpectation: string; newBehavior: string }>,
-    index: number,
-    total: number,
+    where: string,
     label: string,
   ): Promise<void> {
     // İnceleme bulgusu: aynı dilimin sonraki dönüşleri aynı kaybı yeniden bulur; aynı dosya ve bildirim için ikinci kayıt ve ileti yok.
@@ -2863,7 +2904,7 @@ export class Phase8Controller {
       phase: 8,
       event: PHASE8_OLD_TEST_DEFERRED_EVENT,
       caller: "mycl-orchestrator",
-      detail: `slice=${index}/${total} | ${files.map((f) => `${f} :: ${reports.get(f)?.newBehavior ?? ""}`).join(" | ")}`.slice(0, 400),
+      detail: `slice=${where} | ${files.map((f) => `${f} :: ${reports.get(f)?.newBehavior ?? ""}`).join(" | ")}`.slice(0, 400),
     });
     emitChatMessage(
       "system",
@@ -3877,30 +3918,7 @@ export class Phase8Controller {
       await reportIntegrityGaps(this.state.project_root, 8, { violations: [], unverified: [], oldTestsUnknown: "düzeltme yedeği yok" });
     }
     if (gate.pass && this.isFixMode && this.fixSnapshot && this.fixSnapshot.method !== "none") {
-      let integ = await integrityOf(this.state, [], this.fixSnapshot, { requestAcTests: this.gateFixFailedPhase !== null });
-      // Hesaplanamayan karşılaştırmalar görünür yazılır (kapı düzeltmesiyle aynı satır ve denetim olayı; kural 4).
-      await reportIntegrityGaps(this.state.project_root, 8, integ);
-      let oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
-      // Ajan her ihlal dosyası için "eski beklenti bu düzeltmeyle geçersiz" bildirdiyse kullanıcıya sorulur. Hepsi "evet" → onay
-      // kaydı yazılır, ölçü yeniden yapılır.
-      const reports = new Map(parseOldTestObsoleteMarkers(this.agentText).map((r) => [r.file, r] as const));
-      if (oldViolations.length > 0 && oldViolations.every((v) => v.kind === "old-test-expectation" && reports.has(v.file))) {
-        const files = [...new Set(oldViolations.map((v) => v.file))];
-        // Prompt 286: bütün dosyalar için tek soru.
-        const ds = await askOldTestChangesConsent(this.state, this.config, files.map((f) => ({ file: f, oldExpectation: reports.get(f)!.oldExpectation, newBehavior: reports.get(f)!.newBehavior, approvedLoss: oldViolations.filter((v) => v.file === f).flatMap((v) => v.lost ?? []) })));
-        const allYes = files.every((f) => ds.get(f) === "yes");
-        await appendAudit(this.state.project_root, {
-          ts: Date.now(),
-          phase: 8,
-          event: "phase-8-old-test-consent",
-          caller: "mycl-orchestrator",
-          detail: `${allYes ? "yes" : "no"} ${files.join(", ")}`.slice(0, 300),
-        });
-        if (allYes) {
-          integ = await integrityOf(this.state, [], this.fixSnapshot, { requestAcTests: this.gateFixFailedPhase !== null });
-          oldViolations = integ.violations.filter((v) => v.kind === "old-test-expectation" || v.kind === "request-ac-test");
-        }
-      }
+      const oldViolations = await this.fixOldTestViolations();
       if (oldViolations.length > 0) {
         const reasons = oldViolations.map((v) => v.reason);
         this.lastFailReason = `${oldViolations.some((v) => v.kind === "request-ac-test") ? "request acceptance-criterion test changed" : "old test changed"}: ${reasons.join("; ")}`.slice(0, 600);
