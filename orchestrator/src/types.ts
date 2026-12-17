@@ -993,6 +993,11 @@ export interface Phase3ImpactItem {
   /** Önceki ölçütün imzası (`normalizeBehaviorSig`; Faz 8 kapısıyla eşleşme). */
   sig: string;
   unit?: string;
+  /**
+   * Prompt 287: ölçütün yazıldığı önceki istekler (iter-spec etiketi ve AC kimliği). Bu isteğin istediği ya da kullanıcının kabul
+   * ettiği değişiklikte o isteğin MyCL imzalı doğrulama testindeki aynı AC bloğu şartname onayıyla güncellenir ya da silinir.
+   */
+  sources?: Array<{ label: string; ac: string }>;
 }
 
 /** Prompt 178: Faz 3 etki analizi (bkz. `State.phase3_impact`). */

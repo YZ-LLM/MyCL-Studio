@@ -63,6 +63,7 @@ import { parseAcRecords, type AcRecord } from "./behavior-consent.js";
 import { readApprovedSpec } from "./phase-artifacts.js";
 import { bracketEnd, testBlocks } from "./planned-deletion.js";
 import { scanFilesForSecurity } from "./base/mechanical-runner.js";
+import { requestChangedFiles } from "./fix/scope.js";
 
 const execAsync = promisify(exec);
 // Prompt 131: yeni test iki kez koşar (--repeat-each=2); test başına 30 sn sınırla iki koşu + tarayıcı açılışı 90 sn'yi aşabilir.
@@ -984,11 +985,17 @@ export async function retireWrongVerifySpec(
   const content = safe ? await readFile(join(root, rel), "utf-8").catch(() => null) : null;
   const requestTs = requestIdentityOf(state).ts;
   if (content === null || requestTs === undefined || !isRequestVerifySpec(rel, content, requestTs)) {
-    // Sessiz düşüş yok: hüküm kayıtta "test" diyor; neden kaldırılmadığı ve bugünkü yolun sürdüğü görünür.
+    // Sessiz düşüş yok: hüküm kayıtta "test" diyor; neden kaldırılmadığı ve bugünkü yolun sürdüğü görünür. Prompt 287 (deneme 310:
+    // ileti MyCL'in bu istekte yazdığı düşman testi için "bu istekte yazdığı test değil" dedi): ileti dosyanın bu istekte yazılıp
+    // yazılmadığını istek tabanına göre söyler; kaldırma yolu yalnız gerçek uygulama doğrulama testi içindir.
+    const written = safe && content !== null ? ((await requestChangedFiles(state).catch(() => null)) ?? []).includes(rel) : false;
     emitChatMessage(
       "system",
-      `ℹ️ Hata analizi düşen testi yanlış buldu (${given.slice(0, 160)}); bu, MyCL'in bu istekte yazdığı doğrulama testi değil` +
-        `${content === null ? " (dosya okunamadı)" : ""} — bugünkü onarım yolu sürüyor.`,
+      `ℹ️ Hata analizi düşen testi yanlış buldu (${given.slice(0, 160)}); ` +
+        (written
+          ? "bu test MyCL'in bu istekte yazdığı ya da değiştirdiği bir test ama gerçek uygulama doğrulama testi değil (kaldırma yolu yalnız onun için)"
+          : `bu, MyCL'in bu istekte yazdığı bir test değil${content === null ? " (dosya okunamadı)" : ""}`) +
+        " — bugünkü onarım yolu sürüyor.",
     );
     return null;
   }

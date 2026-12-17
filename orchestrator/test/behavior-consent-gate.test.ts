@@ -277,15 +277,26 @@ describe("runBehaviorConsentGate — etki analizinin korunuyor (at_risk) dediği
     expect(kept[0]).not.toMatch(/değiştirildi|onaylandı/);
   });
 
-  it("aynı çift, etki maddesi changes iken (istenmiş ya da istenmemiş) bugünkü gibi sorulur", async () => {
-    for (const requested of [true, false]) {
+  it("aynı çift, etki maddesi istenmemiş changes iken bugünkü gibi sorulur", async () => {
+    const root = await setupProject([DUP_NEW], [DUP_OLD]);
+    const state = { ...makeState(root), phase3_impact: impactOf([DUP_OLD], { E1: "changes" }, { requested: false }) } as State;
+    const { askCount, questions, chats } = await driveGate(state, YES);
+    expect(askCount).toBe(1);
+    expect(questions[0]).toContain(`• Şu an: ${priorPhrase(DUP_OLD)}`);
+    expect(chats.some((t) => t.includes(KEPT_TEXT))).toBe(false);
+    expect(state.pending_behavior_consent_note).toContain("- CHANGE — from:");
+  });
+
+  it("prompt 287: isteğin açıkça istediği changes ya da breaks maddesi sorulmaz; onay kaydı ve not yazılır, ileti görünür", async () => {
+    for (const effect of ["changes", "breaks"] as const) {
       const root = await setupProject([DUP_NEW], [DUP_OLD]);
-      const state = { ...makeState(root), phase3_impact: impactOf([DUP_OLD], { E1: "changes" }, { requested }) } as State;
-      const { askCount, questions, chats } = await driveGate(state, YES);
-      expect(askCount).toBe(1);
-      expect(questions[0]).toContain(`• Şu an: ${priorPhrase(DUP_OLD)}`);
-      expect(chats.some((t) => t.includes(KEPT_TEXT))).toBe(false);
+      const state = { ...makeState(root), phase3_impact: impactOf([DUP_OLD], { E1: effect }, { requested: true }) } as State;
+      const { proceed, askCount, chats } = await driveGate(state, YES);
+      expect(proceed).toBe(true);
+      expect(askCount).toBe(0);
+      expect((await readBehaviorConsent(root)).map((r) => r.decision)).toEqual(["yes"]);
       expect(state.pending_behavior_consent_note).toContain("- CHANGE — from:");
+      expect(chats.some((t) => t.startsWith("ℹ️ İsteğin açıkça istediği ya da Faz 3'teki etki sorusunda onayladığın 1 davranış değişikliği yeniden sorulmadı:"))).toBe(true);
     }
   });
 

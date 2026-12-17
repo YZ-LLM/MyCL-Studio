@@ -53,11 +53,15 @@ describe("saf işlev (prompt 210)", () => {
     expect(s).toContain("- changes (NOT requested): price is shown as 10 TL");
     expect(s).toContain("The user accepted the NOT requested changes above and asked to continue.");
   });
-  it("istenmemiş ve kabul edilmemiş, at_risk ve breaks girmez → boş", () => {
+  it("prompt 287: isteğin istediği kaldırma (breaks) ve kabul edilen istenmemiş kaldırma bölüme girer; istenmemiş kabulsüz girmez", () => {
+    expect(requestedChangesContextForAgent(st(impact([item({ effect: "breaks", statement: "late badge" })])))).toContain("- breaks (requested by the user): late badge");
+    expect(requestedChangesContextForAgent(st(impact([item({ effect: "breaks", requested: false })], { escalate: true, decision: "continue" })))).toContain("- breaks (NOT requested)");
+    expect(requestedChangesContextForAgent(st(impact([item({ effect: "breaks", requested: false })], { escalate: true })))).toBe("");
+  });
+  it("istenmemiş ve kabul edilmemiş, at_risk girmez → boş", () => {
     expect(requestedChangesContextForAgent(st(impact([item({ requested: false })], { escalate: true })))).toBe("");
     expect(requestedChangesContextForAgent(st(impact([item({ requested: false })], { escalate: true, decision: "revise" })))).toBe("");
     expect(requestedChangesContextForAgent(st(impact([item({ effect: "at_risk" })])))).toBe("");
-    expect(requestedChangesContextForAgent(st(impact([item({ effect: "breaks" })], { escalate: true, decision: "continue" })))).toBe("");
     // karışık: yalnız listedeki madde girer
     const s = requestedChangesContextForAgent(st(impact([item({ effect: "at_risk", statement: "RISKY" }), item({ statement: "KEPT" })])));
     expect(s).toContain("KEPT");

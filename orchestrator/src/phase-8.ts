@@ -25,7 +25,8 @@ import {
 } from "./phase-8-local-writer.js";
 import { modelCallLog } from "./agent-trace.js";
 import { heatGuardNotice, readThermalLevel } from "./heat-guard.js";
-import { E2E_UNIQUE_DATA_RULES } from "./playwright-setup.js";
+import { E2E_UNIQUE_DATA_RULES, PLAIN_TEXT_MATCH_RULE } from "./playwright-setup.js";
+import { VERIFY_SECURITY_SCAN_EVENT } from "./verify-feature.js";
 import { exec } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -34,7 +35,7 @@ import { promisify } from "node:util";
 import { appendAudit, appendHandoff, readAuditLog, readAuditLogTail } from "./audit.js";
 import { currentSpecPath, currentSpecRelPath } from "./devs-paths.js";
 import { readSpecForGate, verifyApprovedSpec } from "./phase-artifacts.js";
-import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd } from "./base/mechanical-runner.js";
+import { isMissingCommand, isSpawnEnvFailure, resolveMechanicalCmd, scanFilesForSecurity } from "./base/mechanical-runner.js";
 import {
   mutationAttemptDetail,
   mutationFixRequest,
@@ -52,7 +53,7 @@ import {
   type LineMutation,
 } from "./test-validity.js";
 import { adversarialTimingDetail, attemptedRemovals, runAdversarialTester, type AdversarialResult } from "./adversarial-test.js";
-import { gateFixReproExemptPhase } from "./resume-decision.js";
+import { gateFixReproExemptPhase, trialSkipsPhase9 } from "./resume-decision.js";
 import { createCodegenBackend, type CodegenBackend } from "./codegen/backend.js";
 import { isClaudeAvailable } from "./codegen/cli-backend.js";
 import { backendForRole, type MyclConfig, cliMissingRemedy, isLocalWriterSelected, phase8WriterOf, type Phase8WriterConfig } from "./config.js";
@@ -64,7 +65,7 @@ import {
   isRuntimeProdFile,
 } from "./file-classify.js";
 import { DENY_SEGMENTS, listProjectFilesStrict } from "./prototype-cache.js";
-import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef, lineDeltaBetweenTrees, readFileAtRef, snapshotWorkTree } from "./git.js";
+import { addedLinesSinceRefWithCopies, fileExistsAtRef, getChangedFiles, getChangedLineNumbers, getDiffSinceRef, lineDeltaBetweenTrees, readFileAtRef, snapshotWorkTree, statusChangesSinceIterationBase } from "./git.js";
 import { safeEnv } from "./safe-env.js";
 
 const execAsync = promisify(exec);
@@ -132,6 +133,7 @@ import {
   OLD_TEST_FIX_NOTE,
   OLD_TEST_OBSOLETE_MARKER,
   oldTestGuardContext,
+  OLD_TEST_DELETED_MARK,
   type IntegrityViolation,
   parseOldTestObsoleteMarkers,
   reportIntegrityGaps,
@@ -142,7 +144,7 @@ import {
   type PostFixInstall,
 } from "./gate-autofix.js";
 import { fmtMin, phaseBudgetExceededNow } from "./phase-budget.js";
-import { askConsentChoice, askOldTestChangesConsent } from "./behavior-consent-gate.js";
+import { approvedOldTestLosses, askConsentChoice, askOldTestChangesConsent } from "./behavior-consent-gate.js";
 import { normalizeBehaviorSig, parseAcRecords, readBehaviorConsent } from "./behavior-consent.js";
 import { restartDevServerSimple, uiBuiltByPipeline } from "./smoke-test.js";
 import { realAppStepEligible } from "./mechanical-skip-signal.js";
@@ -2416,6 +2418,19 @@ export function sliceOldTestStep(p: { files: readonly string[]; reported: Readon
   return p.tries > SLICE_MAX_RETURNS ? "ask" : "return";
 }
 
+/** Prompt 287: dilim sonundaki eski test kararının Faz 9'a bırakıldığı iz olayı. */
+export const PHASE8_OLD_TEST_DEFERRED_EVENT = "phase-8-old-test-deferred";
+
+/**
+ * SAF (prompt 287): dilim sonunda sorulacak eski test kararının sahibi. Ajan HER dosyayı "şartname istiyor" diye bildirdiyse ve
+ * Faz 9'un çok ajanlı incelemesi (gerileme merceği) koşacaksa karar oradadır: mercek "şartname istiyor" derse sorusuz onaylar
+ * (`recordRegressionOldTestApprovals`), demezse düzeltme riski açar ve onarım turu eski testi korur ya da sorar. Bildirimsiz dosya
+ * varsa (geri dönüş hakkı bitmiş) ya da mercek koşmayacaksa bugünkü soru sorulur. Akış sonu emniyeti ikisinde de son ölçüdür.
+ */
+export function sliceOldTestOwner(p: { files: readonly string[]; reported: ReadonlySet<string>; phase9Reviews: boolean }): "phase-9" | "ask" {
+  return p.phase9Reviews && p.files.length > 0 && p.files.every((f) => p.reported.has(f)) ? "phase-9" : "ask";
+}
+
 /** SAF: dilim sonu denetim ayrıntısı (sıra, plan, ölçüt, satır, deneme, durum, süre). */
 export function sliceEndDetail(p: {
   index: number;
@@ -2514,6 +2529,8 @@ export class Phase8Controller {
   private fixDeletePaths: string[] = [];
   /** Prompt 174 B: geri alma kararına giden eski test ihlalleri (bir kez tüketilir). */
   private oldTestViolationsForRevert: string[] = [];
+  /** Prompt 287: bu geçişte bulgusuz taranan yeni test dosyalarının içeriği (aynı içerik yeniden taranmaz). */
+  private securityClean = new Map<string, string>();
   // YZLLM 2026-06-12: regresyon baseline — fix ÖNCESİ tam-suite'in fail seti (+ yeşil miydi). Anchor fix SONRASI
   // yalnız YENİ düşen testte fail eder; önceden-kırık/alakasız fix'in suçu sayılmaz. null = baseline kurulamadı
   // (test komutu yok / runner ayrıştırılamadı) → anchor mutlak davranışa düşer (güvenli).
@@ -2730,7 +2747,11 @@ export class Phase8Controller {
             );
             continue;
           }
-          await this.settleSliceOldTests(lost, files, reports, label);
+          // Prompt 287 (denemeler 309/310: bu sorular Faz 9 gerileme merceğinin sorusuz "şartname istiyor" hükmüyle aynıydı):
+          // ajan her dosyayı "şartname istiyor" diye bildirdiyse karar Faz 9'un bağımsız merceğine kalır, şimdi sorulmaz.
+          if (sliceOldTestOwner({ files, reported: new Set(reports.keys()), phase9Reviews: this.phase9WillReview() }) === "phase-9") {
+            await this.deferSliceOldTests(files, reports, slice.index, total, label);
+          } else await this.settleSliceOldTests(lost, files, reports, label);
         }
         const cmd = await this.sliceTestCmd();
         const r = cmd ? await this.runCmdResult(cmd) : null;
@@ -2811,6 +2832,44 @@ export class Phase8Controller {
     if (before === null) return [];
     const m = await measureOldTestLosses(this.state).catch(() => null);
     return m && m.ok ? m.violations.filter((v) => !before.has(oldTestLossKey(v))) : [];
+  }
+
+  /**
+   * Prompt 287 (inceleme bulgusu): Faz 9'un gerileme merceği bu istekte koşacak mı — ana model CLI ile koşuyor, deneme anahtarı
+   * Faz 9'u atlamıyor ve düzeltme dönüşü Faz 9'u atlanacaklara koymamış. Koşmayacaksa dilim sonu sorusu bugünkü gibi sorulur.
+   */
+  private phase9WillReview(): boolean {
+    return this.cliMode && !trialSkipsPhase9(process.env) && !(this.state.fix_return?.skip_phases ?? []).includes(9);
+  }
+
+  /** Prompt 287: dilim sonunda Faz 9'a bırakılan dosya ve bildirim (aynı karar için kayıt ve ileti bir kez). */
+  private deferredOldTests = new Set<string>();
+
+  /** Prompt 287: karar Faz 9'a bırakıldı — değişiklik kalır, iz kaydı ve görünür satır (soru yok). */
+  private async deferSliceOldTests(
+    allFiles: readonly string[],
+    reports: ReadonlyMap<string, { oldExpectation: string; newBehavior: string }>,
+    index: number,
+    total: number,
+    label: string,
+  ): Promise<void> {
+    // İnceleme bulgusu: aynı dilimin sonraki dönüşleri aynı kaybı yeniden bulur; aynı dosya ve bildirim için ikinci kayıt ve ileti yok.
+    const key = (f: string) => `${f}\u0000${reports.get(f)?.newBehavior ?? ""}`;
+    const files = allFiles.filter((f) => !this.deferredOldTests.has(key(f)));
+    if (files.length === 0) return;
+    for (const f of files) this.deferredOldTests.add(key(f));
+    await appendAudit(this.state.project_root, {
+      ts: Date.now(),
+      phase: 8,
+      event: PHASE8_OLD_TEST_DEFERRED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `slice=${index}/${total} | ${files.map((f) => `${f} :: ${reports.get(f)?.newBehavior ?? ""}`).join(" | ")}`.slice(0, 400),
+    });
+    emitChatMessage(
+      "system",
+      `🧪 ${label}: daha önce var olan ${files.length} testi şartnamenin istediği değişiklik olarak güncelledi (${files.join(", ").slice(0, 200)}). ` +
+        "Bunu Faz 9'un bağımsız gerileme incelemesi şartnameye karşı denetleyecek; şimdi soru sorulmuyor.",
+    );
   }
 
   /**
@@ -4269,6 +4328,13 @@ export class Phase8Controller {
         deletedTestFiles = changed.filter(
           (p) => isTestPath(p) && !existsSync(join(this.state.project_root, p)),
         );
+        // Prompt 287 (deneme 309: onarım planı şartnamenin kaldırdığı özelliğin doğrulama dosyasını sildi, onay zinciri silmeyi
+        // onayladı ama bu karar "düzeltme test dosyası silmiş" diye yine geri aldı): bu istekte silinmesi onaylanmış (şartname, plan
+        // ya da kullanıcı onayı; kayıt `<deleted>` taşır) dosya geri alma nedeni değildir. Onaysız silme bugünkü gibi geri alınır.
+        if (deletedTestFiles.length > 0) {
+          const approved = await approvedOldTestLosses(this.state).catch(() => new Map<string, string[]>());
+          deletedTestFiles = deletedTestFiles.filter((p) => !(approved.get(p) ?? []).includes(OLD_TEST_DELETED_MARK));
+        }
       }
     }
     const decision = decideRevertOrKeep({ anchor: this.anchorEvidence, deletedTestFiles, oldTestViolations: this.oldTestViolationsForRevert });
@@ -4534,6 +4600,63 @@ export class Phase8Controller {
     if (res.code === 0) {
       await this.runMutationProbe(cmd);
       await this.runIndependentAdversarialTest(cmd);
+      await this.scanNewTestFiles(cmd);
+    }
+  }
+
+  /**
+   * Prompt 287 (deneme 310: düşman testinin bu istekte yazdığı dosya ilk kez Faz 13'te tarandı, semgrep bulgusu hata analizi ve
+   * debug ile 5,5 dk sürdü): bu istekte EKLENEN her test dosyası (dilimler, düşman testi, düzeltme geçişi) yazıldığı Faz 8'de Faz
+   * 13'ün dosyaya daraltılabilen semgrep kurallarıyla taranır; bulgu varsa test yalnız turuyla (`testOnlyTurn`: üretim koduna
+   * dokunamaz, takım yeşil kalmalı, eski test ve susturma reddi aynen) bir kez onarılır ve yeniden taranır. Bulgu kalırsa görünür
+   * satır; Faz 13 her şeyi yine tarar (bu adım onun yerine geçmez, yalnız ilk tespiti öne alır). Taranamayan dosya temiz sayılmaz.
+   */
+  private async scanNewTestFiles(testCmd: string): Promise<void> {
+    const root = this.state.project_root;
+    const ctx = await oldTestGuardContext(this.state);
+    const st = ctx.baseRef !== null ? await statusChangesSinceIterationBase(root, ctx.baseRef).catch(() => null) : null;
+    if (!st?.ok) {
+      await this.recordProbeTrace(VERIFY_SECURITY_SCAN_EVENT, `new-test skipped: istek tabanı okunamadı (${ctx.reason ?? "fark yok"}); Faz 13 tarar`);
+      return;
+    }
+    const files: string[] = [];
+    for (const c of st.changes) {
+      if (c.status !== "A" || !isTestPath(c.path)) continue;
+      const now = await readFile(join(root, c.path), "utf-8").catch(() => null);
+      if (now !== null && this.securityClean.get(c.path) !== now) files.push(c.path);
+    }
+    if (files.length === 0) return;
+    const scan = async (stage: string): Promise<string[]> => {
+      const r = await scanFilesForSecurity(root, files);
+      const lines = r.kind === "findings" ? r.findings.map((f) => `${f.path} line ${f.line}: ${f.rule} — ${f.message}`) : [];
+      const skipped = r.skipped.length > 0 ? ` skipped=${r.skipped.join("; ")}` : "";
+      await this.recordProbeTrace(VERIFY_SECURITY_SCAN_EVENT, `new-test ${stage} n=${files.length} ${lines.length > 0 ? `findings n=${lines.length} | ${lines[0]}` : r.kind}${skipped}`);
+      if (r.kind === "clean") for (const f of files) this.securityClean.set(f, await readFile(join(root, f), "utf-8").catch(() => ""));
+      return lines;
+    };
+    const first = await scan("written");
+    if (first.length === 0) return;
+    emitChatMessage("system", `🛡️ Bu istekte yazılan ${files.length} test dosyasında güvenlik taraması ${first.length} bulgu verdi; test dosyası burada onarılıyor (Faz 13'e kalmadan).`);
+    const t = await this.testOnlyTurn({
+      gateLabel: "Faz 8 security scan of this request's new test files",
+      request:
+        `MyCL's security scan (the same semgrep rules as Phase 13) flagged test files written in this request:\n${first.slice(0, 10).map((f) => `- ${f}`).join("\n")}\n` +
+        `Rewrite ONLY the flagged code in those test files and keep every assertion. ${PLAIN_TEXT_MATCH_RULE} Do not touch production code.`,
+      testCmd,
+      auditName: "new-test security repair turn",
+      brokeSuiteTrace: "guvenlik onarim turu takimi kirdi, geri alindi",
+      trace: (kind, detail) => this.recordProbeTrace(`${VERIFY_SECURITY_SCAN_EVENT}-turn-${kind}`, detail),
+      chat: {
+        notHeldNotRestored: "🔴 Test dosyasının güvenlik onarımı tutmadı ve geri ALINAMADI — test takımı doğrulanmamış değişiklik içeriyor olabilir.",
+        brokeSuite: (restored) => (restored ? "⚠️ Güvenlik onarım turu test takımını kırdı — turun değişikliği geri alındı." : "🔴 Güvenlik onarım turu test takımını kırdı ve geri ALINAMADI."),
+        prodChanged: (names, restored) =>
+          restored ? `⚠️ Güvenlik onarım turu üretim kodunu değiştirdi (${names}) — tur reddedildi ve geri alındı.` : `🔴 Güvenlik onarım turu üretim kodunu değiştirdi (${names}) ve geri ALINAMADI.`,
+        prodUnverified: "ℹ️ Güvenlik onarım turunun üretim koduna dokunup dokunmadığı denetlenemedi — tur sürüyor.",
+      },
+    });
+    const left = t.held ? await scan("rewrite") : first;
+    if (left.length > 0) {
+      emitChatMessage("system", `⚠️ Bu istekte yazılan test dosyasında ${left.length} güvenlik bulgusu Faz 8'de giderilemedi (ilk: ${left[0]!.slice(0, 160)}); Faz 13 bunu yine yakalayacak.`);
     }
   }
 

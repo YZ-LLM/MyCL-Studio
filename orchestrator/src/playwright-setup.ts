@@ -23,6 +23,7 @@ import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from "nod
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { log } from "./logger.js";
+import { formatIterationTs } from "./devs-paths.js";
 import { safeEnv } from "./safe-env.js";
 import { resolvePackageScript, runsMultipleProcesses, shouldPassPortEnv } from "./dev-server-launcher.js";
 
@@ -910,6 +911,16 @@ export async function listOldE2eTests(projectRoot: string): Promise<string[]> {
 
 /** Doğrulama ajanının ürettiği E2E dosyalarının ilk satırı (verify-feature.ts sistem prompt'u). */
 export const MYCL_GENERATED_E2E_MARK = "// MyCL generated E2E";
+
+/**
+ * SAF (prompt 287): MyCL'in imzalı gerçek uygulama doğrulama testinin yazıldığı isteğin iter-spec etiketi. Ad `bug-<istek damgası>`
+ * ile başlar (`verifySpecSlug`), ilk satır MyCL imzasıdır; değilse null.
+ */
+export function verifySpecLabel(rel: string, content: string): string | null {
+  const m = /^bug-(\d{12,})(?:[-.])/.exec(rel.split(/[\\/]/).pop() ?? "");
+  if (!m || !content.replace(/^﻿/, "").trimStart().startsWith(MYCL_GENERATED_E2E_MARK)) return null;
+  return formatIterationTs(Number(m[1]));
+}
 
 /**
  * Eski düzenden taşıma (2026-11-28, koşu 42). Eskiden MyCL E2E dosyalarını `tests/` altına `.spec.ts`

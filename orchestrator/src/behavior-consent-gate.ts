@@ -148,8 +148,9 @@ export async function askOldTestChangeConsent(state: State, config: MyclConfig, 
 
 /**
  * Prompt 286 (deneme 308: aynı karar için dört ayrı soru): aynı anda değişen bütün eski test dosyaları için TEK soru (etkilenen
- * dosyalar ve her birinin eski beklentisi listelenir); karar her dosyaya ayrı kayıt olarak yazılır. Bu istekte aynı dosyanın aynı
- * eski beklentisi zaten sorulduysa (prompt 281) o dosya sorulmaz, önceki karar yeni kayıplar için de kayda yazılır.
+ * dosyalar ve her birinin eski beklentisi listelenir); karar her dosyaya ayrı kayıt olarak yazılır. Bu istekte aynı dosya
+ * zaten sorulduysa (prompt 281: aynı eski beklenti; prompt 287: ya da kayıpları önceki sorunun kayıplarıyla kesişiyor) o dosya
+ * sorulmaz, önceki karar yeni kayıplar için de kayda yazılır.
  */
 export async function askOldTestChangesConsent(
   state: State,
@@ -161,16 +162,27 @@ export async function askOldTestChangesConsent(
   const out = new Map<string, ConsentDecision>();
   const ask: OldTestChangeQuestion[] = [];
   for (const q of qs) {
-    // Prompt 281 (deneme 300): aynı dosyanın aynı eski beklentisi bu istekte zaten soruldu → soru yinelenmez.
+    // Prompt 281 (deneme 300) + 287 (deneme 309: aynı dosya bir dakika arayla iki kez soruldu, ajan beklentiyi başka sözcüklerle
+    // anlattı): aynı dosyanın AYNI değişikliği bu istekte zaten sorulduysa soru yinelenmez; önceki karar yeni kayıplara da yazılır.
+    // Aynı değişiklik: eski beklenti metni aynı YA DA kayıpların en az biri önceki sorunun kayıplarındandır (aynı taban satırı). İnceleme
+    // bulgusu: yalnız dosyaya bakmak, bir beklentiye verilen "evet"i aynı dosyadaki ilgisiz başka bir beklentiye sorusuz taşıyordu.
+    // Kesişim yalnız beklenti taşıyan satırlarla sayılır (`expect`/`assert`); `});` ya da `page.goto` gibi ortak satırlar ilgisiz
+    // bir beklentiyi aynı değişiklik yapmaz (inceleme bulgusu).
+    const ids = new Set(q.approvedLoss.map(oldTestLossId).filter(isExpectationLossId));
     const prior = records
-      .filter((r) => r.sig === `old-test:${q.file}` && r.priorStatement === q.oldExpectation.slice(0, 500) && sameRequestRecord(r, state.iteration_count ?? 1, taskId))
+      .filter(
+        (r) =>
+          r.sig === `old-test:${q.file}` &&
+          sameRequestRecord(r, state.iteration_count ?? 1, taskId) &&
+          (r.priorStatement === q.oldExpectation.slice(0, 500) || (r.approvedLoss ?? []).some((u) => ids.has(oldTestLossId(u)))),
+      )
       .pop();
     if (!prior) {
       ask.push(q);
       continue;
     }
     out.set(q.file, prior.decision);
-    emitChatMessage("system", `ℹ️ ${q.file}: aynı eski beklenti bu istekte zaten soruldu ("${prior.decision === "yes" ? OLD_TEST_YES : OLD_TEST_NO}"); karar yinelendi, yeniden sorulmadı.`);
+    emitChatMessage("system", `ℹ️ ${q.file}: bu dosyanın aynı eski test değişikliği bu istekte zaten soruldu ("${prior.decision === "yes" ? OLD_TEST_YES : OLD_TEST_NO}"); karar yinelendi, yeniden sorulmadı.`);
   }
   if (ask.length > 0) {
     const tr = await Promise.all(ask.map((q) => Promise.all([trText(config, q.oldExpectation), trText(config, q.newBehavior)])));
@@ -297,6 +309,19 @@ export const IMPACT_CANCEL = "Vazgeç";
 export type ImpactDecision = "continue" | "revise" | "cancel";
 
 /**
+ * SAF (prompt 287, deneme 309: her satırda aynı altı sayfa etiketi): önceki ölçütün birimi, ölçütün kendisinin değil yazıldığı
+ * isteğin bütün birimleridir; birden çok birim varsa ölçütün hangisine ait olduğu bilinmez ve etiket gösterilmez.
+ */
+export function singleUnitTag(unit: string | undefined): string {
+  return unit && !unit.includes(",") ? ` [${unit}]` : "";
+}
+
+/** SAF (prompt 287): kayıp kimliği bir beklenti satırı mı (`expect`, `assert` sözcüğü; test kütüphanelerinin ortak adı). */
+export function isExpectationLossId(id: string): boolean {
+  return /(?<![\w$])(?:expect|assert\w*)(?![\w$])/i.test(id);
+}
+
+/**
  * Faz 3 ile Faz 4 arasında: bozulacak ve istenmeden değişecek var olan davranışlar metinleri, nedenleri ve dolaylı etkilenen
  * birimlerle gösterilir; üç sabit seçenek. Davranış onayı sorularının yolu (otomatik cevap YOK).
  */
@@ -310,7 +335,7 @@ export async function askImpactDecision(
   const lines = await Promise.all(
     q.items.map(
       async (i) =>
-        `• ${i.effect === "breaks" ? "Bozulacak" : "İstemediğin bir değişiklik"}${i.unit ? ` [${i.unit}]` : ""}: ` +
+        `• ${i.effect === "breaks" ? "Bozulacak" : "İstemediğin bir değişiklik"}${singleUnitTag(i.unit)}: ` +
         `${await trText(config, i.statement)}\n  Neden: ${await trText(config, i.why)}`,
     ),
   );
@@ -516,8 +541,17 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
   const iterNo = state.iteration_count ?? 1;
   const consentRecords = await readBehaviorConsent(state.project_root).catch(() => [] as BehaviorConsentRecord[]);
   const reqTaskId = requestIdentityOf(state).taskId; // prompt 232: aynı işin önceki denemesinin Faz 3 kararı da bu isteğindir
+  // Prompt 287: Faz 3'ün bu yinelemedeki etki kaydında isteğin AÇIKÇA istediği (requested) bozma ya da değiştirme maddesi artık
+  // sorulmaz (etki sorusu yalnız istenmeyeni sorar); burada da onay sayılır — kullanıcı isteğin kendisini ve şartnameyi onayladı.
+  const imp0 = state.phase3_impact;
+  const requestedSigs = new Set<string>(
+    imp0 && imp0.map === "ok" && imp0.iteration_started_at === state.iteration_started_at
+      ? imp0.affected.filter((a) => a.effect !== "at_risk" && a.requested).map((a) => a.sig)
+      : [],
+  );
   const fromPhase3 = set.changes.filter((c) => {
     if (!c.priorSig) return false;
+    if (requestedSigs.has(c.priorSig)) return true;
     const r = latestConsentFor(consentRecords, impactConsentSig(c.priorSig));
     return r !== null && sameRequestRecord(r, iterNo, reqTaskId) && r.scope === "impact-analysis" && r.decision === "yes";
   });
@@ -526,7 +560,7 @@ export async function runBehaviorConsentGate(state: State, config: MyclConfig): 
     const linesTr = await Promise.all(fromPhase3.map((c) => trText(config, c.priorStatement)));
     emitChatMessage(
       "system",
-      `ℹ️ Faz 3'teki etki sorusunda onayladığın ${fromPhase3.length} davranış değişikliği yeniden sorulmadı:\n` +
+      `ℹ️ İsteğin açıkça istediği ya da Faz 3'teki etki sorusunda onayladığın ${fromPhase3.length} davranış değişikliği yeniden sorulmadı:\n` +
         linesTr.map((t) => `• ${t}`).join("\n"),
     );
   }

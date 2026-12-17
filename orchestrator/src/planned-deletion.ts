@@ -401,3 +401,54 @@ export function planDeleteCoveredLines(base: string, rel: string, deleted: Reado
   }
   return { lines: covered, modules };
 }
+
+/**
+ * SAF (prompt 287, deneme 309: "Kitaplar aramasını kaldır" isteğinin Faz 9 onarım turu eski isteklerin doğrulama testlerindeki arama
+ * bloklarını silmek istedi, iki kez reddedilip geri alındı): taban metninde, bu isteğin şartnamesinin kaldırdığı ya da değiştirdiği
+ * ölçütlere (`acs`, AC kimlikleri) ait test blokları. Blok bağlıdır: başlık satırındaki AC kimliklerinin HEPSİ `acs`'tedir ve içindeki
+ * her test bloğu da bağlıdır; başlığında AC kimliği olmayan blok (ör. `describe`) yalnız en az bir alt bloğu varsa ve hepsi bağlıysa
+ * bağlıdır. Blok dışındaki satır (sabit, yardımcı) yalnız yeni hâlde artık kullanılmayan bir adı tanımlıyorsa ve beklenti içermiyorsa
+ * bağlıdır (`after` null: dosya silindi → her blok dışı satır, ama yalnız bütün AC'li bloklar bağlıysa). `all`: dosyadaki AC'li
+ * blokların hepsi bağlı mı.
+ */
+export function specRemovalCoveredLines(
+  base: string,
+  rel: string,
+  acs: ReadonlySet<string>,
+  after: string | null,
+): { lines: Set<number>; all: boolean } {
+  const lines = base.split("\n");
+  const blocks = testBlocks(lines, rel.endsWith(".py"));
+  const ids = blocks.map((b) => [...lines[b.start]!.matchAll(/\bAC\d+\b/g)].map((m) => m[0]));
+  const memo = new Map<number, boolean>();
+  const related = (k: number): boolean => {
+    if (memo.has(k)) return memo.get(k)!;
+    const b = blocks[k]!;
+    const kids = blocks.map((c, i) => [c, i] as const).filter(([c]) => c.start > b.start && c.end <= b.end).map(([, i]) => i);
+    const own = ids[k]!;
+    const v = own.length > 0 ? own.every((a) => acs.has(a)) && kids.every(related) : kids.length > 0 && kids.every(related);
+    memo.set(k, v);
+    return v;
+  };
+  const tagged = blocks.map((_, k) => k).filter((k) => ids[k]!.length > 0);
+  const all = tagged.length > 0 && tagged.every(related);
+  const covered = new Set<number>();
+  for (let l = 0; l < lines.length; l++) {
+    let inner = -1;
+    blocks.forEach((b, k) => {
+      if (b.start <= l && l <= b.end && (inner < 0 || b.start > blocks[inner]!.start)) inner = k;
+    });
+    if (inner >= 0) {
+      if (related(inner)) covered.add(l);
+      continue;
+    }
+    if (after === null) {
+      if (all) covered.add(l);
+      continue;
+    }
+    const name = /^\s*(?:(?:export\s+)?(?:const|let|var|function)\s+)?([A-Za-z_$][\w$]*)\s*[:=(]/.exec(lines[l]!)?.[1];
+    const usedAfter = name !== undefined && new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(after);
+    if (name !== undefined && !usedAfter && !/\b(?:expect|assert)\b/.test(lines[l]!)) covered.add(l);
+  }
+  return { lines: covered, all };
+}

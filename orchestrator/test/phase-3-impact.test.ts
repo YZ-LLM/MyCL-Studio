@@ -235,7 +235,9 @@ describe("kesin genişletme: dolaylı birim, ilgili eski test; grafik yok → he
 
 describe("yükseltme kuralı (tablo)", () => {
   const cases: Array<[string, { effect: string; requested: boolean }[], boolean]> = [
-    ["bozar", [{ effect: "breaks", requested: true }], true],
+    ["bozar, istenmedi", [{ effect: "breaks", requested: false }], true],
+    // Prompt 287 (deneme 309): isteğin açıkça istediği kaldırma ya da bozma sorulmaz.
+    ["bozar, istendi", [{ effect: "breaks", requested: true }], false],
     ["değiştirir, istenmedi", [{ effect: "changes", requested: false }], true],
     ["değiştirir, istendi", [{ effect: "changes", requested: true }], false],
     ["riske atar", [{ effect: "at_risk", requested: false }], false],

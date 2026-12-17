@@ -4,19 +4,19 @@
 // yapısına dökerek `.mycl/brief.md` üretir ve onaylatır.
 
 import { escalatedModelEffort } from "./escalation.js";
-import { phaseOutOfScope } from "./resume-decision.js";
+import { phaseOutOfScope, requestIdentityOf } from "./resume-decision.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { findAllIterSpecs, normalizeBehaviorSig, parseAcRecords, priorPhrase } from "./behavior-consent.js";
 import { formatIterationTs } from "./devs-paths.js";
 import { readEddProgress, type EddUnitRecord } from "./edd/progress.js";
 import { isTestPath } from "./file-classify.js";
-import { listOldE2eTests } from "./playwright-setup.js";
+import { listOldE2eTests, verifySpecLabel } from "./playwright-setup.js";
 import { isExcludedScopePath } from "./git.js";
 import { buildReverseImportGraph, getAffected, type DependencyGraph } from "./fix/dep-graph/index.js";
 import { resolveUnits, type ResolvedUnit } from "./fix/route-resolver.js";
 import { keywordPreFilter } from "./relevance/relevance-engine.js";
-import { trText } from "./behavior-consent-gate.js";
+import { singleUnitTag, trText } from "./behavior-consent-gate.js";
 import { appendAudit, appendDecision } from "./audit.js";
 import type { ProductionBackend } from "./base/production-schema-controller.js";
 import { createProductionSchemaBackend } from "./base/production-schema-cli-backend.js";
@@ -67,7 +67,7 @@ const TOOL_WRITE_BRIEF: ToolDef = {
       needed_optional_phases_reason: {
         type: "string",
         description:
-          "1-2 English sentences explaining WHY the chosen optional phases are sufficient (and why others are not needed). Orchestrator translates this to Turkish for UI display.",
+          "1-2 sentences explaining WHY the chosen optional phases are sufficient (and why others are not needed).",
       },
     },
   },
@@ -208,6 +208,8 @@ export interface ExistingCriterion {
   /** Önceki ölçütün imzası (`normalizeBehaviorSig`); yabancı projede davranış zemini satırının imzası. */
   sig: string;
   unit?: string;
+  /** Prompt 287: ölçütün geçtiği önceki istekler (etiket ve AC kimliği), eskiden yeniye. */
+  sources?: Array<{ label: string; ac: string }>;
 }
 export type ExistingMap =
   | { kind: "none"; reason: string }
@@ -235,8 +237,9 @@ export function buildExistingMap(i: ExistingMapInput): ExistingMap {
     for (const ac of parseAcRecords(s.md)) {
       const sig = normalizeBehaviorSig(ac);
       if (!sig) continue;
+      const sources = [...(bySig.get(sig)?.sources ?? []), { label: s.label, ac: ac.id }]; // prompt 287: bütün kaynaklar
       bySig.delete(sig); // en yenisi kalır (ve en yeni konumuna geçer)
-      bySig.set(sig, { statement: priorPhrase(ac), sig, ...(s.units.length > 0 ? { unit: s.units.join(", ") } : {}) });
+      bySig.set(sig, { statement: priorPhrase(ac), sig, ...(s.units.length > 0 ? { unit: s.units.join(", ") } : {}), sources });
     }
   }
   for (const e of i.edd) {
@@ -331,6 +334,29 @@ export function repairSpecUnits(names: readonly string[], moved: ReadonlyMap<str
 }
 
 /**
+ * SAF (prompt 287): haritaya giren bitmemiş (`_pending`) spec etiketleri. Doğrulama dosyasının adı isteğin İLK denemesinin damgasını
+ * taşır, spec etiketi ise denemenin damgasını; ikisi yalnız tek denemeli istekte eşittir. Bu yüzden bitmemiş spec yalnız şu üçü
+ * birlikte tutarsa sayılır: (1) etiketi bir doğrulama dosyasının etiketidir (istek bitti, davranış projede); (2) bu isteğin kendi
+ * denemesi değildir (etiket `requestLabel`'dan eski); (3) etiketlenmiş sıradaki spec yoktur ya da o da bir doğrulama dosyasının
+ * etiketidir — arada etiketsiz bir spec varsa o aynı isteğin sonraki denemesi olabilir, hangisinin geçerli olduğu belirsizdir ve
+ * spec sayılmaz (kuşkuda bugünkü hâl: bitmemiş spec haritada yok). Bitmiş (taşınmış) spec'ler bu kurala girmez, hep sayılır.
+ */
+export function countedPendingLabels(
+  specs: ReadonlyArray<{ label: string; pending: boolean }>,
+  verifyLabels: ReadonlySet<string>,
+  requestLabel: string | null,
+): Set<string> {
+  const sorted = [...specs].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+  const out = new Set<string>();
+  sorted.forEach((s, i) => {
+    if (!s.pending || !verifyLabels.has(s.label) || (requestLabel !== null && !(s.label < requestLabel))) return;
+    const next = sorted.slice(i + 1).find((n) => n.label !== s.label);
+    if (next === undefined || verifyLabels.has(next.label)) out.add(s.label);
+  });
+  return out;
+}
+
+/**
  * I/O: harita girdisini okur — birim kayıtları (`devs/<pages|endpoints|tables>/<ad>/<zaman>/meta.json`, dosyalar birleşir),
  * bu istekten önceki iter-spec'ler (`_pending` hariç: bitmemiş isteğin ölçütü var olan davranış değildir) ve yabancı projede
  * davranış zemini. Okunamayan tekil dosya atlanır; `devs/` yoksa boş. Prompt 162: kayıtlar düzeltilmiş çözücüyle onarılır
@@ -391,9 +417,22 @@ export async function readExistingMap(state: State, graph?: () => Promise<Depend
   }
   const current = state.iteration_started_at !== undefined ? formatIterationTs(state.iteration_started_at) : null;
   const specs: ExistingMapInput["specs"] = [];
-  for (const s of await findAllIterSpecs(root)) {
-    if (s.path.split(/[\\/]/).includes("_pending")) continue;
-    if (current !== null && !(s.label < current)) continue;
+  // Prompt 287 (deneme 309: ilk dört isteğin spec'i `_pending`'de kaldı, "Kitaplar araması ekle" ölçütleri haritada yoktu): bitmemiş
+  // (`_pending`) spec yalnız `countedPendingLabels` kuralıyla sayılır (o isteğin doğrulama testi var ve deneme belirsiz değil).
+  const all = (await findAllIterSpecs(root))
+    .filter((s) => current === null || s.label < current)
+    .map((s) => ({ ...s, pending: s.path.split(/[\\/]/).includes("_pending") }));
+  const verifyLabels = new Set<string>();
+  if (all.some((s) => s.pending)) {
+    for (const rel of await listOldE2eTests(root).catch(() => [] as string[])) {
+      const l = verifySpecLabel(rel, await readFile(join(root, rel), "utf-8").catch(() => ""));
+      if (l !== null) verifyLabels.add(l);
+    }
+  }
+  const reqTs = requestIdentityOf(state).ts;
+  const counted = countedPendingLabels(all, verifyLabels, reqTs !== undefined ? formatIterationTs(reqTs) : current);
+  for (const s of all) {
+    if (s.pending && !counted.has(s.label)) continue;
     let md: string;
     try {
       md = await readFile(s.path, "utf-8");
@@ -485,7 +524,7 @@ export function writeBriefTool(map: ExistingMap): ToolDef {
                       "breaks = after this request the criterion no longer holds; changes = the behavior becomes different on purpose; at_risk = code it depends on is touched but it should still hold.",
                   },
                   requested: { type: "boolean", description: "true only if the user EXPLICITLY asked for this change in the request." },
-                  why: { type: "string", description: "One English sentence." },
+                  why: { type: "string", description: "One sentence." },
                 },
               },
             },
@@ -555,20 +594,24 @@ export function readImpact(raw: unknown, map: ExistingMap): { ok: true; impact: 
   return { ok: true, impact: { touched_units: touched, affected } };
 }
 
-/** SAF: yükseltme kuralı — bozulan ya da istenmeden değişen davranış varsa Faz 4'ten önce durulur ve sorulur. */
+/**
+ * SAF: yükseltme kuralı — isteğin İSTEMEDİĞİ bir var olan davranış bozuluyor ya da değişiyorsa Faz 4'ten önce durulur ve sorulur.
+ * Prompt 287 (deneme 309: "aramayı kaldır" isteğinde kaldırılan aramanın kendisi soruldu): isteğin açıkça istediği bozma ya da
+ * kaldırma sorulmaz; `breaks` yalnız sayım içindir.
+ */
 export function impactEscalation(affected: ReadonlyArray<{ effect: string; requested: boolean }>): {
   breaks: number;
   unrequested: number;
   escalate: boolean;
 } {
   const breaks = affected.filter((a) => a.effect === "breaks").length;
-  const unrequested = affected.filter((a) => a.effect === "changes" && !a.requested).length;
-  return { breaks, unrequested, escalate: breaks + unrequested > 0 };
+  const unrequested = affected.filter((a) => (a.effect === "breaks" || a.effect === "changes") && !a.requested).length;
+  return { breaks, unrequested, escalate: unrequested > 0 };
 }
 
 /** SAF: soruya giren maddeler (yükseltme kuralının saydıkları). */
 export function escalatedItems<T extends { effect: string; requested: boolean }>(affected: readonly T[]): T[] {
-  return affected.filter((a) => a.effect === "breaks" || (a.effect === "changes" && !a.requested));
+  return affected.filter((a) => (a.effect === "breaks" || a.effect === "changes") && !a.requested);
 }
 
 /**
@@ -622,7 +665,7 @@ export function buildPhase3Impact(
   const byId = new Map(map.criteria.map((c) => [c.id, c]));
   const affected: Phase3ImpactItem[] = parsed.affected.map((a) => {
     const c = byId.get(a.id)!;
-    return { ...a, statement: c.statement, sig: c.sig, ...(c.unit ? { unit: c.unit } : {}) };
+    return { ...a, statement: c.statement, sig: c.sig, ...(c.unit ? { unit: c.unit } : {}), ...(c.sources?.length ? { sources: c.sources } : {}) };
   });
   return {
     ...base,
@@ -652,8 +695,8 @@ export function impactMarkdown(imp: Phase3Impact): string {
   const list = (xs: string[] | null, empty: string) => (xs === null ? "bağımlılar hesaplanamadı" : xs.length > 0 ? xs.join(", ") : empty);
   const items = imp.affected.map(
     (a) =>
-      `- ${a.id} — **${EFFECT_TR[a.effect]}**${a.effect === "changes" ? (a.requested ? " (istendi)" : " (istenmedi)") : ""}` +
-      `${a.unit ? ` [${a.unit}]` : ""}: ${a.statement} — ${a.why}`,
+      `- ${a.id} — **${EFFECT_TR[a.effect]}**${a.effect !== "at_risk" ? (a.requested ? " (istendi)" : " (istenmedi)") : ""}` +
+      `${singleUnitTag(a.unit)}: ${a.statement} — ${a.why}`,
   );
   return (
     "## Etki analizi\n\n" +
@@ -674,7 +717,7 @@ export function impactContextForAgent(state: Pick<State, "phase3_impact" | "iter
   const imp = state.phase3_impact;
   if (!imp || imp.map !== "ok" || imp.iteration_started_at !== state.iteration_started_at) return "";
   const lines = imp.affected.map(
-    (a) => `- ${a.effect}${a.effect === "changes" ? (a.requested ? " (requested by the user)" : " (NOT requested)") : ""}: ${a.statement} — ${a.why}`,
+    (a) => `- ${a.effect}${a.effect !== "at_risk" ? (a.requested ? " (requested by the user)" : " (NOT requested)") : ""}: ${a.statement} — ${a.why}`,
   );
   const list = (xs: string[] | null) => (xs === null ? "could not be computed" : xs.join(", ") || "none");
   return (
@@ -696,8 +739,8 @@ const REQUESTED_CHANGES_RULE =
 
 /**
  * SAF (prompt 210): Faz 3'ün "bu istek şu var olan davranışı bilerek değiştiriyor" kaydı — kapı mahkemesi, kapı düzelticisi
- * ve hata analizine giden İngilizce bölüm. Bu yinelemenin haritalı etki kaydında `changes` etkili, kullanıcının istediği ya da
- * istenmediği hâlde kullanıcının "devam" ile kabul ettiği madde yoksa boş (`at_risk`, `breaks` ve kabul edilmemiş maddeler
+ * ve hata analizine giden İngilizce bölüm. Bu yinelemenin haritalı etki kaydında `changes` ya da (prompt 287) `breaks` etkili,
+ * kullanıcının istediği ya da istenmediği hâlde "devam" ile kabul ettiği madde yoksa boş (`at_risk` ve kabul edilmemiş maddeler
  * girmez). Satır biçimi `impactContextForAgent` ile aynı; sınır aşılırsa liste görünür işaretle kesilir, yön kuralı korunur.
  */
 export function requestedChangesContextForAgent(
@@ -706,10 +749,10 @@ export function requestedChangesContextForAgent(
   const imp = state.phase3_impact;
   if (!imp || imp.map !== "ok" || imp.iteration_started_at !== state.iteration_started_at) return "";
   const accepted = imp.escalate && imp.decision === "continue";
-  const items = imp.affected.filter((a) => a.effect === "changes" && (a.requested || accepted));
+  const items = imp.affected.filter((a) => (a.effect === "changes" || a.effect === "breaks") && (a.requested || accepted));
   if (items.length === 0) return "";
   const intent = (state.intent_summary ?? state.intent_summary_raw ?? "").trim();
-  const lines = items.map((a) => `- changes${a.requested ? " (requested by the user)" : " (NOT requested)"}: ${a.statement} — ${a.why}`);
+  const lines = items.map((a) => `- ${a.effect}${a.requested ? " (requested by the user)" : " (NOT requested)"}: ${a.statement} — ${a.why}`);
   let body =
     "\n\n## This request deliberately changes existing behavior (Phase 3 impact record)\n" +
     (intent ? `Request intent: ${intent}\n` : "") +
@@ -884,7 +927,7 @@ export class Phase3Controller {
     const lines = await Promise.all(
       imp.affected.map(
         async (a) =>
-          `• **${EFFECT_TR[a.effect]}**${a.effect === "changes" ? (a.requested ? " (istedin)" : " (istemedin)") : ""}: ` +
+          `• **${EFFECT_TR[a.effect]}**${a.effect !== "at_risk" ? (a.requested ? " (istedin)" : " (istemedin)") : ""}: ` +
           `${await trText(this.config, a.statement)} — ${await trText(this.config, a.why)}`,
       ),
     );

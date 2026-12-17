@@ -249,8 +249,8 @@ describe("eski test kaybından değer değişikliğiyle birebir dönüşen satı
   });
   it("kablolama: Faz 8 ve kapı düzeltmesinin ölçüsü ile dilim ve akış sonu ölçüsü aynı onaydan geçer", () => {
     const ga = src("gate-autofix.ts");
-    expect(ga).toContain("...(await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved)),");
-    expect(ga).toContain("const kept = await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved);");
+    expect(ga).toContain("...(await approveSpecRemovalLosses( state, await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved), withBase, )),"); // prompt 287: şartname kaldırma onayı en dışta
+    expect(ga).toContain("const kept = await approveSpecRemovalLosses( state, await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved), changes, );");
   });
 });
 

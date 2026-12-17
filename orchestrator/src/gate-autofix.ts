@@ -35,10 +35,10 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { bracketEnd, PLANNED_DELETE_EVENT, planDeleteCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
+import { bracketEnd, PLANNED_DELETE_EVENT, planDeleteCoveredLines, specRemovalCoveredLines, structurePlanDeletedPath } from "./planned-deletion.js";
 import { sealedStructurePlan } from "./structure-plan.js";
 import { managedAppInstruction } from "./tool-policy.js";
-import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold, MYCL_GENERATED_E2E_MARK } from "./playwright-setup.js";
+import { E2E_UNIQUE_DATA_RULES, e2eContractFor, isMyclScaffoldContent, isPristineMyclScaffold, MYCL_GENERATED_E2E_MARK, verifySpecLabel } from "./playwright-setup.js";
 import { managedAppUrl } from "./process-utils.js";
 import { loadProfile, resolveCommand, type ProfileCommandKey } from "./profile-loader.js";
 import { appliedPrototypeReader, DENY_SEGMENTS } from "./prototype-cache.js";
@@ -429,6 +429,22 @@ function lcsPairs(a: readonly string[], b: readonly string[], maxCells = 4_000_0
  * ekleme yapan kapı düzeltmesi "beklentiyi değiştirdi" diye reddediliyordu. 200 karakter sınırı eski kayıtların satır kısmıyla aynı.
  */
 const lostItem = (baseLine: string) => baseLine.slice(0, 200);
+
+/**
+ * SAF (prompt 287 inceleme bulgusu): `base`'in `after`da satır hizalamasıyla (`lostExpectations` ile aynı LCS) eşi bulunmayan
+ * satırlarının dizinleri (`testTokenLines` dizini; boş satırlar hariç). Aynı metinli iki satırdan hangisinin gittiğini konum söyler:
+ * kaldırılan bloktaki satır yerinde duruyorsa ve başka bloktaki ikizi gittiyse giden ikizdir. Fark çok büyükse null (çağıran onay vermez).
+ */
+export function unmatchedBaseLines(base: string, after: string | null, rel = ""): Set<number> | null {
+  const bKeys = testTokenLines(base, rel).map((t) => t.join(" "));
+  const bIdx = bKeys.map((k, i) => (k ? i : -1)).filter((i) => i >= 0);
+  if (after === null) return new Set(bIdx);
+  const aKeys = testTokenLines(after, rel).map((t) => t.join(" ")).filter((k) => k);
+  const pairs = lcsPairs(bIdx.map((i) => bKeys[i]!), aKeys);
+  if (pairs === null) return null;
+  const kept = new Set(pairs.map(([x]) => bIdx[x]!));
+  return new Set(bIdx.filter((i) => !kept.has(i)));
+}
 
 /**
  * SAF: `base` (istek tabanındaki eski test) içeriğinden `after`da kaybolan parçalar. Önce satır düzeyinde (normalize satırlar)
@@ -2109,6 +2125,13 @@ export const OLD_TEST_REFUSED_EVENT = "gate-autofix-old-test-refused";
 export const REGRESSION_OLD_TEST_APPROVED_EVENT = "regression-old-test-approved";
 /** Düzelticinin yapılandırılmış bildirim işareti (satır başına bir dosya). */
 export const OLD_TEST_OBSOLETE_MARKER = "MYCL_OLD_TEST_OBSOLETE:";
+/**
+ * Prompt 287 (deneme 309: ajan özetinde işareti bir cümlenin içinde andı, cümlenin kalanı soru metnine girdi; işareti test
+ * dosyasına yorum olarak da yazdı): bildirim satırı yanıtta kendi satırında, işaretle başlar; cümle içinde ya da dosyada geçmez.
+ */
+export const OLD_TEST_MARKER_PLACEMENT =
+  `Print each ${OLD_TEST_OBSOLETE_MARKER} line on its own line of your reply, starting with the marker — never inside a sentence, ` +
+  "never quoted again in a summary, and never written into any file.";
 
 export interface OldTestObsoleteReport {
   file: string;
@@ -2121,13 +2144,21 @@ export function parseOldTestObsoleteMarkers(text: string): OldTestObsoleteReport
   return markerFields(text, OLD_TEST_OBSOLETE_MARKER).map((p) => ({ file: p[0]!, oldExpectation: p[1]!, newBehavior: p.slice(2).join(" :: ") }));
 }
 
-/** SAF: `<işaret> a :: b :: c…` satırlarının alanları (üç dolu alandan azı atlanır). */
+/**
+ * SAF: `<işaret> a :: b :: c…` satırlarının alanları (üç dolu alandan azı atlanır). Prompt 287 (deneme 309): işaret ters tırnak
+ * içinde anıldıysa (cümle içinde satır içi kod) alan metni satırdaki son ters tırnakta biter; cümlenin kalanı soruya girmez.
+ */
 function markerFields(text: string, marker: string): string[][] {
   const out: string[][] = [];
   for (const line of text.split("\n")) {
     const i = line.indexOf(marker);
     if (i < 0) continue;
-    const parts = line.slice(i + marker.length).split("::").map((x) => x.trim().replace(/^`|`$/g, ""));
+    let rest = line.slice(i + marker.length);
+    // Satır içi kod alanı ilk ters tırnakta kapanır; alan yalnız işaretin kendisiyse (`MARKER:` dosya :: …) kesilmez.
+    const close = line.slice(0, i).endsWith("`") ? rest.indexOf("`") : -1;
+    if (close > 0) rest = rest.slice(0, close);
+    else if (close === 0) rest = rest.slice(1);
+    const parts = rest.split("::").map((x) => x.trim().replace(/^`|`$/g, ""));
     if (parts.length < 3 || !parts[0] || !parts[1] || !parts[2]) continue;
     out.push(parts);
   }
@@ -2217,7 +2248,7 @@ export const OLD_TEST_FIX_NOTE =
   "ONLY if this fix genuinely invalidates an old expectation (the old test asserted the buggy behavior), you may update it, and " +
   `you MUST then print one line per such file: ${OLD_TEST_OBSOLETE_MARKER} <file> :: <old expectation> :: <new behavior> — MyCL then asks the user.` +
   // Prompt 231: ikinci izin durumu (yalnız süre eşiği yüzünden yük altında düşen eski test), tek sabitten.
-  ` ${OLD_TEST_TIMING_CASE}`;
+  ` ${OLD_TEST_TIMING_CASE} ${OLD_TEST_MARKER_PLACEMENT}`;
 
 /** SAF: ek denemenin talimatı — eski beklenti doğru kabul edilir; geçersizse yapılandırılmış bildirim. */
 export function oldTestRetryRules(violations: readonly IntegrityViolation[]): string[] {
@@ -2233,6 +2264,7 @@ export function oldTestRetryRules(violations: readonly IntegrityViolation[]): st
     "MyCL will then ask the user whether the existing behavior may change. Without that line the edit is rejected again.",
     // Prompt 231: ikinci izin durumu, `OLD_TEST_FIX_NOTE` ile aynı sabit.
     OLD_TEST_TIMING_CASE,
+    OLD_TEST_MARKER_PLACEMENT,
   ];
 }
 
@@ -2660,7 +2692,11 @@ export async function integrityOf(
   }
   return {
     violations: [
-      ...(await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved)),
+      ...(await approveSpecRemovalLosses(
+        state,
+        await approveValueChangeLosses(state, await approveSecurityFixLosses(state, detectIntegrityViolations(withBase, oldTests, approved), withBase), withBase, approved),
+        withBase,
+      )),
       ...(opts.requestAcTests ? await requestAcTestViolations(state, testChanges) : []),
       ...detectSuppressionViolations(suppression, suppressionApproved),
       ...configViolations,
@@ -2725,7 +2761,11 @@ export async function measureOldTestLosses(
     changes.push({ rel: c.path, before, after });
   }
   const violations = detectIntegrityViolations(changes, old, ctx.approved).filter((v) => v.kind === "old-test-expectation");
-  const kept = await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved);
+  const kept = await approveSpecRemovalLosses(
+    state,
+    await approveValueChangeLosses(state, await approveSecurityFixLosses(state, violations, changes), changes, ctx.approved),
+    changes,
+  );
   return { ok: true, violations: await approvePlanDeletionLosses(state, kept, changes), unknown };
 }
 
@@ -2797,6 +2837,101 @@ async function approvePlanDeletionLosses(
       wholeFile
         ? `ℹ️ ${v.file}: yapı planı bu eski testi sildi — plan silmesiyle onaylı, soru sorulmadı.`
         : `ℹ️ ${v.file}: planın sildiği ${modules.join(", ")} modülünün ${take.length} test satırı da gitti — plan silmesiyle onaylı, soru sorulmadı.`,
+    );
+    const rest = multisetMinus(v.lost ?? [], take);
+    if (rest.length === 0) continue;
+    out.push(
+      rest.includes(OLD_TEST_DELETED_MARK)
+        ? { ...v, lost: rest }
+        : { ...v, lost: rest, reason: `${v.file}: bu istekten önce var olan testin ${rest.length} yeri değişti ya da silindi (ilk: \`${rest[0]!.slice(0, 160)}\`)` },
+    );
+  }
+  return out;
+}
+
+/**
+ * SAF (prompt 287): bu isteğin şartnamesinin kaldırdığı ya da değiştirdiği önceki ölçütler, iter-spec etiketine göre AC kimlikleri.
+ * Kaynak bu yinelemenin haritalı Faz 3 etki kaydıdır: `breaks`/`changes` maddesi isteğin açıkça istediği (`requested`) ya da
+ * kullanıcının etki sorusunda "devam" ile kabul ettiği madde. `at_risk` (korunmalı) ve kabul edilmemiş madde girmez.
+ */
+export function specRemovedAcsByLabel(state: Pick<State, "phase3_impact" | "iteration_started_at">): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const imp = state.phase3_impact;
+  if (!imp || imp.map !== "ok" || imp.iteration_started_at !== state.iteration_started_at) return out;
+  const accepted = imp.escalate && imp.decision === "continue";
+  for (const a of imp.affected) {
+    if (a.effect === "at_risk" || !(a.requested || accepted)) continue;
+    for (const s of a.sources ?? []) out.set(s.label, (out.get(s.label) ?? new Set<string>()).add(s.ac));
+  }
+  return out;
+}
+
+/**
+ * I/O (prompt 287, deneme 309): onaysız kayıplardan, bu isteğin şartnamesinin kaldırdığı ya da değiştirdiği önceki ölçütün (Faz 3
+ * etki kaydı) MyCL imzalı doğrulama testindeki AC bloklarına ait olanlar şartname onayıyla onaylanır — soru sorulmaz, onay kaydı
+ * (`spec-removal:` imzası) ve sohbet satırı bir kez yazılır. Bağ yapısaldır: dosya adının damgası ölçütün yazıldığı isteğin etiketine,
+ * test başlığındaki AC kimliği ölçütün kimliğine eşit olmalı. Başka ölçütün bloğu, kullanıcının testi ve bağı kurulamayan her kayıp
+ * aynen döner (soru ya da ret bugünkü yoldan).
+ */
+async function approveSpecRemovalLosses(
+  state: State,
+  violations: IntegrityViolation[],
+  changes: ReadonlyArray<{ rel: string; before: string | null; after: string | null; base?: string | null }>,
+): Promise<IntegrityViolation[]> {
+  const removed = specRemovedAcsByLabel(state);
+  if (removed.size === 0 || !violations.some((v) => v.kind === "old-test-expectation")) return violations;
+  const out: IntegrityViolation[] = [];
+  for (const v of violations) {
+    const c = changes.find((x) => x.rel === v.file);
+    const base = c?.base === undefined ? c?.before : c.base;
+    const label = v.kind === "old-test-expectation" && typeof base === "string" ? verifySpecLabel(v.file, base) : null;
+    const acs = label !== null ? removed.get(label) : undefined;
+    const cov = acs && typeof base === "string" ? specRemovalCoveredLines(base, v.file, acs, c!.after) : null;
+    const keys = typeof base === "string" ? testTokenLines(base, v.file) : [];
+    // İnceleme bulgusu: havuz yalnız GERÇEKTEN gitmiş kapsanan satırlardan kurulur (konumla); kaldırılan blok yerinde duruyorken
+    // başka bloktaki aynı metinli satırın kaybı onaylanmaz.
+    const gone = cov ? unmatchedBaseLines(base as string, c!.after, v.file) : null;
+    const pool = cov && gone ? [...cov.lines].filter((i) => gone.has(i)).map((i) => lostItem((keys[i] ?? []).join(" "))) : [];
+    const take: string[] = [];
+    for (const u of v.lost ?? []) {
+      const k = pool.indexOf(u);
+      if (k < 0) continue;
+      take.push(u);
+      pool.splice(k, 1);
+    }
+    // İnceleme bulgusu: dosyanın silinmesi yalnız bütün öteki kayıplar onaylandıysa onaylıdır (AC'siz blok, ör. `beforeEach` ya da
+    // etiketsiz test, kalan kayıptır; silme işareti onaylanırsa sonraki ölçüm dosyayı bütünüyle onaylı sayardı).
+    const others = (v.lost ?? []).filter((u) => u !== OLD_TEST_DELETED_MARK);
+    if (cov?.all && c!.after === null && (v.lost ?? []).includes(OLD_TEST_DELETED_MARK) && take.length === others.length) take.push(OLD_TEST_DELETED_MARK);
+    if (take.length === 0) {
+      out.push(v);
+      continue;
+    }
+    const taskId = requestIdentityOf(state).taskId;
+    const what = `${label} ${[...acs!].join(",")}`;
+    await appendBehaviorConsent(state.project_root, {
+      ts: Date.now(),
+      iteration: state.iteration_count ?? 1,
+      sig: `spec-removal:${v.file}`,
+      decision: "yes",
+      scope: "old-test-change",
+      priorStatement: `the approved spec of this request removes or changes ${what}; its verification blocks go with it`,
+      featureFiles: [],
+      testFiles: [v.file],
+      approvedLoss: take,
+      ...(taskId ? { taskId } : {}),
+    }).catch((e) => log.warn("gate-autofix", "şartname kaldırma onayı yazılamadı", e));
+    await appendAudit(state.project_root, {
+      ts: Date.now(),
+      phase: state.current_phase,
+      event: OLD_TEST_SPEC_CHANGE_APPROVED_EVENT,
+      caller: "mycl-orchestrator",
+      detail: `${v.file} units=${take.length} şartname=${take.length} onay=0 kaynak=${what}`.slice(0, 300),
+    }).catch((e) => log.warn("gate-autofix", "şartname kaldırma onay kaydı yazılamadı", e));
+    emitChatMessage(
+      "system",
+      `ℹ️ ${v.file}: bu isteğin şartnamesi önceki bir isteğin ölçütünü kaldırıyor ya da değiştiriyor (${what}); o ölçütün ` +
+        `doğrulama testindeki ${take.includes(OLD_TEST_DELETED_MARK) ? "dosya silindi" : `${take.length} satırı gitti`} — şartname onayıyla onaylı, soru sorulmadı.`,
     );
     const rest = multisetMinus(v.lost ?? [], take);
     if (rest.length === 0) continue;

@@ -16,6 +16,7 @@ import { FILE_TOOLS_RULE, RULE_SUPPRESSION_BAN, SUPPRESSION_FIX_GUIDANCE, VERIFY
 import { appendAudit } from "./audit.js";
 import { emitChatMessage, emitClaudeStream } from "./ipc.js";
 import { log } from "./logger.js";
+import { PLAIN_TEXT_MATCH_RULE } from "./playwright-setup.js";
 import type { MyclConfig } from "./config.js";
 import { selectModelForTask } from "./model-catalog.js";
 import type { State } from "./types.js";
@@ -133,6 +134,10 @@ export const ADVERSARIAL_SYSTEM = [
   "## NO RULE-SUPPRESSION MARKERS — in your test files too",
   `- ${RULE_SUPPRESSION_BAN}`,
   ...SUPPRESSION_FIX_GUIDANCE,
+  "",
+  // Prompt 287 (deneme 310): ajan değişkenden `new RegExp(…)` yazdı; Faz 13 semgrep onu buldu, onarım 5,5 dk sürdü.
+  "## NO RegExp BUILT FROM A VARIABLE — MyCL security-scans every test file you write",
+  `- When a test must find a value inside longer text: ${PLAIN_TEXT_MATCH_RULE}`,
   "",
   // Prompt 248 (deneme 271): ajan tam takımı iki kez koştu; korumalı alanında port açılamadığı için 33 test ortam yüzünden
   // düştü ve 443 saniyenin 330'u bu iki koşuyla geçti. MyCL aynı takımı ajandan sonra dışarıda zaten koşuyor (3 sn, yeşil).

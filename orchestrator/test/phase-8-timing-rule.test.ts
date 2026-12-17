@@ -15,6 +15,7 @@ import { decideTddGate, NO_WALL_CLOCK_TEST_RULE, templateDevCommand, type TddGat
 import {
   OLD_TEST_FIX_NOTE,
   OLD_TEST_OBSOLETE_MARKER,
+  OLD_TEST_MARKER_PLACEMENT,
   OLD_TEST_TIMING_CASE,
   oldTestRetryRules,
   parseOldTestObsoleteMarkers,
@@ -80,8 +81,9 @@ describe("prompt 231 · 2. eski testteki süre eşiği için bildirim satırı",
   ] as never);
 
   it("iki kullanım yeri aynı sabitten: düzeltme kipi notu sabitle biter, ek denemenin kuralları sabiti son satır olarak taşır", () => {
-    expect(OLD_TEST_FIX_NOTE.endsWith(` ${OLD_TEST_TIMING_CASE}`)).toBe(true);
-    expect(rules[rules.length - 1]).toBe(OLD_TEST_TIMING_CASE);
+    // Prompt 287: işaret yeri kuralı süre sabitinin hemen ardından gelir (iki yerde de).
+    expect(OLD_TEST_FIX_NOTE.endsWith(` ${OLD_TEST_TIMING_CASE} ${OLD_TEST_MARKER_PLACEMENT}`)).toBe(true);
+    expect(rules.slice(-2)).toEqual([OLD_TEST_TIMING_CASE, OLD_TEST_MARKER_PLACEMENT]);
     const ga = codeText(readFileSync(new URL("../src/gate-autofix.ts", import.meta.url), "utf-8"));
     expect(ga.split("OLD_TEST_TIMING_CASE").length - 1).toBe(3); // tanım ve iki kullanım
     // Kapı düzeltmesinin ek denemesi kuralları `oldTestRetryRules`'tan alır (sabit oradan gelir).
