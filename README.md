@@ -74,7 +74,7 @@ Start the application:
 npm run tauri dev
 ```
 
-On first launch the "Ayarlar" (Settings) window opens and asks you to choose the main model on the "Modeller" (Models) tab. Entering an API key is optional; if you leave it empty, MyCL works with the subscription only. Then you pick a project folder and write what you want in the chat box. Today the interface text and MyCL's replies are in Turkish, and so are the detailed documents linked in this README. Building packages, the desktop shortcut and the other commands are in the [installation and development](docs/kurulum-ve-gelistirme.md) document.
+On first launch the "Ayarlar" (Settings) window opens and asks you to choose the main model on the "Modeller" (Models) tab. Entering an API key is optional; if you leave it empty, MyCL works with the subscription only. Then you pick a project folder and write what you want in the chat box.
 
 ## License and contributing
 
